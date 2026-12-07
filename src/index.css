@@ -10893,6 +10893,46 @@ button.log-node-link {
   flex: 0 0 auto;
 }
 
+.agent-workspace-root .agent-turn-spinner {
+  flex: 0 0 auto;
+  width: 1.2em;
+  text-align: center;
+  color: var(--studio-accent);
+}
+
+.agent-workspace-root .agent-turn-elapsed {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-workspace-root .agent-turn-status-label.is-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--text-muted) 0%,
+    var(--text-primary, var(--text-secondary)) 50%,
+    var(--text-muted) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: loors-shimmer 2s linear infinite;
+}
+
+@keyframes loors-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-workspace-root .agent-turn-status-label.is-shimmer {
+    animation: none;
+    background: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
 .agent-workspace-root .agent-turn-status-detail {
   min-width: 0;
   overflow: hidden;

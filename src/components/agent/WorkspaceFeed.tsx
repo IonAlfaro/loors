@@ -13,8 +13,35 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { useEffect, useState } from "react";
 import { canAlwaysAllow } from "./agentHelpers";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+
+// Same glyph cycle as the Claude CLI spinner.
+const SPINNER_FRAMES = ["·", "✢", "✳", "∗", "✻", "✽", "✻", "∗", "✳", "✢"];
+
+function TurnSpinner() {
+  const [frame, setFrame] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setFrame((f) => (f + 1) % SPINNER_FRAMES.length), 120);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <span className="agent-turn-spinner" aria-hidden="true">{SPINNER_FRAMES[frame]}</span>;
+}
+
+// Mounted for the whole running turn, so it counts from the turn's start.
+function TurnElapsed() {
+  const [start] = useState(() => Date.now());
+  const [now, setNow] = useState(start);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const secs = Math.floor((now - start) / 1000);
+  if (secs < 2) return null;
+  const label = secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${secs % 60}s`;
+  return <span className="agent-turn-elapsed">({label})</span>;
+}
 
 export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const { locale, t, session, setInput, error, setError, gpuBusyPrompt, setGpuBusyPrompt, copiedId, expandedThinking, expandedTools, turnOutcomes, harnessProgress, savedShots, showJumpToLatest, setShowJumpToLatest, modelLoadProgress, composerInputRef, runningTurns, isCurrentRunning, refreshWorkspaceDiff, permissionReq, feedRef, stickToBottomRef, activeSessionIdRef, sendTurn, handlePermission, retryUserMessage, assistantCopy, assistantUndo, assistantToggleThinking, assistantToggleTool } = ctx;
@@ -164,12 +191,14 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
               )}
               {isCurrentRunning && harnessProgress[session.id] && (
                 <div className="agent-turn-status is-running" role="status">
-                  <span className="agent-turn-status-label">{({
+                  <TurnSpinner />
+                  <span className="agent-turn-status-label is-shimmer">{({
                     reasoning: locale === "es" ? "Razonando" : "Reasoning",
                     executing: locale === "es" ? "Ejecutando herramientas" : "Executing tools",
                     verifying: locale === "es" ? "Verificando" : "Verifying",
                     recovering: locale === "es" ? "Replanteando estrategia" : "Recovering strategy",
-                  } as Record<string, string>)[harnessProgress[session.id].phase] ?? harnessProgress[session.id].phase}</span>
+                  } as Record<string, string>)[harnessProgress[session.id].phase] ?? harnessProgress[session.id].phase}…</span>
+                  <TurnElapsed />
                   {harnessProgress[session.id].task_title && (
                     <span className="agent-turn-status-detail" title={harnessProgress[session.id].task_title ?? undefined}>
                       {harnessProgress[session.id].task_title}
