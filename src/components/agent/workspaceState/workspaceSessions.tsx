@@ -381,6 +381,16 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
       if (activeSessionIdRef.current === id) setError(locale === "es" ? "Espera a que termine la respuesta para guardar los cambios." : "Wait for the response to finish before saving changes.");
       return false;
     }
+    // A chat with no messages is only a draft: keep it in memory so changing
+    // its settings does not leave an empty conversation in the sidebar. The
+    // first turn persists it with these settings.
+    if (next.messages.length === 0 && !pendingSaves.current.has(id) && !sessions.some((s) => s.id === id)) {
+      if (activeSessionIdRef.current === id) {
+        sessionRef.current = next;
+        setSession(next);
+      }
+      return true;
+    }
     const previous = sessionRef.current;
     const predecessor = pendingSaves.current.get(id);
     if (activeSessionIdRef.current === id) {
@@ -415,7 +425,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     } finally {
       if (pendingSaves.current.get(id) === write) pendingSaves.current.delete(id);
     }
-  }, [locale, refreshSessions, activeSessionIdRef, completedTurns, deletedSessions, pendingSaves, runningTurns, sessionRef, setError, setSession]);
+  }, [locale, refreshSessions, activeSessionIdRef, completedTurns, deletedSessions, pendingSaves, runningTurns, sessionRef, sessions, setError, setSession]);
 
   const handleNewSession = (targetWorkspace?: string) => {
     const ws = targetWorkspace ?? (session.workspace || defaultHarnessWorkspace);
@@ -490,21 +500,28 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     }
   };
 
+  // Deletes one stored conversation and drops all its in-memory state.
+  // Returns false when it cannot be deleted right now (running or saving).
+  const deleteSessionById = async (id: string): Promise<boolean> => {
+    if (runningTurns.current.has(id) || pendingSaves.current.has(id)) return false;
+    await invoke("delete_agent_session", { id });
+    deletedSessions.current.add(id);
+    setSessions((prev) => prev.filter((summary) => summary.id !== id));
+    setMessageQueue((prev) => prev.filter((message) => message.sessionId !== id));
+    completedTurns.current.delete(id);
+    pausedQueues.current.delete(id);
+    turnErrors.current.delete(id);
+    drafts.current.delete(id);
+    todosBySession.current.delete(id); saveAgentAuxMap("loors_agent_todos_v1", todosBySession.current);
+    artifactsBySession.current.delete(id); saveAgentAuxMap("loors_agent_artifacts_v1", artifactsBySession.current);
+    return true;
+  };
+
   const handleDeleteSession = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    if (runningTurns.current.has(id) || pendingSaves.current.has(id)) return;
     try {
-      await invoke("delete_agent_session", { id });
-      deletedSessions.current.add(id);
-      setSessions((prev) => prev.filter((summary) => summary.id !== id));
+      if (!(await deleteSessionById(id))) return;
       refreshSessions();
-      setMessageQueue((prev) => prev.filter((message) => message.sessionId !== id));
-      completedTurns.current.delete(id);
-      pausedQueues.current.delete(id);
-      turnErrors.current.delete(id);
-      drafts.current.delete(id);
-      todosBySession.current.delete(id); saveAgentAuxMap("loors_agent_todos_v1", todosBySession.current);
-      artifactsBySession.current.delete(id); saveAgentAuxMap("loors_agent_artifacts_v1", artifactsBySession.current);
       if (activeSessionIdRef.current === id) {
         handleNewSession(sessionRef.current.workspace);
       }
@@ -571,9 +588,23 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     }
   };
 
-  const handleRemoveProject = (e: React.MouseEvent, projPath: string) => {
+  const handleRemoveProject = async (e: React.MouseEvent, projPath: string) => {
     e.stopPropagation();
     const key = normWs(projPath);
+    // Removing a project also deletes its conversations.
+    const doomed = sessions.filter((s) => normWs(s.workspace ?? "") === key).map((s) => s.id);
+    let activeDeleted = false;
+    for (const id of doomed) {
+      try {
+        if (await deleteSessionById(id) && activeSessionIdRef.current === id) activeDeleted = true;
+      } catch (err) {
+        setError(String(err));
+      }
+    }
+    refreshSessions();
+    if (activeDeleted || normWs(sessionRef.current.workspace ?? "") === key) {
+      handleNewSession("");
+    }
     hiddenProjects.add(key);
     saveStoredProjects([...hiddenProjects], "loors_hidden_agent_projects");
     setConfirmRemoveProj(null);
