@@ -148,6 +148,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
     } finally {
       setLoadingDiff(false);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- L only picks the text for the current locale, which is already a dependency
   }, [getActiveWorkspace, locale]);
 
   const refreshReports = useCallback(async () => {

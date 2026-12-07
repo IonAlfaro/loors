@@ -92,6 +92,7 @@ export function CustomNodeModal({
         },
       ]);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- L only picks the text for the current locale, which is already a dependency
   }, [open, initialDef, locale]);
 
   if (!open) return null;
