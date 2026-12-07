@@ -1,0 +1,471 @@
+#![allow(unused_imports)]
+
+use super::*;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub repo: String,
+    pub release_url: String,
+    pub release_notes: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub asset_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressEvent {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub(super) struct UpdaterConfig {
+    pub(super) repo: String,
+}
+
+pub(super) fn updater_config_path() -> PathBuf {
+    crate::loors_data_dir().join("updater.json")
+}
+
+pub(super) fn load_saved_repo() -> Option<String> {
+    let raw = fs::read_to_string(updater_config_path()).ok()?;
+    let cfg: UpdaterConfig = serde_json::from_str(&raw).ok()?;
+    let trimmed = cfg.repo.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+pub fn save_update_repo(repo: &str) -> Result<(), String> {
+    let path = updater_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create configuration directory: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(&UpdaterConfig {
+        repo: repo.trim().to_string(),
+    })
+    .map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| format!("Could not save updater.json: {e}"))
+}
+
+pub fn configured_update_repo() -> Option<String> {
+    if let Some(saved) = load_saved_repo() {
+        return Some(saved);
+    }
+    if let Ok(v) = std::env::var("LOORS_UPDATE_REPO") {
+        if !v.trim().is_empty() {
+            return Some(v.trim().to_string());
+        }
+    }
+    if let Some(v) = option_env!("LOORS_UPDATE_REPO") {
+        if !v.trim().is_empty() {
+            return Some(v.trim().to_string());
+        }
+    }
+    if let Some(v) = option_env!("GITHUB_REPOSITORY") {
+        if !v.trim().is_empty() {
+            return Some(v.trim().to_string());
+        }
+    }
+    Some("IonAlfaro/loors".to_string())
+}
+
+pub fn current_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+pub(super) fn parse_semver(raw: &str) -> Result<semver::Version, String> {
+    semver::Version::parse(raw.trim().trim_start_matches(['v', 'V']))
+        .map_err(|_| format!("Invalid update version: {raw}"))
+}
+
+pub(super) fn is_newer_version(current: &str, latest: &str) -> Result<bool, String> {
+    Ok(parse_semver(latest)?
+        .cmp_precedence(&parse_semver(current)?)
+        .is_gt())
+}
+
+pub(super) fn select_platform_asset(assets: &[Value]) -> Option<(String, String, Option<u64>)> {
+    select_asset(
+        assets,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::var_os("APPIMAGE").is_some_and(|path| !path.is_empty()),
+    )
+}
+
+pub(super) fn select_asset(
+    assets: &[Value],
+    os: &str,
+    arch: &str,
+    running_appimage: bool,
+) -> Option<(String, String, Option<u64>)> {
+    let items: Vec<(String, String, Option<u64>)> = assets
+        .iter()
+        .filter_map(|a| {
+            let name = a.get("name")?.as_str()?.to_string();
+            let url = a.get("browser_download_url")?.as_str()?.to_string();
+            let size = a.get("size").and_then(|s| s.as_u64());
+            Some((name, url, size))
+        })
+        .collect();
+
+    if os == "windows" {
+        items
+            .iter()
+            .find(|(n, _, _)| n.to_ascii_lowercase().ends_with("-setup.exe"))
+            .or_else(|| {
+                items
+                    .iter()
+                    .find(|(n, _, _)| n.to_ascii_lowercase().ends_with(".exe"))
+            })
+            .or_else(|| {
+                items
+                    .iter()
+                    .find(|(n, _, _)| n.to_ascii_lowercase().ends_with(".msi"))
+            })
+            .cloned()
+    } else {
+        let extension = match (os, running_appimage) {
+            ("macos", _) => ".dmg",
+            ("linux", true) => ".appimage",
+            ("linux", false) => ".deb",
+            _ => return None,
+        };
+        let arch_aliases: &[&str] = match arch {
+            "x86_64" => &["x64", "amd64"],
+            "aarch64" => &["aarch64", "arm64"],
+            "x86" => &["x86", "i386", "i686"],
+            "arm" => &["arm", "armhf", "armv7"],
+            _ => &[],
+        };
+        items.into_iter().find(|(name, _, _)| {
+            let name = name.to_ascii_lowercase().replace("x86_64", "x64");
+            name.strip_suffix(extension).is_some_and(|stem| {
+                stem.split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|label| {
+                        label == arch
+                            || arch_aliases.contains(&label)
+                            || (os == "macos" && matches!(label, "universal" | "universal2"))
+                    })
+            })
+        })
+    }
+}
+
+pub async fn check_for_updates(repo_override: Option<String>) -> Result<UpdateCheckResult, String> {
+    let repo = repo_override
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .or_else(configured_update_repo)
+        .ok_or_else(|| {
+            "Update repository not configured yet (e.g. your-user/loors).".to_string()
+        })?;
+
+    let valid_segment = |segment: &str| {
+        !segment.is_empty()
+            && !matches!(segment, "." | "..")
+            && segment
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+    };
+    if !repo
+        .split_once('/')
+        .is_some_and(|(owner, name)| valid_segment(owner) && valid_segment(name))
+    {
+        return Err(
+            "Invalid repository format. Use 'user/repository' (e.g. your-user/loors).".to_string(),
+        );
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent(format!("Loors-Desktop/{}", current_app_version()))
+        .build()
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
+
+    let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let resp = client
+        .get(&api_url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Could not query GitHub Releases: {e}"))?;
+
+    if resp.status().as_u16() == 404 {
+        return Err(format!(
+            "No release has been published yet at github.com/{repo}."
+        ));
+    }
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Error HTTP {} consultando actualizaciones en {repo}.",
+            resp.status()
+        ));
+    }
+
+    let payload: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid JSON response from GitHub: {e}"))?;
+
+    let tag = payload
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "GitHub did not return the release version.".to_string())?;
+    let release_url = payload
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| format!("https://github.com/{repo}/releases"));
+    let release_notes = payload
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let assets = payload
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .map(|a| a.as_slice())
+        .unwrap_or(&[]);
+    let selected = select_platform_asset(assets);
+
+    let current = current_app_version();
+    let latest_clean = parse_semver(tag)?.to_string();
+    let update_available = is_newer_version(&current, &latest_clean)?;
+
+    Ok(UpdateCheckResult {
+        current_version: current,
+        latest_version: latest_clean,
+        update_available,
+        repo,
+        release_url,
+        release_notes,
+        asset_name: selected.as_ref().map(|(n, _, _)| n.clone()),
+        asset_url: selected.as_ref().map(|(_, u, _)| u.clone()),
+        asset_size: selected.and_then(|(_, _, s)| s),
+    })
+}
+
+pub struct DownloadedInstaller {
+    pub directory: tempfile::TempDir,
+    pub path: PathBuf,
+}
+
+pub async fn download_update_installer<F>(
+    release: &UpdateCheckResult,
+    mut on_progress: F,
+) -> Result<DownloadedInstaller, String>
+where
+    F: FnMut(UpdateProgressEvent),
+{
+    let (asset_url, asset_name) = release
+        .asset_url
+        .as_deref()
+        .zip(release.asset_name.as_deref())
+        .ok_or_else(|| "No installer is available for this system.".to_string())?;
+    let TrustedAsset {
+        expected_sha256,
+        expected_size,
+        signature_url,
+    } = verify_release_metadata(release, asset_url, asset_name).await?;
+
+    let safe_name = safe_installer_name(asset_name)?;
+
+    let directory = tempfile::Builder::new()
+        .prefix("loors-update-")
+        .tempdir()
+        .map_err(|e| format!("Could not create the temporary folder: {e}"))?;
+    let dest = directory.path().join(&safe_name);
+
+    on_progress(UpdateProgressEvent {
+        stage: "connecting".to_string(),
+        downloaded_bytes: 0,
+        total_bytes: None,
+        percent: Some(0),
+        message: format!("Downloading {safe_name}…"),
+    });
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .user_agent(format!("Loors-Desktop/{}", current_app_version()))
+        .build()
+        .map_err(|e| format!("Could not create the HTTP client: {e}"))?;
+
+    let resp = client
+        .get(asset_url)
+        .send()
+        .await
+        .map_err(|e| format!("Error downloading update: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("HTTP error downloading update: {e}"))?;
+
+    let total_bytes = Some(expected_size);
+    let mut file = fs::File::create_new(&dest)
+        .map_err(|e| format!("Could not create {}: {e}", dest.display()))?;
+    let downloaded =
+        stream_to_file(resp, &mut file, &safe_name, expected_size, &mut on_progress).await?;
+
+    let actual_sha256 =
+        compute_sha256(&dest).map_err(|e| format!("Error calculating installer SHA-256: {e}"))?;
+    if actual_sha256 != expected_sha256 {
+        return Err("Installer SHA-256 verification failed".into());
+    }
+    if let (Some(url), Some(public_key)) = (signature_url, update_public_key()?) {
+        let signature = client
+            .get(&url)
+            .send()
+            .await
+            .and_then(|response| response.error_for_status())
+            .map_err(|e| format!("Error downloading update signature: {e}"))?
+            .bytes()
+            .await
+            .map_err(|e| format!("Error downloading update signature: {e}"))?;
+        let installer = fs::read(&dest).map_err(|e| format!("Error reading installer: {e}"))?;
+        verify_update_signature(&public_key, &installer, &signature)?;
+    }
+
+    file.sync_all()
+        .map_err(|e| format!("Could not save the installer: {e}"))?;
+    drop(file);
+
+    on_progress(UpdateProgressEvent {
+        stage: "installing".to_string(),
+        downloaded_bytes: downloaded,
+        total_bytes,
+        percent: Some(100),
+        message: "Starting the installer…".to_string(),
+    });
+
+    Ok(DownloadedInstaller {
+        directory,
+        path: dest,
+    })
+}
+
+/// What the trusted release metadata says about the installer being downloaded.
+pub(super) struct TrustedAsset {
+    pub(super) expected_sha256: String,
+    pub(super) expected_size: u64,
+    pub(super) signature_url: Option<String>,
+}
+
+/// Re-fetches the release from the trusted repository and checks it matches what the caller
+/// was shown, so the download never relies on caller-supplied URLs or hashes.
+pub(super) async fn verify_release_metadata(
+    release: &UpdateCheckResult,
+    asset_url: &str,
+    asset_name: &str,
+) -> Result<TrustedAsset, String> {
+    // Re-fetch trusted release metadata rather than trusting caller-supplied URLs or hashes.
+    let trusted_repo = option_env!("LOORS_UPDATE_REPO").unwrap_or("IonAlfaro/loors");
+    if !release.repo.eq_ignore_ascii_case(trusted_repo) {
+        return Err("Untrusted update repository".into());
+    }
+    let fresh = check_for_updates(Some(trusted_repo.to_string())).await?;
+    if !fresh.update_available
+        || fresh.latest_version != release.latest_version
+        || fresh.asset_url.as_deref() != Some(asset_url)
+        || fresh.asset_name.as_deref() != Some(asset_name)
+    {
+        return Err("Update metadata changed or is invalid".into());
+    }
+    let metadata = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("Loors-Updater")
+        .build()
+        .map_err(|e| e.to_string())?
+        .get(format!(
+            "https://api.github.com/repos/{trusted_repo}/releases/latest"
+        ))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json::<Value>()
+        .await
+        .map_err(|e| e.to_string())?;
+    let tag = metadata
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .ok_or("Missing release tag")?;
+    if parse_semver(tag)?.to_string() != fresh.latest_version {
+        return Err("Release changed during verification".into());
+    }
+    let asset = metadata
+        .get("assets")
+        .and_then(Value::as_array)
+        .and_then(|assets| {
+            assets.iter().find(|a| {
+                a.get("name").and_then(Value::as_str) == Some(asset_name)
+                    && a.get("browser_download_url").and_then(Value::as_str) == Some(asset_url)
+            })
+        })
+        .ok_or("Missing trusted release asset")?;
+    let expected_sha256 = asset
+        .get("digest")
+        .and_then(Value::as_str)
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Release asset has no valid SHA-256 digest")?
+        .to_ascii_lowercase();
+    let expected_size = asset
+        .get("size")
+        .and_then(Value::as_u64)
+        .filter(|s| *s > 0 && *s <= 2 * 1024 * 1024 * 1024)
+        .ok_or("Invalid installer size")?;
+    if !asset_url.starts_with(&format!(
+        "https://github.com/{trusted_repo}/releases/download/"
+    )) {
+        return Err("Untrusted installer URL".into());
+    }
+    let signature_url = match update_public_key()? {
+        None => None,
+        Some(_) => {
+            let signature_name = format!("{asset_name}.sig");
+            let url = metadata
+                .get("assets")
+                .and_then(Value::as_array)
+                .and_then(|assets| {
+                    assets.iter().find(|a| {
+                        a.get("name").and_then(Value::as_str) == Some(signature_name.as_str())
+                    })
+                })
+                .and_then(|a| a.get("browser_download_url").and_then(Value::as_str))
+                .ok_or("This release has no update signature; refusing to install it")?;
+            if !url.starts_with(&format!(
+                "https://github.com/{trusted_repo}/releases/download/"
+            )) {
+                return Err("Untrusted update signature URL".into());
+            }
+            Some(url.to_owned())
+        }
+    };
+    Ok(TrustedAsset {
+        expected_sha256,
+        expected_size,
+        signature_url,
+    })
+}
