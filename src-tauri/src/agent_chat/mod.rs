@@ -22,6 +22,7 @@ mod checkpoints;
 mod command_tracking;
 mod completion_review;
 mod history;
+#[cfg(any(target_os = "linux", windows))]
 mod isolated;
 mod permissions;
 mod plan;
@@ -34,6 +35,7 @@ pub use self::checkpoints::*;
 use self::command_tracking::*;
 use self::completion_review::*;
 use self::history::*;
+#[cfg(any(target_os = "linux", windows))]
 use self::isolated::*;
 pub use self::permissions::*;
 use self::plan::*;
