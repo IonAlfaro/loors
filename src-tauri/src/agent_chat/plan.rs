@@ -32,8 +32,11 @@ fn string_list(value: Option<&Value>) -> Option<Vec<Value>> {
         Some(Value::Array(items)) => Some(
             items
                 .iter()
-                .filter(|c| c.as_str().is_some_and(|c| !c.trim().is_empty()))
-                .cloned()
+                .filter_map(|c| match c {
+                    Value::String(s) if !s.trim().is_empty() => Some(c.clone()),
+                    Value::Number(n) => Some(Value::String(n.to_string())),
+                    _ => None,
+                })
                 .collect(),
         ),
         Some(Value::String(text)) if !text.trim().is_empty() => {
@@ -137,6 +140,28 @@ impl ExecutionPlan {
     /// A new plan cannot start with finished work. Models often send the first
     /// task as `in_progress` (fine, if nothing blocks it) or mark tasks done
     /// up front; coerce instead of rejecting so the turn is not wasted.
+    fn normalize_initial_ids(&mut self) {
+        let mut seen = HashSet::new();
+        for task in &mut self.tasks {
+            let base = task.id.trim().to_string();
+            let mut candidate = base.clone();
+            let mut n = 2;
+            while !seen.insert(candidate.clone()) {
+                candidate = format!("{base}-{n}");
+                n += 1;
+            }
+            task.id = candidate;
+        }
+        // Dependencies on unknown tasks (a title, a wrong number) or on itself
+        // cannot be honoured; dropping them beats rejecting the whole plan.
+        let ids: HashSet<String> = self.tasks.iter().map(|t| t.id.clone()).collect();
+        for task in &mut self.tasks {
+            let own = task.id.clone();
+            task.depends_on
+                .retain(|dep| dep != &own && ids.contains(dep));
+        }
+    }
+
     fn normalize_initial_statuses(&mut self) {
         let mut started = false;
         for task in &mut self.tasks {
@@ -179,6 +204,7 @@ impl ExecutionPlan {
                 }
             }
             let mut plan: Self = serde_json::from_value(args).map_err(|err| err.to_string())?;
+            plan.normalize_initial_ids();
             plan.normalize_initial_statuses();
             return Ok(plan);
         };
@@ -216,6 +242,10 @@ impl ExecutionPlan {
                 // Scope and acceptance are fixed once a task exists. A model that
                 // resends the whole plan with reworded fields keeps the original
                 // contract instead of failing the update.
+                // A completed task is final; echoing it again changes nothing.
+                if existing.status == PlanTaskStatus::Done {
+                    continue;
+                }
                 existing.status = patch.status;
                 if let Some(evidence) = patch.evidence {
                     existing.evidence = evidence;

@@ -244,3 +244,36 @@ fn skipping_in_progress_explains_the_allowed_transitions() {
     let err = plan.validate_transition(&previous).unwrap_err();
     assert!(err.contains("in_progress first"), "{err}");
 }
+
+#[test]
+fn duplicate_ids_and_unknown_dependencies_are_repaired_in_a_new_plan() {
+    let args = json!({"tasks": [
+        {"id": "a", "title": "A", "depends_on": ["ghost", "a", 2]},
+        {"id": "a", "title": "A again"},
+        {"id": 3, "title": "Third", "depends_on": [1]}
+    ]});
+    let plan = ExecutionPlan::from_update(&args, None).unwrap();
+    plan.validate().unwrap();
+    let ids: Vec<_> = plan.tasks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["a", "a-2", "3"]);
+    assert!(plan.tasks[0].depends_on.is_empty());
+    assert!(plan.tasks[2].depends_on.is_empty());
+}
+
+#[test]
+fn resending_a_completed_task_is_a_no_op() {
+    let mut previous = ExecutionPlan {
+        tasks: vec![task("a", &[]), task("b", &["a"])],
+    };
+    previous.tasks[0].status = PlanTaskStatus::Done;
+    previous.tasks[0].evidence = vec!["proved".into()];
+    let update = json!({"tasks": [
+        {"id": "a", "status": "pending", "evidence": ["different"]},
+        {"id": "b", "status": "in_progress"}
+    ]});
+    let next = ExecutionPlan::from_update(&update, Some(&previous)).unwrap();
+    next.validate_transition(&previous).unwrap();
+    assert_eq!(next.tasks[0].status, PlanTaskStatus::Done);
+    assert_eq!(next.tasks[0].evidence, vec!["proved".to_string()]);
+    assert_eq!(next.tasks[1].status, PlanTaskStatus::InProgress);
+}
