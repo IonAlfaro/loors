@@ -707,9 +707,15 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     setPinQuery(q);
     const request = ++pinRequestId.current;
     const current = () => request === pinRequestId.current;
+    // A chat with no project has no files of its own. The engine reads "." as the app's current
+    // folder (src-tauri in development), which is somebody else's project, so do not ask it.
+    if (!session.workspace || session.workspace === ".") {
+      setPinResults([]);
+      return;
+    }
     try {
       const matches = await invoke<string[]>("find_workspace_files", {
-        workspace: session.workspace || ".",
+        workspace: session.workspace,
         query: q,
       });
       if (current()) setPinResults(matches.filter((file) => !isHiddenProjectFile(file)).slice(0, 12));
