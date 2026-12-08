@@ -73,3 +73,16 @@ test("the local-model chip only shows when a model is in memory", async ({ page 
   await page.goto("/");
   await expect(page.locator(".model-chip")).toHaveCount(0);
 });
+
+test("menus that open from the composer stay inside the window", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await openStudio(page);
+  await page.getByRole("tab", { name: /Architect/ }).click();
+  await page.getByRole("button", { name: /Reasoning effort/ }).click();
+  const menu = page.locator(".effort-popover");
+  await expect(menu).toBeVisible();
+  const box = await menu.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(1100);
+});
