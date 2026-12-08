@@ -50,3 +50,6 @@ __pycache__/
 # Playwright
 test-results/
 playwright-report/
+
+# Private planning docs (not for GitHub)
+docs/ui-redesign-plan.md
