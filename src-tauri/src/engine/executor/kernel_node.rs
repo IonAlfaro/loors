@@ -1,5 +1,89 @@
 use super::*;
 
+/// Where a Kernel node's Python runs, once its settings are read.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ChosenEnvironment {
+    /// Docker image; empty when it runs on this machine.
+    pub docker_image: String,
+    /// The interpreter to use; empty picks the machine's default.
+    pub interpreter: String,
+    /// A Loors-managed virtual environment, when that is the choice.
+    pub env_root: Option<std::path::PathBuf>,
+}
+
+/// Turns the `environment` setting into a launch choice. `environment` is `docker`, `venv` (a
+/// Loors-managed environment named `venv_name`), `existing` (an interpreter the person points to)
+/// or `system` (the machine's Python). Empty means a harness from before the setting existed:
+/// a Docker image runs isolated, otherwise `allow_host` has to be on. Choosing anything but
+/// Docker is itself the permission to run without isolation.
+pub(super) fn resolve_environment(
+    environment: &str,
+    docker_image: &str,
+    allow_host: bool,
+    interpreter: &str,
+    venv_name: &str,
+) -> Result<ChosenEnvironment, String> {
+    use crate::engine::pyenv;
+    let host = |interpreter: &str, env_root| ChosenEnvironment {
+        docker_image: String::new(),
+        interpreter: interpreter.trim().to_string(),
+        env_root,
+    };
+    match environment.trim() {
+        "" => {
+            if docker_image.trim().is_empty() && !allow_host {
+                Err("Kernel node: choose where Python runs: a Docker container, a Loors environment, an environment of yours or this machine's Python.".into())
+            } else {
+                Ok(ChosenEnvironment {
+                    docker_image: docker_image.trim().to_string(),
+                    interpreter: interpreter.trim().to_string(),
+                    env_root: None,
+                })
+            }
+        }
+        "docker" => Ok(ChosenEnvironment {
+            docker_image: if docker_image.trim().is_empty() {
+                "python:3.12-slim".to_string()
+            } else {
+                docker_image.trim().to_string()
+            },
+            interpreter: interpreter.trim().to_string(),
+            env_root: None,
+        }),
+        "venv" => {
+            let name = venv_name.trim();
+            if !pyenv::valid_env_name(name) {
+                return Err("Kernel node: pick or create a Loors environment (a name with letters, digits, '-' or '_').".into());
+            }
+            let python = pyenv::managed_python(name);
+            if !python.is_file() {
+                return Err(format!(
+                    "Kernel node: the Loors environment '{name}' does not exist yet. Create it in the node's settings."
+                ));
+            }
+            Ok(host(
+                &python.to_string_lossy(),
+                Some(pyenv::managed_dir().join(name)),
+            ))
+        }
+        "existing" => {
+            let path = interpreter.trim();
+            if path.is_empty() {
+                return Err(
+                    "Kernel node: pick an environment or give the path of its Python.".into(),
+                );
+            }
+            let as_path = std::path::Path::new(path);
+            if as_path.is_absolute() && !as_path.is_file() {
+                return Err(format!("Kernel node: there is no Python at '{path}'."));
+            }
+            Ok(host(path, None))
+        }
+        "system" => Ok(host("", None)),
+        other => Err(format!("Kernel node: unknown environment '{other}'.")),
+    }
+}
+
 /// The `kernel` node: runs Python in a session that keeps its variables between steps
 /// (see `engine::kernel`). Python that raises leaves by `error` with the traceback in
 /// `{{stderr}}`; the session stays alive. A session that cannot start, dies or overruns
@@ -18,13 +102,16 @@ pub(super) async fn run_kernel_node(
     if code.trim().is_empty() {
         return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Kernel node has no code.".into());
     }
-    let docker_image = config_str(node, "dockerImage", "");
-    if docker_image.trim().is_empty() && !config_bool(node, "allowHost", false) {
-        return NodeStepOutcome::Finish(
-            RunOutcomeKind::Failed,
-            "Kernel node: set a Docker image to run isolated, or turn on 'Run on this machine' to accept running without isolation.".into(),
-        );
-    }
+    let chosen = match resolve_environment(
+        &config_str(node, "environment", ""),
+        &config_str(node, "dockerImage", ""),
+        config_bool(node, "allowHost", false),
+        &config_str(node, "interpreter", ""),
+        &config_str(node, "venvName", ""),
+    ) {
+        Ok(chosen) => chosen,
+        Err(why) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, why),
+    };
     let Some(sessions) = kernel::current() else {
         return NodeStepOutcome::Finish(
             RunOutcomeKind::Failed,
@@ -34,11 +121,12 @@ pub(super) async fn run_kernel_node(
     let session = config_str(node, "session", "default");
     let launch = Launch {
         workspace: effective_workspace(graph, node_map, node, ctx),
-        docker_image,
+        docker_image: chosen.docker_image,
         network: config_bool(node, "network", false),
         memory: config_str(node, "memory", "1g"),
         cpus: config_str(node, "cpus", "2"),
-        interpreter: config_str(node, "interpreter", ""),
+        interpreter: chosen.interpreter,
+        env_root: chosen.env_root,
         // One requirement per line (or separated by spaces; a requirement has none inside).
         packages: ctx
             .render_template(&config_str(node, "packages", ""))
@@ -220,6 +308,46 @@ mod kernel_node_tests {
         );
     }
 
+    #[test]
+    fn the_environment_setting_picks_where_python_runs() {
+        // Harnesses from before the setting keep working, and still must opt out of Docker.
+        assert!(resolve_environment("", "", false, "", "").is_err());
+        assert_eq!(
+            resolve_environment("", "python:3.12-slim", false, "", "")
+                .unwrap()
+                .docker_image,
+            "python:3.12-slim"
+        );
+        assert!(resolve_environment("", "", true, "", "")
+            .unwrap()
+            .docker_image
+            .is_empty());
+        // Docker falls back to the default image.
+        assert_eq!(
+            resolve_environment("docker", "", false, "", "")
+                .unwrap()
+                .docker_image,
+            "python:3.12-slim"
+        );
+        // This machine's Python needs no extra flag when it is chosen on purpose.
+        let system = resolve_environment("system", "python:3.12-slim", false, "", "").unwrap();
+        assert!(system.docker_image.is_empty() && system.interpreter.is_empty());
+        // An existing environment needs a Python that is there.
+        assert!(resolve_environment("existing", "", false, "", "").is_err());
+        assert!(
+            resolve_environment("existing", "", false, "C:\\nowhere\\python.exe", "").is_err()
+                || !cfg!(windows)
+        );
+        let bare = resolve_environment("existing", "", false, "python3.11", "").unwrap();
+        assert_eq!(bare.interpreter, "python3.11");
+        // A Loors environment must be named properly and exist.
+        assert!(resolve_environment("venv", "", false, "", "").is_err());
+        assert!(resolve_environment("venv", "", false, "", "../x").is_err());
+        let missing = resolve_environment("venv", "", false, "", "no-such-env-xyz").unwrap_err();
+        assert!(missing.contains("does not exist yet"), "{missing}");
+        assert!(resolve_environment("bogus", "", false, "", "").is_err());
+    }
+
     #[tokio::test]
     async fn running_on_the_machine_has_to_be_asked_for() {
         let ws = tempfile::tempdir().unwrap();
@@ -240,6 +368,6 @@ mod kernel_node_tests {
             matches!(outcome, RunOutcomeKind::Failed),
             "{outcome:?} {summary}"
         );
-        assert!(summary.contains("Docker image"), "{summary}");
+        assert!(summary.contains("choose where Python runs"), "{summary}");
     }
 }

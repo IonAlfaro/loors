@@ -706,7 +706,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     label: "Python Kernel",
     category: "Control",
     accent: "#f59e0b",
-    description: "Ejecuta Python en una sesión que conserva sus variables entre pasos (cálculos largos, datos, simulaciones). En Docker sin red, o en esta máquina si lo permites.",
+    description: "Ejecuta Python en una sesión que conserva sus variables entre pasos (cálculos largos, datos, simulaciones). En Docker sin red, en un entorno virtual que crea Loors, en uno tuyo (venv, conda) o en el Python de este equipo.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
       { id: "ok", label: "ok", kind: "true" },
@@ -715,9 +715,12 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     defaultConfig: {
       session: "default",
       code: "",
+      environment: "docker",
       dockerImage: "python:3.12-slim",
       allowHost: false,
       network: false,
+      interpreter: "",
+      venvName: "",
       packages: "",
       snapshot: false,
       timeoutSec: 120,

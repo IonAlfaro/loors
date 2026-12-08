@@ -51,6 +51,7 @@ pub(super) fn show_toast(app: &AppHandle, toast: &notifications::Toast) {
 $key = 'HKCU:\Software\Classes\AppUserModelId\' + $env:LOORS_TOAST_APPID
 if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
 Set-ItemProperty -Path $key -Name DisplayName -Value 'Loors'
+if ($env:LOORS_TOAST_ICON -and (Test-Path $env:LOORS_TOAST_ICON)) { Set-ItemProperty -Path $key -Name IconUri -Value $env:LOORS_TOAST_ICON; Set-ItemProperty -Path $key -Name IconBackgroundColor -Value 'FF0F172A' }
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
@@ -63,8 +64,17 @@ $visual.AppendChild($binding) | Out-Null; $root.AppendChild($visual) | Out-Null
 $audio = $xml.CreateElement('audio'); $audio.SetAttribute('silent', 'true'); $root.AppendChild($audio) | Out-Null
 $xml.AppendChild($root) | Out-Null
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:LOORS_TOAST_APPID).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+# The toast's own audio is not reliably played for an app registered this way, so play the
+# system notification sound (the one chosen in Windows sound settings) directly.
+$wav = (Get-ItemProperty 'HKCU:\AppEvents\Schemes\Apps\.Default\Notification.Default\.Current' -ErrorAction SilentlyContinue).'(default)'
+if ($wav) { $wav = [Environment]::ExpandEnvironmentVariables($wav) }
+if ($wav -and (Test-Path $wav)) { try { (New-Object System.Media.SoundPlayer $wav).PlaySync() } catch {} }
 "#;
-    let app_id = app.config().identifier.clone();
+    // Windows caches the icon of an app identity the first time it shows a toast for it, so the
+    // toasts use their own identity (registered with the icon from the start) rather than the
+    // window's, which had already been cached without one.
+    let app_id = format!("{}.notify", app.config().identifier);
+    let icon = toast_icon_path();
     let spawned = std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
@@ -77,11 +87,26 @@ $xml.AppendChild($root) | Out-Null
         .env("LOORS_TOAST_TITLE", &toast.title)
         .env("LOORS_TOAST_BODY", &toast.body)
         .env("LOORS_TOAST_APPID", app_id)
+        .env("LOORS_TOAST_ICON", icon.unwrap_or_default())
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn();
     if let Err(error) = spawned {
         eprintln!("Loors: the system notification could not be shown: {error}");
     }
+}
+
+/// Windows takes the toast's logo from a file on disk, so the bundled icon is written once next to
+/// the other Loors data and its path registered with the app identity.
+#[cfg(windows)]
+fn toast_icon_path() -> Option<std::path::PathBuf> {
+    const ICON: &[u8] = include_bytes!("../../icons/icon.png");
+    let path = crate::loors_data_dir().join("notification-icon.png");
+    let current = std::fs::metadata(&path).map(|m| m.len() == ICON.len() as u64);
+    if !matches!(current, Ok(true)) {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, ICON).ok()?;
+    }
+    Some(path)
 }
 
 #[cfg(not(windows))]

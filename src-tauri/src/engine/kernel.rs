@@ -106,6 +106,9 @@ pub struct Launch {
     /// Keep the session's picklable variables on disk after every successful request and load
     /// them when a session starts, so a timeout, a crash or a restart no longer loses them.
     pub snapshot: bool,
+    /// A virtual environment owned by Loors: packages are installed into it with its own `pip`
+    /// (so they stay there for every session that uses it) instead of into the project.
+    pub env_root: Option<std::path::PathBuf>,
 }
 
 /// What one request produced.
@@ -245,12 +248,17 @@ pub fn valid_package(spec: &str) -> bool {
 
 /// The folder (relative to the workspace) holding the packages of one requirement list.
 fn pylib_rel(packages: &[String]) -> String {
+    format!(".loors/pylib/{}", package_hash(packages))
+}
+
+/// A short name for a requirement list, whatever the order of its entries.
+fn package_hash(packages: &[String]) -> String {
     use sha2::{Digest, Sha256};
     let mut sorted: Vec<&str> = packages.iter().map(|p| p.trim()).collect();
     sorted.sort_unstable();
     let mut hasher = Sha256::new();
     hasher.update(sorted.join("\n").as_bytes());
-    format!(".loors/pylib/{}", &hex::encode(hasher.finalize())[..16])
+    hex::encode(hasher.finalize())[..16].to_string()
 }
 
 fn workspace_root(launch: &Launch) -> Result<std::path::PathBuf, String> {
@@ -291,8 +299,17 @@ async fn ensure_packages(launch: &Launch, cancel: &Arc<AtomicBool>) -> Result<()
     }
     let root = workspace_root(launch)?;
     let rel = pylib_rel(&launch.packages);
-    let target = root.join(&rel);
-    let marker = target.join(".loors-installed");
+    let (target, marker) = match &launch.env_root {
+        Some(env) => (
+            env.clone(),
+            env.join(format!(".loors-pkgs-{}", package_hash(&launch.packages))),
+        ),
+        None => {
+            let target = root.join(&rel);
+            let marker = target.join(".loors-installed");
+            (target, marker)
+        }
+    };
     if marker.exists() {
         return Ok(());
     }
@@ -324,10 +341,11 @@ async fn ensure_packages(launch: &Launch, cancel: &Arc<AtomicBool>) -> Result<()
         "--disable-pip-version-check",
         "--no-input",
         "--quiet",
-        "--target",
-    ])
-    .arg(&rel)
-    .arg("--");
+    ]);
+    if launch.env_root.is_none() {
+        cmd.arg("--target").arg(&rel);
+    }
+    cmd.arg("--");
     for spec in &launch.packages {
         cmd.arg(spec.trim());
     }
@@ -444,8 +462,21 @@ fn command_for(launch: &Launch, marker: &str, session: &str) -> Result<Command, 
     } else {
         String::new()
     });
-    if launch.docker_image.trim().is_empty() && !launch.packages.is_empty() {
-        cmd.env("PYTHONPATH", root.join(pylib_rel(&launch.packages)));
+    if launch.docker_image.trim().is_empty() {
+        if !launch.packages.is_empty() && launch.env_root.is_none() {
+            cmd.env("PYTHONPATH", root.join(pylib_rel(&launch.packages)));
+        }
+        // A conda environment needs its library folders on PATH to load compiled packages.
+        let extra = super::pyenv::conda_path_entries(Path::new(launch.interpreter.trim()));
+        if !extra.is_empty() {
+            let mut paths = extra;
+            paths.extend(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ));
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("PATH", joined);
+            }
+        }
     }
     cmd.env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONDONTWRITEBYTECODE", "1");
@@ -972,6 +1003,39 @@ f = lambda x: x",
             other => panic!("{other:?}"),
         }
         assert!(!dir.path().join(".loors/pylib").exists());
+    }
+
+    #[tokio::test]
+    async fn a_session_can_run_inside_a_virtual_environment() {
+        if !python_available() {
+            return;
+        }
+        let base = crate::engine::pyenv::detect_in(std::path::Path::new("none"), "")
+            .await
+            .into_iter()
+            .find(|p| p.kind == "system");
+        let Some(base) = base else { return };
+        let envs = tempfile::tempdir().unwrap();
+        let made = crate::engine::pyenv::create_env_in(envs.path(), &base.path, "e")
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = launch(dir.path());
+        l.interpreter = made.path.clone();
+        l.env_root = Some(envs.path().join("e"));
+        let reply = Sessions::new()
+            .exec(
+                "s",
+                &l,
+                "import sys
+print(sys.prefix != sys.base_prefix)",
+                Duration::from_secs(60),
+                false,
+                &never(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.stdout.trim(), "True", "{reply:?}");
     }
 
     #[test]
