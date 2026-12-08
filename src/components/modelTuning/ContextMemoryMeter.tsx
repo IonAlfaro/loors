@@ -7,11 +7,16 @@ import { KV_TYPES, type ModelTuningState } from "./useModelTuningState";
  */
 export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
   const { L, locale, profile, patch, memory, maxModelCtx, weightsGb, totalRamGb, freeVramGb, profileReady, saving } = s;
-  const perToken = memory?.kvBytesPerToken ?? memory?.hybridAttentionKvBytesPerToken ?? null;
+  const exact = memory?.kvBytesPerToken ?? memory?.hybridAttentionKvBytesPerToken ?? null;
+  const perToken = exact ?? memory?.approxKvBytesPerToken ?? null;
+  // An architecture Loors has no exact layout for gets an upper bound, shown as a range.
+  const approximate = exact == null && perToken != null;
   if (!profileReady || perToken == null || weightsGb == null) return null;
 
   // A hybrid model also keeps a fixed recurrent state, whatever the context.
-  const fixedBytes = memory?.kvBytesPerToken != null ? 0 : memory?.recurrentReservedBytes ?? 0;
+  const fixedBytes = memory?.kvBytesPerToken != null ? 0
+    : approximate ? memory?.approxRecurrentReservedBytes ?? 0
+    : memory?.recurrentReservedBytes ?? 0;
   const current = { k: profile.cacheTypeK, v: profile.cacheTypeV };
   const cacheGib = cacheGibAt(perToken, fixedBytes, maxModelCtx);
   const totalGib = weightsGb + cacheGib;
@@ -27,7 +32,7 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
   return (
     <div className="ctx-mem" data-fit={fit}>
       <div className="ctx-mem-head tabular-nums">
-        <span className="ctx-mem-total">≈ {fmt(totalGib)} GiB</span>
+        <span className="ctx-mem-total">{approximate ? "≤" : "≈"} {fmt(totalGib)} GiB</span>
         <span className="ctx-mem-split">
           {fmt(weightsGb)} {L("model", "modelo")} + {fmt(cacheGib)} {L("context", "contexto")}
           {budgetGib > 0 && <> · {L("of", "de")} {fmt(budgetGib)} GiB RAM</>}
@@ -38,6 +43,14 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
           <div className="ctx-mem-weights" style={{ width: `${weightsShare}%` }} />
           <div className="ctx-mem-cache" style={{ width: `${cacheShare}%` }} />
         </div>
+      )}
+      {approximate && (
+        <p className="context-hint">
+          {L(
+            "This model's architecture is new to Loors, so the context cost is an upper bound taken from its attention layout; the real cache may be smaller.",
+            "La arquitectura de este modelo es nueva para Loors, así que el coste del contexto es un máximo calculado con su capa de atención; el real puede ser menor.",
+          )}
+        </p>
       )}
       {fit !== "ok" && budgetGib > 0 && (
         <p className="ctx-mem-warn" role="status">

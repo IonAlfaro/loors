@@ -264,6 +264,9 @@ pub struct ModelMemoryEstimate {
     pub weight_bytes: Option<u64>,
     pub kv_bytes_per_token: Option<u64>,
     pub hybrid_attention_kv_bytes_per_token: Option<u64>,
+    /// Upper bound for an architecture without an exact layout (display only, never used to plan a load).
+    pub approx_kv_bytes_per_token: Option<u64>,
+    pub approx_recurrent_reserved_bytes: Option<u64>,
     pub recurrent_bytes_per_sequence: Option<u64>,
     /// Reserve both supported agent slots, even for a single-sequence profile,
     /// so the recommendation remains stable when switching execution modes.
@@ -326,6 +329,17 @@ pub fn estimate_model_memory(
     let hybrid_attention_kv_bytes_per_token = metadata
         .as_ref()
         .and_then(|m| m.hybrid_attention_kv_bytes_per_token(cache_k, cache_v));
+    let approx_kv_bytes_per_token = if kv_bytes_per_token.is_none() && hybrid_attention_kv_bytes_per_token.is_none() {
+        metadata.as_ref().and_then(|m| m.approx_kv_bytes_per_token(cache_k, cache_v))
+    } else {
+        None
+    };
+    let approx_recurrent_reserved_bytes = approx_kv_bytes_per_token.and_then(|_| {
+        metadata
+            .as_ref()?
+            .approx_recurrent_bytes_per_sequence?
+            .checked_mul(u64::from(HYBRID_SEQUENCE_RESERVE))
+    });
     let recurrent_bytes_per_sequence = metadata
         .as_ref()
         .and_then(|m| m.recurrent_bytes_per_sequence);
@@ -373,6 +387,8 @@ pub fn estimate_model_memory(
         weight_bytes,
         kv_bytes_per_token,
         hybrid_attention_kv_bytes_per_token,
+        approx_kv_bytes_per_token,
+        approx_recurrent_reserved_bytes,
         recurrent_bytes_per_sequence,
         recurrent_sequence_reserve,
         recurrent_reserved_bytes,

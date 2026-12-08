@@ -76,6 +76,9 @@ export interface ModelMemoryEstimate {
   weightBytes: number | null;
   kvBytesPerToken: number | null;
   hybridAttentionKvBytesPerToken?: number | null;
+  /** Upper bound for an architecture without an exact layout; shown as a range, never used to plan a load. */
+  approxKvBytesPerToken?: number | null;
+  approxRecurrentReservedBytes?: number | null;
   recurrentBytesPerSequence?: number | null;
   recurrentSequenceReserve?: number | null;
   recurrentReservedBytes?: number | null;
@@ -246,8 +249,10 @@ export function useModelTuningState() {
     ? memory.hybridAttentionKvBytesPerToken * maxModelCtx / 1073741824 : null;
   const recurrentReservedGb = memory?.recurrentReservedBytes != null
     ? memory.recurrentReservedBytes / 1073741824 : null;
+  const approxKvGb = memory?.approxKvBytesPerToken != null
+    ? (memory.approxKvBytesPerToken * maxModelCtx + (memory.approxRecurrentReservedBytes ?? 0)) / 1073741824 : null;
   const estimatedCacheGb = estimatedKvGb ?? (hybridAttentionKvGb != null && recurrentReservedGb != null
-    ? hybridAttentionKvGb + recurrentReservedGb : null);
+    ? hybridAttentionKvGb + recurrentReservedGb : null) ?? approxKvGb;
   const weightsPct = totalRamGb && weightsGb != null ? Math.min(100, weightsGb / totalRamGb * 100) : 0;
   const kvPct = totalRamGb && estimatedCacheGb != null ? Math.min(100 - weightsPct, estimatedCacheGb / totalRamGb * 100) : 0;
   const vForcedFa = profile.cacheTypeV !== "f16";
@@ -344,6 +349,7 @@ export function useModelTuningState() {
     freeVramGb: hw?.largest_free_vram_mb ? hw.largest_free_vram_mb / 1024 : null,
     weightsGb,
     estimatedKvGb,
+    approxKvGb,
     hybridAttentionKvGb,
     recurrentReservedGb,
     weightsPct,
