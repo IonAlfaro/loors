@@ -63,6 +63,34 @@ where
                 }
             }
         }
+        if self.work_mode == AgentWorkMode::Agent
+            && tool_name == "set_execution_plan"
+            && self
+                .state
+                .execution_plan
+                .lock()
+                .is_ok_and(|slot| slot.is_none())
+        {
+            // A brand-new plan with nothing started: begin its first unblocked task now,
+            // otherwise the next work tool (often in the same round) is refused until
+            // the model spends another call just to start it.
+            if let Some(tasks) = parsed_args.get_mut("tasks").and_then(Value::as_array_mut) {
+                let started = tasks.iter().any(|t| {
+                    t.get("status")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("in_progress"))
+                });
+                let first = tasks.iter_mut().find(|t| {
+                    t.get("depends_on")
+                        .is_none_or(|d| d.as_array().is_some_and(|a| a.is_empty()) || d.is_null())
+                });
+                if let (false, Some(task)) = (started, first) {
+                    if let Some(obj) = task.as_object_mut() {
+                        obj.insert("status".into(), Value::String("in_progress".into()));
+                    }
+                }
+            }
+        }
         let commands = permission_commands(tool_name, &parsed_args);
         let permission = self.rejected_commands.permission(
             tool_name,

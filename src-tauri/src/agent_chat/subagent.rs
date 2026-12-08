@@ -335,6 +335,28 @@ pub(super) async fn run_subagent_loop(
         }
     }
 
+    // Out of steps while still calling tools: a report from the evidence gathered so far
+    // beats discarding all of it, so ask once more, without tools, for the final answer.
+    if final_reply.trim().is_empty()
+        && !messages.is_empty()
+        && !agent.cancelled()
+        && agent.state.reserve_inference()
+    {
+        messages.push(plain_message(
+            "user",
+            "Your step budget is used up. Do not call any more tools. Reply now with your final report based only on what you already inspected; if the evidence is not enough to be sure, say exactly what is missing."
+                .to_string(),
+        ));
+        if let Ok(mut req) = agent.next_request(&messages).await {
+            req.tools = Vec::new();
+            if let Ok(resp) = agent.ask(req).await {
+                if resp.tool_calls.is_empty() && resp.finish_reason.as_deref() != Some("length") {
+                    final_reply = resp.content;
+                }
+            }
+        }
+    }
+
     if final_reply.trim().is_empty() {
         stopped(
             role,
