@@ -1,6 +1,8 @@
 import { PanelResizer } from "../PanelResizer";
+import { useContextMenu, type ContextMenuItem } from "../ContextMenu";
 import {
   Check,
+  Copy,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -20,6 +22,42 @@ import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 
 export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const { locale, t, sidebarWidth, setSidebarWidth, projects, collapsedProjects, setCollapsedProjects, confirmRemoveProj, setConfirmRemoveProj, session, runningSessionIds, chatMenuId, setChatMenuId, renamingId, setRenamingId, renamingDraft, setRenamingDraft, sidebarOpen, handleNewSession, handleSelectSession, handleRecoverSession, handleDeleteSession, handleTogglePinSession, handleStartRenameSession, handleCommitRenameSession, handleAddProject, handleRemoveProject, projectLabels, sidebarSessions, orphanSessions } = ctx;
+  const contextMenu = useContextMenu();
+  const es = locale === "es";
+  // Same actions as the row's "…" menu, reachable with a right click.
+  const chatMenuItems = (s: AgentSessionSummary): ContextMenuItem[] => {
+    const isLive = runningSessionIds.includes(s.id);
+    const items: ContextMenuItem[] = [];
+    if (s.recoveryAvailable) {
+      items.push({
+        id: "recover", icon: <RefreshCw size={14} />, onSelect: () => void handleRecoverSession(s.id),
+        label: es ? "Recuperar copia como conversación nueva" : "Recover backup as new conversation",
+      });
+    }
+    items.push(
+      {
+        id: "pin", disabled: isLive, icon: s.pinned ? <PinOff size={14} /> : <Pin size={14} />,
+        label: s.pinned ? (es ? "Desfijar" : "Unpin") : (es ? "Fijar" : "Pin"),
+        onSelect: () => void handleTogglePinSession(s.id),
+      },
+      { id: "rename", disabled: isLive, icon: <Pencil size={14} />, label: es ? "Renombrar" : "Rename", onSelect: () => handleStartRenameSession(s) },
+      {
+        id: "delete", disabled: isLive, danger: true, separatorBefore: true, icon: <Trash2 size={14} />,
+        label: es ? "Eliminar" : "Delete",
+        onSelect: () => void handleDeleteSession({ stopPropagation() {} } as React.MouseEvent, s.id),
+      },
+    );
+    return items;
+  };
+  const projectMenuItems = (projPath: string, projName: string): ContextMenuItem[] => [
+    { id: "new", icon: <Plus size={14} />, label: es ? `Nueva conversación en ${projName}` : `New conversation in ${projName}`, onSelect: () => handleNewSession(projPath) },
+    {
+      id: "copy", icon: <Copy size={14} />, label: es ? "Copiar ruta" : "Copy path",
+      onSelect: () => void navigator.clipboard?.writeText(projPath).catch(() => undefined),
+    },
+    // Removing a project also deletes its conversations: this only arms the inline confirmation.
+    { id: "remove", danger: true, separatorBefore: true, icon: <Trash2 size={14} />, label: es ? "Quitar proyecto…" : "Remove project…", onSelect: () => setConfirmRemoveProj(projPath) },
+  ];
   return (
     <>
       {sidebarOpen && (
@@ -51,6 +89,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     <div
                       key={s.id}
                       className={`project-chat-pill ${isCurrent ? "active" : ""} ${isMenuOpen ? "menu-open" : ""}`}
+                      onContextMenu={(event) => contextMenu.open(event, chatMenuItems(s))}
                       onClick={() => {
                         if (!isRenaming) void handleSelectSession(s.id);
                       }}
@@ -214,6 +253,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     <div
                       className={`project-group-header ${isActiveProj ? "is-active" : ""}`}
                       title={projPath}
+                      onContextMenu={(event) => contextMenu.open(event, projectMenuItems(projPath, projName))}
                       onClick={() =>
                         setCollapsedProjects((prev) => ({
                           ...prev,
@@ -309,6 +349,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                               <div
                                 key={s.id}
                                 className={`project-chat-pill ${isCurrent ? "active" : ""} ${isMenuOpen ? "menu-open" : ""}`}
+                                onContextMenu={(event) => contextMenu.open(event, chatMenuItems(s))}
                                 onClick={() => {
                                   if (!isRenaming && (hasCurrentInSaved || !isCurrent)) {
                                     void handleSelectSession(s.id);
@@ -431,6 +472,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
           />
         </>
       )}
+      {contextMenu.menu}
     </>
   );
 }

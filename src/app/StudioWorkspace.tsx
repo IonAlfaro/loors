@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   CircleAlert,
   Check,
+  Copy,
   Crosshair,
   Eye,
   EyeOff,
@@ -15,19 +16,22 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  Pencil,
   Play,
   Plus,
   Save,
   Sliders,
   Sparkles,
   Square,
+  Trash2,
   X,
 } from "lucide-react";
 import { arePortsCompatible } from "../components/nodePorts";
 import { Sidebar } from "../components/Sidebar";
 import { ConsolePanel } from "../components/ConsolePanel";
 import { useGraphStore } from "../store/useGraphStore";
-import { NODE_BLUEPRINTS, type LoorsNodeKind } from "../types/graph";
+import { NODE_BLUEPRINTS, isResourceKind, type LoorsNodeKind } from "../types/graph";
+import { useContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { TabAddMenu } from "./TabAddMenu";
 import { PanelToggle } from "../components/PanelToggle";
 import { Inspector, ArchitectChat, nodeTypes } from "./appShared";
@@ -48,8 +52,66 @@ function useViewportWidth() {
 }
 
 export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
-  const { locale, t, resolvedTheme, fitView, zoomIn, zoomOut, setLauncherOpen, setStudioWelcome, setIoOpen, setWideInspector, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, renamingHarness, setRenamingHarness, harnessNotice, setHarnessNotice, canvasZoom, setCanvasZoom, setInspectorEdgeId, closingHarnessId, triggerArmed, quickAdd, setQuickAdd, justSaved, canvasRef, harnessViewports, appMode, draftPersistenceError, rightPanelTab, setRightPanelTab, dimResourceEdges, setDimResourceEdges, selectedNodeId, workflowName, setWorkflowName, nodes, onNodesChange, onEdgesChange, onConnect, addNode, autoLayout, harnessTabs, activeHarnessTabId, switchHarnessTab, savedLibraryName, dirty, pendingGate, setSelectedNodeId, importWorkflow, runStatus, consoleOpen, setConsoleOpen, sidebarCollapsed, rightPanelCollapsed, inspectorExpanded, paletteHidden, setBanner, addNodeConnected, focusHarnessNode, displayEdges, readiness, openSetupChecklist, handleRun, handleStop, handleCanvasDrop, handlePaneDoubleClick, isRunning, saveHarness, saveFailure, handleSaveWorkflow, requestHarnessClose, statusCluster } = ctx;
+  const { locale, t, resolvedTheme, fitView, zoomIn, zoomOut, setLauncherOpen, setStudioWelcome, setIoOpen, setWideInspector, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, renamingHarness, setRenamingHarness, harnessNotice, setHarnessNotice, canvasZoom, setCanvasZoom, setInspectorEdgeId, closingHarnessId, triggerArmed, quickAdd, setQuickAdd, justSaved, canvasRef, harnessViewports, appMode, draftPersistenceError, rightPanelTab, setRightPanelTab, dimResourceEdges, setDimResourceEdges, selectedNodeId, workflowName, setWorkflowName, nodes, onNodesChange, onEdgesChange, onConnect, addNode, autoLayout, harnessTabs, activeHarnessTabId, switchHarnessTab, savedLibraryName, dirty, pendingGate, setSelectedNodeId, importWorkflow, runStatus, consoleOpen, setConsoleOpen, sidebarCollapsed, rightPanelCollapsed, inspectorExpanded, paletteHidden, setBanner, addNodeConnected, focusHarnessNode, displayEdges, readiness, openSetupChecklist, handleRun, handleStop, handleCanvasDrop, handlePaneDoubleClick, isRunning, saveHarness, saveFailure, handleSaveWorkflow, requestHarnessClose, statusCluster, screenToFlowPosition } = ctx;
+  const contextMenu = useContextMenu();
+  const es = locale === "es";
   const noHarness = harnessTabs.length === 0;
+
+  // Right-click menus: a shortcut to actions that also live in the Inspector, the palette and the tab.
+  const nodeMenu = (id: string): ContextMenuItem[] => {
+    const node = nodes.find((candidate) => candidate.id === id);
+    if (!node) return [];
+    const store = useGraphStore.getState();
+    const items: ContextMenuItem[] = [];
+    if (!isResourceKind(node.data.kind)) {
+      items.push({
+        id: "run", label: es ? "Ejecutar desde aquí" : "Run from here", icon: <Play size={14} />, disabled: isRunning,
+        onSelect: () => window.dispatchEvent(new CustomEvent("loors:run-workflow", { detail: { startNodeId: id } })),
+      });
+    }
+    items.push(
+      {
+        id: "inspect", label: es ? "Abrir en el Inspector" : "Open in Inspector", icon: <Sliders size={14} />,
+        onSelect: () => { setSelectedNodeId(id); setRightPanelTab("inspector"); },
+      },
+      { id: "duplicate", label: es ? "Duplicar" : "Duplicate", icon: <Copy size={14} />, onSelect: () => store.duplicateNode(id) },
+      { id: "delete", label: es ? "Eliminar nodo" : "Delete node", icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => store.deleteNode(id) },
+    );
+    return items;
+  };
+  const paneMenu = (x: number, y: number): ContextMenuItem[] => [
+    {
+      id: "add", label: es ? "Añadir nodo aquí…" : "Add node here…", icon: <Plus size={14} />,
+      onSelect: () => setQuickAdd({ screenX: x, screenY: y, flowPos: screenToFlowPosition({ x, y }), query: "" }),
+    },
+    { id: "arrange", label: es ? "Organizar" : "Arrange", icon: <LayoutGrid size={14} />, separatorBefore: true, onSelect: () => autoLayout() },
+    { id: "fit", label: es ? "Ajustar vista" : "Fit view", icon: <Maximize size={14} />, onSelect: () => void fitView({ padding: 0.2, duration: 200 }) },
+  ];
+  const edgeMenu = (id: string): ContextMenuItem[] => [
+    {
+      id: "delete", label: es ? "Eliminar conexión" : "Delete connection", icon: <Trash2 size={14} />, danger: true,
+      onSelect: () => useGraphStore.getState().deleteGraphElements([], [id]),
+    },
+  ];
+  const tabMenu = (tabId: string, isActive: boolean): ContextMenuItem[] => {
+    const items: ContextMenuItem[] = [
+      {
+        id: "rename", label: es ? "Renombrar" : "Rename", icon: <Pencil size={14} />,
+        onSelect: () => { if (!isActive) switchHarnessTab(tabId); setRenamingHarness(true); },
+      },
+    ];
+    if (isActive) {
+      items.push({
+        id: "save", label: es ? "Guardar en la biblioteca" : "Save to library", icon: <Save size={14} />,
+        onSelect: () => void handleSaveWorkflow(),
+      });
+    }
+    items.push({
+      id: "close", label: es ? "Cerrar pestaña" : "Close tab", icon: <X size={14} />, separatorBefore: true,
+      onSelect: () => requestHarnessClose(tabId),
+    });
+    return items;
+  };
   const viewportWidth = useViewportWidth();
   // The minimap is off by default: it is mostly noise on small graphs and collides with the dock.
   const [showMinimap, setShowMinimap] = useState(() => localStorage.getItem("loors_canvas_minimap") === "1");
@@ -138,6 +200,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                     aria-selected={isActive}
                     className={`harness-tab ${isActive ? "active" : ""} ${status === "running" ? "is-running" : ""}`}
                     tabIndex={0}
+                    onContextMenu={(event) => contextMenu.open(event, tabMenu(tab.id, isActive))}
                     title={[visibleTitle, documentStatus].filter(Boolean).join(" · ")}
                     onKeyDown={(event) => {
                       if (event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return;
@@ -324,6 +387,12 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   }
                 }
               }}
+              onNodeContextMenu={(event, node) => {
+                setSelectedNodeId(node.id);
+                contextMenu.open(event, nodeMenu(node.id));
+              }}
+              onPaneContextMenu={(event) => contextMenu.open(event, paneMenu(event.clientX, event.clientY))}
+              onEdgeContextMenu={(event, edge) => contextMenu.open(event, edgeMenu(edge.id))}
               onNodeClick={(_, node) => {
                 setSelectedNodeId(node.id);
                 setRightPanelTab("inspector");
@@ -425,6 +494,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
               </Panel>
             </ReactFlow>
 
+            {contextMenu.menu}
             {quickAdd && (
               <div
                 className="quick-add-menu"

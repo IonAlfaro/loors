@@ -86,3 +86,32 @@ test("menus that open from the composer stay inside the window", async ({ page }
   expect(box!.x).toBeGreaterThanOrEqual(0);
   expect(box!.x + box!.width).toBeLessThanOrEqual(1100);
 });
+
+test("right-click opens context menus on nodes, empty canvas and tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openStudio(page);
+  const nodes = page.locator(".react-flow__node");
+  const before = await nodes.count();
+
+  // Node: duplicate it from the menu.
+  await nodes.first().click({ button: "right" });
+  const menu = page.getByRole("menu").filter({ has: page.getByRole("menuitem", { name: "Duplicate" }) });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Delete node" })).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Duplicate" }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(nodes).toHaveCount(before + 1);
+
+  // Empty canvas: arrange / add node. Esc closes without acting.
+  await page.locator(".react-flow__pane").click({ button: "right", position: { x: 40, y: 560 } });
+  await expect(page.getByRole("menuitem", { name: "Add node here…" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Arrange" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menuitem", { name: "Arrange" })).toHaveCount(0);
+  await expect(nodes).toHaveCount(before + 1);
+
+  // Tab: rename starts editing the title.
+  await page.locator(".harness-tab").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  await expect(page.locator(".harness-tab-rename")).toBeVisible();
+});
