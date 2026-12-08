@@ -11,6 +11,7 @@ export function MemoryEstimate({ s }: { s: ModelTuningState }) {
     hostContextEstimate,
     weightsGb,
     estimatedKvGb,
+    hasContextMeter,
     approxKvGb,
     hybridAttentionKvGb,
     recurrentReservedGb,
@@ -20,6 +21,8 @@ export function MemoryEstimate({ s }: { s: ModelTuningState }) {
   return (
     <>
           <div className="sheet-mem">
+            {!hasContextMeter && (
+              <>
             <div className="sheet-mem-head tabular-nums">
               <span>{L("Estimated memory", "Memoria estimada")}</span>
               <span>
@@ -35,6 +38,8 @@ export function MemoryEstimate({ s }: { s: ModelTuningState }) {
               <div className="vram-seg-kv" style={{ width: `${kvPct}%` }} />
             </div>
             <p className="context-hint" title={L("Excludes runtime buffers and GPU allocation limits.", "No incluye buffers de ejecución ni límites de asignación GPU.")}>{L("Weights and cache only, against total RAM.", "Solo pesos y caché, frente a la RAM total.")}</p>
+              </>
+            )}
             {runtimeMemory?.modelPath === activePath && (
               <p className="context-hint sheet-mem-live tabular-nums">
                 <strong>{(runtimeMemory.residentBytes / 1073741824).toFixed(1)} GiB</strong> {L("in use by llama.cpp", "en uso por llama.cpp")}
