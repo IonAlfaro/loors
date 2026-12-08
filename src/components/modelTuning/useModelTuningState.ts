@@ -255,6 +255,9 @@ export function useModelTuningState() {
     ? hybridAttentionKvGb + recurrentReservedGb : null) ?? approxKvGb;
   const weightsPct = totalRamGb && weightsGb != null ? Math.min(100, weightsGb / totalRamGb * 100) : 0;
   const kvPct = totalRamGb && estimatedCacheGb != null ? Math.min(100 - weightsPct, estimatedCacheGb / totalRamGb * 100) : 0;
+  // The meter under the context slider replaces the plain bar whenever the cache can be sized at all.
+  const hasContextMeter = profileReady && weightsGb != null &&
+    (memory?.kvBytesPerToken ?? memory?.hybridAttentionKvBytesPerToken ?? memory?.approxKvBytesPerToken) != null;
   const vForcedFa = profile.cacheTypeV !== "f16";
 
   const handleSave = async (reload: boolean) => {
@@ -349,6 +352,7 @@ export function useModelTuningState() {
     freeVramGb: hw?.largest_free_vram_mb ? hw.largest_free_vram_mb / 1024 : null,
     weightsGb,
     estimatedKvGb,
+    hasContextMeter,
     approxKvGb,
     hybridAttentionKvGb,
     recurrentReservedGb,
