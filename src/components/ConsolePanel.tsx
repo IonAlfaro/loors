@@ -46,8 +46,11 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
   const clearLogs = useGraphStore((s) => s.clearLogs);
 
   const [tab, setTab] = useState<"logs" | "diff" | "reports" | "swarm">("logs");
-  // The Swarm board only exists when a Swarm node does; otherwise the tab is just an empty room.
-  const hasSwarm = tab === "swarm" || swarmMessages.length > 0 || nodes.some((node) => node.data.kind === "swarm");
+  // The Swarm board only exists when the workflow has a Swarm node.
+  const hasSwarm = nodes.some((node) => node.data.kind === "swarm");
+  useEffect(() => {
+    if (!hasSwarm && tab === "swarm") setTab("logs");
+  }, [hasSwarm, tab]);
   const [swarmAgentFilter, setSwarmAgentFilter] = useState<string>("all");
   const [iterFilter, setIterFilter] = useState<number | "all">("all");
   const [autoScroll, setAutoScroll] = useState(true);
