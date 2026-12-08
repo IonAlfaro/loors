@@ -32,7 +32,18 @@ export function MemoryEstimate({ s }: { s: ModelTuningState }) {
               <div className="vram-seg-weights" style={{ width: `${weightsPct}%` }} />
               <div className="vram-seg-kv" style={{ width: `${kvPct}%` }} />
             </div>
-            <p className="context-hint">{L("Estimated storage only, compared with total system RAM. Excludes runtime buffers and GPU allocation limits.", "Solo almacenamiento estimado, comparado con la RAM total. No incluye buffers de ejecución ni límites de asignación GPU.")}</p>
+            <p className="context-hint" title={L("Excludes runtime buffers and GPU allocation limits.", "No incluye buffers de ejecución ni límites de asignación GPU.")}>{L("Weights and cache only, against total RAM.", "Solo pesos y caché, frente a la RAM total.")}</p>
+            {runtimeMemory?.modelPath === activePath && (
+              <p className="context-hint sheet-mem-live tabular-nums">
+                <strong>{(runtimeMemory.residentBytes / 1073741824).toFixed(1)} GiB</strong> {L("in use by llama.cpp", "en uso por llama.cpp")}
+                {runtimeMemory.peaks && <> ({L("peak", "pico")} {(runtimeMemory.peaks.residentBytes / 1073741824).toFixed(1)})</>}
+                {" · "}{L("context", "contexto")} {runtimeMemory.contextSize.toLocaleString()}
+                {runtimeMemory.prefillTotals != null && runtimeMemory.prefillTotals.milliseconds > 0 && <> · {L("prompt", "prompt")} {(1000 * runtimeMemory.prefillTotals.tokens / runtimeMemory.prefillTotals.milliseconds).toFixed(0)} t/s</>}
+                {runtimeMemory.generationTotals != null && runtimeMemory.generationTotals.milliseconds > 0 && <> · {L("generation", "generación")} {(1000 * runtimeMemory.generationTotals.tokens / runtimeMemory.generationTotals.milliseconds).toFixed(1)} t/s</>}
+              </p>
+            )}
+            <details className="sheet-mem-details">
+              <summary>{L("Measurement details", "Detalles de las mediciones")}</summary>
             {runtimeMemory?.modelPath === activePath && (
               <p className="context-hint">
                 <strong>{L("Observed llama.cpp memory", "Memoria observada de llama.cpp")}: {(runtimeMemory.residentBytes / 1073741824).toFixed(2)} GiB</strong>
@@ -177,6 +188,7 @@ export function MemoryEstimate({ s }: { s: ModelTuningState }) {
                 {runtimeMemory.peaks.sampleCount.toLocaleString()} {L("samples. Independent maxima, not simultaneous or additive. Short spikes may be missed.", "muestras. Máximos independientes, no simultáneos ni sumables. Pueden omitirse picos breves.")}
               </div>
             )}
+            </details>
             {hybridAttentionKvGb != null && (
               <p className="context-hint">{recurrentReservedGb != null
                 ? L("Hybrid model: the memory bar and context estimate include attention KV and reserved base recurrent state.", "Modelo híbrido: la barra y la estimación de contexto incluyen KV de atención y la reserva del estado recurrente base.")
