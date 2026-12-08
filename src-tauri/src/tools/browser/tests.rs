@@ -184,6 +184,38 @@ async fn e2e_browser_goto_type_click_and_screenshot() {
     assert_eq!(near["ok"], false);
     assert!(near["error"].as_str().unwrap().contains("Closest controls"), "{near}");
 
+    // Typing is real input and Enter really submits; a point click reaches what the list cannot name.
+    run_browser_action(&ws_str, &json!({
+            "action": "evaluate",
+            "script": r#"const f = document.createElement('form'); f.innerHTML = '<input id="q" placeholder="Search">'; f.addEventListener('submit', e => { e.preventDefault(); document.getElementById('status-out').textContent = 'Submitted: ' + document.getElementById('q').value; }); document.body.append(f); 1"#
+        })).await;
+    let searched = run_browser_action(
+        &ws_str,
+        &json!({ "action": "type", "selector": "#q", "text": "toaster", "submit": true }),
+    )
+    .await;
+    let searched: Value = serde_json::from_str(&searched).unwrap();
+    assert_eq!(searched["ok"], true, "{searched}");
+    assert!(searched["text"].as_str().unwrap().contains("Submitted: toaster"), "{searched}");
+    assert!(searched["viewport"]["width"].as_u64().unwrap_or(0) > 0);
+    let center = run_browser_action(&ws_str, &json!({
+            "action": "evaluate",
+            "script": "(() => { const r = document.getElementById('submit-btn').getBoundingClientRect(); return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }); })()"
+        })).await;
+    let center: Value = serde_json::from_str(&center).unwrap();
+    let point: Value = serde_json::from_str(center["eval_result"].as_str().unwrap()).unwrap();
+    let by_point = run_browser_action(
+        &ws_str,
+        &json!({ "action": "click", "x": point["x"], "y": point["y"] }),
+    )
+    .await;
+    let by_point: Value = serde_json::from_str(&by_point).unwrap();
+    assert_eq!(by_point["ok"], true, "{by_point}");
+    assert!(by_point["text"].as_str().unwrap().contains("Clicked:"), "{by_point}");
+    let off = run_browser_action(&ws_str, &json!({ "action": "click", "x": 99999, "y": 5 })).await;
+    let off: Value = serde_json::from_str(&off).unwrap();
+    assert_eq!(off["ok"], false);
+
     // A tab that came back blank is reloaded and the stale control number is refused.
     run_browser_action(
         &ws_str,

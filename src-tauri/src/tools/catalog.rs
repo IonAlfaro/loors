@@ -306,8 +306,11 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                         },
                         "url": { "type": "string", "description": "URL to open (required for goto or the first action)" },
                         "selector": { "type": "string", "description": "CSS selector, snapshot index '[3]' or the visible text of the button/input" },
-                        "text": { "type": "string", "description": "Text to type (for type), or the option to choose in a dropdown (for select: click cannot operate a native <select>)" },
-                        "key": { "type": "string", "description": "Key to press (Enter, Tab, Escape...)" },
+                        "text": { "type": "string", "description": "Text to type (for type; the field is clicked, cleared and typed into like a person would), or the option to choose in a dropdown (for select: click cannot operate a native <select>)" },
+                        "key": { "type": "string", "description": "Key to press (Enter, Tab, Escape, ArrowDown...)" },
+                        "submit": { "type": "boolean", "description": "With type: press Enter after typing (to run a search)" },
+                        "x": { "type": "number", "description": "With click/hover and no selector: horizontal position in CSS pixels from the left of the page (see 'viewport' in the result), for controls the element list cannot name" },
+                        "y": { "type": "number", "description": "With click/hover and no selector: vertical position in CSS pixels from the top of the page" },
                         "direction": { "type": "string", "enum": ["down", "up"], "description": "Scroll direction" },
                         "script": { "type": "string", "description": "JS code to run (for evaluate)" },
                         "screenshotPath": { "type": "string", "description": "Relative path where the PNG screenshot is saved" }

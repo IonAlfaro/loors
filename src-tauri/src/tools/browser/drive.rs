@@ -82,6 +82,13 @@ impl Cdp {
     }
 }
 
+/// Optional extras of an action: a screen point to click, and whether to press Enter after typing.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ActionExtras {
+    pub(super) point: Option<(f64, f64)>,
+    pub(super) submit: bool,
+}
+
 /// What the agent asked the page to do.
 struct ActionInput<'a> {
     action: &'a str,
@@ -90,6 +97,7 @@ struct ActionInput<'a> {
     key: &'a str,
     script: &'a str,
     direction: &'a str,
+    extras: ActionExtras,
 }
 
 #[derive(Default)]
@@ -113,6 +121,7 @@ pub(super) async fn drive_cdp_action(
     key: &str,
     script: &str,
     direction: &str,
+    extras: ActionExtras,
     screenshot_path: &Path,
     state_path: &Path,
 ) -> Result<Value, String> {
@@ -143,10 +152,11 @@ pub(super) async fn drive_cdp_action(
         key,
         script,
         direction,
+        extras,
     };
     let mut outcome = match &recovered {
         // The element numbers the agent holds belong to the page that was lost: do not click a stranger.
-        Some(url) if matches!(action, "click" | "hover" | "type" | "select") => ActionOutcome {
+        Some(url) if matches!(action, "click" | "hover" | "type" | "select") && extras.point.is_none() => ActionOutcome {
             action_error: Some(format!(
                 "The browser had lost the page (it was blank). Reloaded {url}; scroll position and typed text were reset. Read the new list of controls and repeat the action."
             )),
@@ -237,6 +247,7 @@ pub(super) async fn drive_cdp_action(
         "human_action_required": needs_human_takeover,
         "warning": warning,
         "cursor": { "x": outcome.cursor_x, "y": outcome.cursor_y, "label": outcome.target_label },
+        "viewport": { "width": session.viewport_width, "height": session.viewport_height },
         "screenshot": saved_screenshot,
         "console_errors": console_errors,
         "network_errors": network_errors,
@@ -382,8 +393,16 @@ async fn perform_action(
         "click" | "hover" if !input.selector.is_empty() => {
             click_or_hover(cdp, current_url, input, &mut out).await?
         }
+        "click" | "hover" if input.extras.point.is_some() => {
+            click_at_point(cdp, current_url, input, &mut out).await?
+        }
         "type" if !input.selector.is_empty() => {
-            type_into(cdp, current_url, input, &mut out).await?
+            type_into(cdp, current_url, input, &mut out).await?;
+            if input.extras.submit && out.action_error.is_none() {
+                press_key(cdp, "Enter").await;
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                out.action_note.push_str(" and pressed Enter");
+            }
         }
         "select" if !input.selector.is_empty() && !input.text.is_empty() => {
             select_option(cdp, current_url, input, &mut out).await?
@@ -395,18 +414,7 @@ async fn perform_action(
         "click" | "hover" | "type" => out.action_error = Some("A selector is required".to_string()),
         "press" if !input.key.is_empty() => {
             let key = input.key;
-            let _ = cdp
-                .call(
-                    "Input.dispatchKeyEvent",
-                    json!({ "type": "keyDown", "key": key }),
-                )
-                .await;
-            let _ = cdp
-                .call(
-                    "Input.dispatchKeyEvent",
-                    json!({ "type": "keyUp", "key": key }),
-                )
-                .await;
+            press_key(cdp, key).await;
             tokio::time::sleep(Duration::from_millis(650)).await;
             out.action_note = format!("Pressed key {key}");
         }
@@ -586,6 +594,113 @@ async fn click_or_hover(
     Ok(())
 }
 
+/// Key, code and virtual key code a page needs to treat a key press as a real one (Enter submits,
+/// Tab moves focus...). A bare `key` name is ignored by many pages.
+fn key_event_fields(key: &str) -> (String, String, u32, Option<String>) {
+    let named = |code: &str, vk: u32, text: Option<&str>| {
+        (key.to_string(), code.to_string(), vk, text.map(str::to_string))
+    };
+    match key {
+        "Enter" => named("Enter", 13, Some("\r")),
+        "Tab" => named("Tab", 9, None),
+        "Escape" | "Esc" => ("Escape".into(), "Escape".into(), 27, None),
+        "Backspace" => named("Backspace", 8, None),
+        "Delete" => named("Delete", 46, None),
+        "ArrowUp" => named("ArrowUp", 38, None),
+        "ArrowDown" => named("ArrowDown", 40, None),
+        "ArrowLeft" => named("ArrowLeft", 37, None),
+        "ArrowRight" => named("ArrowRight", 39, None),
+        "Home" => named("Home", 36, None),
+        "End" => named("End", 35, None),
+        "PageUp" => named("PageUp", 33, None),
+        "PageDown" => named("PageDown", 34, None),
+        " " | "Space" => (" ".into(), "Space".into(), 32, Some(" ".into())),
+        single if single.chars().count() == 1 => {
+            let c = single.chars().next().unwrap_or(' ');
+            let upper = c.to_ascii_uppercase();
+            let code = if c.is_ascii_alphabetic() {
+                format!("Key{upper}")
+            } else if c.is_ascii_digit() {
+                format!("Digit{c}")
+            } else {
+                String::new()
+            };
+            let vk = if c.is_ascii_alphanumeric() { upper as u32 } else { 0 };
+            (single.to_string(), code, vk, Some(single.to_string()))
+        }
+        other => (other.to_string(), other.to_string(), 0, None),
+    }
+}
+
+/// A real key press (down and up) with the codes pages expect.
+async fn press_key(cdp: &mut Cdp, key: &str) {
+    let (key, code, vk, text) = key_event_fields(key);
+    let mut down = json!({
+        "type": if text.is_some() { "keyDown" } else { "rawKeyDown" },
+        "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk,
+    });
+    if let Some(text) = &text {
+        down["text"] = json!(text);
+        down["unmodifiedText"] = json!(text);
+    }
+    let _ = cdp.call("Input.dispatchKeyEvent", down).await;
+    let _ = cdp
+        .call(
+            "Input.dispatchKeyEvent",
+            json!({ "type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk }),
+        )
+        .await;
+}
+
+/// Click or hover at a point of the page (CSS pixels from the top-left of the viewport), the way a
+/// person does by looking at the screen: for pages whose controls the list of elements cannot name.
+async fn click_at_point(
+    cdp: &mut Cdp,
+    current_url: &str,
+    input: &ActionInput<'_>,
+    out: &mut ActionOutcome,
+) -> Result<(), String> {
+    let (x, y) = input.extras.point.unwrap_or((0.0, 0.0));
+    let (width, height) = {
+        let (w, h, _) = get_preferred_viewport();
+        (w as f64, h as f64)
+    };
+    if x < 0.0 || y < 0.0 || x >= width || y >= height {
+        out.action_error = Some(format!(
+            "The point ({x}, {y}) is outside the visible page ({width} x {height}). Use coordinates inside it."
+        ));
+        return Ok(());
+    }
+    let under = cdp
+        .eval(&format!(
+            "(() => {{ const e = document.elementFromPoint({x}, {y}); if (!e) return ''; const t = (e.innerText || e.getAttribute('aria-label') || e.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().slice(0, 48); return e.tagName.toLowerCase() + (t ? ' ' + t : ''); }})()"
+        ))
+        .await
+        .unwrap_or_default();
+    out.cursor_x = Some(x);
+    out.cursor_y = Some(y);
+    out.target_label = Some(if under.is_empty() { format!("({x}, {y})") } else { under.clone() });
+    cdp.live_jpeg(current_url, input.action, out.target_label.clone(), (Some(x), Some(y))).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
+    if input.action == "click" {
+        for kind in ["mousePressed", "mouseReleased"] {
+            cdp.call(
+                "Input.dispatchMouseEvent",
+                json!({ "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 }),
+            )
+            .await?;
+        }
+        tokio::time::sleep(Duration::from_millis(700)).await;
+    }
+    out.action_note = format!(
+        "{} at ({x}, {y}) on {}",
+        if input.action == "click" { "Click" } else { "Hover" },
+        if under.is_empty() { "an empty area" } else { under.as_str() }
+    );
+    Ok(())
+}
+
 /// Chooses an option of a native `<select>` by its visible text or value: a click cannot do it.
 async fn select_option(
     cdp: &mut Cdp,
@@ -657,11 +772,66 @@ async fn select_option(
     Ok(())
 }
 
+/// Types the way a person does: click the field, select what is there, type. Complex front ends
+/// (search boxes with suggestions, controlled inputs) react to that where a silent value change is
+/// ignored; if the field still does not hold the text, it is set directly as a fallback.
 async fn type_into(
     cdp: &mut Cdp,
     current_url: &str,
     input: &ActionInput<'_>,
     out: &mut ActionOutcome,
+) -> Result<(), String> {
+    type_into_field(cdp, current_url, input, out, false).await?;
+    if out.action_error.is_some() {
+        return Ok(());
+    }
+    let (cx, cy) = (out.cursor_x.unwrap_or(0.0), out.cursor_y.unwrap_or(0.0));
+    for kind in ["mousePressed", "mouseReleased"] {
+        cdp.call(
+            "Input.dispatchMouseEvent",
+            json!({ "type": kind, "x": cx, "y": cy, "button": "left", "clickCount": 1 }),
+        )
+        .await?;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let _ = cdp
+        .call(
+            "Input.dispatchKeyEvent",
+            json!({ "type": "rawKeyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 2, "commands": ["selectAll"] }),
+        )
+        .await;
+    let _ = cdp
+        .call(
+            "Input.dispatchKeyEvent",
+            json!({ "type": "keyUp", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 2 }),
+        )
+        .await;
+    let typed = cdp
+        .call("Input.insertText", json!({ "text": input.text }))
+        .await
+        .is_ok();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let want = serde_json::to_string(input.text).unwrap_or_else(|_| "\"\"".into());
+    let holds = typed
+        && cdp
+            .eval(&format!(
+                "(() => {{ const a = document.activeElement; return !!a && (a.value ?? a.textContent ?? '') === {want}; }})()"
+            ))
+            .await
+            .map(|v| v == "true")
+            .unwrap_or(false);
+    if !holds {
+        type_into_field(cdp, current_url, input, out, true).await?;
+    }
+    Ok(())
+}
+
+async fn type_into_field(
+    cdp: &mut Cdp,
+    current_url: &str,
+    input: &ActionInput<'_>,
+    out: &mut ActionOutcome,
+    apply: bool,
 ) -> Result<(), String> {
     let (action, selector) = (input.action, input.selector);
     let resolve_index = RESOLVE_INDEX_JS;
@@ -687,13 +857,15 @@ async fn type_into(
                     }}
                     el.focus();
                     if (document.activeElement !== el) return {{ error: 'Could not focus: ' + q }};
-                    if (nativeSetter) {{
-                        nativeSetter.call(el, {txt_json});
-                    }} else {{
-                        el.value = {txt_json};
+                    if ({apply}) {{
+                        if (nativeSetter) {{
+                            nativeSetter.call(el, {txt_json});
+                        }} else {{
+                            el.value = {txt_json};
+                        }}
+                        el.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                        el.dispatchEvent(new Event("change", {{ bubbles: true }}));
                     }}
-                    el.dispatchEvent(new Event("input", {{ bubbles: true }}));
-                    el.dispatchEvent(new Event("change", {{ bubbles: true }}));
                     const r = el.getBoundingClientRect();
                     const cx = Math.round(r.left + r.width/2);
                     const cy = Math.round(r.top + r.height/2);
@@ -721,15 +893,17 @@ async fn type_into(
     out.cursor_x = v.get("cx").and_then(|x| x.as_f64());
     out.cursor_y = v.get("cy").and_then(|y| y.as_f64());
     out.target_label = Some(format!("Type into {selector}"));
-    cdp.live_jpeg(
-        current_url,
-        action,
-        out.target_label.clone(),
-        (out.cursor_x, out.cursor_y),
-    )
-    .await;
-    tokio::time::sleep(Duration::from_millis(180)).await;
-    cdp.remove_cursor_overlay().await;
+    if apply || !out.action_note.is_empty() {
+        cdp.live_jpeg(
+            current_url,
+            action,
+            out.target_label.clone(),
+            (out.cursor_x, out.cursor_y),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        cdp.remove_cursor_overlay().await;
+    }
     out.action_note = format!("Typed into {selector}");
     Ok(())
 }
