@@ -4,7 +4,7 @@ import { PanelRoot } from "./components/PanelRoot";
 import "./index.css";
 import { initTheme } from "./lib/theme";
 
-import { recordDiagnostic } from "./lib/bridge";
+import { isTauriDesktop, recordDiagnostic } from "./lib/bridge";
 
 window.addEventListener("error", (event) => {
   const location = event.filename ? new URL(event.filename, window.location.href).pathname.split("/").pop() : "";
@@ -15,6 +15,18 @@ window.addEventListener("unhandledrejection", () => {
 });
 recordDiagnostic("INFO", "Webview starting");
 initTheme();
+
+// The desktop app is not a web page: hide the WebView's own right-click menu (Back, Reload,
+// Inspect…). Keep it where it is useful: editable fields (cut/copy/paste), selected text
+// (copy), and every dev build (Inspect).
+if (isTauriDesktop() && import.meta.env.PROD) {
+  window.addEventListener("contextmenu", (event) => {
+    const el = event.target instanceof Element ? event.target : null;
+    if (el?.closest("input, textarea, [contenteditable=''], [contenteditable='true']")) return;
+    if (window.getSelection()?.toString()) return;
+    event.preventDefault();
+  });
+}
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
