@@ -1,7 +1,7 @@
 ﻿import { ModalBackdrop } from "./ModalBackdrop";
 import { useEffect, useState } from "react";
 import { CheckCircle2, Cpu, Download, FolderOpen, Gauge, MemoryStick, RefreshCw, Trash2, X } from "lucide-react";
-import { invoke } from "../lib/bridge";
+import { invoke, isTauriDesktop } from "../lib/bridge";
 import { listen } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
@@ -43,6 +43,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<RuntimeDownloadEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [previewNote, setPreviewNote] = useState(false);
   const [versions, setVersions] = useState<{ backend: RuntimeBackendKind; version: string; binary_path: string; active: boolean }[]>([]);
   const [switching, setSwitching] = useState(false);
   const [checkNonce, setCheckNonce] = useState(0);
@@ -108,13 +109,10 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         if (!cancelled) setHardware(profile);
       })
       .catch(() => {
-        if (!cancelled) {
-          setError(
-            locale === "es"
-              ? "Modo navegador: ejecuta Loors con Tauri para detectar hardware real y descargar llama.cpp."
-              : "Browser preview mode: run the Loors desktop app (Tauri) to detect hardware and download llama.cpp."
-          );
-        }
+        if (cancelled) return;
+        // In a plain browser there is no engine to ask: that is a note, not a failure.
+        if (!isTauriDesktop()) setPreviewNote(true);
+        else setError(locale === "es" ? "No se pudo detectar el hardware." : "Could not detect the hardware.");
       });
 
     refreshStatus();
@@ -425,6 +423,14 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         </div>
       </details>
 
+      {previewNote && !error && (
+        <Notice level="info">
+          {L(
+            "Browser preview mode: run the Loors desktop app (Tauri) to detect hardware and download llama.cpp.",
+            "Modo navegador: ejecuta Loors con Tauri para detectar hardware real y descargar llama.cpp.",
+          )}
+        </Notice>
+      )}
       {error && <Notice>{error}</Notice>}
       {!embedded && (
         <div className="modal-footer">
