@@ -48,6 +48,8 @@ export interface AgentEventStreamDeps {
   setArtifactExpanded: Dispatch<SetStateAction<boolean>>;
   setSavedShots: Dispatch<SetStateAction<Record<string, string>>>;
   setLiveBrowserFrame: Dispatch<SetStateAction<BrowserFrameEvent | null>>;
+  /** Brings the browser tab of the side panel into view when the agent starts using the browser. */
+  showBrowserPanel: () => void;
 }
 
 /**
@@ -81,9 +83,11 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       setActiveArtifact,
       setArtifactExpanded,
       setSavedShots,
+      showBrowserPanel,
       setLiveBrowserFrame,
     } = deps;
     let cancelled = false;
+    const browserShownThisTurn = new Set<string>();
     let unlistenAgent: (() => void) | undefined;
     let unlistenBrowser: (() => void) | undefined;
     let renderTimer: ReturnType<typeof setTimeout> | undefined;
@@ -152,6 +156,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         return;
       }
       if (p.type === "turn_finished") {
+        browserShownThisTurn.delete(p.session_id);
         setTurnOutcomes(prev => ({ ...prev, [p.session_id]: p }));
         clearHarnessProgress(p.session_id);
         setPermissionReq(null, p.session_id);
@@ -263,6 +268,11 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
     listen<BrowserFrameEvent>("loors://browser-frame", (ev) => {
       if (!cancelled && ev.payload.session_id === activeSessionIdRef.current) {
         setLiveBrowserFrame(ev.payload);
+        // Show the page once per turn, so it can be followed live; closing it is respected until the next turn.
+        if (!browserShownThisTurn.has(ev.payload.session_id)) {
+          browserShownThisTurn.add(ev.payload.session_id);
+          showBrowserPanel();
+        }
       }
     })
       .then((fn) => {
