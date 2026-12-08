@@ -56,7 +56,22 @@ export function snapshotActiveTab(state: ActiveTabSource): HarnessTabState {
   };
 }
 
-export function applyEventToTabState(tab: HarnessTabState, event: EngineEvent): HarnessTabState {
+/**
+ * After the window reloads (a crash, a dev reload) a run keeps going in the engine, but this tab
+ * never saw its `run_started` and would show Run instead of Stop. A live event from a run the
+ * tab has never known about means that run is still going: adopt it. A finished run keeps its
+ * `activeRunId`, so stray events after the end never re-open it.
+ */
+function adoptRunInProgress(tab: HarnessTabState, event: EngineEvent): HarnessTabState {
+  if (tab.activeRunId !== null || tab.runStatus === "running") return tab;
+  const live = event.type === "node_log" || event.type === "iteration_changed"
+    || event.type === "human_gate_waiting"
+    || (event.type === "node_status" && event.status === "running");
+  return live ? { ...tab, activeRunId: event.run_id, runStatus: "running" } : tab;
+}
+
+export function applyEventToTabState(initial: HarnessTabState, event: EngineEvent): HarnessTabState {
+  const tab = adoptRunInProgress(initial, event);
   switch (event.type) {
     case "run_started":
       return {

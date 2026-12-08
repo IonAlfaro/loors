@@ -76,3 +76,22 @@ test("starting a run clears old results and initializes its execution identity",
   assert.equal(next.currentIteration, 1);
   assert.equal(next.runSummary, null);
 });
+
+test("a tab that reloaded mid-run adopts the live run so it shows Stop, not Run", () => {
+  const reloaded = { ...tab, runStatus: "idle", activeRunId: null, logs: [] };
+  const adopted = applyEventToTabState(reloaded, {
+    type: "node_log", run_id: "run-live", node_id: "agent", node_title: "Agent",
+    iteration: 1, stream: "stdout", text: "working",
+  });
+  assert.equal(adopted.runStatus, "running");
+  assert.equal(adopted.activeRunId, "run-live");
+
+  const finished = applyEventToTabState(adopted, {
+    type: "run_finished", run_id: "run-live", outcome: "success", total_iterations: 1, summary: "ok",
+  });
+  const stray = applyEventToTabState(finished, {
+    type: "node_log", run_id: "run-live", node_id: "agent", node_title: "Agent",
+    iteration: 1, stream: "stdout", text: "late",
+  });
+  assert.equal(stray.runStatus, "success");
+});
