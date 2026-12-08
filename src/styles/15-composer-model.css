@@ -203,3 +203,15 @@
   .architect-drawer .architect-attach-actions .effort-pop-wrap .effort-pill-chev { display: none; }
   .architect-drawer .architect-attach-actions .effort-pill-btn { padding: 0 6px; }
 }
+
+/* Console: an empty log is a calm empty state, and idle icons do not look actionable */
+.console-icon-btn:disabled { opacity: 0.4; cursor: default; pointer-events: none; }
+.console-body .console-empty {
+  display: grid;
+  place-items: center;
+  min-height: 72px;
+  text-align: center;
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  color: var(--subtle);
+}
