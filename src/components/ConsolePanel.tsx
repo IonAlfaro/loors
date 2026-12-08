@@ -13,7 +13,6 @@ import { invoke } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import { AgentDiff } from "./AgentDiff";
-import type { WorkspaceMemoryFileInfo } from "../types/graph";
 
 const STATUS_LABELS: Record<string, { en: string; es: string }> = {
   idle: { en: "Ready", es: "Listo" },
@@ -45,7 +44,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
   const setConsoleOpen = useGraphStore((s) => s.setConsoleOpen);
   const clearLogs = useGraphStore((s) => s.clearLogs);
 
-  const [tab, setTab] = useState<"logs" | "diff" | "reports" | "swarm">("logs");
+  const [tab, setTab] = useState<"logs" | "diff" | "swarm">("logs");
   // The Swarm board only exists when the workflow has a Swarm node.
   const hasSwarm = nodes.some((node) => node.data.kind === "swarm");
   useEffect(() => {
@@ -57,10 +56,6 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
   const [panelHeight, setPanelHeight] = useState(230);
   const [diffText, setDiffText] = useState<string>("");
   const [loadingDiff, setLoadingDiff] = useState(false);
-  const [reportFiles, setReportFiles] = useState<WorkspaceMemoryFileInfo[]>([]);
-  const [selectedReportPath, setSelectedReportPath] = useState<string>("");
-  const [loadingReports, setLoadingReports] = useState(false);
-  const prevRunStatusRef = useRef(runStatus);
 
   const bodyRef = useRef<HTMLDivElement>(null);
   const lastScrollTopRef = useRef<number>(0);
@@ -156,71 +151,12 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
   // eslint-disable-next-line react-hooks/exhaustive-deps -- L only picks the text for the current locale, which is already a dependency
   }, [getActiveWorkspace, locale]);
 
-  const refreshReports = useCallback(async () => {
-    const workspace = getActiveWorkspace();
-    setLoadingReports(true);
-    try {
-      const list = await invoke<WorkspaceMemoryFileInfo[]>(
-        "read_workspace_memory_files",
-        { workspace }
-      );
-      setReportFiles(list);
-      if (list.length > 0) {
-        setSelectedReportPath((prev) =>
-          list.some((f) => f.relPath === prev) ? prev : list[0].relPath
-        );
-      } else {
-        setSelectedReportPath("");
-      }
-    } catch {
-      setReportFiles([]);
-    } finally {
-      setLoadingReports(false);
-    }
-  }, [getActiveWorkspace]);
-
-  const handleClearReport = async (relPath: string) => {
-    const workspace = getActiveWorkspace();
-    try {
-      await invoke("clear_workspace_memory_file", { workspace, relPath });
-      await refreshReports();
-    } catch {
-      // ignore
-    }
-  };
-
-  useEffect(() => {
-    const prev = prevRunStatusRef.current;
-    prevRunStatusRef.current = runStatus;
-    if (prev === "running" && runStatus !== "running" && tab === "reports") {
-      void refreshReports();
-    }
-  }, [runStatus, tab, refreshReports]);
-
-  useEffect(() => {
-    const onOpenReports = () => {
-      setTab("reports");
-      setConsoleOpen(true);
-      void refreshReports();
-    };
-    window.addEventListener("loors:open-reports", onOpenReports);
-    return () => window.removeEventListener("loors:open-reports", onOpenReports);
-  }, [setConsoleOpen, refreshReports]);
-
   const openDiffTab = () => {
     setTab("diff");
     setConsoleOpen(true);
     void refreshDiff();
   };
 
-  const openReportsTab = () => {
-    setTab("reports");
-    setConsoleOpen(true);
-    void refreshReports();
-  };
-
-  const activeReport =
-    reportFiles.find((f) => f.relPath === selectedReportPath) ?? reportFiles[0] ?? null;
   const [openError, setOpenError] = useState<{ runId: string; path: string } | null>(null);
   const failedNode = runStatus === "failed"
     ? nodes.find((node) => node.data.status === "error")
@@ -334,18 +270,6 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                 <span>Diff</span>
               </button>
             )}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "reports"}
-              className={`console-tab ${tab === "reports" ? "active" : ""}`}
-              onClick={openReportsTab}
-            >
-              <span>{L("Reports", "Informes")}</span>
-              {reportFiles.length > 0 && (
-                <span className="console-tab-count">{reportFiles.length}</span>
-              )}
-            </button>
             {hasSwarm && (
               <button
                 type="button"
@@ -434,28 +358,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             >
               <RefreshCw size={14} className={loadingDiff ? "spin" : ""} />
             </button>
-          ) : tab === "reports" ? (
-            <>
-              {activeReport && (
-                <button
-                  type="button"
-                  className="console-icon-btn"
-                  title={L("Clear selected file", "Vaciar archivo seleccionado")}
-                  onClick={() => void handleClearReport(activeReport.relPath)}
-                >
-                  <Trash2 size={14} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="console-icon-btn"
-                title={L("Reload reports", "Recargar informes")}
-                onClick={() => void refreshReports()}
-              >
-                <RefreshCw size={14} className={loadingReports ? "spin" : ""} />
-              </button>
-            </>
-          ) : (
+                    ) : (
             <button
               type="button"
               className="console-icon-btn"
@@ -510,43 +413,6 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                       ? "(Sin cambios en el workspace actual)"
                       : "(No changes in current workspace)")}
               </pre>
-            )
-          ) : tab === "reports" ? (
-            loadingReports ? (
-              <div className="console-empty">
-                {locale === "es"
-                  ? "Leyendo reportes en `.loors/`…"
-                  : "Reading reports in `.loors/`…"}
-              </div>
-            ) : reportFiles.length === 0 ? (
-              <div className="console-empty">
-                {locale === "es"
-                  ? "No se encontraron archivos Markdown en `.loors/` del workspace actual."
-                  : "No Markdown files found in `.loors/` for the current workspace."}
-              </div>
-            ) : (
-              <div className="reports-viewer">
-                <div className="reports-file-bar">
-                  {reportFiles.map((rf) => (
-                    <button
-                      key={rf.relPath}
-                      type="button"
-                      className={`iter-tab ${
-                        activeReport?.relPath === rf.relPath ? "active" : ""
-                      }`}
-                      onClick={() => setSelectedReportPath(rf.relPath)}
-                    >
-                      {rf.relPath} ({Math.max(1, Math.round(rf.sizeBytes / 1024))} KB)
-                    </button>
-                  ))}
-                </div>
-                {activeReport && (
-                  <pre className="diff-inline reports-pre">
-                    {activeReport.content.trim() ||
-                      (locale === "es" ? "(Archivo vacío)" : "(Empty file)")}
-                  </pre>
-                )}
-              </div>
             )
           ) : tab === "swarm" ? (
             (() => {
