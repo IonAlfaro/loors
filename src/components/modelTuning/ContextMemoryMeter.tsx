@@ -6,7 +6,7 @@ import { KV_TYPES, type ModelTuningState } from "./useModelTuningState";
  * memory, the price of the usual context sizes, and what each cache quantization would save.
  */
 export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
-  const { L, locale, profile, patch, memory, maxModelCtx, weightsGb, totalRamGb, freeVramGb, profileReady, saving } = s;
+  const { L, profile, patch, memory, maxModelCtx, weightsGb, totalRamGb, freeVramGb, profileReady, saving } = s;
   const exact = memory?.kvBytesPerToken ?? memory?.hybridAttentionKvBytesPerToken ?? null;
   const perToken = exact ?? memory?.approxKvBytesPerToken ?? null;
   // An architecture Loors has no exact layout for gets an upper bound, shown as a range.
