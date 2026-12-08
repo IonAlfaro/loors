@@ -11222,9 +11222,15 @@ button.log-node-link {
   gap: 9px;
 }
 
-.agent-composer-shell {
+.agent-composer-shell,
+.agent-composer-aux {
   max-width: 860px;
   margin-inline: auto;
+}
+
+/* Tasks, questions and artifacts share the composer's left and right edges. */
+.agent-composer-aux {
+  width: 100%;
 }
 
 .composer-project-row {
@@ -11383,6 +11389,44 @@ button.log-node-link {
 }
 
 .runtime-installed-row + .runtime-installed-row { border-top: 1px solid var(--border); }
+
+.runtime-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 11px 14px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: var(--r-md, 8px);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.runtime-update-banner strong { font-size: var(--fs-sm); }
+.runtime-update-banner p { margin: 3px 0 0; color: var(--muted); font-size: var(--fs-xs); }
+.runtime-update-banner .btn-primary { flex: 0 0 auto; }
+
+.runtime-badge {
+  margin-inline-start: 8px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  vertical-align: 1px;
+}
+.runtime-badge.is-update {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent-fg);
+}
+
+.runtime-reload-note { margin: 6px 0; font-size: var(--fs-xs); color: var(--muted); }
+.runtime-reload-note.is-loaded { color: var(--accent-fg); }
+.runtime-reload-note.is-failed { color: var(--danger, #e5484d); }
+
+.runtime-available { display: grid; gap: 6px; margin-top: 10px; }
+.runtime-available-name { font-size: var(--fs-sm); }
+
+.runtime-installed .spin { animation: loors-spin 1.4s linear infinite; }
 .runtime-installed-meta { display: grid; gap: 3px; min-width: 0; }
 .runtime-installed-meta strong { font-size: var(--fs-sm); }
 .runtime-installed-path { color: var(--muted); font-size: var(--fs-xs); }

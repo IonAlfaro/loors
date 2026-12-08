@@ -1,6 +1,6 @@
 ﻿import { ModalBackdrop } from "./ModalBackdrop";
 import { useEffect, useState } from "react";
-import { CheckCircle2, Cpu, Download, FolderOpen, Gauge, MemoryStick, Trash2, X } from "lucide-react";
+import { CheckCircle2, Cpu, Download, FolderOpen, Gauge, MemoryStick, RefreshCw, Trash2, X } from "lucide-react";
 import { invoke } from "../lib/bridge";
 import { listen } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
@@ -44,6 +44,8 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   const [error, setError] = useState<string | null>(null);
   const [versions, setVersions] = useState<{ backend: RuntimeBackendKind; version: string; binary_path: string; active: boolean }[]>([]);
   const [switching, setSwitching] = useState(false);
+  const [checkNonce, setCheckNonce] = useState(0);
+  const [reloadNote, setReloadNote] = useState<{ status: "reloading" | "loaded" | "failed"; model: string; message?: string | null } | null>(null);
 
   const refreshStatus = () => {
     invoke<typeof versions>("list_runtime_versions").then(setVersions).catch(() => {});
@@ -117,6 +119,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     refreshStatus();
 
     let unlisten: (() => void) | undefined;
+    let unlistenReload: (() => void) | undefined;
     listen<RuntimeDownloadEvent>("loors://runtime-download", (ev) => {
       if (!cancelled) setProgress(ev.payload);
     })
@@ -124,10 +127,18 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         unlisten = fn;
       })
       .catch(() => {});
+    listen<{ status: "reloading" | "loaded" | "failed"; model: string; message?: string | null }>("loors://runtime-reload", (ev) => {
+      if (!cancelled) setReloadNote(ev.payload);
+    })
+      .then((fn) => {
+        unlistenReload = fn;
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
       if (unlisten) unlisten();
+      if (unlistenReload) unlistenReload();
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when the dialog opens; the status refresh and locale are read at that moment
   }, [open]);
@@ -147,7 +158,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         if (!cancelled) setUpdateCheck("error");
       });
     return () => { cancelled = true; };
-  }, [open, status, locale]);
+  }, [open, status, locale, checkNonce]);
 
   if (!open) return null;
 
@@ -162,6 +173,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     setDownloading(true);
     setError(null);
     setProgress(null);
+    setReloadNote(null);
     try {
       await invoke("install_runtime", { backend, locale });
       refreshStatus();
@@ -175,6 +187,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   const handleUseVersion = async (backend: RuntimeBackendKind, version: string) => {
     setSwitching(true);
     setError(null);
+    setReloadNote(null);
     try {
       await invoke("activate_runtime_version", { backend, version, locale });
       refreshStatus();
@@ -208,6 +221,14 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     ? L("Automatic", "Automático")
     : BACKEND_LABELS[backend];
   const installed = status?.installed ?? [];
+  const installable = backends.filter((b) => b !== "auto" && !installed.some((r) => r.backend === b));
+  const shortBackend = (backend: RuntimeBackendKind) => backendLabel(backend).split(" (")[0];
+  // Updates every runtime that has one; the loaded model is reloaded by the backend after each.
+  const handleUpdateAll = async () => {
+    for (const runtime of installed) {
+      if (updates[runtime.backend]) await handleInstall(runtime.backend);
+    }
+  };
   const innerBody = (
     <div className={`modal-body runtime-settings ${embedded ? "is-embedded" : ""}`}>
       <section className="runtime-preference">
@@ -230,22 +251,42 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         </select>
       </section>
 
+      {Object.keys(updates).length > 0 && (
+        <section className="runtime-update-banner" role="status">
+          <div>
+            <strong>{L("A newer llama.cpp runtime is available", "Hay un runtime llama.cpp más reciente")}</strong>
+            <p>
+              {installed.filter((r) => updates[r.backend]).map((r) => `${shortBackend(r.backend)} ${r.version} → ${updates[r.backend]}`).join(" · ")}
+              {" · "}{L("A loaded model is stopped and loaded again automatically.", "Si hay un modelo cargado, se detiene y se vuelve a cargar automáticamente.")}
+            </p>
+          </div>
+          <button type="button" className="btn-primary" disabled={downloading || switching}
+            onClick={() => void handleUpdateAll()}>
+            <Download size={14} /> {downloading ? L("Updating…", "Actualizando…") : L("Update and reload", "Actualizar y recargar")}
+          </button>
+        </section>
+      )}
+
       <section className="runtime-installed">
         <div className="runtime-section-head">
-          <h3 className="runtime-section-title">{L("Installed runtimes", "Runtimes instalados")}</h3>
-          <button type="button" className="btn-primary" disabled={downloading || !hardware} onClick={() => void handleInstall(selectedBackend)}>
-            <Download size={14} />
-            {downloading ? L("Downloading…", "Descargando…") : installed.length
-              ? L("Download or update", "Descargar o actualizar") : L("Download llama.cpp", "Descargar llama.cpp")}
+          <h3 className="runtime-section-title">{L("Runtimes", "Runtimes")}</h3>
+          <button type="button" className="btn-secondary" disabled={updateCheck === "checking" || downloading || installed.length === 0}
+            onClick={() => setCheckNonce((n) => n + 1)}>
+            <RefreshCw size={14} className={updateCheck === "checking" ? "spin" : undefined} />
+            {updateCheck === "checking" ? L("Checking…", "Comprobando…") : L("Check for updates", "Buscar actualizaciones")}
           </button>
         </div>
-        {installed.length > 0 && (
+        {installed.length > 0 && updateCheck !== "idle" && (
           <p className="runtime-empty" role="status">
-            {updateCheck === "checking" && L("Checking for runtime updates…", "Buscando actualizaciones del runtime…")}
             {updateCheck === "error" && L("Could not check for runtime updates.", "No se pudieron comprobar las actualizaciones del runtime.")}
-            {updateCheck === "done" && (Object.keys(updates).length
-              ? L("Runtime updates available.", "Hay actualizaciones de runtime disponibles.")
-              : L("No newer compatible versions found.", "No se encontraron versiones compatibles más recientes."))}
+            {updateCheck === "done" && !Object.keys(updates).length && L("Everything is up to date.", "Todo está actualizado.")}
+          </p>
+        )}
+        {reloadNote && (
+          <p className={`runtime-reload-note is-${reloadNote.status}`} role="status">
+            {reloadNote.status === "reloading" && `${L("Loading", "Cargando")} ${reloadNote.model} ${L("with the new runtime…", "con el nuevo runtime…")}`}
+            {reloadNote.status === "loaded" && `${reloadNote.model} ${L("is loaded again with the new runtime.", "se ha vuelto a cargar con el nuevo runtime.")}`}
+            {reloadNote.status === "failed" && `${L("Could not load", "No se pudo cargar")} ${reloadNote.model}: ${reloadNote.message ?? ""}`}
           </p>
         )}
         {installed.length > 0 ? (
@@ -254,7 +295,11 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
               <div key={runtime.backend} className="runtime-installed-row">
                 <CheckCircle2 size={16} className="installed-ok" aria-hidden="true" />
                 <div className="runtime-installed-meta">
-                  <strong>{BACKEND_LABELS[runtime.backend]}</strong>
+                  <strong>
+                    {BACKEND_LABELS[runtime.backend]}
+                    {selectedBackend === runtime.backend && <span className="runtime-badge">{L("Selected", "Seleccionado")}</span>}
+                    {updates[runtime.backend] && <span className="runtime-badge is-update">{L("Update available", "Actualización disponible")}</span>}
+                  </strong>
                   <span className="runtime-installed-path truncate-text" title={runtime.binary_path}>{runtime.binary_path}</span>
                 </div>
                 <span className="runtime-version">{runtime.version}</span>
@@ -277,7 +322,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                       <div key={old.version} className="runtime-previous-row">
                         <span className="runtime-version">{old.version}</span>
                         <button type="button" className="btn-secondary" disabled={downloading || switching}
-                          title={L("Stops the loaded model; load it again afterwards.", "Detiene el modelo cargado; vuelve a cargarlo después.")}
+                          title={L("A loaded model is stopped and loaded again with this version.", "Si hay un modelo cargado, se detiene y se vuelve a cargar con esta versión.")}
                           onClick={() => void handleUseVersion(old.backend, old.version)}>
                           {L("Use this version", "Usar esta versión")}
                         </button>
@@ -296,6 +341,23 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
           </div>
         ) : status && (
           <p className="runtime-empty">{L("No Loors-managed runtimes installed.", "No hay runtimes gestionados por Loors instalados.")}</p>
+        )}
+        {installable.length > 0 && (
+          <div className="runtime-available" role="group" aria-label={L("Available runtimes", "Runtimes disponibles")}>
+            <span className="runtime-previous-title">{L("Available to install", "Disponibles para instalar")}</span>
+            {installable.map((backend) => (
+              <div key={backend} className="runtime-previous-row">
+                <span className="runtime-available-name">
+                  {BACKEND_LABELS[backend]}
+                  {hardware?.recommended_backend === backend && <span className="runtime-badge">{L("Recommended", "Recomendado")}</span>}
+                </span>
+                <button type="button" className="btn-secondary" disabled={downloading || !hardware}
+                  onClick={() => void handleInstall(backend)}>
+                  <Download size={14} /> {downloading ? L("Downloading…", "Descargando…") : L("Install", "Instalar")}
+                </button>
+              </div>
+            ))}
+          </div>
         )}
         {progress && (
           <div className="download-box" role="status">

@@ -107,6 +107,13 @@ impl LlamaCppManager {
         Some(sample)
     }
 
+    /// The configuration of the model that is running now, if its process is alive.
+    pub(crate) async fn active_config(&self) -> Option<ModelLoadConfig> {
+        self.active.lock().await.as_mut().and_then(|current| {
+            matches!(current.child.try_wait(), Ok(None)).then(|| current.config.clone())
+        })
+    }
+
     pub(crate) async fn active_model(&self) -> Option<(String, u32)> {
         self.active.lock().await.as_mut().and_then(|current| {
             matches!(current.child.try_wait(), Ok(None)).then(|| {
