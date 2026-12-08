@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cacheGibAt, contextPicks, memoryFit, rescaleForCacheTypes } from "../src/components/modelTuning/kvMemory.ts";
+import { cacheGibAt, memoryFit, rescaleForCacheTypes } from "../src/components/modelTuning/kvMemory.ts";
 
 test("a lighter cache type shrinks the estimate by the ratio of element sizes", () => {
   const f16 = { k: "f16", v: "f16" };
@@ -27,10 +27,4 @@ test("memory fit warns before the budget is full", () => {
   assert.equal(memoryFit(12, 16), "tight");
   assert.equal(memoryFit(15, 16), "over");
   assert.equal(memoryFit(5, 0), "ok");
-});
-
-test("quick picks stop at the model's limit", () => {
-  assert.deepEqual(contextPicks(40960), [8192, 16384, 32768]);
-  assert.deepEqual(contextPicks(null).at(-1), 262144);
-  assert.deepEqual(contextPicks(4096), [4096]);
 });

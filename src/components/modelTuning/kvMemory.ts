@@ -49,15 +49,3 @@ export function memoryFit(usedGib: number, budgetGib: number): MemoryFit {
   if (share >= 0.7) return "tight";
   return "ok";
 }
-
-/** Context sizes worth showing as quick picks, limited to what the model supports. */
-export function contextPicks(limit: number | null | undefined): number[] {
-  const all = [8192, 16384, 32768, 65536, 131072, 262144];
-  const cap = limit && limit > 0 ? limit : Infinity;
-  const picks = all.filter((tokens) => tokens <= cap);
-  return picks.length ? picks : [Math.min(8192, cap)];
-}
-
-export function shortTokens(tokens: number): string {
-  return tokens >= 1024 ? `${Math.round(tokens / 1024)}k` : String(tokens);
-}
