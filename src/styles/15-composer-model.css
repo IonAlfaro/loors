@@ -246,3 +246,37 @@
 }
 .composer-ctx-pool[data-level="high"] { color: var(--danger); font-weight: 600; }
 @media (max-width: 760px) { .composer-ctx-pool { display: none; } }
+
+/* Right-click menu */
+.ctx-menu {
+  position: fixed;
+  z-index: 300;
+  min-width: 200px;
+  max-width: 320px;
+  padding: 5px;
+  border-radius: var(--r-lg);
+  border: 1px solid color-mix(in srgb, var(--overlay) 13%, transparent);
+  background: var(--panel-2);
+  box-shadow: 0 18px 44px color-mix(in srgb, var(--shadow) 78%, transparent);
+}
+.ctx-menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+.ctx-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-md);
+  text-align: left;
+  cursor: pointer;
+}
+.ctx-menu-item:hover:not(:disabled), .ctx-menu-item:focus-visible { background: var(--hover); color: var(--text); outline: none; }
+.ctx-menu-item.danger { color: var(--danger); }
+.ctx-menu-item:disabled { opacity: 0.45; cursor: default; }
+.ctx-menu-icon { display: inline-flex; flex-shrink: 0; color: var(--muted); }
+.ctx-menu-item.danger .ctx-menu-icon { color: inherit; }
