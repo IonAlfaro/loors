@@ -46,6 +46,8 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
   const clearLogs = useGraphStore((s) => s.clearLogs);
 
   const [tab, setTab] = useState<"logs" | "diff" | "reports" | "swarm">("logs");
+  // The Swarm board only exists when a Swarm node does; otherwise the tab is just an empty room.
+  const hasSwarm = tab === "swarm" || swarmMessages.length > 0 || nodes.some((node) => node.data.kind === "swarm");
   const [swarmAgentFilter, setSwarmAgentFilter] = useState<string>("all");
   const [iterFilter, setIterFilter] = useState<number | "all">("all");
   const [autoScroll, setAutoScroll] = useState(true);
@@ -318,15 +320,17 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
               <span>Logs</span>
               {logs.length > 0 && <span className="console-tab-count">{logs.length}</span>}
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "diff"}
-              className={`console-tab ${tab === "diff" ? "active" : ""}`}
-              onClick={openDiffTab}
-            >
-              <span>Diff</span>
-            </button>
+            {tab === "diff" && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "diff"}
+                className={`console-tab ${tab === "diff" ? "active" : ""}`}
+                onClick={openDiffTab}
+              >
+                <span>Diff</span>
+              </button>
+            )}
             <button
               type="button"
               role="tab"
@@ -339,21 +343,23 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                 <span className="console-tab-count">{reportFiles.length}</span>
               )}
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === "swarm"}
-              className={`console-tab ${tab === "swarm" ? "active" : ""}`}
-              onClick={() => {
-                setTab("swarm");
-                setConsoleOpen(true);
-              }}
-            >
-              <span>Swarm</span>
-              {swarmMessages.length > 0 && (
-                <span className="console-tab-count">{swarmMessages.length}</span>
-              )}
-            </button>
+            {hasSwarm && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "swarm"}
+                className={`console-tab ${tab === "swarm" ? "active" : ""}`}
+                onClick={() => {
+                  setTab("swarm");
+                  setConsoleOpen(true);
+                }}
+              >
+                <span>Swarm</span>
+                {swarmMessages.length > 0 && (
+                  <span className="console-tab-count">{swarmMessages.length}</span>
+                )}
+              </button>
+            )}
           </div>
 
           <span className="console-sep" aria-hidden="true" />
