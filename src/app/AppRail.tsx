@@ -3,18 +3,15 @@ import {
   Boxes,
   Inbox,
   MessageSquare,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
   RefreshCw,
   Settings,
   Workflow,
 } from "lucide-react";
+import { ModelStatusChip } from "./ModelStatusChip";
 import type { StudioCtx } from "./useStudioState";
 
 export function AppRail({ ctx }: { ctx: StudioCtx }) {
-  const { locale, t, setSettingsOpen, setInboxOpen, setSettingsTab, updateInfo, appMode, setAppMode, agentRunning, leftPanelOpen, setLeftPanelOpen, rightPanelOpen, setRightPanelOpen, anyHarnessRunning } = ctx;
+  const { locale, t, setSettingsOpen, setInboxOpen, setSettingsTab, updateInfo, appMode, setAppMode, agentRunning, anyHarnessRunning } = ctx;
   return (
     <>
       <nav className="app-rail" aria-label={locale === "es" ? "Navegación principal" : "Main navigation"}>
@@ -53,24 +50,7 @@ export function AppRail({ ctx }: { ctx: StudioCtx }) {
           </button>
         </div>
         <div className="app-rail-spacer" />
-        <button
-          type="button"
-          className="app-rail-btn"
-          aria-label={leftPanelOpen ? (locale === "es" ? "Ocultar panel izquierdo" : "Hide left panel") : (locale === "es" ? "Mostrar panel izquierdo" : "Show left panel")}
-          title={`${leftPanelOpen ? (locale === "es" ? "Ocultar panel izquierdo" : "Hide left panel") : (locale === "es" ? "Mostrar panel izquierdo" : "Show left panel")} (Ctrl+B)`}
-          onClick={() => setLeftPanelOpen(!leftPanelOpen)}
-        >
-          {leftPanelOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
-        </button>
-        <button
-          type="button"
-          className="app-rail-btn"
-          aria-label={rightPanelOpen ? (locale === "es" ? "Ocultar panel derecho" : "Hide right panel") : (locale === "es" ? "Mostrar panel derecho" : "Show right panel")}
-          title={`${rightPanelOpen ? (locale === "es" ? "Ocultar panel derecho" : "Hide right panel") : (locale === "es" ? "Mostrar panel derecho" : "Show right panel")} (Ctrl+Shift+B)`}
-          onClick={() => setRightPanelOpen(!rightPanelOpen)}
-        >
-          {rightPanelOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
-        </button>
+        <ModelStatusChip ctx={ctx} />
         <span className="app-rail-sep" aria-hidden="true" />
         {!isTauriDesktop() && (
         <button

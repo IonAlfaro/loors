@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Boxes, ListChecks, MessageSquare } from "lucide-react";
+import { Bot, ListChecks, MessageSquare } from "lucide-react";
 import { invoke } from "../../../lib/bridge";
 import { useGraphStore } from "../../../store/useGraphStore";
 import { useI18n } from "../../../i18n";
@@ -112,7 +112,7 @@ export function useAgentWorkspaceCore() {
   const workModes = [
     { id: "chat", label: "Chat", icon: MessageSquare, description: locale === "es" ? "Conversar sin herramientas" : "Chat without tools" },
     { id: "plan", label: "Plan", icon: ListChecks, description: locale === "es" ? "Consultar información y preparar un plan" : "Inspect and prepare a plan" },
-    { id: "agent", label: locale === "es" ? "Agente" : "Agent", icon: Boxes, description: locale === "es" ? "Ejecutar tareas según los permisos" : "Carry out tasks within the current permissions" },
+    { id: "agent", label: locale === "es" ? "Agente" : "Agent", icon: Bot, description: locale === "es" ? "Ejecutar tareas según los permisos" : "Carry out tasks within the current permissions" },
   ] as const;
   const activeWorkMode = workModes.find((mode) => mode.id === workMode) ?? workModes[2];
   const WorkModeIcon = activeWorkMode.icon;

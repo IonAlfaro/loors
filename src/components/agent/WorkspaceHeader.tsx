@@ -1,21 +1,21 @@
 import { Folder, GitBranch, Globe } from "lucide-react";
+import { PanelToggle } from "../PanelToggle";
 import { displaySessionTitle } from "./agentHelpers";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 
 export function WorkspaceHeader({ ctx }: { ctx: AgentWorkspaceCtx }) {
-  const { locale, t, session, setSession, rightPanelTab, liveBrowserFrame, rightPanelOpen, isCurrentRunning, persistSession, handlePickWorkspace, handleOpenRightTab, activeWsShort, headerExtras } = ctx;
+  const { locale, t, session, setSession, rightPanelTab, liveBrowserFrame, rightPanelOpen, isCurrentRunning, persistSession, handleOpenRightTab, activeWsShort, headerExtras } = ctx;
   return (
     <>
         <div className="agent-session-header">
+          <PanelToggle side="left" locale={locale} />
           <div className="agent-session-identity">
-            <button
-              type="button"
-              className="header-crumb-btn truncate-text"
-              title={session.workspace && session.workspace !== "." ? session.workspace : (locale === "es" ? "Elegir proyecto" : "Choose project")}
-              onClick={() => void handlePickWorkspace()}
+            <span
+              className="header-crumb truncate-text"
+              title={session.workspace && session.workspace !== "." ? session.workspace : (locale === "es" ? "Sin proyecto enlazado" : "No linked project")}
             >
               {activeWsShort}
-            </button>
+            </span>
             <span className="header-crumb-sep">/</span>
             <input
               className="session-title-input"
