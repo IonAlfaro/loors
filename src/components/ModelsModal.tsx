@@ -5,6 +5,7 @@ import { CloudTab } from "./models/CloudTab";
 import { LocalTab } from "./models/LocalTab";
 import { DiscoverTab } from "./models/DiscoverTab";
 import type { ModelsModalProps } from "./models/modelsHelpers";
+import { Notice } from "./Notice";
 
 export function ModelsModal({
   open,
@@ -134,7 +135,7 @@ export function ModelsModal({
       <div className="hub-body" style={embedded ? { padding: 0 } : undefined}>
           {hubTab === "cloud" ? <CloudTab ctx={state} /> : hubTab === "local" ? <LocalTab ctx={state} /> : <DiscoverTab ctx={state} />}
 
-          {error && <div className="hw-error">{error}</div>}
+          {error && <Notice>{error}</Notice>}
       </div>
     </>
   );

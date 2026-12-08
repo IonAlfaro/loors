@@ -1,16 +1,15 @@
+import { Notice } from "../Notice";
 import { AgentHistory } from "../AgentHistory";
 import { IsolatedChangeReview } from "../IsolatedChangeReview";
 import {
   ArrowDown,
   ArrowUpRight,
-  AlertCircle,
   Boxes,
   FileText,
   FolderOpen,
   GitBranch,
   Globe,
   Shield,
-  X,
   Zap,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -176,18 +175,7 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
               )}
 
               {error && (
-                <div className="hw-error" role="alert">
-                  <AlertCircle size={14} aria-hidden="true" className="hw-error-icon" />
-                  <span className="hw-error-text">{error}</span>
-                  <button
-                    type="button"
-                    className="hw-error-close"
-                    aria-label={locale === "es" ? "Descartar error" : "Dismiss error"}
-                    onClick={() => setError(null)}
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </button>
-                </div>
+                <Notice onDismiss={() => setError(null)} dismissLabel={locale === "es" ? "Descartar error" : "Dismiss error"}>{error}</Notice>
               )}
               {isCurrentRunning && harnessProgress[session.id] && (
                 <div className="agent-turn-status is-running" role="status">

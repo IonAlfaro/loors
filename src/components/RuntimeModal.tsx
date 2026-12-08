@@ -11,6 +11,7 @@ import type {
   RuntimeDownloadEvent,
   RuntimeStatusSnapshot,
 } from "../types/graph";
+import { Notice } from "./Notice";
 
 interface RuntimeModalProps {
   open: boolean;
@@ -424,7 +425,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         </div>
       </details>
 
-      {error && <div className="hw-error" role="alert">{error}</div>}
+      {error && <Notice>{error}</Notice>}
       {!embedded && (
         <div className="modal-footer">
           <button type="button" className="btn-secondary" onClick={onClose}>{t("runtime.done")}</button>
