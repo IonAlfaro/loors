@@ -32,6 +32,7 @@ import type { StudioCtx } from "./useStudioState";
 
 export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
   const { locale, t, resolvedTheme, fitView, zoomIn, zoomOut, setLauncherOpen, setStudioWelcome, setIoOpen, setWideInspector, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, renamingHarness, setRenamingHarness, harnessNotice, setHarnessNotice, canvasZoom, setCanvasZoom, setInspectorEdgeId, closingHarnessId, triggerArmed, quickAdd, setQuickAdd, justSaved, canvasRef, harnessViewports, appMode, draftPersistenceError, rightPanelTab, setRightPanelTab, dimResourceEdges, setDimResourceEdges, selectedNodeId, workflowName, setWorkflowName, nodes, onNodesChange, onEdgesChange, onConnect, addNode, autoLayout, harnessTabs, activeHarnessTabId, switchHarnessTab, savedLibraryName, dirty, pendingGate, setSelectedNodeId, importWorkflow, runStatus, consoleOpen, setConsoleOpen, sidebarCollapsed, rightPanelCollapsed, inspectorExpanded, paletteHidden, setBanner, addNodeConnected, focusHarnessNode, displayEdges, readiness, openSetupChecklist, handleRun, handleStop, handleCanvasDrop, handlePaneDoubleClick, isRunning, saveHarness, saveFailure, handleSaveWorkflow, requestHarnessClose, statusCluster } = ctx;
+  const noHarness = harnessTabs.length === 0;
   return (
     <>
       <div
@@ -186,18 +187,20 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
               >
                 <FolderOpen size={16} />
               </button>
+              {!noHarness && (
               <button
-                type="button"
-                className="icon-btn harness-save-btn"
-                title={justSaved ? (locale === "es" ? "Guardado" : "Saved") : (locale === "es" ? "Guardar arnés (Ctrl+S)" : "Save harness (Ctrl+S)")}
-                aria-label={locale === "es" ? "Guardar arnés" : "Save harness"}
-                onClick={() => void handleSaveWorkflow(false)}
-              >
-                {justSaved ? <Check size={16} className="u-success" /> : <Save size={16} />}
-                {dirty && !justSaved && <span className="harness-save-dot" />}
-              </button>
-              <span className="header-sep" aria-hidden="true" />
-              {isRunning || triggerArmed ? (
+                  type="button"
+                  className="icon-btn harness-save-btn"
+                  title={justSaved ? (locale === "es" ? "Guardado" : "Saved") : (locale === "es" ? "Guardar arnés (Ctrl+S)" : "Save harness (Ctrl+S)")}
+                  aria-label={locale === "es" ? "Guardar arnés" : "Save harness"}
+                  onClick={() => void handleSaveWorkflow(false)}
+                >
+                  {justSaved ? <Check size={16} className="u-success" /> : <Save size={16} />}
+                  {dirty && !justSaved && <span className="harness-save-dot" />}
+                </button>
+              )}
+              {!noHarness && <span className="header-sep" aria-hidden="true" />}
+              {noHarness ? null : isRunning || triggerArmed ? (
                 <button type="button" className="btn-danger" onClick={() => void handleStop()}>
                   <Square size={14} />
                   <span>{t("nav.stop")}</span>
@@ -232,6 +235,36 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
             onDrop={handleCanvasDrop}
             onDoubleClick={handlePaneDoubleClick}
           >
+            {noHarness && (
+              <div
+                className="harness-empty-state"
+                role="status"
+                style={{
+                  position: "absolute", inset: 0, zIndex: 5, display: "flex", flexDirection: "column",
+                  alignItems: "center", justifyContent: "center", gap: 12, background: "var(--bg)",
+                  color: "var(--muted)", textAlign: "center", padding: 24,
+                }}
+              >
+                <strong style={{ color: "var(--text)", fontSize: 15 }}>
+                  {locale === "es" ? "No hay ningún arnés cargado" : "No harness loaded"}
+                </strong>
+                <span style={{ fontSize: 13 }}>
+                  {locale === "es"
+                    ? "Crea uno nuevo o abre uno guardado de la biblioteca."
+                    : "Create a new one or open a saved one from the library."}
+                </span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button type="button" className="btn-primary" onClick={() => { setStudioWelcome(false); setLauncherOpen(true); }}>
+                    <Plus size={14} />
+                    <span>{locale === "es" ? "Nuevo arnés" : "New harness"}</span>
+                  </button>
+                  <button type="button" className="btn-secondary" onClick={() => setIoOpen(true)}>
+                    <FolderOpen size={14} />
+                    <span>{locale === "es" ? "Abrir de la biblioteca" : "Open from library"}</span>
+                  </button>
+                </div>
+              </div>
+            )}
             <ReactFlow
               className={canvasZoom < 0.7 ? "canvas-overview" : undefined}
               nodes={nodes}
@@ -497,7 +530,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                 open={true}
                 onApplyGraph={(wf, opts) => {
                 const state = useGraphStore.getState();
-                const { activeHarnessTabId: tabId, savedLibraryName } = state;
+                const { savedLibraryName } = state;
                 const restore = opts.restore;
                 const libraryName = restore ? restore.libraryName : opts.isPatch ? savedLibraryName : null;
                 const shouldSave = !restore || (opts.isPatch && Boolean(libraryName));
@@ -506,6 +539,8 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   preserveSelection: opts.isPatch || Boolean(restore),
                   dirty: shouldSave || Boolean(restore?.dirty),
                 });
+                // Applying with nothing loaded opens a harness, so read its id afterwards.
+                const tabId = useGraphStore.getState().activeHarnessTabId;
                 if (!opts.isPatch && !restore) {
                   autoLayout();
                   setRightPanelTab("inspector");

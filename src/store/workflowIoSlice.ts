@@ -20,6 +20,7 @@ export const createWorkflowIoSlice: StateCreator<GraphStoreState, [], [], Workfl
   }),
 
   importWorkflow: (file, libraryName, opts) => {
+    if (!get().activeHarnessTabId) get().createHarnessTab();
     graphDocumentHistory.delete(get().activeHarnessTabId);
     const activeModel = get().activeModelPath.trim();
     const shortModelTitle =

@@ -49,7 +49,12 @@ export function loadInitialTabsState(
     const raw = storage?.getItem(TABS_STORAGE_KEY);
     if (!raw) return starter();
     const parsed = JSON.parse(raw) as { activeId?: string; tabs?: PersistedHarnessTab[] };
-    if (!Array.isArray(parsed.tabs) || parsed.tabs.length === 0) return starter();
+    if (!Array.isArray(parsed.tabs)) return starter();
+    // Closing the last harness is saved as an empty list with no active tab:
+    // that is a choice to have nothing loaded, not a missing draft.
+    if (parsed.tabs.length === 0) {
+      return parsed.activeId === "" ? { tabs: [], activeId: "", rejected } : starter();
+    }
     const hydrated: HarnessTabState[] = parsed.tabs
       .filter((tab) => tab && typeof tab.id === "string" && Array.isArray(tab.nodes))
       .filter((tab) => {

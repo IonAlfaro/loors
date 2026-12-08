@@ -396,11 +396,11 @@ export function SettingsModal({
                   </div>
                   <div className="settings-lang-grid" role="group" aria-labelledby="settings-history-label">
                     <button type="button" className="settings-lang-card" disabled={transferBusy} onClick={() => void exportConversations()}>
-                      <Download size={14} />
+                      <Upload size={14} />
                       {locale === "es" ? "Exportar" : "Export"}
                     </button>
                     <button type="button" className="settings-lang-card" disabled={transferBusy} onClick={() => void importConversations()}>
-                      <Upload size={14} />
+                      <Download size={14} />
                       {locale === "es" ? "Importar" : "Import"}
                     </button>
                   </div>

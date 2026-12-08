@@ -66,3 +66,19 @@ test("closing a background tab removes its tab scoped review and swarm state", (
   assert.equal("background" in get().swarmByTab, false);
   assert.equal("background" in get().swarmLatestRunByTab, false);
 });
+
+test("closing the last tab leaves Studio with no harness loaded", () => {
+  const { get, slice } = makeSliceState();
+  slice.closeHarnessTab("background");
+  slice.closeHarnessTab("active");
+  assert.deepEqual(get().harnessTabs, []);
+  assert.equal(get().activeHarnessTabId, "");
+  assert.deepEqual(get().nodes, []);
+  assert.equal(get().dirty, false);
+  assert.equal(get().runStatus, "idle");
+  // A new harness can be opened again afterwards.
+  slice.createHarnessTab();
+  assert.equal(get().harnessTabs.length, 1);
+  assert.equal(get().activeHarnessTabId, get().harnessTabs[0].id);
+  assert.ok(get().nodes.length > 0);
+});

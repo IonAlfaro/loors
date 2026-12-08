@@ -154,12 +154,6 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
   },
 
   closeHarnessTab: (tabId) => {
-    // The editor always needs a tab: closing the last one opens a blank
-    // harness first, then closes the requested tab as a background tab.
-    if (get().harnessTabs.length <= 1) {
-      if (!get().harnessTabs.some((t) => t.id === tabId)) return;
-      get().createHarnessTab();
-    }
     const s = get();
     const savedActive = snapshotActiveTab(s);
     const syncedTabs = s.harnessTabs.map((t) =>
@@ -177,6 +171,34 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
       return;
     }
     const next = remaining[Math.max(0, idx - 1)] ?? remaining[0];
+    if (!next) {
+      // Closing the last harness leaves Studio with nothing loaded.
+      set({
+        cloudReviewByTab,
+        swarmByTab,
+        swarmLatestRunByTab,
+        harnessTabs: [],
+        activeHarnessTabId: "",
+        savedLibraryName: null,
+        dirty: false,
+        workflowName: "",
+        nodes: [],
+        edges: [],
+        selectedNodeId: null,
+        runStatus: "idle",
+        activeRunId: null,
+        nodeResults: {},
+        currentIteration: 0,
+        maxIterations: null,
+        runSummary: null,
+        activeActivity: null,
+        logs: [],
+        pendingGate: null,
+        swarmAgents: {},
+        swarmMessages: [],
+      });
+      return;
+    }
     const nextSwarmRun = swarmLatestRunByTab[next.id] ?? next.activeRunId ?? "";
     const nextSwarm = swarmByTab[next.id]?.[nextSwarmRun];
     set({

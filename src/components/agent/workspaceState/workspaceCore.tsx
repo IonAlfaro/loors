@@ -49,6 +49,7 @@ export function useAgentWorkspaceCore() {
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [sessions, setSessions] = useState<AgentSessionSummary[]>([]);
   const [localModels, setLocalModels] = useState<LocalModelFile[]>([]);
+  const [localModelsScanned, setLocalModelsScanned] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelPickerQuery, setModelPickerQuery] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<string[]>([]);
@@ -350,6 +351,8 @@ export function useAgentWorkspaceCore() {
     setSessions,
     localModels,
     setLocalModels,
+    localModelsScanned,
+    setLocalModelsScanned,
     modelPickerOpen,
     setModelPickerOpen,
     modelPickerQuery,
