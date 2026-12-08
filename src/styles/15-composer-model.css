@@ -180,3 +180,8 @@
 .var-details > summary::before { content: "+ "; }
 .var-details[open] > summary::before { content: "2  "; }
 .var-details > summary:hover { color: var(--text); }
+
+/* Settings: one content width on every tab, install rows aligned, readable notes */
+.settings-section-stack { max-width: none; }
+.runtime-previous-row { justify-content: space-between; width: 100%; }
+.cloud-scroll { padding-right: 0; scrollbar-gutter: auto; }
