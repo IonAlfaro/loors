@@ -144,6 +144,9 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
     });
     activeTurnIds.current.set(id, turnId);
     runningTurns.current.set(id, nextSession);
+    // The message is in the conversation now, so it leaves the queue tray right away
+    // (it is put back below if the backend never accepted it).
+    if (queuedItem) setMessageQueue(prev => prev.filter(item => item.id !== queuedItem.id));
     setRunningSessionIds([...runningTurns.current.keys()]);
     setAgentStatus(true, nextSession.title);
     if (id === activeSessionIdRef.current) {
@@ -169,9 +172,8 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
       });
       discardBufferedTokens.current(id);
       completedTurns.current.set(id, updated);
-      if (queuedItem) setMessageQueue(prev => prev.filter(item => item.id !== queuedItem.id));
-      // A paused isolated turn requires explicit user continuation. Never
-      // dequeue a message before the backend has accepted the next turn.
+      // A paused isolated turn requires explicit user continuation: do not drain the
+      // rest of the queue until the user resumes.
       if ((updated.executionCheckpoint as { awaitingApproval?: boolean } | null)?.awaitingApproval === true ||
           updated.messages[updated.messages.length - 1]?.toolCalls?.some(call => call.status === "pending_review")) {
         pausedQueues.current.add(id);
@@ -189,7 +191,7 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
       const expectedContent = trimmed.replace(/^\/(chat|plan|agent)\s*/i, "").trim();
       const needsRetry = !accepted || accepted.role !== "user" || accepted.content !== expectedContent ||
         JSON.stringify(accepted.attachments ?? []) !== JSON.stringify(attachmentsToSend);
-      if (queuedItem && !needsRetry) setMessageQueue(prev => prev.filter(item => item.id !== queuedItem.id));
+      if (queuedItem && needsRetry) setMessageQueue(prev => prev.some(item => item.id === queuedItem.id) ? prev : [queuedItem, ...prev]);
       if (needsRetry && !queuedItem && !retryMessage && !drafts.current.has(id)) {
         drafts.current.set(id, { text: trimmed, attachments: attachmentsToSend });
       }
