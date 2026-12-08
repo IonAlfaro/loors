@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { invoke } from "../../lib/bridge";
 import { useGraphStore } from "../../store/useGraphStore";
@@ -105,11 +105,14 @@ export function useModelTuningState() {
   const [saving, setSaving] = useState(false);
   const [loadedProfilePath, setLoadedProfilePath] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  // A reload runs after the sheet has closed; if it fails, the sheet comes back showing why.
+  const reloadFailure = useRef<string | null>(null);
 
   useEffect(() => {
     if (!modelPath) return;
     setActivePath(modelPath);
-    setStatusMsg(null);
+    setStatusMsg(reloadFailure.current);
+    reloadFailure.current = null;
     setAdvancedOpen(false);
     if (isCloudModelPath(modelPath)) return;
     invoke<LocalModelFile[]>("scan_local_models")
@@ -253,6 +256,9 @@ export function useModelTuningState() {
     if (!profileReady) return;
     setSaving(true);
     setStatusMsg(reload ? L("Reloading the model in llama.cpp…", "Recargando modelo en llama.cpp…") : null);
+    // Loading can take minutes and the rail shows its progress: do not hold the sheet open for it.
+    const reloadPath = activePath;
+    if (reload) openTuningModal(null);
     try {
       if (reload) {
         await invoke("reload_model_with_profile", {
@@ -275,13 +281,14 @@ export function useModelTuningState() {
           detail: { modelPath: activePath, profile: updated },
         })
       );
-      if (reload) {
-        openTuningModal(null);
-      } else {
-        setStatusMsg(L("Profile saved.", "Perfil guardado."));
-      }
+      if (!reload) setStatusMsg(L("Profile saved.", "Perfil guardado."));
     } catch (err) {
-      setStatusMsg(`Error: ${String(err)}`);
+      if (reload) {
+        reloadFailure.current = `Error: ${String(err)}`;
+        openTuningModal(reloadPath);
+      } else {
+        setStatusMsg(`Error: ${String(err)}`);
+      }
     } finally {
       setSaving(false);
     }
