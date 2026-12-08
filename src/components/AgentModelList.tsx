@@ -14,7 +14,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
   collapsedModelGroups: Record<string, boolean>;
   locale: string;
   onSelect: (path: string) => void;
-  onToggleGroup: (key: string) => void;
+  onToggleGroup: (key: string, collapsed: boolean) => void;
   togglePinModel: (path: string) => void;
   toggleHideModel: (path: string) => void;
 }) {
@@ -201,13 +201,15 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                               });
                               if (matchingModels.length === 0) return null;
                               const groupKey = `cloud:${prov.id}`;
-                              const isCollapsed = !q && Boolean(collapsedModelGroups[groupKey]);
+                              // Big providers (hundreds of models) start folded unless the chosen model is theirs.
+                              const startsFolded = prov.models.length > 12 && !modelPath.startsWith(`cloud::${prov.id}::`);
+                              const isCollapsed = !q && (collapsedModelGroups[groupKey] ?? startsFolded);
                               return (
                                 <div key={prov.id} className="model-pop-group">
                                   <div
                                     className="model-pop-group-head clickable"
                                     onClick={() =>
-                                      onToggleGroup(groupKey)
+                                      onToggleGroup(groupKey, !isCollapsed)
                                     }
                                   >
                                     {isCollapsed ? (
@@ -314,7 +316,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                   <div
                                     className="model-pop-group-head clickable"
                                     onClick={() =>
-                                      onToggleGroup(groupKey)
+                                      onToggleGroup(groupKey, !isCollapsed)
                                     }
                                   >
                                     {isCollapsed ? (
