@@ -320,3 +320,6 @@
 .ctx-mem-chip[data-fit="over"] span { color: var(--danger, var(--muted)); }
 .ctx-mem-chip[data-fit="tight"] span { color: var(--warning, var(--muted)); }
 .ctx-mem-chip:disabled { opacity: 0.5; cursor: default; }
+.sheet-mem-live { margin: 0; color: var(--text); }
+.sheet-mem-details > summary { cursor: pointer; font-size: var(--fs-xs); color: var(--muted); padding: 2px 0; }
+.sheet-mem-details[open] > summary { margin-bottom: 6px; }
