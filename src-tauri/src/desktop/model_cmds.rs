@@ -67,15 +67,25 @@ pub(super) async fn install_runtime(
     locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
     // A running llama-server keeps its files open and Windows refuses to replace them
-    // (os error 32), so stop it first. The model has to be loaded again afterwards.
-    release_running_runtime(&app, &engine).await;
-    do_install_runtime(backend, locale.as_deref() == Some("es"), move |progress| {
-        let _ = app.emit("loors://runtime-download", progress);
+    // (os error 32), so stop it first and load the same model again afterwards.
+    let previous = release_running_runtime(&app, &engine).await;
+    let progress_app = app.clone();
+    let result = do_install_runtime(backend, locale.as_deref() == Some("es"), move |progress| {
+        let _ = progress_app.emit("loors://runtime-download", progress);
     })
-    .await
+    .await;
+    // On failure the old runtime is still on disk: bring the model back with it.
+    let binary = result.as_ref().ok().map(|info| info.binary_path.clone());
+    restore_runtime_model(&app, &engine, previous, binary).await;
+    result
 }
 
-pub(super) async fn release_running_runtime(app: &AppHandle, engine: &EngineManager) {
+/// Stops the running model so runtime files can be replaced, and returns what was loaded.
+pub(super) async fn release_running_runtime(
+    app: &AppHandle,
+    engine: &EngineManager,
+) -> Option<inference::ModelLoadConfig> {
+    let previous = engine.llama.active_config().await;
     engine.llama.shutdown().await;
     let _ = app.emit(
         "loors://engine-event",
@@ -85,6 +95,53 @@ pub(super) async fn release_running_runtime(app: &AppHandle, engine: &EngineMana
             context_size: None,
         },
     );
+    previous
+}
+
+/// Loads the model that was running before a runtime change, now on `binary` (or on the
+/// unchanged binary when `None`). Reports progress on `loors://runtime-reload`.
+pub(super) async fn restore_runtime_model(
+    app: &AppHandle,
+    engine: &EngineManager,
+    previous: Option<inference::ModelLoadConfig>,
+    binary: Option<String>,
+) {
+    let Some(mut config) = previous else { return };
+    if let Some(path) = binary {
+        config.binary_path = path;
+    }
+    let model = Path::new(&config.model_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let emit = |status: &str, message: Option<String>| {
+        let _ = app.emit(
+            "loors://runtime-reload",
+            serde_json::json!({ "status": status, "model": model, "message": message }),
+        );
+    };
+    if !Path::new(&config.binary_path).exists() || !Path::new(&config.model_path).exists() {
+        emit(
+            "failed",
+            Some("The previous model or runtime is no longer on disk.".into()),
+        );
+        return;
+    }
+    emit("reloading", None);
+    let result = engine.llama.reload(config).await;
+    let active = engine.llama.active_model().await;
+    let _ = app.emit(
+        "loors://engine-event",
+        engine::types::EngineEvent::ModelState {
+            loaded: active.is_some(),
+            model_name: active.as_ref().map(|(name, _)| name.clone()),
+            context_size: active.as_ref().map(|(_, ctx)| *ctx),
+        },
+    );
+    match result {
+        Ok(_) => emit("loaded", None),
+        Err(error) => emit("failed", Some(error)),
+    }
 }
 
 #[tauri::command]
@@ -101,12 +158,15 @@ pub(super) async fn activate_runtime_version(
     locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
     // The running llama-server holds the files of the version being replaced.
-    release_running_runtime(&app, &engine).await;
-    tokio::task::spawn_blocking(move || {
+    let previous = release_running_runtime(&app, &engine).await;
+    let result = tokio::task::spawn_blocking(move || {
         runtime::activate_runtime_version(backend, &version, locale.as_deref() == Some("es"))
     })
     .await
-    .map_err(|e| format!("activate_runtime_version worker failed: {e}"))?
+    .map_err(|e| format!("activate_runtime_version worker failed: {e}"))?;
+    let binary = result.as_ref().ok().map(|info| info.binary_path.clone());
+    restore_runtime_model(&app, &engine, previous, binary).await;
+    result
 }
 
 #[tauri::command]
