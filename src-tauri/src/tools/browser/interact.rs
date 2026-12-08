@@ -203,6 +203,9 @@ pub async fn browser_interact(
     if drop_actor {
         session.actor = None;
     }
+    if next_url != "about:blank" {
+        session.last_page_url = next_url.clone();
+    }
     session.current_url = next_url;
 
     let tabs = if is_light_input {
@@ -356,6 +359,7 @@ async fn close_tab(
             )
             .await;
             session.current_url = "about:blank".to_string();
+            session.last_page_url.clear();
         }
     }
     if let Some(owned) = session.session_tabs.get_mut(session_key) {

@@ -301,12 +301,12 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["goto", "snapshot", "click", "hover", "type", "press", "scroll", "evaluate", "screenshot", "close"],
+                            "enum": ["goto", "snapshot", "click", "hover", "type", "select", "press", "scroll", "evaluate", "screenshot", "close"],
                             "description": "Action to run in the browser"
                         },
                         "url": { "type": "string", "description": "URL to open (required for goto or the first action)" },
                         "selector": { "type": "string", "description": "CSS selector, snapshot index '[3]' or the visible text of the button/input" },
-                        "text": { "type": "string", "description": "Text to type (for type)" },
+                        "text": { "type": "string", "description": "Text to type (for type), or the option to choose in a dropdown (for select: click cannot operate a native <select>)" },
                         "key": { "type": "string", "description": "Key to press (Enter, Tab, Escape...)" },
                         "direction": { "type": "string", "enum": ["down", "up"], "description": "Scroll direction" },
                         "script": { "type": "string", "description": "JS code to run (for evaluate)" },

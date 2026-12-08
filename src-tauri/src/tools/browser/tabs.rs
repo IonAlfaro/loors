@@ -184,6 +184,7 @@ pub(super) async fn ensure_session_tab(
     session.active_target_id = id;
     session.ws_url = ws;
     session.current_url = "about:blank".to_string();
+    session.last_page_url.clear();
     tokio::time::sleep(Duration::from_millis(200)).await;
     Ok(true)
 }

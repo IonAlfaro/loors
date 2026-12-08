@@ -199,6 +199,8 @@ pub(super) struct PersistentBrowser {
     pub(super) ws_url: String,
     pub(super) active_target_id: String,
     pub(super) current_url: String,
+    /// The last real page the tab showed: where to go back to if the tab turns up blank.
+    pub(super) last_page_url: String,
     pub(super) viewport_width: u32,
     pub(super) viewport_height: u32,
     pub(super) device_scale_factor: f64,
