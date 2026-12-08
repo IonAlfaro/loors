@@ -7,6 +7,18 @@ import { saveAgentAuxMap, makeSessionId, normWs, displaySessionTitle, saveStored
 import { useAgentEventStream } from "../useAgentEventStream";
 import type { AgentWorkspaceCore } from "./workspaceCore";
 
+/**
+ * Files that should not be offered for browsing or pinning: anything inside a dot-folder (.work holds
+ * a workflow's scratch runs, .loors its internal state) and real `.env` files, whose secrets must
+ * not end up in a model's context by one stray click. `.env.example`-style templates stay.
+ */
+function isHiddenProjectFile(rel: string): boolean {
+  const parts = rel.split(/[\\/]/);
+  if (parts.slice(0, -1).some((part) => part.startsWith("."))) return true;
+  const name = parts[parts.length - 1] ?? "";
+  return /^\.env(\..+)?$/i.test(name) && !/\.(example|sample|template)$/i.test(name);
+}
+
 export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
   const {
     locale,
@@ -333,7 +345,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
       invoke<string[]>("find_workspace_files", { workspace, query: fileFilter })
         .then(files => {
           if (cancelled || sessionRef.current.workspace !== workspace) return;
-          setWorkspaceFiles(files);
+          setWorkspaceFiles(files.filter((file) => !isHiddenProjectFile(file)));
           setFileScanState("ready");
         })
         .catch(() => {
@@ -700,7 +712,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
         workspace: session.workspace || ".",
         query: q,
       });
-      if (current()) setPinResults(matches.slice(0, 12));
+      if (current()) setPinResults(matches.filter((file) => !isHiddenProjectFile(file)).slice(0, 12));
     } catch {
       if (current()) setPinResults([]);
     }
