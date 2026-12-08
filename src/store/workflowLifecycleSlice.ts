@@ -19,6 +19,7 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
     });
   },
   newWorkflow: () => {
+    if (!get().activeHarnessTabId) get().createHarnessTab();
     const prevNodes = get().nodes;
     const storeActiveModel = get().activeModelPath.trim();
     const prevNodeModel = String(

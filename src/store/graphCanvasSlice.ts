@@ -129,6 +129,8 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
   },
 
   addNode: (kind, position) => {
+    // Nothing is loaded: there is no document to add to.
+    if (!get().activeHarnessTabId) return;
     const bp = NODE_BLUEPRINTS[kind];
     const count = get().nodes.length;
     const id = `${kind}-${Date.now().toString(36)}`;
@@ -153,6 +155,8 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
   },
 
   addNodeConnected: (kind, anchorId) => {
+    // Nothing is loaded: there is no document to add to.
+    if (!get().activeHarnessTabId) return;
     const state = get();
     const anchor = state.nodes.find((n) => n.id === (anchorId ?? state.selectedNodeId));
     if (!anchor || isResourceKind(anchor.data.kind)) {

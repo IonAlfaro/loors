@@ -86,6 +86,7 @@ export function useStudioHandlers(prev: StudioCore) {
   };
 
   const handleRun = async (startNodeId?: string) => {
+    if (!useGraphStore.getState().activeHarnessTabId) return;
     setBanner(null);
 
     if (agentRunning) {
@@ -349,6 +350,7 @@ export function useStudioHandlers(prev: StudioCore) {
 
   const getHarnessSnapshot = (tabId: string) => {
     const state = useGraphStore.getState();
+    if (!tabId) return undefined;
     return tabId === state.activeHarnessTabId
       ? state
       : state.harnessTabs.find((tab) => tab.id === tabId);

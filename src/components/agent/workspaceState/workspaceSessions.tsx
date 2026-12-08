@@ -21,6 +21,8 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     setSessions,
     localModels,
     setLocalModels,
+    localModelsScanned,
+    setLocalModelsScanned,
     modelPickerOpen,
     setModelPickerOpen,
     modelPickerQuery,
@@ -106,6 +108,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
           (m) => !parseGgufMetadata(m.path, undefined, m.architecture).isMmproj
         );
         setLocalModels(mainModels);
+        setLocalModelsScanned(true);
         setSession((prev) => {
           // A global loaded model is only a default for an unconfigured chat.
           if (prev.modelPath || runningTurns.current.has(prev.id)) return prev;
@@ -126,7 +129,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
         });
       })
       .catch(() => {});
-  }, [activeModelPath, defaultHarnessModel, runningTurns, setLocalModels, setSession]);
+  }, [activeModelPath, defaultHarnessModel, runningTurns, setLocalModels, setLocalModelsScanned, setSession]);
 
   useEffect(() => {
     refreshSessions();
@@ -282,16 +285,20 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     [localModels, session.modelPath]
   );
 
+  // A saved local model whose file no longer exists is not an active model.
+  const activeModelMissing = Boolean(
+    session.modelPath && !isCloudModelPath(session.modelPath) && localModelsScanned && !activeLocalFile
+  );
   const activeModelMeta = useMemo(
     () =>
-      session.modelPath
+      session.modelPath && !activeModelMissing
         ? parseGgufMetadata(
             session.modelPath,
             activeLocalFile ? activeLocalFile.size_mb * 1024 * 1024 : undefined,
             activeLocalFile?.architecture
           )
         : null,
-    [session.modelPath, activeLocalFile]
+    [session.modelPath, activeLocalFile, activeModelMissing]
   );
 
   const groupedPickerModels = useAgentModelGroups(localModels, modelPickerQuery);

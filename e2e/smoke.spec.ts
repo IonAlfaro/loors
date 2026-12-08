@@ -95,3 +95,21 @@ test("a node can be deleted from the canvas with the keyboard", async ({ page })
   await expect(page.locator(".react-flow__node", { hasText: "Python Kernel" })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("closing the last harness leaves Studio with nothing loaded, and it can be reopened", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  await openApp(page);
+  await openStudio(page);
+  const closeButtons = page.locator(".harness-tab-close");
+  while (await closeButtons.count() > 0) {
+    await closeButtons.first().click();
+    const discard = page.getByRole("button", { name: /discard|don.t save/i });
+    if (await discard.isVisible().catch(() => false)) await discard.click();
+  }
+  await expect(page.getByText("No harness loaded")).toBeVisible();
+  await expect(page.locator(".harness-save-btn")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /step.* left|^Run$/i })).toHaveCount(0);
+  await page.getByRole("button", { name: "New harness" }).click();
+  await expect(page.getByRole("dialog", { name: "New workflow" })).toBeVisible();
+  expect(errors).toEqual([]);
+});

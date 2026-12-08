@@ -33,6 +33,8 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
   const L = (en: string, es: string) => (locale === "es" ? es : en);
   const workflowName = useGraphStore((s) => s.workflowName);
   const exportWorkflow = useGraphStore((s) => s.exportWorkflow);
+  // With nothing loaded there is no document to save or export.
+  const hasHarness = useGraphStore((s) => s.activeHarnessTabId !== "");
   const importWorkflow = useGraphStore((s) => s.importWorkflow);
   const loadTemplate = useGraphStore((s) => s.loadTemplate);
 
@@ -81,6 +83,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
   if (!open) return null;
 
   const handleSaveLibrary = async () => {
+    if (!hasHarness) return;
     setErrorMsg(null);
     setStatusMsg(null);
     try {
@@ -135,6 +138,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
   };
 
   const handleDownloadFile = async () => {
+    if (!hasHarness) return;
     const data = exportWorkflow();
     const content = JSON.stringify(data, null, 2);
     setErrorMsg(null);
@@ -179,6 +183,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
   };
 
   const handleCopyJson = async () => {
+    if (!hasHarness) return;
     const content = JSON.stringify(exportWorkflow(), null, 2);
     try {
       await navigator.clipboard.writeText(content);
@@ -250,6 +255,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
               className="btn-primary"
               title={workflowName}
               onClick={handleSaveLibrary}
+              disabled={!hasHarness}
             >
               <Save size={14} />
               <span>{t("library.save")}</span>
@@ -258,15 +264,16 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
               type="button"
               className="btn-secondary"
               onClick={handleDownloadFile}
-              disabled={exporting}
+              disabled={exporting || !hasHarness}
             >
-              <Download size={14} />
+              <Upload size={14} />
               <span>{t("library.export")}</span>
             </button>
             <button
               type="button"
               className="btn-secondary"
               onClick={handleCopyJson}
+              disabled={!hasHarness}
             >
               <ClipboardCopy size={14} />
               <span>{t("library.copyJson")}</span>
@@ -276,7 +283,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
               className="btn-secondary"
               onClick={() => fileRef.current?.click()}
             >
-              <Upload size={14} />
+              <Download size={14} />
               <span>{t("library.import")}</span>
             </button>
             <input
@@ -453,7 +460,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                   disabled={!pasteJson.trim()}
                   onClick={handleImportPaste}
                 >
-                  <Upload size={14} />
+                  <Download size={14} />
                   <span>{L("Import pasted JSON", "Importar JSON pegado")}</span>
                 </button>
               </div>

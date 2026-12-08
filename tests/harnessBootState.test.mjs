@@ -79,3 +79,14 @@ test("cloud review hydration keeps only known tabs and string model paths", () =
   })]]));
   assert.deepEqual(loadCloudReview(["tab-1", "empty"], () => storage), { "tab-1": ["cloud::openai::model"] });
 });
+test("an empty saved tab list with no active tab restores to nothing loaded", () => {
+  const empty = loadInitialTabsState(fallback, () => storageWith(new Map([
+    [TABS_STORAGE_KEY, JSON.stringify({ activeId: "", tabs: [] })],
+  ])));
+  assert.deepEqual(empty.tabs, []);
+  assert.equal(empty.activeId, "");
+  const legacy = loadInitialTabsState(fallback, () => storageWith(new Map([
+    [TABS_STORAGE_KEY, JSON.stringify({ activeId: "x", tabs: [] })],
+  ])));
+  assert.equal(legacy.tabs[0].id, "tab-fallback");
+});
