@@ -1,4 +1,5 @@
 import type { MutableRefObject } from "react";
+import { sharedContextPool } from "./contextPool";
 import {
   isCloudModelPath,
   isLocalApiModelPath,
@@ -12,6 +13,7 @@ interface ContextMeterInput {
   contextUsage: Record<string, Extract<AgentChatEvent, { type: "context_usage" }>>;
   contextProfile: { modelPath: string; profile: ModelTuningProfile } | null;
   isCurrentRunning: boolean;
+  runningSessionIds: string[];
   compactDraft: { key: string; tokens: number } | null;
   setCompactDraft: (draft: { key: string; tokens: number } | null) => void;
   sessionRef: MutableRefObject<AgentSession>;
@@ -26,6 +28,7 @@ export function useAgentContextMeter({
   contextUsage,
   contextProfile,
   isCurrentRunning,
+  runningSessionIds,
   compactDraft,
   setCompactDraft,
   sessionRef,
@@ -60,6 +63,10 @@ export function useAgentContextMeter({
     void persistSession({ ...current, compactAtTokens: tokens });
   };
   const usedPct = effectiveMaxTokens && usage ? (usage.used_tokens / effectiveMaxTokens) * 100 : 0;
+  const pool = sharedContextPool(contextUsage, runningSessionIds, session.modelPath, !cloudContext && !localApiModel);
+  const poolChats = pool.chats;
+  const poolUsedTokens = pool.usedTokens;
+  const poolPct = effectiveMaxTokens ? (poolUsedTokens / effectiveMaxTokens) * 100 : 0;
   const formatTokens = (tokens: number) => tokens.toLocaleString(locale);
   const contextLabel = locale === "es" ? "Contexto" : "Context";
   const contextLevel = usedPct >= 90 ? "high" : usedPct >= compactPct && compactPct > 0 ? "warn" : "ok";
@@ -84,6 +91,9 @@ export function useAgentContextMeter({
     compactPct,
     commitCompactThreshold,
     usedPct,
+    poolChats,
+    poolUsedTokens,
+    poolPct,
     formatTokens,
     contextLabel,
     contextLevel,
