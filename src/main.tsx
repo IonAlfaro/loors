@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { PanelRoot } from "./components/PanelRoot";
 import "./index.css";
 import { initTheme } from "./lib/theme";
+import { installPopoverFit } from "./lib/popoverFit";
 
 import { isTauriDesktop, recordDiagnostic } from "./lib/bridge";
 
@@ -15,6 +16,7 @@ window.addEventListener("unhandledrejection", () => {
 });
 recordDiagnostic("INFO", "Webview starting");
 initTheme();
+installPopoverFit();
 
 // The desktop app is not a web page: hide the WebView's own right-click menu (Back, Reload,
 // Inspect…). Keep it where it is useful: editable fields (cut/copy/paste), selected text
