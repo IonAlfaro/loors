@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
-import { ChevronDown, ChevronRight, FileCode2, FileText, Folder, FolderOpen, Pin } from "lucide-react";
+import { useContextMenu } from "../ContextMenu";
+import { ChevronDown, ChevronRight, Copy, FileCode2, FileText, Folder, FolderOpen, Pin } from "lucide-react";
 
 export interface TreeNode {
   name: string;
@@ -71,6 +72,7 @@ export function WorkspaceFileTree({
   onTogglePin: (relPath: string) => void;
 }) {
   const { locale } = useI18n();
+  const contextMenu = useContextMenu();
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const tree = buildFileTree(files);
 
@@ -116,6 +118,21 @@ export function WorkspaceFileTree({
         className={`vsc-tree-row is-file ${isPinned ? "is-pinned" : ""}`}
         style={{ paddingLeft: 22 + depth * 14 }}
         onClick={() => onOpenFile(node.path)}
+        onContextMenu={(event) => {
+          const es = locale === "es";
+          contextMenu.open(event, [
+            { id: "open", icon: <FileText size={14} />, label: es ? "Abrir" : "Open", onSelect: () => onOpenFile(node.path) },
+            {
+              id: "pin", icon: <Pin size={14} />,
+              label: isPinned ? (es ? "Desfijar del chat" : "Unpin from chat") : (es ? "Fijar al contexto del chat" : "Pin to chat context"),
+              onSelect: () => onTogglePin(node.path),
+            },
+            {
+              id: "copy", icon: <Copy size={14} />, label: es ? "Copiar ruta" : "Copy path",
+              separatorBefore: true, onSelect: () => void navigator.clipboard?.writeText(node.path).catch(() => undefined),
+            },
+          ]);
+        }}
         title={node.path}
       >
         <span className="vsc-tree-file-icon">
@@ -142,5 +159,5 @@ export function WorkspaceFileTree({
     );
   };
 
-  return <div className="vsc-tree-root">{tree.map((n) => renderNode(n, 0))}</div>;
+  return <div className="vsc-tree-root">{tree.map((n) => renderNode(n, 0))}{contextMenu.menu}</div>;
 }

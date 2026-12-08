@@ -4,6 +4,8 @@ import {
   ChevronDown,
   ChevronUp,
   CircleAlert,
+  Copy,
+  Crosshair,
   FileSpreadsheet,
   FileText,
   RefreshCw,
@@ -13,6 +15,7 @@ import { invoke } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import { AgentDiff } from "./AgentDiff";
+import { hasTextSelection, useContextMenu } from "./ContextMenu";
 
 const STATUS_LABELS: Record<string, { en: string; es: string }> = {
   idle: { en: "Ready", es: "Listo" },
@@ -43,6 +46,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
   const consoleOpen = useGraphStore((s) => s.consoleOpen);
   const setConsoleOpen = useGraphStore((s) => s.setConsoleOpen);
   const clearLogs = useGraphStore((s) => s.clearLogs);
+  const contextMenu = useContextMenu();
 
   const [tab, setTab] = useState<"logs" | "diff" | "swarm">("logs");
   // The Swarm board only exists when the workflow has a Swarm node.
@@ -182,6 +186,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
       className={`console-panel ${consoleOpen ? "open" : "collapsed"}`}
       style={consoleOpen ? { height: panelHeight } : undefined}
     >
+      {contextMenu.menu}
       {consoleOpen && (
         <div
           className="console-resizer"
@@ -510,7 +515,26 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             </div>
           ) : (
             filteredLogs.map((entry) => (
-              <div key={entry.id} className={`log-line stream-${entry.stream}`}>
+              <div key={entry.id} className={`log-line stream-${entry.stream}`}
+                onContextMenu={(event) => {
+                  if (hasTextSelection()) return;
+                  const es = locale === "es";
+                  const format = (e: typeof entry) => `${e.timestamp} #${e.iteration} ${e.nodeTitle} [${e.stream}] ${e.text}`;
+                  const copy = (text: string) => void navigator.clipboard?.writeText(text).catch(() => undefined);
+                  contextMenu.open(event, [
+                    { id: "line", icon: <Copy size={14} />, label: es ? "Copiar línea" : "Copy line", onSelect: () => copy(format(entry)) },
+                    { id: "text", icon: <Copy size={14} />, label: es ? "Copiar solo el texto" : "Copy text only", onSelect: () => copy(entry.text) },
+                    ...(nodeIds.has(entry.nodeId)
+                      ? [{ id: "node", icon: <Crosshair size={14} />, label: es ? "Centrar el nodo" : "Center node", onSelect: () => onFocusNode(entry.nodeId) }]
+                      : []),
+                    {
+                      id: "all", icon: <Copy size={14} />, separatorBefore: true,
+                      label: es ? `Copiar los ${filteredLogs.length} registros visibles` : `Copy the ${filteredLogs.length} visible entries`,
+                      onSelect: () => copy(filteredLogs.map(format).join("\n")),
+                    },
+                    { id: "clear", icon: <Trash2 size={14} />, danger: true, label: es ? "Limpiar logs" : "Clear logs", onSelect: clearLogs },
+                  ]);
+                }}>
                 <span className="log-time">{entry.timestamp}</span>
                 <span className="log-iter">#{entry.iteration}</span>
                 {nodeIds.has(entry.nodeId) ? (

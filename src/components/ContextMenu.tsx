@@ -98,6 +98,9 @@ function ContextMenu({ at, onClose }: { at: OpenAt; onClose: () => void }) {
  * Right-click menus. `open(event, items)` shows the menu at the cursor; render `menu` once in
  * the component. Menus are a shortcut to actions that also exist as buttons, never the only way.
  */
+/** A right click on selected text keeps the native Copy menu instead of ours. */
+export const hasTextSelection = () => Boolean(window.getSelection()?.toString());
+
 export function useContextMenu() {
   const [at, setAt] = useState<OpenAt | null>(null);
   const close = useCallback(() => setAt(null), []);

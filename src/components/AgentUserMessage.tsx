@@ -1,5 +1,6 @@
 import { memo, type CSSProperties } from "react";
-import { RotateCcw } from "lucide-react";
+import { Copy, RotateCcw } from "lucide-react";
+import { hasTextSelection, useContextMenu } from "./ContextMenu";
 import type { AgentChatMessage } from "../types/graph";
 
 export function getAttachmentBadge(pathOrName: string): { tag: string; cls: string } {
@@ -25,8 +26,21 @@ export const AgentUserMessage = memo(function AgentUserMessage({ msg, locale, ca
   onRetry: (msg: AgentChatMessage) => void;
 }) {
   const historyStyle: CSSProperties | undefined = deferred ? { contentVisibility: "auto", containIntrinsicSize: "auto 160px" } : undefined;
+  const contextMenu = useContextMenu();
+  const es = locale === "es";
   return (
-    <div className="agent-user-row" style={historyStyle}>
+    <div className="agent-user-row" style={historyStyle}
+      onContextMenu={(event) => {
+        if (hasTextSelection()) return;
+        contextMenu.open(event, [
+          {
+            id: "copy", icon: <Copy size={14} />, label: es ? "Copiar mensaje" : "Copy message",
+            disabled: !msg.content, onSelect: () => void navigator.clipboard?.writeText(msg.content).catch(() => undefined),
+          },
+          ...(canRetry ? [{ id: "retry", icon: <RotateCcw size={14} />, label: es ? "Reintentar" : "Retry", onSelect: () => onRetry(msg) }] : []),
+        ]);
+      }}>
+      {contextMenu.menu}
                       <div className="agent-user-bubble">
                         {msg.attachments && msg.attachments.length > 0 && (
                           <div className="user-msg-attachments">

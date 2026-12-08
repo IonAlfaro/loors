@@ -3,6 +3,7 @@ import { memo, type CSSProperties, type ComponentProps } from "react";
 import { Bot, Check, Copy, RefreshCw } from "lucide-react";
 import { MarkdownContent, ModelLoadInlineBar, ThinkingDisclosure, ToolCallGroup } from "./ChatActivity";
 import { invoke } from "../lib/bridge";
+import { hasTextSelection, useContextMenu } from "./ContextMenu";
 import type { AgentChatMessage } from "../types/graph";
 
 interface Props {
@@ -27,6 +28,7 @@ interface Props {
 }
 
 export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, sessionId, active, continuation, callOwners, deferred, locale, modelPath, thinkingOpen, copied, modelLoadProgress, expandedTools, savedShots, onCopy, onToggleThinking, onToggleTool, onUndo }: Props) {
+  const contextMenu = useContextMenu();
   const historyStyle: CSSProperties | undefined = deferred ? { contentVisibility: "auto", containIntrinsicSize: "auto 160px" } : undefined;
                 const isLastMsg = active;
                 const hasMetrics = [msg.tokensPerSecond, msg.promptTokens, msg.prefillMs, msg.generationMs, msg.inferenceMs].some(value => value != null);
@@ -79,7 +81,15 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                 ) : null;
 
                 return (
-                  <div style={historyStyle} className={`agent-assistant-row${continuation ? " agent-assistant-continuation" : ""}`}>
+                  <div style={historyStyle} className={`agent-assistant-row${continuation ? " agent-assistant-continuation" : ""}`}
+                    onContextMenu={(event) => {
+                      if (hasTextSelection()) return;
+                      contextMenu.open(event, [{
+                        id: "copy", icon: <Copy size={14} />, label: es ? "Copiar mensaje" : "Copy message",
+                        disabled: !msg.content, onSelect: () => onCopy(msg.id, msg.content),
+                      }]);
+                    }}>
+                    {contextMenu.menu}
                     <div className="agent-assistant-head">
                       {!continuation && (
                         <span className="agent-model-tag agent-model-name" title={modelPath || undefined}>

@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Pencil,
+  Plus,
   Search,
   Trash2,
   Wrench,
@@ -17,6 +18,7 @@ import { useGraphStore } from "../store/useGraphStore";
 import { getNodeDescription, getNodeLabel, useI18n, type TranslationKey } from "../i18n";
 import { NodeIcon } from "./nodes/LoorsNode";
 import { CustomNodeModal } from "./CustomNodeModal";
+import { useContextMenu } from "./ContextMenu";
 
 const NODE_SECTIONS: { id: string; titleKey: TranslationKey; kinds: LoorsNodeKind[] }[] = [
   {
@@ -99,6 +101,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
   const editingCustomNode = useGraphStore((s) => s.editingCustomNode);
   const setEditingCustomNode = useGraphStore((s) => s.setEditingCustomNode);
 
+  const contextMenu = useContextMenu();
   const [createOpen, setCreateOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({
@@ -274,6 +277,18 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                 tabIndex={0}
                 className="palette-item compact-row"
                 title={def.description || `${def.runner} custom`}
+                onContextMenu={(event) => contextMenu.open(event, [
+                  { id: "add", icon: <Plus size={14} />, label: locale === "es" ? "Añadir al flujo" : "Add to workflow", onSelect: () => addCustomNodeToCanvas(def) },
+                  {
+                    id: "edit", icon: <Pencil size={14} />, label: locale === "es" ? "Editar nodo" : "Edit node",
+                    onSelect: () => { setEditingCustomNode(def); setCreateOpen(true); },
+                  },
+                  {
+                    id: "delete", icon: <Trash2 size={14} />, danger: true, separatorBefore: true,
+                    label: locale === "es" ? "Eliminar nodo" : "Delete node",
+                    onSelect: () => void handleDeleteCustom({ stopPropagation() {} } as React.MouseEvent, def.id),
+                  },
+                ])}
                 onClick={() => addCustomNodeToCanvas(def)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") addCustomNodeToCanvas(def);
@@ -316,6 +331,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
         </aside>
       )}
 
+      {contextMenu.menu}
       <CustomNodeModal
         open={createOpen || editingCustomNode !== null}
         initialDef={editingCustomNode}
