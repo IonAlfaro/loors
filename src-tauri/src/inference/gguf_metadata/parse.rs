@@ -469,7 +469,11 @@ impl GgufMetadata {
     /// Upper-bound cache size for an architecture Loors has no exact layout for: every attention
     /// layer stored at full size. Compressed or windowed attention takes less, so this can only
     /// overstate. For showing a range to the user, never for sizing a load.
-    pub(in super::super) fn approx_kv_bytes_per_token(&self, cache_k: &str, cache_v: &str) -> Option<u64> {
+    pub(in super::super) fn approx_kv_bytes_per_token(
+        &self,
+        cache_k: &str,
+        cache_v: &str,
+    ) -> Option<u64> {
         if !self.uniform_attention {
             return None;
         }

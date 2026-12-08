@@ -393,6 +393,9 @@ fn an_unknown_architecture_gets_an_upper_bound_from_its_own_layout_keys() {
     // 10 layers x 2 KV heads x (256 + 256) elements x 2 bytes.
     assert_eq!(meta.approx_kv_bytes_per_token("f16", "f16"), Some(20480));
     assert!(meta.approx_kv_bytes_per_token("q8_0", "q8_0") < Some(20480));
-    let without_layers = GgufMetadata { approx_attention_layers: None, ..meta };
+    let without_layers = GgufMetadata {
+        approx_attention_layers: None,
+        ..meta
+    };
     assert_eq!(without_layers.approx_kv_bytes_per_token("f16", "f16"), None);
 }
