@@ -172,6 +172,11 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
     if let Err(err) = ensure_session_tab(session, agent_session_key, true).await {
         return json!({ "ok": false, "error": err }).to_string();
     }
+    let coordinate = |name: &str| args.get(name).and_then(Value::as_f64);
+    let extras = drive::ActionExtras {
+        point: coordinate("x").zip(coordinate("y")),
+        submit: args.get("submit").and_then(Value::as_bool).unwrap_or(false),
+    };
     let res = drive_cdp_action(
         session,
         agent_session_key,
@@ -182,6 +187,7 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         key,
         script,
         direction,
+        extras,
         &screenshot_path,
         &state_path,
     )
