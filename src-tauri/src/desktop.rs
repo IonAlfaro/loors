@@ -40,6 +40,7 @@ mod agent_cmds;
 mod architect_commands;
 mod model_cmds;
 mod notify;
+mod picker_guard;
 mod recovery;
 mod settings_cmds;
 mod trigger_cmds;

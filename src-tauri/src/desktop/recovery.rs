@@ -49,6 +49,9 @@ pub(super) async fn pick_recovery_directory(
     export: bool,
 ) -> Result<Option<std::path::PathBuf>, String> {
     use std::os::windows::ffi::OsStringExt;
+    let Some(_open) = super::picker_guard::PickerOpen::acquire() else {
+        return Ok(None);
+    };
     #[link(name = "kernel32")]
     extern "system" {
         fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;

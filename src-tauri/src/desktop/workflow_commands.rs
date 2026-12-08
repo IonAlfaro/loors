@@ -181,6 +181,9 @@ pub(super) async fn pick_json_file(
     default_name: &str,
     title: &str,
 ) -> Result<Option<std::path::PathBuf>, String> {
+    let Some(_open) = super::picker_guard::PickerOpen::acquire() else {
+        return Ok(None);
+    };
     let output = {
         #[cfg(target_os = "windows")]
         {
@@ -352,6 +355,10 @@ pub(super) fn date_stamp_is_iso_formatted() {
 
 #[tauri::command]
 pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    // A dialog is already open: do not stack another one.
+    let Some(_open) = super::picker_guard::PickerOpen::acquire() else {
+        return Ok(None);
+    };
     #[cfg(target_os = "windows")]
     {
         let init = initial_dir.unwrap_or_default().replace('\'', "''");
