@@ -117,7 +117,6 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
                 className={`effort-pill-btn${activeModelPath ? "" : " is-empty"}`}
                 title={activeModelPath || L("Choose model", "Elegir modelo")}
                 onClick={() => setModelMenuOpen((v) => !v)}
-                style={{ maxWidth: 175 }}
               >
                 {activeModelPath.startsWith("cloud::") && (
                   <Cloud size={12} className="u-info u-shrink-0" />
