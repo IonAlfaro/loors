@@ -1,0 +1,1002 @@
+.activity-think-body {
+  margin: 4px 0 6px 7px;
+  padding: 6px 12px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow-y: auto;
+  font-family: inherit;
+}
+
+.activity-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 0 8px;
+}
+
+.activity-tool-list--grouped {
+  margin: 0;
+}
+
+/* ── Grouped tool activity (last 3 visible, rest collapsible) ── */
+
+.activity-tool-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 0 8px;
+  padding: 3px;
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--overlay) 7%, transparent);
+  background: color-mix(in srgb, var(--overlay) 1.8%, transparent);
+}
+
+.activity-tool-group.is-open {
+  background: color-mix(in srgb, var(--overlay) 2.6%, transparent);
+  border-color: color-mix(in srgb, var(--overlay) 10%, transparent);
+}
+
+.activity-tool-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 7px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.activity-tool-group-head:hover {
+  background: color-mix(in srgb, var(--overlay) 5.5%, transparent);
+  color: var(--text-primary);
+}
+
+.activity-tool-group-chev {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.activity-tool-group-head > .spin {
+  color: var(--accent-fg);
+  flex-shrink: 0;
+}
+
+.activity-tool-group-title {
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.activity-tool-group-summary {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.activity-tool-group-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.activity-tool-group-fail {
+  font-style: normal;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.activity-tool-group-count {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--overlay) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--overlay) 10%, transparent);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-tool-group-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  margin: 0 0 0 2px;
+  padding: 2px 8px;
+  border: 1px dashed color-mix(in srgb, var(--overlay) 16%, transparent);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-family: inherit;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.activity-tool-group-more:hover {
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.activity-tool-group-more.is-collapse {
+  align-self: center;
+  border-style: solid;
+  margin-top: 1px;
+}
+
+/* Grouped rows are visually lighter to avoid a wall of boxes */
+.activity-tool-list--grouped .activity-tool-row {
+  border-color: color-mix(in srgb, var(--overlay) 7.5%, transparent);
+  background: color-mix(in srgb, var(--scrim) 34%, transparent);
+}
+
+.activity-tool-list--grouped .activity-tool-head {
+  padding: 3px 7px;
+  min-height: 25px;
+  font-size: var(--fs-sm);
+}
+
+.activity-tool-row {
+  border-radius: var(--r-sm);
+  border: 1px solid color-mix(in srgb, var(--overlay) 12%, transparent);
+  background: color-mix(in srgb, var(--scrim) 42%, transparent);
+  overflow: hidden;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.activity-tool-row.status-running {
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  background: color-mix(in srgb, var(--info) 6%, transparent);
+}
+
+.activity-tool-row.status-error,
+.activity-tool-row.status-rejected,
+.activity-tool-row.status-denied,
+.activity-tool-row.status-cancelled,
+.activity-tool-row.status-timeout {
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+}
+
+.activity-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  font-size: var(--fs-sm);
+  min-height: 28px;
+}
+
+.activity-tool-head.is-clickable {
+  cursor: pointer;
+}
+
+.activity-tool-head.is-clickable:hover {
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+}
+
+.activity-tool-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--success);
+}
+
+.activity-tool-row.status-running .activity-tool-status {
+  color: var(--accent-fg);
+}
+
+.activity-tool-row.status-error .activity-tool-status,
+.activity-tool-row.status-rejected .activity-tool-status,
+.activity-tool-row.status-denied .activity-tool-status,
+.activity-tool-row.status-cancelled .activity-tool-status,
+.activity-tool-row.status-timeout .activity-tool-status {
+  color: var(--danger);
+}
+
+.activity-tool-row.status-pending_review .activity-tool-status {
+  color: var(--warning);
+}
+
+.activity-tool-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.activity-tool-verb {
+  color: var(--text-2);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.activity-tool-target {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-sm);
+  flex: 1;
+  min-width: 0;
+}
+
+.activity-tool-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.activity-tool-ms {
+  font-size: var(--fs-xs);
+  color: var(--subtle);
+}
+
+.activity-tool-chev {
+  display: inline-flex;
+  align-items: center;
+  color: var(--subtle);
+}
+
+.activity-tool-body {
+  border-top: 1px solid color-mix(in srgb, var(--overlay) 10%, transparent);
+  padding: 6px 9px;
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.composer-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.composer-queue-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
+  background: var(--panel-2);
+  animation: queueSlideIn 0.25s ease-out;
+}
+
+@keyframes queueSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.composer-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.composer-queue-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--accent-fg);
+}
+
+.composer-queue-resume {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  padding: 2px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.composer-queue-resume:hover {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  color: var(--text);
+  transform: translateY(-1px);
+}
+
+.composer-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 120px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--accent) 30%, transparent) transparent;
+}
+
+.composer-queue-list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.composer-queue-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.composer-queue-list::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 999px;
+}
+
+.composer-queue-list::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.composer-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--scrim) 65%, transparent);
+  border: 1px solid color-mix(in srgb, var(--overlay) 8%, transparent);
+  font-size: var(--fs-sm);
+  color: var(--text);
+  transition: all 0.15s ease;
+  animation: queueItemFadeIn 0.2s ease-out;
+}
+
+@keyframes queueItemFadeIn {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.composer-queue-item:hover {
+  background: color-mix(in srgb, var(--scrim) 75%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.composer-queue-item.is-first {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-left: 2px solid var(--accent-fg);
+  border-color: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.composer-queue-item.is-first .composer-queue-idx {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent-fg);
+}
+
+.composer-queue-idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  color: var(--subtle);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.composer-queue-clip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-fg);
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+
+.composer-queue-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-queue-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--subtle);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: var(--r-xs);
+  opacity: 0;
+  transition: all 0.15s ease;
+}
+
+.composer-queue-item:hover .composer-queue-del {
+  opacity: 1;
+}
+
+.composer-queue-del:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+}
+
+.architect-input-bar {
+  align-items: flex-end;
+}
+
+
+/* ── Markdown Content Renderer ── */
+
+.md-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--fs-md);
+  line-height: 1.6;
+  color: var(--text);
+  white-space: normal;
+  word-break: break-word;
+}
+
+.md-p {
+  margin: 0;
+}
+
+.md-h {
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.3;
+  margin-top: 4px;
+}
+
+.md-h1 {
+  font-size: var(--fs-xl);
+  padding-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--overlay) 9%, transparent);
+}
+
+.md-h2 {
+  font-size: var(--fs-lg);
+}
+
+.md-h3 {
+  font-size: var(--fs-lg);
+  color: var(--text-2);
+}
+
+.md-h4 {
+  font-size: var(--fs-md);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.md-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.md-list li {
+  padding-left: 2px;
+}
+
+.md-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-sm);
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+  color: var(--text);
+}
+
+.md-link {
+  color: var(--accent-fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md-quote {
+  margin: 0;
+  padding: 4px 10px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--text-2);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+.md-hr {
+  border: none;
+  border-top: 1px solid color-mix(in srgb, var(--overlay) 10%, transparent);
+  margin: 4px 0;
+}
+
+.md-code-wrap {
+  border: 1px solid color-mix(in srgb, var(--overlay) 9%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--accent) 72%, transparent);
+  overflow: hidden;
+}
+
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  background: color-mix(in srgb, var(--scrim) 85%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--overlay) 12%, transparent);
+}
+
+.md-code-lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  text-transform: lowercase;
+}
+
+.md-code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: var(--r-xs);
+}
+
+.md-code-copy:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+}
+
+.md-code-pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre;
+}
+
+.md-table-wrap {
+  overflow-x: auto;
+  border: 1px solid color-mix(in srgb, var(--overlay) 9%, transparent);
+  border-radius: var(--r-sm);
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+
+.md-table th,
+.md-table td {
+  padding: 6px 9px;
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, var(--overlay) 12%, transparent);
+}
+
+.md-table th {
+  background: color-mix(in srgb, var(--scrim) 75%, transparent);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.md-table tr:last-child td {
+  border-bottom: none;
+}
+
+/* ── Architect Composer with Attachments ── */
+
+.architect-drawer.is-drop-active {
+  outline: 2px dashed color-mix(in srgb, var(--accent) 70%, transparent);
+  outline-offset: -4px;
+}
+
+.architect-att-tray {
+  border-top: 1px solid color-mix(in srgb, var(--overlay) 8%, transparent);
+  background: color-mix(in srgb, var(--scrim) 55%, transparent);
+  padding: 6px 10px;
+}
+
+.architect-composer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--overlay) 9%, transparent);
+  background: color-mix(in srgb, var(--scrim) 75%, transparent);
+}
+
+.architect-composer-box textarea {
+  width: 100%;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  line-height: 1.45;
+}
+
+.architect-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.architect-attach-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+
+/* ── Live Model Unload / Load Progress (LM Studio style) ── */
+
+
+
+
+
+.topbar-load-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--overlay) 10%, transparent);
+  overflow: hidden;
+}
+
+.topbar-load-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.model-load-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 11px;
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  background: color-mix(in srgb, var(--info) 8%, transparent);
+  max-width: 360px;
+}
+
+.model-load-inline.is-unloading {
+  border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+
+.model-load-inline-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+
+.model-load-inline-msg {
+  flex: 1;
+  min-width: 0;
+}
+
+.model-load-inline-pct {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--accent-fg);
+  flex-shrink: 0;
+}
+
+.model-load-inline.is-unloading .model-load-inline-pct {
+  color: var(--warning);
+}
+
+.model-load-bar-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--overlay) 9%, transparent);
+  overflow: hidden;
+}
+
+.model-load-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.model-load-inline.is-unloading .model-load-bar-fill {
+  background: var(--warning);
+}
+
+
+/* ── Compact Thinking / Reasoning Effort Pill & Popover ── */
+
+.effort-pop-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.effort-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--overlay) 9%, transparent);
+  background: color-mix(in srgb, var(--scrim) 65%, transparent);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.effort-pill-btn:hover:not(:disabled),
+.effort-pill-btn.is-open {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--text);
+}
+
+.effort-pill-btn.is-off {
+  color: var(--subtle);
+}
+
+.effort-pill-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.effort-pill-chev {
+  color: var(--subtle);
+  margin-left: 1px;
+}
+
+.effort-popover {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  min-width: 220px;
+  padding: 6px;
+  border-radius: var(--r-lg);
+  border: 1px solid color-mix(in srgb, var(--overlay) 13%, transparent);
+  background: var(--panel-2);
+  box-shadow: 0 18px 44px color-mix(in srgb, var(--shadow) 78%, transparent), 0 0 0 1px color-mix(in srgb, var(--overlay) 4%, transparent);
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.effort-popover-title {
+  padding: 4px 8px 5px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--subtle);
+}
+
+.effort-pop-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.effort-pop-item:hover {
+  background: color-mix(in srgb, var(--overlay) 10%, transparent);
+}
+
+.effort-pop-item.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.effort-pop-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.effort-pop-item-label {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.effort-pop-item-desc {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+
+/* ── Antigravity-style Sidebar New Conversation & Composer Project Pill ── */
+
+.sidebar-top-action {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--overlay) 10%, transparent);
+}
+
+.sidebar-new-conv-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--overlay) 9%, transparent);
+  background: color-mix(in srgb, var(--scrim) 55%, transparent);
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.sidebar-new-conv-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--info) 70%, transparent);
+  border-color: color-mix(in srgb, var(--overlay) 28%, transparent);
+}
+
+.sidebar-new-conv-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.standalone-chats-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 6px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--overlay) 10%, transparent);
+  margin-bottom: 4px;
+}
+
+.projects-section-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px 4px;
+}
+
+.composer-context-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+}
+
+.composer-sep {
+  width: 1px;
+  height: 16px;
+  background: color-mix(in srgb, var(--overlay) 10%, transparent);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.composer-plus-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--overlay) 10%, transparent);
+  background: color-mix(in srgb, var(--overlay) 4%, transparent);
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.composer-plus-btn:hover,
+.composer-plus-btn.active {
+  background: color-mix(in srgb, var(--overlay) 9%, transparent);
+  border-color: color-mix(in srgb, var(--overlay) 20%, transparent);
+  color: var(--text);
+}
+
+.composer-env-bar {
+  max-width: 820px;
+  margin: 7px auto 0;
+  padding: 0 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.composer-env-left,
+.composer-env-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.composer-env-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.composer-env-pill:hover,
+.composer-env-pill.is-open {
+  background: color-mix(in srgb, var(--overlay) 5%, transparent);
+  border-color: color-mix(in srgb, var(--overlay) 9%, transparent);
+  color: var(--text);
+}

@@ -1,0 +1,182 @@
+.composer-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 860px;
+  margin-inline: auto;
+  padding-inline-end: 6px;
+}
+.composer-ctx-meter {
+  --context-accent: var(--text-2, var(--muted));
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-block-start: 6px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: nowrap;
+  cursor: default;
+}
+.composer-ctx-meter[data-level="warn"] { --context-accent: var(--warning); }
+.composer-ctx-meter[data-level="high"] { --context-accent: var(--danger); }
+.composer-ctx-bar {
+  position: relative;
+  width: 72px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border-strong);
+}
+.composer-ctx-bar .context-fill { background: var(--context-accent); }
+.composer-ctx-bar .context-marker { top: -2px; height: 8px; width: 1px; opacity: 0.7; }
+.composer-ctx-num { color: var(--text); }
+.composer-ctx-pct { color: var(--context-accent); font-weight: 600; }
+@media (max-width: 560px) { .composer-ctx-label, .composer-ctx-bar { display: none; } }
+.cs-limits label > span { font-size: var(--fs-md); font-weight: 500; color: var(--text); }
+.cs-limits label small { margin-top: 2px; font-size: var(--fs-sm); font-weight: 400; color: var(--muted); }
+.cs-limits fieldset { gap: 14px; }
+
+.web-fetch-settings { display: grid; gap: 10px; }
+.web-fetch-settings label { display: grid; gap: 4px; font-size: var(--fs-sm); color: var(--muted); }
+.web-fetch-settings input, .web-fetch-settings textarea {
+  width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--r-sm);
+  color: var(--text); background: var(--panel); font: inherit; font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-sm); resize: vertical;
+}
+.web-fetch-actions { display: flex; justify-content: flex-end; gap: 6px; }
+
+/* ---- Studio: side panels float over the canvas in narrow windows ------ */
+.loors-workspace.palette-overlay,
+.loors-workspace.inspector-overlay {
+  position: relative;
+}
+.loors-workspace.palette-overlay > .loors-sidebar {
+  position: absolute;
+  top: var(--header-h); /* keep the header (and its panel toggles) reachable */
+  bottom: 0;
+  left: 0;
+  width: min(280px, 80vw);
+  z-index: 30;
+  box-shadow: 8px 0 24px color-mix(in srgb, var(--shadow) 45%, transparent);
+}
+.loors-workspace.inspector-overlay > .loors-right-panel {
+  position: absolute;
+  top: var(--header-h);
+  bottom: 0;
+  right: 0;
+  width: min(380px, 92vw);
+  z-index: 30;
+  box-shadow: -8px 0 24px color-mix(in srgb, var(--shadow) 45%, transparent);
+}
+
+/* ---- Panel toggles sit at the outer edges of the view headers --------- */
+.panel-toggle { flex-shrink: 0; }
+.agent-session-header > .panel-toggle { margin-left: -6px; }
+.agent-session-header > .agent-session-identity { flex: 1; min-width: 0; }
+.harness-header > .panel-toggle:first-child { margin-left: -6px; }
+
+/* ---- Local-model status chip (rail) ------------------------------------ */
+.model-chip { position: relative; display: flex; justify-content: center; }
+.model-chip-dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 22%, transparent);
+}
+.model-chip-btn.is-loading { color: var(--info-fg); }
+.model-chip-pop {
+  position: absolute; left: calc(100% + 10px); bottom: 0; z-index: 80;
+  width: 260px; padding: 12px; display: flex; flex-direction: column; gap: 6px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-md);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--shadow) 50%, transparent);
+}
+.model-chip-pop-label { font-size: var(--fs-xs); color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.model-chip-pop-name { font-size: var(--fs-md); color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-chip-pop-meta { font-size: var(--fs-xs); color: var(--muted); }
+.model-chip-pop-actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.model-chip-pop-actions .btn-secondary { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---- Header: project is a label (the composer owns the picker); "+" menu --- */
+.header-crumb { color: var(--muted); font-size: var(--fs-md); max-width: 34%; min-width: 0; }
+.tab-add-menu { position: relative; display: flex; align-items: center; }
+/* fixed: the tab strip scrolls, which would clip an absolutely positioned menu */
+.tab-add-pop { position: fixed; bottom: auto; right: auto; z-index: 80; min-width: 210px; }
+.tab-add-pop .effort-pop-item { display: flex; align-items: center; justify-content: flex-start; gap: 10px; text-align: left; }
+.tab-add-pop .effort-pop-item > svg { flex-shrink: 0; }
+
+/* ---- Composer: effort, mode and permissions read as one control group --- */
+.composer-tune-group {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 1px;
+}
+.composer-tune-group > * + * { border-left: 1px solid var(--line); }
+.composer-tune-group .composer-env-pill,
+.composer-tune-group .effort-pill-btn { border-radius: var(--r-xs) !important; }
+
+/* ---- Inspector: collapsible groups ------------------------------------- */
+.insp-group { border-top: 1px solid var(--line); margin-top: 8px; }
+.insp-group > summary {
+  display: flex; align-items: center; gap: 6px; padding: 9px 2px; cursor: pointer;
+  list-style: none; user-select: none; color: var(--text-2); font-size: var(--fs-sm); font-weight: 600;
+}
+.insp-group > summary::-webkit-details-marker { display: none; }
+.insp-group > summary:hover { color: var(--text); }
+.insp-group-chev { transition: transform 0.12s; color: var(--muted); flex-shrink: 0; }
+.insp-group[open] > summary .insp-group-chev { transform: rotate(90deg); }
+.insp-group-hint { margin-left: auto; font-size: var(--fs-xs); font-weight: 500; color: var(--muted); }
+.insp-group-body { display: flex; flex-direction: column; gap: 12px; padding: 2px 0 10px; }
+
+/* ---- Conversation rows: hover must not change the row height ----------- */
+.project-chat-pill { height: 30px; box-sizing: border-box; padding-top: 0; padding-bottom: 0; }
+.project-chat-pill .chat-more-btn,
+.project-chat-pill .chat-del-btn {
+  width: 22px;
+  height: 22px;
+  min-width: 0;
+  padding: 0 !important;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ---- Settings: flat rows (label left, control right, divider) ----------- */
+.settings-preference-row,
+.settings-toggle-row {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  padding: 14px 2px;
+}
+
+/* Stop button inside the "Harness running" / "Agent running" header pills */
+.vram-unload { background: transparent; border: none; color: var(--accent-fg); cursor: pointer; padding: 0; display: inline-flex; }
+.vram-unload:hover { color: var(--text); }
+
+/* ---- Notice levels (error uses the base .hw-error look) ------------------ */
+.notice.is-warning {
+  color: var(--warning-fg);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+}
+.notice.is-info {
+  color: var(--info-fg);
+  background: color-mix(in srgb, var(--info) 10%, transparent);
+  border-color: color-mix(in srgb, var(--info) 30%, transparent);
+}
+.notice-action {
+  flex-shrink: 0; background: transparent; border: 1px solid currentColor; color: inherit;
+  border-radius: var(--r-sm); padding: 1px 8px; font-size: var(--fs-xs); cursor: pointer;
+}
+.notice-action:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+
+/* ---- Variable inserter: folded by default ------------------------------ */
+.var-details > summary {
+  cursor: pointer; list-style: none; user-select: none; width: fit-content;
+  margin-top: 6px; font-size: var(--fs-xs); color: var(--muted);
+}
+.var-details > summary::-webkit-details-marker { display: none; }
+.var-details > summary::before { content: "+ "; }
+.var-details[open] > summary::before { content: "2  "; }
+.var-details > summary:hover { color: var(--text); }

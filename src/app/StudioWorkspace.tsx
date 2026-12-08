@@ -61,13 +61,15 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
   const inspectorOverlay = viewportWidth < NARROW_INSPECTOR_PX;
   const setLeftPanelOpen = useGraphStore((st) => st.setLeftPanelOpen);
   const setRightPanelOpen = useGraphStore((st) => st.setRightPanelOpen);
-  // Entering a narrow window starts with the canvas free; the rail toggles reopen the panels.
+  // In a narrow window Studio starts with the canvas free (the panels float when reopened). The
+  // panel state is stored per mode and restored on every mode switch, so re-apply it on entry.
+  // Only Studio: Agent mode keeps its own sidebar as it was.
   useEffect(() => {
-    if (paletteOverlay) setLeftPanelOpen(false);
-  }, [paletteOverlay, setLeftPanelOpen]);
+    if (appMode === "harness" && paletteOverlay) setLeftPanelOpen(false);
+  }, [appMode, paletteOverlay, setLeftPanelOpen]);
   useEffect(() => {
-    if (inspectorOverlay) setRightPanelOpen(false);
-  }, [inspectorOverlay, setRightPanelOpen]);
+    if (appMode === "harness" && inspectorOverlay) setRightPanelOpen(false);
+  }, [appMode, inspectorOverlay, setRightPanelOpen]);
   return (
     <>
       <div
