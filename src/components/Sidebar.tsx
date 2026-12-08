@@ -22,7 +22,12 @@ const NODE_SECTIONS: { id: string; titleKey: TranslationKey; kinds: LoorsNodeKin
   {
     id: "essentials",
     titleKey: "sidebar.essentials",
-    kinds: ["task_input", "trigger", "agent", "shell", "llm_judge", "llm_dispatcher", "loop_guard", "for_each", "json_validator", "data_transform", "email", "output"],
+    kinds: ["task_input", "trigger", "agent", "shell", "llm_judge", "loop_guard", "output"],
+  },
+  {
+    id: "flow",
+    titleKey: "sidebar.flowData",
+    kinds: ["llm_dispatcher", "for_each", "json_validator", "data_transform"],
   },
   {
     id: "research",
@@ -43,6 +48,7 @@ const NODE_SECTIONS: { id: string; titleKey: TranslationKey; kinds: LoorsNodeKin
     id: "advanced",
     titleKey: "sidebar.advanced",
     kinds: [
+      "email",
       "condition",
       "human_gate",
       "git_checkpoint",
@@ -97,6 +103,8 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
   const [filter, setFilter] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({
     advanced: true,
+    documents: true,
+    context: true,
     custom: true,
   });
 
