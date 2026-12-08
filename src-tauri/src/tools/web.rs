@@ -11,7 +11,8 @@ pub(super) fn public_web_ip(ip: std::net::IpAddr) -> bool {
                 || (a == 100 && (64..=127).contains(&b))
                 || (a == 169 && b == 254)
                 || (a == 172 && (16..=31).contains(&b))
-                || (a == 192 && (b == 168 || b == 0 || (b == 88 && c == 99)))
+                || (a == 192
+                    && (b == 168 || (b == 0 && (c == 0 || c == 2)) || (b == 88 && c == 99)))
                 || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
                 || (a == 203 && b == 0 && c == 113))
         }
@@ -139,64 +140,89 @@ fn web_fetch_headers(settings: &WebFetchSettings) -> reqwest::header::HeaderMap 
 
 pub(super) async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
     let custom = load_web_fetch_settings();
-    let url = match reqwest::Url::parse(raw_url) {
-        Ok(u)
-            if matches!(u.scheme(), "http" | "https")
-                && u.username().is_empty()
-                && u.password().is_none() =>
-        {
-            u
-        }
+    let mut url = match reqwest::Url::parse(raw_url) {
+        Ok(u) => u,
         _ => return Err("Error: invalid public HTTP URL".into()),
     };
-    let Some(host) = url.host_str() else {
-        return Err("Error: missing host".into());
-    };
-    let port = url.port_or_known_default().unwrap_or(0);
-    if !matches!(port, 80 | 443) {
-        return Err("Error: unsupported web port".into());
-    }
-    let dns_host = host.trim_matches(&['[', ']'][..]);
-    let addresses = match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        tokio::net::lookup_host((dns_host, port)),
-    )
-    .await
-    {
-        Ok(Ok(addrs)) => addrs.collect::<Vec<_>>(),
-        _ => return Err("Error: DNS resolution failed".into()),
-    };
-    if addresses.is_empty() || addresses.iter().any(|a| !public_web_ip(a.ip())) {
-        return Err("Error: non-public destination rejected".into());
-    }
-    let Ok(client) = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(dns_host, &addresses)
-        .user_agent(if custom.user_agent.is_empty() {
-            DEFAULT_FETCH_USER_AGENT
-        } else {
-            custom.user_agent.as_str()
-        })
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-    else {
-        return Err("Error initializing HTTP client".into());
-    };
-    let resp = match client
-        .get(url)
-        .headers(web_fetch_headers(&custom))
-        .send()
+    // Redirects are followed by hand so every hop passes the same public-address checks.
+    let mut hops = 0;
+    let resp = loop {
+        if !(matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none())
+        {
+            return Err("Error: invalid public HTTP URL".into());
+        }
+        let Some(host) = url.host_str() else {
+            return Err("Error: missing host".into());
+        };
+        let port = url.port_or_known_default().unwrap_or(0);
+        if !matches!(port, 80 | 443) {
+            return Err("Error: unsupported web port".into());
+        }
+        let dns_host = host.trim_matches(&['[', ']'][..]).to_string();
+        let addresses = match tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::net::lookup_host((dns_host.as_str(), port)),
+        )
         .await
-    {
-        Ok(r) => r,
-        Err(_) => return Err("Error: HTTP request failed".into()),
+        {
+            Ok(Ok(addrs)) => addrs.collect::<Vec<_>>(),
+            _ => return Err("Error: DNS resolution failed".into()),
+        };
+        if addresses.is_empty() || addresses.iter().any(|a| !public_web_ip(a.ip())) {
+            return Err("Error: non-public destination rejected".into());
+        }
+        let Ok(client) = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(&dns_host, &addresses)
+            .user_agent(if custom.user_agent.is_empty() {
+                DEFAULT_FETCH_USER_AGENT
+            } else {
+                custom.user_agent.as_str()
+            })
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+        else {
+            return Err("Error initializing HTTP client".into());
+        };
+        let resp = match client
+            .get(url.clone())
+            .headers(web_fetch_headers(&custom))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return Err("Error: HTTP request failed".into()),
+        };
+        if resp.status().is_redirection() {
+            let next = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|loc| url.join(loc).ok());
+            hops += 1;
+            match next {
+                Some(next) if hops <= 5 => {
+                    url = next;
+                    continue;
+                }
+                _ => {
+                    return Err(format!(
+                        "Error: HTTP {} (too many or invalid redirects)",
+                        resp.status()
+                    ))
+                }
+            }
+        }
+        break resp;
     };
     if !resp.status().is_success() {
         let status = resp.status();
         // Tell the model not to burn rounds retrying a site that refuses automated reads.
         let hint = if matches!(status.as_u16(), 401 | 403 | 429) {
-            " - the site blocks automated fetches; do not retry this URL, use another source or web_search"
+            " - the site blocks automated fetches; do not retry fetch_url on this URL. Open it with the browser tool (browser_action: navigate, then read the page) if it is essential, otherwise use another source or web_search"
         } else {
             ""
         };
@@ -418,6 +444,25 @@ pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_reserved_blocks_of_192_0_are_non_public() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        // 192.0.66.0/24 is ordinary public space (it hosts real news sites).
+        assert!(public_web_ip(ip("192.0.66.145")));
+        assert!(public_web_ip(ip("192.0.1.1")));
+        for blocked in [
+            "192.0.0.8",
+            "192.0.2.10",
+            "192.168.1.1",
+            "10.0.0.1",
+            "127.0.0.1",
+            "198.18.0.1",
+            "100.64.1.1",
+        ] {
+            assert!(!public_web_ip(ip(blocked)), "{blocked}");
+        }
+    }
 
     #[test]
     fn only_public_preferences_reach_outgoing_requests() {
