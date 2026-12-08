@@ -289,6 +289,14 @@ pub fn quote_in_page(page: &str, quote: &str) -> bool {
 }
 
 pub(crate) async fn fetch_page(url: &str, allow_private: bool) -> Result<String, String> {
+    fetch_bytes(url, allow_private)
+        .await
+        .map(|body| String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Fetches a page or file with the outbound guard (private addresses refused unless allowed,
+/// every redirect re-checked, 8 MiB limit) and returns it as it came.
+pub(crate) async fn fetch_bytes(url: &str, allow_private: bool) -> Result<Vec<u8>, String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("loors-verifier/0.1")
@@ -332,7 +340,7 @@ pub(crate) async fn fetch_page(url: &str, allow_private: bool) -> Result<String,
                 return Err("the page is larger than 8 MiB".into());
             }
         }
-        return Ok(String::from_utf8_lossy(&body).into_owned());
+        return Ok(body);
     }
     Err("too many redirects".into())
 }
@@ -344,6 +352,26 @@ pub(crate) async fn fetch_page_unless_stopped(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<String, String> {
     let fetch = fetch_page(url, allow_private);
+    tokio::pin!(fetch);
+    loop {
+        tokio::select! {
+            result = &mut fetch => return result,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("stopped".into());
+                }
+            }
+        }
+    }
+}
+
+/// [`fetch_bytes`] that gives up as soon as the run is stopped.
+pub(crate) async fn fetch_bytes_unless_stopped(
+    url: &str,
+    allow_private: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<u8>, String> {
+    let fetch = fetch_bytes(url, allow_private);
     tokio::pin!(fetch);
     loop {
         tokio::select! {

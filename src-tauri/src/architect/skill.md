@@ -65,6 +65,7 @@ Supported in the text settings of most nodes (`agent.systemPrompt`, `shell.comma
 - **Web and browser**: `web_search`, `fetch_url`, `browser_action` (live CDP)
 - **Data and containers**: `sql_query`, `docker_exec`
 - **Research**: `research_record`, `research_recall` (the shared research notebook)
+- **Computation**: `python_exec` (Python in a session that keeps its variables; Docker, no network; shares sessions with `kernel` nodes)
 
 ## 6. Design patterns proven in Loors
 1. **No artificial cut-offs**: Use `contextSize: 0` (Auto RAM), `maxTokens: 0` (no per-step limit in `local_model`) and `maxSteps: 0` (Auto) in `agent`. For endless audit loops use `maxIterations: 0` in `loop_guard`.

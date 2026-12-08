@@ -718,6 +718,8 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       dockerImage: "python:3.12-slim",
       allowHost: false,
       network: false,
+      packages: "",
+      snapshot: false,
       timeoutSec: 120,
       reset: false,
     },

@@ -40,6 +40,17 @@ export function KernelSection({ ctx }: { ctx: InspectorCtx }) {
               </label>
             )}
             <label className="field">
+              <span>{L("Packages", "Paquetes")}</span>
+              <textarea rows={2} value={String(cfg.packages ?? "")} placeholder={"numpy\npandas>=2"}
+                onChange={(e) => updateNodeConfig(node.id, { packages: e.target.value })} />
+              <small>{L("One per line. Installed once into the project (needs network that one time), then reused offline.", "Uno por línea. Se instalan una vez en el proyecto (necesita red esa vez) y después se reutilizan sin red.")}</small>
+            </label>
+            <label className="check-inline">
+              <input type="checkbox" checked={cfg.snapshot === true}
+                onChange={(e) => updateNodeConfig(node.id, { snapshot: e.target.checked })} />
+              <span>{L("Keep variables on disk (survive timeouts and restarts)", "Guardar variables en disco (sobreviven a timeouts y reinicios)")}</span>
+            </label>
+            <label className="field">
               <span>{L("Time limit per run (seconds)", "Tiempo límite por ejecución (segundos)")}</span>
               <input type="number" min={1} max={3600} value={Number(cfg.timeoutSec ?? 120)}
                 onChange={(e) => updateNodeConfig(node.id, { timeoutSec: Number(e.target.value) })} />

@@ -36,6 +36,7 @@ pub mod docs;
 mod execution;
 mod files;
 pub(crate) mod pdf_pages;
+pub(crate) mod python;
 pub(crate) mod report;
 pub(crate) mod research;
 pub mod scheduler;

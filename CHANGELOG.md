@@ -17,6 +17,9 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Documentation**: the Loors Manual and a feature map; the AI Architect can read it.
 - **Verifier node**: an independent check of the agent's work with three outcomes, `pass`, `fail` and `cheat`. It protects files (tests, specifications) with a baseline taken before the agent works, searches for forbidden patterns, runs a command (once, or several times that must agree) and confirms that cited quotes are really on their pages.
 - **Parallel attempts**: a `parallel_map` node runs N attempts of a set of steps side by side, each with its own variant and budget, and a `select` node chooses the best verified one, the first that passed, or merges them. Attempts that cheat are never selected.
+- **Python Kernel**: `packages` installs numpy, pandas and the like once into the project and reuses them offline; `snapshot` keeps the session's variables on disk so a timeout, crash or restart no longer loses them. The new `python_exec` agent tool gives agents the same sessions, always in an isolated container.
+- **Knowledge Ingest** now saves PDFs (the file and its text, with OCR for scanned pages).
+- **Studio**: the research and computation nodes have their own palette section, search terms in both languages, and a "Analyse data with Python" template; the Research loop agent can use `python_exec`.
 - **Research loop template**: a built-in harness that wires the verifier, parallel attempts, selection, stagnation pause and notebook report together.
 
 ### Fixed

@@ -270,7 +270,7 @@ const researchLoop: HarnessTemplate = {
       resultTemplate: "{{agent_output}}",
     }),
     node("work", "agent", "Investigate", 3, {
-      tools: ["list_files", "find_files", "grep_search", "read_file", "edit_file", "write_file", "run_cmd", "research_record", "research_recall"],
+      tools: ["list_files", "find_files", "grep_search", "read_file", "edit_file", "write_file", "run_cmd", "python_exec", "research_record", "research_recall"],
       maxSteps: 24,
       systemPrompt: "You are attempt {{branch_index}} of {{branch_total}} on a research question. Start with research_recall to see what is already claimed, proven or ruled out, and do not repeat a dead end. Record each hypothesis with research_record (claim), what supports or refutes it (evidence, with its source) and each approach you drop (dead_end, with why). Write your results to attempt-{{branch_index}}/ inside the project, never to the checks or tests. If attempt-{{branch_index}}/ already holds files from an earlier session, read them and continue from there instead of starting over. Do not edit the check or fake its output: an independent verifier compares your work with the original checks. Finish with a short statement of what you found and where.\n\nNotebook so far:\n{{research:digest}}",
     }),
@@ -305,4 +305,31 @@ const researchLoop: HarnessTemplate = {
   ],
 };
 
-export const HARNESS_TEMPLATES = [invoices, fixTests, binaryInspection, repositoryReview, researchLoop];
+const pythonAnalysis: HarnessTemplate = {
+  id: "python-analysis",
+  copy: {
+    en: {
+      title: "Analyse data with Python",
+      input: "A question about the data files in your project (CSV, JSON, spreadsheets) and the project folder.",
+      output: "The agent's findings, with its calculations kept in a Python session and its results saved as files in the project.",
+    },
+    es: {
+      title: "Analizar datos con Python",
+      input: "Una pregunta sobre los archivos de datos de tu proyecto (CSV, JSON, hojas de cálculo) y la carpeta del proyecto.",
+      output: "Las conclusiones del agente, con sus cálculos en una sesión de Python y sus resultados guardados como archivos en el proyecto.",
+    },
+  },
+  nodes: [
+    node("input", "task_input", "Question about the data", 0, { prompt: "", requirePrompt: true }),
+    node("model", "local_model", "Model", 0, {}, 1),
+    node("analyst", "agent", "Analyst", 1, {
+      tools: ["list_files", "find_files", "read_file", "write_file", "python_exec"],
+      maxSteps: 24,
+      systemPrompt: "You analyse data files in the project. Look at the files first, then use python_exec to compute: variables stay between calls, so load a file once and explore it step by step. Packages go in the `packages` argument (for example numpy, pandas). Check numbers you rely on with a second calculation. Save tables and charts you want to keep as files in the project, and finish with the answer and the names of the files you wrote.",
+    }),
+    node("done", "output", "Analysis complete", 2, { labelTemplate: "{{agent_output}}" }),
+  ],
+  edges: [edge("input", "analyst"), modelFor("analyst"), edge("analyst", "done")],
+};
+
+export const HARNESS_TEMPLATES = [invoices, fixTests, binaryInspection, repositoryReview, researchLoop, pythonAnalysis];

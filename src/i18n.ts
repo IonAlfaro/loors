@@ -33,6 +33,7 @@ const TRANSLATIONS = {
     "canvas.consoleEmpty": "Press Run to see live thinking, token streaming, tool calls, and stdout/stderr.",
     "sidebar.searchNode": "Search node…",
     "sidebar.essentials": "Essentials",
+    "sidebar.research": "Research & Computation",
     "sidebar.contextResources": "Context & Resources",
     "sidebar.advanced": "Advanced & Integrations",
     "sidebar.documents": "Documents",
@@ -198,6 +199,7 @@ const TRANSLATIONS = {
     "canvas.consoleEmpty": "Pulsa Ejecutar para ver el pensamiento, streaming de tokens, tools y stdout/stderr en vivo.",
     "sidebar.searchNode": "Buscar nodo…",
     "sidebar.essentials": "Esenciales",
+    "sidebar.research": "Investigación y Cálculo",
     "sidebar.contextResources": "Contexto y Recursos",
     "sidebar.advanced": "Avanzados e Integraciones",
     "sidebar.documents": "Documentos",
@@ -520,8 +522,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Una dirección web o fichero del proyecto por línea (admite {{variables}}). Cada página se guarda como texto en la carpeta con su dirección, fecha y un hash, y se anota como fuente en el cuaderno de investigación; repetir el nodo no cambia nada si la página es la misma. Añade un nodo Knowledge apuntando a la misma carpeta para buscar lo ingerido. Las direcciones de redes privadas se rechazan salvo que las permitas. Sale por 'error' solo si no se pudo ingerir ninguna fuente; la salida ({{custom_output}}) lista lo guardado y lo que falló.",
   },
   kernel: {
-    en: "Code runs in a Python session that stays alive for the whole run: variables set by one Kernel node are there in the next (use the same session name). Output goes to {{stdout}}; an exception leaves by 'error' with the traceback in {{stderr}} and the session keeps its variables. By default it runs in Docker with no network and a memory limit; without an image you must tick 'Run on this machine'. If the code overruns the time limit the session is stopped and its variables are lost. A run that restarts after a crash starts with empty sessions.",
-    es: "El código corre en una sesión de Python que sigue viva todo el run: las variables de un nodo Kernel están en el siguiente (usa el mismo nombre de sesión). La salida va a {{stdout}}; una excepción sale por 'error' con el traceback en {{stderr}} y la sesión conserva sus variables. Por defecto corre en Docker sin red y con límite de memoria; sin imagen hay que marcar 'Ejecutar en esta máquina'. Si el código pasa del tiempo límite la sesión se detiene y se pierden sus variables. Un run que se reanuda tras un fallo empieza con las sesiones vacías.",
+    en: "Code runs in a Python session that stays alive for the whole run: variables set by one Kernel node are there in the next (use the same session name). Output goes to {{stdout}}; an exception leaves by 'error' with the traceback in {{stderr}} and the session keeps its variables. By default it runs in Docker with no network and a memory limit; without an image you must tick 'Run on this machine'. Add packages (numpy, pandas...) to install them once into the project. If the code overruns the time limit the session is stopped and its variables are lost, unless you keep them on disk: then numbers, text, lists and other picklable values come back (functions do not). A run that restarts after a crash starts with empty sessions unless variables are kept on disk. Agents can use the same sessions with the python_exec tool.",
+    es: "El código corre en una sesión de Python que sigue viva todo el run: las variables de un nodo Kernel están en el siguiente (usa el mismo nombre de sesión). La salida va a {{stdout}}; una excepción sale por 'error' con el traceback en {{stderr}} y la sesión conserva sus variables. Por defecto corre en Docker sin red y con límite de memoria; sin imagen hay que marcar 'Ejecutar en esta máquina'. Añade paquetes (numpy, pandas...) para instalarlos una vez en el proyecto. Si el código pasa del tiempo límite la sesión se detiene y se pierden sus variables, salvo que las guardes en disco: entonces vuelven los números, textos, listas y demás valores serializables (las funciones no). Un run que se reanuda tras un fallo empieza con las sesiones vacías salvo que guardes las variables en disco. Los agentes pueden usar las mismas sesiones con la herramienta python_exec.",
   },
   research_state: {
     en: "Choose 'record' to write an entry (give it a key so a repeated run updates it instead of duplicating it) or 'digest' to read a summary into {{custom_output}}. Every node can also read the notebook with {{research:digest}}, and agents can use the research_record and research_recall tools.",

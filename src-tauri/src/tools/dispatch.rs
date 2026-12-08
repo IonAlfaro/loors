@@ -31,6 +31,7 @@ pub(super) fn handles_tool(name: &str) -> bool {
             | "docker_exec"
             | "research_record"
             | "research_recall"
+            | "python_exec"
     )
 }
 
@@ -88,6 +89,8 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
         }
 
         "research_record" | "research_recall" => research::run(name, args),
+
+        "python_exec" => python::run(workspace, args).await,
 
         "edit_file" | "write_file" | "delete_file" => {
             files::execute_file_tool(workspace, name, args).await
@@ -229,6 +232,7 @@ mod contract_tests {
             "docker_exec",
             "research_record",
             "research_recall",
+            "python_exec",
             "edit_file",
             "fetch_url",
             "find_files",

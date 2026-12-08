@@ -39,6 +39,13 @@ pub(super) async fn run_kernel_node(
         memory: config_str(node, "memory", "1g"),
         cpus: config_str(node, "cpus", "2"),
         interpreter: config_str(node, "interpreter", ""),
+        // One requirement per line (or separated by spaces; a requirement has none inside).
+        packages: ctx
+            .render_template(&config_str(node, "packages", ""))
+            .split_whitespace()
+            .map(str::to_string)
+            .collect(),
+        snapshot: config_bool(node, "snapshot", false),
     };
     let timeout = Duration::from_secs(config_u64(node, "timeoutSec", 120).clamp(1, 3600));
     log(
