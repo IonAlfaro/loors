@@ -3,10 +3,42 @@ import { PanelResizer } from "../PanelResizer";
 import { Folder, GitBranch, Pin, RefreshCw, Search } from "lucide-react";
 import { InteractiveBrowserPane } from "../InteractiveBrowserPane";
 import { WorkspaceFileTree } from "../ChatActivity";
+import { useEffect, useState } from "react";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+
+const BROWSER_LINGER_MS = 6000;
+
+/**
+ * True only while the agent is actually driving the browser: a browser call is running, or
+ * one produced a frame a few seconds ago. A turn that merely reads files or runs commands
+ * must not lock the pane with "Agent is controlling the browser".
+ */
+function useAgentUsingBrowser(running: boolean, browserCallRunning: boolean, frame: unknown): boolean {
+  const [lastSeen, setLastSeen] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  // A frame left over from an earlier turn must not count: react to new frames only.
+  useEffect(() => {
+    if (frame) setLastSeen(Date.now());
+  }, [frame]);
+  useEffect(() => {
+    if (browserCallRunning) setLastSeen(Date.now());
+  }, [browserCallRunning]);
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [running]);
+  return running && (browserCallRunning || now - lastSeen < BROWSER_LINGER_MS);
+}
 
 export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const { locale, setRightPanelWidth, setDiffPanelWidth, setBrowserPanelWidth, session, rightPanelTab, workspaceFiles, fileScanState, setFileScanRevision, fileFilter, setFileFilter, selectedPreviewFile, setSelectedPreviewFile, selectedPreviewContent, gitDiffText, liveBrowserFrame, browserExpanded, setBrowserExpanded, rightPanelOpen, setRightPanelOpen, running, browserPanel, diffPanel, activePanelWidth, refreshWorkspaceDiff, activeSessionIdRef, sessionRef, togglePinFile, handlePreviewWorkspaceFile, activeWsShort } = ctx;
+  const lastCalls = session.messages[session.messages.length - 1]?.toolCalls ?? [];
+  const agentUsingBrowser = useAgentUsingBrowser(
+    running,
+    lastCalls.some((call) => call.name === "browser_action" && call.status === "running"),
+    liveBrowserFrame,
+  );
   return (
     <>
           {rightPanelOpen && (
@@ -190,7 +222,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 <InteractiveBrowserPane
                   sessionId={session.id}
                   agentFrame={liveBrowserFrame}
-                  agentBusy={running}
+                  agentBusy={agentUsingBrowser}
                   expanded={browserExpanded}
                   onToggleExpand={() => setBrowserExpanded((v) => !v)}
                   onClosePane={() => setRightPanelOpen(false)}

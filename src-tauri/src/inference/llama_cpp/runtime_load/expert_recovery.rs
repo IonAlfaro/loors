@@ -548,6 +548,7 @@ impl LlamaCppManager {
             emit_load_progress("error", &target_name, None, "Could not start llama-server");
             format!("Could not start llama-server ({}): {e}", config.binary_path)
         })?;
+        crate::process_guard::bind_to_app_lifetime(&child);
 
         let progress_gate = LoadProgressGate::new();
         let stderr_tail = Arc::new(std::sync::Mutex::new(StartupDiagnostics::default()));
