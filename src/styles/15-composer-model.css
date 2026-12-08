@@ -235,3 +235,14 @@
 }
 .effort-group-toggle:hover { color: var(--text); }
 .effort-group-count { margin-left: auto; color: var(--subtle); font-weight: 500; }
+
+/* Context meter: when chats share one window, say so next to the per-chat bar */
+.composer-ctx-pool {
+  margin-left: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.composer-ctx-pool[data-level="high"] { color: var(--danger); font-weight: 600; }
+@media (max-width: 760px) { .composer-ctx-pool { display: none; } }
