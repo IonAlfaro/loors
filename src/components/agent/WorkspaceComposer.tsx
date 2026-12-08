@@ -8,9 +8,11 @@ import { ComposerQuestion } from "./composer/ComposerQuestion";
 export function WorkspaceComposer({ ctx }: { ctx: AgentWorkspaceCtx }) {
   return (
     <div className="composer-wrap">
-      <ComposerQuestion ctx={ctx} />
-      <ComposerArtifact ctx={ctx} />
-      <ComposerTodos ctx={ctx} />
+      <div className="agent-composer-aux">
+        <ComposerQuestion ctx={ctx} />
+        <ComposerArtifact ctx={ctx} />
+        <ComposerTodos ctx={ctx} />
+      </div>
       <div className="agent-composer-shell">
         <ComposerInput ctx={ctx} />
         <ComposerMeta ctx={ctx} />

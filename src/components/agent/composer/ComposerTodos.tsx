@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
 import { saveAgentAuxMap } from "../agentHelpers";
+import { pendingCheckpointAction } from "../../AgentExecutionCheckpoint";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
 
 export function ComposerTodos({ ctx }: { ctx: AgentWorkspaceCtx }) {
@@ -10,7 +11,14 @@ export function ComposerTodos({ ctx }: { ctx: AgentWorkspaceCtx }) {
     setTodoCollapsed,
     session,
     todosBySession,
+    isCurrentRunning,
+    sendTurn,
+    input,
+    pendingAttachments,
+    locale,
   } = ctx;
+  // A saved plan that can continue gets its Resume/Approve button here, so one panel is enough.
+  const pending = isCurrentRunning ? null : pendingCheckpointAction(session.executionCheckpoint, session.workspace);
   return (
     <>
             {todoItems.length > 0 && (
@@ -38,6 +46,21 @@ export function ComposerTodos({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     Tasks ({todoItems.filter((i) => i.status === "done").length}/{todoItems.length})
                   </strong>
                   <div className="u-row-6 u-items-center">
+                    {pending && (
+                      <button
+                        type="button"
+                        className="composer-env-pill"
+                        disabled={!session.modelPath || Boolean(input.trim()) || pendingAttachments.length > 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void sendTurn(pending.command, false, []);
+                        }}
+                      >
+                        {pending.approval
+                          ? (locale === "es" ? "Aprobar y ejecutar" : "Approve and run")
+                          : (locale === "es" ? "Reanudar" : "Resume")}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="icon-btn"

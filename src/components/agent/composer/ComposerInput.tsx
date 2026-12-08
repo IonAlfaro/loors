@@ -123,7 +123,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
               />
               <AgentComposerAttachments pendingAttachments={pendingAttachments} pinnedFiles={session.pinnedFiles} stagingFiles={!!stagingFiles} locale={locale} onRemove={att => setPendingAttachments(prev => prev.filter(x => x !== att))} onUnpin={rel => void togglePinFile(rel)} />
 
-              {!isCurrentRunning && (
+              {!isCurrentRunning && ctx.todoItems.length === 0 && (
                 <AgentExecutionCheckpoint checkpoint={session.executionCheckpoint} workspace={session.workspace}
                   locale={locale} disabled={!session.modelPath || Boolean(input.trim()) || pendingAttachments.length > 0}
                   onContinue={(command) => void sendTurn(command, false, [])} />
