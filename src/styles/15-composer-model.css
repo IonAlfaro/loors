@@ -295,3 +295,28 @@
 .ctx-menu-item:disabled { opacity: 0.45; cursor: default; }
 .ctx-menu-icon { display: inline-flex; flex-shrink: 0; color: var(--muted); }
 .ctx-menu-item.danger .ctx-menu-icon { color: inherit; }
+
+/* ---- Memory cost of the context window (model tuning sheet) ------------- */
+.ctx-mem { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: color-mix(in srgb, var(--panel-2) 70%, transparent); }
+.ctx-mem-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ctx-mem-total { font-size: var(--fs-lg); font-weight: 650; color: var(--text); }
+.ctx-mem-split { font-size: var(--fs-xs); color: var(--muted); }
+.ctx-mem-track { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--scrim) 80%, transparent); border: 1px solid var(--border); }
+.ctx-mem-weights { background: var(--accent); transition: width 0.25s ease; }
+.ctx-mem-cache { background: var(--info); transition: width 0.25s ease, background 0.2s ease; }
+.ctx-mem[data-fit="tight"] .ctx-mem-total { color: var(--warning, var(--text)); }
+.ctx-mem[data-fit="tight"] .ctx-mem-cache { background: var(--warning, var(--info)); }
+.ctx-mem[data-fit="over"] .ctx-mem-total { color: var(--danger, var(--text)); }
+.ctx-mem[data-fit="over"] .ctx-mem-cache { background: var(--danger, var(--info)); }
+.ctx-mem-warn { margin: 0; font-size: var(--fs-xs); color: var(--muted); }
+.ctx-mem-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ctx-mem-row-label { min-width: 120px; font-size: var(--fs-xs); color: var(--muted); }
+.ctx-mem-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.ctx-mem-chip { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; padding: 4px 9px; min-width: 58px; border: 1px solid var(--line); border-radius: var(--r-sm, 6px); background: transparent; color: var(--text); font: inherit; font-size: var(--fs-xs); cursor: pointer; }
+.ctx-mem-chip b { font-weight: 600; }
+.ctx-mem-chip span { color: var(--muted); }
+.ctx-mem-chip:hover:not(:disabled) { border-color: var(--accent); }
+.ctx-mem-chip.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.ctx-mem-chip[data-fit="over"] span { color: var(--danger, var(--muted)); }
+.ctx-mem-chip[data-fit="tight"] span { color: var(--warning, var(--muted)); }
+.ctx-mem-chip:disabled { opacity: 0.5; cursor: default; }

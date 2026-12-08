@@ -1,5 +1,6 @@
 import type { ModelTuningState } from "./useModelTuningState";
 import { KV_TYPES } from "./useModelTuningState";
+import { ContextMemoryMeter } from "./ContextMemoryMeter";
 
 export function ContextCard({ s }: { s: ModelTuningState }) {
   const {
@@ -49,6 +50,7 @@ export function ContextCard({ s }: { s: ModelTuningState }) {
                 onChange={(e) => patch({ contextSize: Number(e.target.value) })}
               />
               <p className="context-hint">{L("Total llama.cpp capacity for input and output. Auto sets the size based on RAM.", "Capacidad total de entrada y respuesta de llama.cpp. Auto ajusta el tamaño según la RAM.")}</p>
+              <ContextMemoryMeter s={s} />
             </div>
 
             <div className="sheet-row-stack">
