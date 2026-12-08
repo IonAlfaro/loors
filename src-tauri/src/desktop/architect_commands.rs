@@ -18,6 +18,10 @@ use tauri_plugin_notification::NotificationExt;
 
 #[tauri::command]
 pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String>, String> {
+    // A dialog is already open: do not stack another one.
+    let Some(_open) = super::picker_guard::PickerOpen::acquire() else {
+        return Ok(Vec::new());
+    };
     #[cfg(target_os = "windows")]
     {
         let init = initial_dir.unwrap_or_default().replace('\'', "''");
