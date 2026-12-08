@@ -1,4 +1,4 @@
-import { cacheGibAt, contextPicks, memoryFit, rescaleForCacheTypes, shortTokens } from "./kvMemory";
+import { cacheGibAt, memoryFit, rescaleForCacheTypes } from "./kvMemory";
 import { KV_TYPES, type ModelTuningState } from "./useModelTuningState";
 
 /**
@@ -25,7 +25,6 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
   const weightsShare = budgetGib ? Math.min(100, (weightsGb / budgetGib) * 100) : 0;
   const cacheShare = budgetGib ? Math.min(100 - weightsShare, (cacheGib / budgetGib) * 100) : 0;
   const fmt = (gib: number) => (gib >= 10 ? gib.toFixed(0) : gib.toFixed(1));
-  const picks = contextPicks(memory?.contextLimit);
   const asCache = (types: { k: string; v: string }) => rescaleForCacheTypes(perToken, current, types);
   const savedVsF16 = cacheGib - cacheGibAt(asCache({ k: "f16", v: "f16" }), fixedBytes, maxModelCtx);
 
@@ -59,30 +58,6 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
             : L("Little room left for the system and other apps.", "Queda poco margen para el sistema y otras aplicaciones.")}
         </p>
       )}
-
-      <div className="ctx-mem-row">
-        <span className="ctx-mem-row-label">{L("Context size", "Tamaño de contexto")}</span>
-        <div className="ctx-mem-chips">
-          {picks.map((tokens) => {
-            const gib = cacheGibAt(perToken, fixedBytes, tokens);
-            const level = budgetGib ? memoryFit(weightsGb + gib, budgetGib) : "ok";
-            return (
-              <button
-                key={tokens}
-                type="button"
-                className={`ctx-mem-chip${tokens === maxModelCtx ? " active" : ""}`}
-                data-fit={level}
-                disabled={saving}
-                title={`${tokens.toLocaleString(locale)} tokens · +${fmt(gib)} GiB`}
-                onClick={() => patch({ contextSize: tokens })}
-              >
-                <b>{shortTokens(tokens)}</b>
-                <span className="tabular-nums">{fmt(gib)} GiB</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
 
       <div className="ctx-mem-row">
         <span className="ctx-mem-row-label">{L("Cache precision", "Precisión de la caché")}</span>
