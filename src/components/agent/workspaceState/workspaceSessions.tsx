@@ -28,6 +28,8 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     defaultHarnessWorkspace,
     defaultHarnessModel,
     rightPanelOpen,
+    setRightPanelOpen,
+    setRightPanelTab,
     setProjects,
     sessions,
     setSessions,
@@ -383,6 +385,10 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     setArtifactExpanded,
     setSavedShots,
     setLiveBrowserFrame,
+    showBrowserPanel: () => {
+      setRightPanelOpen(true);
+      setRightPanelTab("browser");
+    },
   });
 
   useEffect(() => {
