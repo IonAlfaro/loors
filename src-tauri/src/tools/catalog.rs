@@ -179,6 +179,9 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
     if has("research_recall") {
         defs.push(super::research::recall_definition());
     }
+    if has("python_exec") {
+        defs.push(super::python::definition());
+    }
 
     if has("write_file") {
         defs.push(json!({

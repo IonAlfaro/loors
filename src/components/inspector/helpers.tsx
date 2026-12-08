@@ -128,6 +128,11 @@ export const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: strin
     ],
   },
   {
+    titleEn: "Computation",
+    titleEs: "Cálculo",
+    tools: [{ id: "python_exec", label: "python_exec" }],
+  },
+  {
     titleEn: "Security & Reverse Engineering (Ghidra / Binary / Debug)",
     titleEs: "Ingeniería Pro y Ciberseguridad (Ghidra / Binary / Debug)",
     tools: [
@@ -191,7 +196,7 @@ export const TOOL_PRESETS: Record<string, string[]> = {
     "fetch_url",
     "git_diff",
   ],
-  Research: ["web_search", "fetch_url", "browser_action", "read_file", "write_file", "research_record", "research_recall"],
+  Research: ["web_search", "fetch_url", "browser_action", "read_file", "write_file", "research_record", "research_recall", "python_exec"],
   Full: TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.id)),
 };
 

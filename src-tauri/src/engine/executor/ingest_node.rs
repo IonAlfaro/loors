@@ -30,12 +30,16 @@ impl IngestSite<'_> {
 
     async fn fetch_page(&self, source: &str) -> Result<Fetched, String> {
         let fetched_at = ingest::now_rfc3339();
-        let html = crate::engine::verifier::fetch_page_unless_stopped(
+        let body = crate::engine::verifier::fetch_bytes_unless_stopped(
             source,
             self.allow_private,
             self.cancel,
         )
         .await?;
+        if body.starts_with(b"%PDF-") {
+            return self.save_pdf(source, &body, &fetched_at).await;
+        }
+        let html = String::from_utf8_lossy(&body).into_owned();
         let text = ingest::clip(&ingest::readable_text(&html));
         if text.trim().is_empty() {
             return Err("the page has no readable text".to_string());
@@ -67,6 +71,42 @@ impl IngestSite<'_> {
                 .to_string_lossy()
                 .replace('\\', "/"),
             title: ingest::page_title(&html),
+            text,
+            changed,
+        })
+    }
+
+    /// A PDF is kept as downloaded (`<id>.pdf`) and its text, read like the Read Document node
+    /// does (with OCR for scanned pages), is saved next to it as `<id>.md`.
+    async fn save_pdf(
+        &self,
+        source: &str,
+        body: &[u8],
+        fetched_at: &str,
+    ) -> Result<Fetched, String> {
+        let id = ingest::short_id(source);
+        let pdf = self.folder_path.join(format!("{id}.pdf"));
+        let file = self.folder_path.join(format!("{id}.md"));
+        std::fs::create_dir_all(self.folder_path)
+            .and_then(|_| std::fs::write(&pdf, body))
+            .map_err(|e| format!("could not save it: {e}"))?;
+        let text = ingest::clip(&crate::tools::docs::read_document_or_text(&pdf).await?);
+        if text.trim().is_empty() {
+            return Err("the PDF has no readable text".to_string());
+        }
+        let hash = ingest::sha256_hex(&text);
+        let changed = ingest::previous_hash(&file).as_deref() != Some(hash.as_str());
+        if changed {
+            std::fs::write(&file, ingest::document(source, None, fetched_at, &text))
+                .map_err(|e| format!("could not save it: {e}"))?;
+        }
+        Ok(Fetched {
+            path: file
+                .strip_prefix(self.root)
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/"),
+            title: None,
             text,
             changed,
         })
@@ -332,6 +372,10 @@ mod ingest_node_tests {
 
     /// Serves one fixed page on a local port until the test ends.
     async fn serve(body: &'static str) -> u16 {
+        serve_bytes(body.as_bytes().to_vec(), "text/html").await
+    }
+
+    async fn serve_bytes(body: Vec<u8>, content_type: &'static str) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -340,11 +384,13 @@ mod ingest_node_tests {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     break;
                 };
+                let body = body.clone();
                 tokio::spawn(async move {
                     let mut buffer = [0u8; 2048];
                     let _ = socket.read(&mut buffer).await;
-                    let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                    let _ = socket.write_all(reply.as_bytes()).await;
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
                 });
             }
         });
@@ -432,6 +478,40 @@ mod ingest_node_tests {
         // The same page again changes nothing.
         let (_, again) = run(graph(ws.path(), &url, true), "ingest-2").await;
         assert!(again.contains("\"changed\":false"), "{again}");
+    }
+
+    #[tokio::test]
+    async fn a_pdf_is_kept_and_its_text_saved_next_to_it() {
+        let ws = tempfile::tempdir().unwrap();
+        let ws_str = ws.path().to_str().unwrap();
+        let report = json!({"title": "Prime paper", "sections": [{"heading": "Result", "paragraphs": ["There are infinitely many primes."]}]});
+        crate::tools::report::create_report(ws_str, "paper.pdf", "pdf", report)
+            .await
+            .unwrap();
+        let bytes = std::fs::read(ws.path().join("paper.pdf")).unwrap();
+        let port = serve_bytes(bytes, "application/pdf").await;
+        let url = format!("http://127.0.0.1:{port}/paper.pdf");
+        let (outcome, summary) = run(graph(ws.path(), &url, true), "ingest-pdf").await;
+        assert!(
+            matches!(outcome, RunOutcomeKind::Completed),
+            "{outcome:?} {summary}"
+        );
+        assert!(summary.starts_with("ok "), "{summary}");
+        let folder = ws.path().join(".loors/sources");
+        let names: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(names.iter().any(|n| n.ends_with(".pdf")), "{names:?}");
+        let md = names
+            .iter()
+            .find(|n| n.ends_with(".md"))
+            .expect("text saved");
+        let text = std::fs::read_to_string(folder.join(md)).unwrap();
+        assert!(
+            text.contains(&format!("source: {url}")) && text.contains("infinitely many primes"),
+            "{text}"
+        );
     }
 
     #[tokio::test]

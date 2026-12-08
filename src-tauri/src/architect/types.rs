@@ -33,6 +33,7 @@ pub const ALL_AGENT_TOOLS: &[&str] = &[
     "docker_exec",
     "research_record",
     "research_recall",
+    "python_exec",
 ];
 
 pub const DEFAULT_ARCHITECT_SKILL_MD: &str = include_str!("skill.md");

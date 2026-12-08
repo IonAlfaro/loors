@@ -22,7 +22,12 @@ const NODE_SECTIONS: { id: string; titleKey: TranslationKey; kinds: LoorsNodeKin
   {
     id: "essentials",
     titleKey: "sidebar.essentials",
-    kinds: ["task_input", "trigger", "agent", "shell", "llm_judge", "llm_dispatcher", "loop_guard", "for_each", "json_validator", "verifier", "research_state", "kernel", "knowledge_ingest", "parallel_map", "select", "data_transform", "email", "output"],
+    kinds: ["task_input", "trigger", "agent", "shell", "llm_judge", "llm_dispatcher", "loop_guard", "for_each", "json_validator", "data_transform", "email", "output"],
+  },
+  {
+    id: "research",
+    titleKey: "sidebar.research",
+    kinds: ["verifier", "kernel", "parallel_map", "select", "research_state", "knowledge_ingest"],
   },
   {
     id: "documents",
@@ -65,6 +70,12 @@ const NODE_SEARCH_TERMS: Partial<Record<LoorsNodeKind, string>> = {
   knowledge_rag: "rag embeddings vectores pdf docx bibliografia citas buscar",
   local_model: "modelo model gguf api proveedor",
   loop_guard: "loop bucle reintento retry iteración",
+  kernel: "python jupyter notebook calculo simulacion datos pandas numpy",
+  verifier: "verificar comprobar trampa cheat tests citas baseline",
+  parallel_map: "paralelo intentos variantes mapa ramas",
+  select: "elegir mejor intento puntuacion",
+  research_state: "cuaderno hipotesis evidencia notas investigacion",
+  knowledge_ingest: "descargar paginas fuentes web ingesta pdf",
 };
 
 function normalizeNodeSearch(value: string) {
