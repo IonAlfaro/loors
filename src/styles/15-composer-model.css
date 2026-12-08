@@ -215,3 +215,8 @@
   font-size: var(--fs-sm);
   color: var(--subtle);
 }
+
+/* Console bar: the tabs never shrink; the long run summary is what gets the ellipsis */
+.console-tabs, .console-tab, .console-sep { flex-shrink: 0; }
+.console-tab { white-space: nowrap; }
+.console-status-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
