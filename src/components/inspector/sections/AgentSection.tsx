@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 import { VarInserter, TOOL_GROUPS, TOOL_PRESETS, WorkspaceField } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
+import { NodeEffortField } from "../NodeEffortField";
 
 /** Collapsible group: the prompt stays in view, the long lists fold away. */
 function Group({ title, hint, defaultOpen = false, children }: { title: string; hint?: string; defaultOpen?: boolean; children: ReactNode }) {
@@ -20,7 +21,7 @@ function Group({ title, hint, defaultOpen = false, children }: { title: string; 
 }
 
 export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
-  const { locale, L, updateNodeConfig, attachResourceToNode, cfg, toggleTool, node } = ctx;
+  const { locale, L, updateNodeConfig, attachResourceToNode, cfg, toggleTool, node, connectedModel } = ctx;
           return (
           <>
             <label className="field">
@@ -40,6 +41,12 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
                 }
               />
             </label>
+            <NodeEffortField
+              value={String(cfg.reasoningEffort ?? "")}
+              modelPath={String(connectedModel?.data.config.modelPath ?? "")}
+              onChange={(next) => updateNodeConfig(node.id, { reasoningEffort: next })}
+              L={L}
+            />
             <Group title={L("Tools", "Herramientas")} hint={Array.isArray(cfg.tools) ? String(cfg.tools.length) : "0"}>
             <div className="field">
               <span>{locale === "es" ? "Presets de herramientas" : "Tool presets"}</span>
@@ -169,21 +176,6 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
                   25
                 </button>
               </div>
-            </label>
-            <label className="field">
-              <span>{locale === "es" ? "Thinking / Esfuerzo" : "Thinking / Reasoning Effort"}</span>
-              <select
-                value={String(cfg.reasoningEffort ?? "")}
-                onChange={(e) =>
-                  updateNodeConfig(node.id, { reasoningEffort: e.target.value })
-                }
-              >
-                <option value="">{locale === "es" ? "Auto (por defecto del modelo)" : "Auto (model default)"}</option>
-                <option value="off">{locale === "es" ? "Off (sin thinking, rápido)" : "Off (no thinking, fast)"}</option>
-                <option value="low">{locale === "es" ? "Bajo (Low)" : "Low"}</option>
-                <option value="medium">{locale === "es" ? "Medio (Medium)" : "Medium"}</option>
-                <option value="high">{locale === "es" ? "Alto (High)" : "High"}</option>
-              </select>
             </label>
             <WorkspaceField
               label={L("Workspace override (optional, multi-project)", "Workspace override (opcional, multi-proyecto)")}
