@@ -183,9 +183,13 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       <div className="composer-pin-results">
                         {pinResults.length === 0 ? (
                           <div className="muted-empty" style={{ padding: 10 }}>
-                            {locale === "es"
-                              ? "Sin archivos que coincidan en el proyecto."
-                              : "No matching files in this project."}
+                            {!session.workspace || session.workspace === "."
+                              ? (locale === "es"
+                                ? "Esta conversación no tiene proyecto. Elige uno en la barra lateral para fijar sus archivos."
+                                : "This conversation has no project. Pick one in the sidebar to pin its files.")
+                              : locale === "es"
+                                ? "Sin archivos que coincidan en el proyecto."
+                                : "No matching files in this project."}
                           </div>
                         ) : (
                           pinResults.map((rel) => {
