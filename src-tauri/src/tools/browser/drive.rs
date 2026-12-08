@@ -294,7 +294,10 @@ async fn recover_lost_page(
     if now != "about:blank" {
         return Ok(None);
     }
-    check_navigation(cdp.call("Page.navigate", json!({ "url": previous_url })).await?)?;
+    check_navigation(
+        cdp.call("Page.navigate", json!({ "url": previous_url }))
+            .await?,
+    )?;
     tokio::time::sleep(Duration::from_millis(1300)).await;
     session.current_url = previous_url.to_string();
     let _ = cdp.eval(HOOK_SCRIPT).await;
@@ -408,8 +411,10 @@ async fn perform_action(
             select_option(cdp, current_url, input, &mut out).await?
         }
         "select" => {
-            out.action_error =
-                Some("select needs a selector (the <select>) and text (the option to choose)".to_string())
+            out.action_error = Some(
+                "select needs a selector (the <select>) and text (the option to choose)"
+                    .to_string(),
+            )
         }
         "click" | "hover" | "type" => out.action_error = Some("A selector is required".to_string()),
         "press" if !input.key.is_empty() => {
@@ -598,7 +603,12 @@ async fn click_or_hover(
 /// Tab moves focus...). A bare `key` name is ignored by many pages.
 fn key_event_fields(key: &str) -> (String, String, u32, Option<String>) {
     let named = |code: &str, vk: u32, text: Option<&str>| {
-        (key.to_string(), code.to_string(), vk, text.map(str::to_string))
+        (
+            key.to_string(),
+            code.to_string(),
+            vk,
+            text.map(str::to_string),
+        )
     };
     match key {
         "Enter" => named("Enter", 13, Some("\r")),
@@ -625,7 +635,11 @@ fn key_event_fields(key: &str) -> (String, String, u32, Option<String>) {
             } else {
                 String::new()
             };
-            let vk = if c.is_ascii_alphanumeric() { upper as u32 } else { 0 };
+            let vk = if c.is_ascii_alphanumeric() {
+                upper as u32
+            } else {
+                0
+            };
             (single.to_string(), code, vk, Some(single.to_string()))
         }
         other => (other.to_string(), other.to_string(), 0, None),
@@ -679,10 +693,24 @@ async fn click_at_point(
         .unwrap_or_default();
     out.cursor_x = Some(x);
     out.cursor_y = Some(y);
-    out.target_label = Some(if under.is_empty() { format!("({x}, {y})") } else { under.clone() });
-    cdp.live_jpeg(current_url, input.action, out.target_label.clone(), (Some(x), Some(y))).await;
+    out.target_label = Some(if under.is_empty() {
+        format!("({x}, {y})")
+    } else {
+        under.clone()
+    });
+    cdp.live_jpeg(
+        current_url,
+        input.action,
+        out.target_label.clone(),
+        (Some(x), Some(y)),
+    )
+    .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })).await?;
+    cdp.call(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mouseMoved", "x": x, "y": y }),
+    )
+    .await?;
     if input.action == "click" {
         for kind in ["mousePressed", "mouseReleased"] {
             cdp.call(
@@ -695,8 +723,16 @@ async fn click_at_point(
     }
     out.action_note = format!(
         "{} at ({x}, {y}) on {}",
-        if input.action == "click" { "Click" } else { "Hover" },
-        if under.is_empty() { "an empty area" } else { under.as_str() }
+        if input.action == "click" {
+            "Click"
+        } else {
+            "Hover"
+        },
+        if under.is_empty() {
+            "an empty area"
+        } else {
+            under.as_str()
+        }
     );
     Ok(())
 }

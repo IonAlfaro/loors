@@ -329,11 +329,14 @@ pub fn estimate_model_memory(
     let hybrid_attention_kv_bytes_per_token = metadata
         .as_ref()
         .and_then(|m| m.hybrid_attention_kv_bytes_per_token(cache_k, cache_v));
-    let approx_kv_bytes_per_token = if kv_bytes_per_token.is_none() && hybrid_attention_kv_bytes_per_token.is_none() {
-        metadata.as_ref().and_then(|m| m.approx_kv_bytes_per_token(cache_k, cache_v))
-    } else {
-        None
-    };
+    let approx_kv_bytes_per_token =
+        if kv_bytes_per_token.is_none() && hybrid_attention_kv_bytes_per_token.is_none() {
+            metadata
+                .as_ref()
+                .and_then(|m| m.approx_kv_bytes_per_token(cache_k, cache_v))
+        } else {
+            None
+        };
     let approx_recurrent_reserved_bytes = approx_kv_bytes_per_token.and_then(|_| {
         metadata
             .as_ref()?

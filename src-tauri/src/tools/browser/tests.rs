@@ -182,7 +182,10 @@ async fn e2e_browser_goto_type_click_and_screenshot() {
     .await;
     let near: Value = serde_json::from_str(&near).unwrap();
     assert_eq!(near["ok"], false);
-    assert!(near["error"].as_str().unwrap().contains("Closest controls"), "{near}");
+    assert!(
+        near["error"].as_str().unwrap().contains("Closest controls"),
+        "{near}"
+    );
 
     // Typing is real input and Enter really submits; a point click reaches what the list cannot name.
     run_browser_action(&ws_str, &json!({
@@ -196,7 +199,13 @@ async fn e2e_browser_goto_type_click_and_screenshot() {
     .await;
     let searched: Value = serde_json::from_str(&searched).unwrap();
     assert_eq!(searched["ok"], true, "{searched}");
-    assert!(searched["text"].as_str().unwrap().contains("Submitted: toaster"), "{searched}");
+    assert!(
+        searched["text"]
+            .as_str()
+            .unwrap()
+            .contains("Submitted: toaster"),
+        "{searched}"
+    );
     assert!(searched["viewport"]["width"].as_u64().unwrap_or(0) > 0);
     let center = run_browser_action(&ws_str, &json!({
             "action": "evaluate",
@@ -211,7 +220,10 @@ async fn e2e_browser_goto_type_click_and_screenshot() {
     .await;
     let by_point: Value = serde_json::from_str(&by_point).unwrap();
     assert_eq!(by_point["ok"], true, "{by_point}");
-    assert!(by_point["text"].as_str().unwrap().contains("Clicked:"), "{by_point}");
+    assert!(
+        by_point["text"].as_str().unwrap().contains("Clicked:"),
+        "{by_point}"
+    );
     let off = run_browser_action(&ws_str, &json!({ "action": "click", "x": 99999, "y": 5 })).await;
     let off: Value = serde_json::from_str(&off).unwrap();
     assert_eq!(off["ok"], false);
@@ -226,7 +238,10 @@ async fn e2e_browser_goto_type_click_and_screenshot() {
     let lost = run_browser_action(&ws_str, &json!({ "action": "click", "selector": "[2]" })).await;
     let lost: Value = serde_json::from_str(&lost).unwrap();
     assert_eq!(lost["ok"], false, "{lost}");
-    assert!(lost["error"].as_str().unwrap().contains("lost the page"), "{lost}");
+    assert!(
+        lost["error"].as_str().unwrap().contains("lost the page"),
+        "{lost}"
+    );
     assert_eq!(lost["url"], url, "the page must be back after recovery");
 
     for action in ["click", "type"] {

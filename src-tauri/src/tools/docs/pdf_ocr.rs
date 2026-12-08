@@ -17,7 +17,34 @@ pub(super) fn clean_pdf_page_text(raw: &str) -> String {
             out.push(trimmed);
         }
     }
-    out.join("\n").trim().to_string()
+    expand_ligatures(out.join("\n").trim())
+}
+
+/// PDF fonts often store "fi", "fl"... as one ligature character, so a search for the plain word
+/// would miss it. Some platforms' text extraction keeps the ligature: spell it out.
+fn expand_ligatures(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{FB00}' => out.push_str("ff"),
+            '\u{FB01}' => out.push_str("fi"),
+            '\u{FB02}' => out.push_str("fl"),
+            '\u{FB03}' => out.push_str("ffi"),
+            '\u{FB04}' => out.push_str("ffl"),
+            '\u{FB05}' | '\u{FB06}' => out.push_str("st"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[test]
+fn pdf_ligatures_are_spelled_out() {
+    assert_eq!(
+        clean_pdf_page_text("in\u{FB01}nitely o\u{FB03}ce \u{FB02}ow"),
+        "infinitely office flow"
+    );
 }
 
 pub(super) fn encode_rgb_or_gray_bmp(
