@@ -257,6 +257,18 @@ pub(super) fn install_panic_hook() {
 
 pub(super) fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use crate::diagnostics::record;
+    // A runtime orphaned by a crash or forced close would keep the model in RAM and VRAM.
+    std::thread::spawn(|| {
+        let dir = crate::runtime::runtimes_base_dir();
+        let stopped = crate::process_guard::reap_orphaned_runtimes(&dir);
+        if stopped > 0 {
+            let _ = crate::diagnostics::record(
+                "WARN",
+                "desktop",
+                &format!("Stopped {stopped} orphaned runtime process(es) from an earlier run"),
+            );
+        }
+    });
     // System notifications: one listener per event stream instead of a hook at every emit site.
     {
         let _ = app.notification().request_permission();

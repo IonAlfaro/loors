@@ -92,6 +92,7 @@ pub(super) async fn spawn_browser_with_profile(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to start browser ({}): {e}", browser_bin.display()))?;
+    crate::process_guard::bind_to_app_lifetime(&child);
 
     #[cfg(target_os = "linux")]
     let stderr = child.stderr.take().map(|mut stream| {

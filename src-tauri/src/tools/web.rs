@@ -222,7 +222,7 @@ pub(super) async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
         let status = resp.status();
         // Tell the model not to burn rounds retrying a site that refuses automated reads.
         let hint = if matches!(status.as_u16(), 401 | 403 | 429) {
-            " - the site blocks automated fetches; do not retry fetch_url on this URL. Open it with the browser tool (browser_action: navigate, then read the page) if it is essential, otherwise use another source or web_search"
+            " - the site blocks automated fetches; do not retry fetch_url on this URL. Open it with the browser if it is essential (enable it with enable_tools {\"names\":[\"browser_action\"]} if it is not loaded, then browser_action navigate and read the page), otherwise use another source or web_search"
         } else {
             ""
         };

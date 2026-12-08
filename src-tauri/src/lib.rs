@@ -29,6 +29,7 @@ mod notifications;
 mod operator;
 mod otlp;
 mod pii;
+mod process_guard;
 mod runstore;
 mod runtime;
 mod schema_check;
