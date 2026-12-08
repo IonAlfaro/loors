@@ -128,11 +128,13 @@ pub(super) async fn drive_cdp_action(
         session_id: session_id.to_owned(),
     };
 
+    let previous_url = session.last_page_url.clone();
     prepare_page(&mut cdp, session).await?;
     if let Some(url) = req_url {
         navigate_if_needed(&mut cdp, session, action, url).await?;
     }
     let _ = cdp.eval(HOOK_SCRIPT).await;
+    let recovered = recover_lost_page(&mut cdp, session, action, &previous_url).await?;
 
     let input = ActionInput {
         action,
@@ -142,7 +144,21 @@ pub(super) async fn drive_cdp_action(
         script,
         direction,
     };
-    let outcome = perform_action(&mut cdp, &session.current_url, &input).await?;
+    let mut outcome = match &recovered {
+        // The element numbers the agent holds belong to the page that was lost: do not click a stranger.
+        Some(url) if matches!(action, "click" | "hover" | "type" | "select") => ActionOutcome {
+            action_error: Some(format!(
+                "The browser had lost the page (it was blank). Reloaded {url}; scroll position and typed text were reset. Read the new list of controls and repeat the action."
+            )),
+            ..ActionOutcome::default()
+        },
+        _ => perform_action(&mut cdp, &session.current_url, &input).await?,
+    };
+    if let Some(url) = &recovered {
+        if outcome.action_note.is_empty() {
+            outcome.action_note = format!("Page was blank; reloaded {url}");
+        }
+    }
 
     // Always capture final screenshot of the action so live viewer updates smoothly
     let (saved_screenshot, b64_frame) = capture_and_emit(
@@ -175,6 +191,9 @@ pub(super) async fn drive_cdp_action(
     let network_errors = string_array(&snap, "network_errors");
 
     session.current_url = final_url.clone();
+    if final_url != "about:blank" {
+        session.last_page_url = final_url.clone();
+    }
     if let Some(parent) = state_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -198,10 +217,14 @@ pub(super) async fn drive_cdp_action(
         });
     }
 
-    let interactive_val = snap.get("interactive").cloned().unwrap_or(json!([]));
-    let text_val = snap.get("text").cloned().unwrap_or(json!(""));
+    let mut interactive_val = snap.get("interactive").cloned().unwrap_or(json!([]));
+    let mut text_val = snap.get("text").cloned().unwrap_or(json!(""));
     let (warning, needs_human_takeover) =
         assess_page(&final_url, &final_title, &interactive_val, &text_val);
+    if outcome.action_error.is_some() {
+        // A failed step should cost a few lines, not a whole page: keep what is needed to try again.
+        compact_failure_snapshot(&mut interactive_val, &mut text_val);
+    }
 
     Ok(json!({
         "ok": outcome.action_error.is_none(),
@@ -221,6 +244,50 @@ pub(super) async fn drive_cdp_action(
         "interactive": interactive_val,
         "text": text_val
     }))
+}
+
+const FAILURE_CONTROLS: usize = 30;
+const FAILURE_TEXT_CHARS: usize = 500;
+
+/// Trims the page snapshot that travels with a failed action.
+fn compact_failure_snapshot(interactive: &mut Value, text: &mut Value) {
+    if let Some(list) = interactive.as_array_mut() {
+        if list.len() > FAILURE_CONTROLS {
+            let hidden = list.len() - FAILURE_CONTROLS;
+            list.truncate(FAILURE_CONTROLS);
+            list.push(json!(format!(
+                "(+{hidden} more controls; run snapshot to list them all)"
+            )));
+        }
+    }
+    if let Some(body) = text.as_str() {
+        if body.chars().count() > FAILURE_TEXT_CHARS {
+            let short: String = body.chars().take(FAILURE_TEXT_CHARS).collect();
+            *text = json!(format!("{short}… (run snapshot for the full text)"));
+        }
+    }
+}
+
+/// When the tab came back blank (browser restarted, tab replaced) after the agent had a page open,
+/// go back to that page and say so, instead of letting the agent search a blank page.
+async fn recover_lost_page(
+    cdp: &mut Cdp,
+    session: &mut PersistentBrowser,
+    action: &str,
+    previous_url: &str,
+) -> Result<Option<String>, String> {
+    if action == "goto" || previous_url.is_empty() || previous_url.starts_with("about:") {
+        return Ok(None);
+    }
+    let now = cdp.eval("location.href").await.unwrap_or_default();
+    if now != "about:blank" {
+        return Ok(None);
+    }
+    check_navigation(cdp.call("Page.navigate", json!({ "url": previous_url })).await?)?;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    session.current_url = previous_url.to_string();
+    let _ = cdp.eval(HOOK_SCRIPT).await;
+    Ok(Some(previous_url.to_string()))
 }
 
 fn string_array(snap: &Value, key: &str) -> Vec<String> {
@@ -318,6 +385,13 @@ async fn perform_action(
         "type" if !input.selector.is_empty() => {
             type_into(cdp, current_url, input, &mut out).await?
         }
+        "select" if !input.selector.is_empty() && !input.text.is_empty() => {
+            select_option(cdp, current_url, input, &mut out).await?
+        }
+        "select" => {
+            out.action_error =
+                Some("select needs a selector (the <select>) and text (the option to choose)".to_string())
+        }
         "click" | "hover" | "type" => out.action_error = Some("A selector is required".to_string()),
         "press" if !input.key.is_empty() => {
             let key = input.key;
@@ -384,13 +458,31 @@ async fn click_or_hover(
                         const ql = q.toLowerCase();
                         el = els.find(e => ((e.innerText || e.getAttribute("aria-label") || e.getAttribute("placeholder") || e.getAttribute("name") || "").toLowerCase().includes(ql)));
                     }}
-                    if (!el) return {{ found: false, error: "Element not found: " + q }};
+                    if (!el) {{
+                        const words = q.toLowerCase().split(/\s+/).filter(w => w.length > 2);
+                        const seen = window.__loorsObservedControls || [];
+                        const close = [];
+                        seen.forEach((e, i) => {{
+                            const t = (e.innerText || e.getAttribute("aria-label") || e.getAttribute("placeholder") || "").replace(/\s+/g, " ").trim();
+                            const score = words.filter(w => t.toLowerCase().includes(w)).length;
+                            if (score) close.push({{ i: i + 1, score, t: t.slice(0, 50) }});
+                        }});
+                        close.sort((a, b) => b.score - a.score);
+                        const hint = close.slice(0, 3).map(c => "[" + c.i + "] " + c.t).join("; ");
+                        return {{ found: false, error: "Element not found: " + q + (hint ? ". Closest controls: " + hint : ". Use a [n] index from the list, or snapshot to refresh it.") }};
+                    }}
                     el.scrollIntoView({{ block: "center", behavior: "instant" }});
                     const r = el.getBoundingClientRect();
                     const cx = Math.round(r.left + r.width / 2);
                     const cy = Math.round(r.top + r.height / 2);
-                    if (el.matches(':disabled, [aria-disabled="true"]') || !el.contains(document.elementFromPoint(cx, cy))) {{
-                        return {{ error: "Control is covered, disabled or outside the viewport: " + q }};
+                    const what = (el.innerText || el.getAttribute("aria-label") || el.tagName).replace(/\s+/g, " ").trim().slice(0, 40);
+                    if (el.matches(':disabled, [aria-disabled="true"]')) {{
+                        return {{ error: "Control is disabled: '" + what + "'" }};
+                    }}
+                    if (!el.contains(document.elementFromPoint(cx, cy))) {{
+                        const over = document.elementFromPoint(cx, cy);
+                        const overWhat = over ? over.tagName.toLowerCase() + " " + (over.innerText || over.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 40) : "nothing";
+                        return {{ error: "Control '" + what + "' is covered by " + overWhat + " (a banner, popup or menu?). Close it or scroll, then observe the page again." }};
                     }}
                     window.__loorsPointerTarget = el;
                     const lbl = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.tagName).replace(/\s+/g, " ").trim().slice(0, 48);
@@ -410,49 +502,59 @@ async fn click_or_hover(
                 }})())"##
     );
 
-    let loc_raw = cdp.eval(&locate_js).await?;
-    let loc: Value = serde_json::from_str(&loc_raw).unwrap_or_else(|_| json!({}));
-    if loc.get("found").and_then(|v| v.as_bool()) != Some(true) {
-        out.action_error = Some(
-            loc.get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Element not found")
-                .to_string(),
-        );
-        return Ok(());
-    }
-    let cx = loc.get("cx").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let cy = loc.get("cy").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    out.cursor_x = Some(cx);
-    out.cursor_y = Some(cy);
-    out.target_label = loc
-        .get("label")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+    // A page that is still settling (lazy lists, sliding banners) can shift the control once: look again
+    // before giving up.
+    let (mut cx, mut cy) = (0.0, 0.0);
+    let mut hit = String::new();
+    for attempt in 0..2 {
+        let loc_raw = cdp.eval(&locate_js).await?;
+        let loc: Value = serde_json::from_str(&loc_raw).unwrap_or_else(|_| json!({}));
+        if loc.get("found").and_then(|v| v.as_bool()) != Some(true) {
+            out.action_error = Some(
+                loc.get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Element not found")
+                    .to_string(),
+            );
+            return Ok(());
+        }
+        cx = loc.get("cx").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        cy = loc.get("cy").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        out.cursor_x = Some(cx);
+        out.cursor_y = Some(cy);
+        out.target_label = loc
+            .get("label")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
 
-    // Emit pre-click visual frame with cursor and highlight in place
-    cdp.live_jpeg(
-        current_url,
-        action,
-        out.target_label.clone(),
-        (out.cursor_x, out.cursor_y),
-    )
-    .await;
-    tokio::time::sleep(Duration::from_millis(220)).await;
+        // Emit pre-click visual frame with cursor and highlight in place
+        cdp.live_jpeg(
+            current_url,
+            action,
+            out.target_label.clone(),
+            (out.cursor_x, out.cursor_y),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(220)).await;
 
-    cdp.call(
-        "Input.dispatchMouseEvent",
-        json!({ "type": "mouseMoved", "x": cx, "y": cy }),
-    )
-    .await?;
-    let hit = cdp
-        .eval(&format!("(() => {{ const el = window.__loorsPointerTarget; delete window.__loorsPointerTarget; return !!el?.isConnected && !el.matches(':disabled, [aria-disabled=true]') && el.contains(document.elementFromPoint({cx}, {cy})); }})()"))
+        cdp.call(
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseMoved", "x": cx, "y": cy }),
+        )
         .await?;
+        hit = cdp
+            .eval(&format!("(() => {{ const el = window.__loorsPointerTarget; delete window.__loorsPointerTarget; return !!el?.isConnected && !el.matches(':disabled, [aria-disabled=true]') && el.contains(document.elementFromPoint({cx}, {cy})); }})()"))
+            .await?;
+        if hit == "true" || attempt == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(350)).await;
+    }
     if hit != "true" {
-        out.action_error = Some(
-            "The control moved or became covered after moving the pointer. Observe the page again."
-                .to_string(),
-        );
+        out.action_error = Some(format!(
+            "The control '{}' moved or became covered after moving the pointer. Observe the page again.",
+            out.target_label.clone().unwrap_or_default()
+        ));
     } else if action == "click" {
         cdp.call(
             "Input.dispatchMouseEvent",
@@ -481,6 +583,77 @@ async fn click_or_hover(
             out.target_label.clone().unwrap_or_default()
         );
     }
+    Ok(())
+}
+
+/// Chooses an option of a native `<select>` by its visible text or value: a click cannot do it.
+async fn select_option(
+    cdp: &mut Cdp,
+    current_url: &str,
+    input: &ActionInput<'_>,
+    out: &mut ActionOutcome,
+) -> Result<(), String> {
+    let resolve_index = RESOLVE_INDEX_JS;
+    let sel_json = serde_json::to_string(input.selector).unwrap_or_else(|_| "\"\"".into());
+    let want_json = serde_json::to_string(input.text).unwrap_or_else(|_| "\"\"".into());
+    let js = format!(
+        r##"JSON.stringify((() => {{
+                    const q = {sel_json}.trim();
+                    const els = Array.from(document.querySelectorAll("a, button, input, textarea, select, [role='button']"));
+                    let el = null;
+                    {resolve_index}
+                    if (!el) {{ try {{ el = document.querySelector(q); }} catch {{}} }}
+                    if (!el) {{
+                        const ql = q.toLowerCase();
+                        el = els.find(e => e.tagName === 'SELECT' && ((e.getAttribute("aria-label") || e.getAttribute("name") || e.id || "").toLowerCase().includes(ql)));
+                    }}
+                    if (!el) return {{ ok: false, error: "Select not found: " + q }};
+                    if (el.tagName !== 'SELECT') return {{ ok: false, error: "Not a <select>: " + q + ". Use click for other controls." }};
+                    if (el.disabled) return {{ ok: false, error: "The <select> is disabled: " + q }};
+                    const want = {want_json}.trim().toLowerCase();
+                    const norm = s => (s || "").replace(/\s+/g, " ").trim().toLowerCase();
+                    const options = Array.from(el.options);
+                    const option = options.find(o => norm(o.text) === want || o.value.toLowerCase() === want)
+                        || options.find(o => norm(o.text).includes(want));
+                    if (!option) return {{ ok: false, error: "No option matches '" + {want_json} + "'. Options: " + options.slice(0, 12).map(o => norm(o.text)).join(" | ") }};
+                    el.scrollIntoView({{ block: "center", behavior: "instant" }});
+                    const before = el.value;
+                    el.value = option.value;
+                    el.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                    el.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                    const r = el.getBoundingClientRect();
+                    return {{ ok: true, changed: before !== el.value, chosen: norm(option.text), cx: Math.round(r.left + r.width / 2), cy: Math.round(r.top + r.height / 2) }};
+                }})())"##
+    );
+    let raw = cdp.eval(&js).await?;
+    let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if v["ok"] != true {
+        out.action_error = Some(
+            v["error"]
+                .as_str()
+                .unwrap_or("Could not choose that option")
+                .to_string(),
+        );
+        return Ok(());
+    }
+    out.cursor_x = v.get("cx").and_then(|x| x.as_f64());
+    out.cursor_y = v.get("cy").and_then(|y| y.as_f64());
+    let chosen = v["chosen"].as_str().unwrap_or("").to_string();
+    out.target_label = Some(format!("Select {chosen}"));
+    // Sorting and filtering selects reload the results: give the page a moment before observing it.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    cdp.live_jpeg(
+        current_url,
+        input.action,
+        out.target_label.clone(),
+        (out.cursor_x, out.cursor_y),
+    )
+    .await;
+    out.action_note = if v["changed"] == true {
+        format!("Selected '{chosen}'")
+    } else {
+        format!("'{chosen}' was already selected; nothing changed")
+    };
     Ok(())
 }
 
@@ -590,7 +763,9 @@ fn assess_page(
         || lower_text.contains("log in to continue")
         || lower_text.contains("sign in to continue");
 
-    let warning = if needs_human_takeover {
+    let warning = if final_url == "about:blank" {
+        Some("The browser tab is blank (no page is open). Use goto with the URL you want; do not search this page.".to_string())
+    } else if needs_human_takeover {
         Some(format!(
             "HUMAN INTERVENTION REQUIRED: The page '{}' is showing a human verification, CAPTCHA, or login gate. Do NOT attempt to click through or bypass it. Pause and ask the user to sign in or complete the verification directly in Loors's right-side Browser panel, then continue once the user confirms.",
             final_url

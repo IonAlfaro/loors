@@ -152,6 +152,51 @@ async fn e2e_browser_goto_type_click_and_screenshot() {
         "Expected positive cursor coords, got ({cx}, {cy})"
     );
 
+    // A native dropdown cannot be driven by a click: select chooses by visible text.
+    run_browser_action(&ws_str, &json!({
+            "action": "evaluate",
+            "script": "document.body.insertAdjacentHTML('beforeend', '<select id=\"sort\"><option value=\"best\">Best results</option><option value=\"price\">Price: low to high</option></select>'); 1"
+        })).await;
+    let picked = run_browser_action(
+        &ws_str,
+        &json!({ "action": "select", "selector": "#sort", "text": "price" }),
+    )
+    .await;
+    let picked: Value = serde_json::from_str(&picked).unwrap();
+    assert_eq!(picked["ok"], true, "{picked}");
+    assert!(picked["action_note"].as_str().unwrap().contains("Selected"));
+    let wrong = run_browser_action(
+        &ws_str,
+        &json!({ "action": "select", "selector": "#sort", "text": "zzz" }),
+    )
+    .await;
+    let wrong: Value = serde_json::from_str(&wrong).unwrap();
+    assert_eq!(wrong["ok"], false);
+    assert!(wrong["error"].as_str().unwrap().contains("Options:"));
+
+    // A failed step names the closest controls and does not resend the whole page.
+    let near = run_browser_action(
+        &ws_str,
+        &json!({ "action": "click", "selector": "submit action extra" }),
+    )
+    .await;
+    let near: Value = serde_json::from_str(&near).unwrap();
+    assert_eq!(near["ok"], false);
+    assert!(near["error"].as_str().unwrap().contains("Closest controls"), "{near}");
+
+    // A tab that came back blank is reloaded and the stale control number is refused.
+    run_browser_action(
+        &ws_str,
+        &json!({ "action": "evaluate", "script": "location.href = 'about:blank'" }),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let lost = run_browser_action(&ws_str, &json!({ "action": "click", "selector": "[2]" })).await;
+    let lost: Value = serde_json::from_str(&lost).unwrap();
+    assert_eq!(lost["ok"], false, "{lost}");
+    assert!(lost["error"].as_str().unwrap().contains("lost the page"), "{lost}");
+    assert_eq!(lost["url"], url, "the page must be back after recovery");
+
     for action in ["click", "type"] {
         let result = run_browser_action(
             &ws_str,

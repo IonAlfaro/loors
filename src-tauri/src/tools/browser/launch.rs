@@ -140,6 +140,7 @@ pub(super) async fn spawn_browser_with_profile(
         ws_url,
         active_target_id: target_id,
         current_url: "about:blank".to_string(),
+        last_page_url: String::new(),
         viewport_width: vw,
         viewport_height: vh,
         device_scale_factor: 1.0,
