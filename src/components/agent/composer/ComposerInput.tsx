@@ -292,6 +292,10 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     )}
                   </div>
 
+                </div>
+
+                <div className="composer-right">
+                <div className="composer-tune-group" role="group" aria-label={locale === "es" ? "Esfuerzo, modo y permisos" : "Effort, mode and permissions"}>
                 <ReasoningEffortSelect
                   value={session.reasoningEffort ?? "medium"}
                   modelPath={session.modelPath}
@@ -338,11 +342,9 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     </div>
                   )}
                 </div>
-                </div>
-
-                <div className="composer-right">
                 <div className="effort-pop-wrap" ref={permMenuRef}>
                   <AgentPermissionPicker mode={session.permissionMode} permMenuOpen={permMenuOpen} onToggle={() => { setWorkModeMenuOpen(false); setPermMenuOpen(v => !v); }} onSelect={mode => { setPermMenuOpen(false); void persistSession({ ...sessionRef.current, permissionMode: mode }); }} />
+                </div>
                 </div>
                 <div className="composer-model-wrap" ref={compactPopoverRef}>
                   <button

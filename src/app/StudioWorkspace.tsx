@@ -1,5 +1,5 @@
 import { PanelResizer } from "../components/PanelResizer";
-import { Suspense } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Background, MiniMap, Panel, ReactFlow } from "@xyflow/react";
 import {
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   FolderOpen,
   LayoutGrid,
   Maximize,
+  Map as MapIcon,
   Maximize2,
   Minimize2,
   Minus,
@@ -27,31 +28,65 @@ import { Sidebar } from "../components/Sidebar";
 import { ConsolePanel } from "../components/ConsolePanel";
 import { useGraphStore } from "../store/useGraphStore";
 import { NODE_BLUEPRINTS, type LoorsNodeKind } from "../types/graph";
+import { TabAddMenu } from "./TabAddMenu";
+import { PanelToggle } from "../components/PanelToggle";
 import { Inspector, ArchitectChat, nodeTypes } from "./appShared";
 import type { StudioCtx } from "./useStudioState";
+
+/** Below these widths the side panels float over the canvas instead of squeezing it. */
+const NARROW_PALETTE_PX = 1200;
+const NARROW_INSPECTOR_PX = 1000;
+
+function useViewportWidth() {
+  const [width, setWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return width;
+}
 
 export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
   const { locale, t, resolvedTheme, fitView, zoomIn, zoomOut, setLauncherOpen, setStudioWelcome, setIoOpen, setWideInspector, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, renamingHarness, setRenamingHarness, harnessNotice, setHarnessNotice, canvasZoom, setCanvasZoom, setInspectorEdgeId, closingHarnessId, triggerArmed, quickAdd, setQuickAdd, justSaved, canvasRef, harnessViewports, appMode, draftPersistenceError, rightPanelTab, setRightPanelTab, dimResourceEdges, setDimResourceEdges, selectedNodeId, workflowName, setWorkflowName, nodes, onNodesChange, onEdgesChange, onConnect, addNode, autoLayout, harnessTabs, activeHarnessTabId, switchHarnessTab, savedLibraryName, dirty, pendingGate, setSelectedNodeId, importWorkflow, runStatus, consoleOpen, setConsoleOpen, sidebarCollapsed, rightPanelCollapsed, inspectorExpanded, paletteHidden, setBanner, addNodeConnected, focusHarnessNode, displayEdges, readiness, openSetupChecklist, handleRun, handleStop, handleCanvasDrop, handlePaneDoubleClick, isRunning, saveHarness, saveFailure, handleSaveWorkflow, requestHarnessClose, statusCluster } = ctx;
   const noHarness = harnessTabs.length === 0;
+  const viewportWidth = useViewportWidth();
+  // The minimap is off by default: it is mostly noise on small graphs and collides with the dock.
+  const [showMinimap, setShowMinimap] = useState(() => localStorage.getItem("loors_canvas_minimap") === "1");
+  const toggleMinimap = () => setShowMinimap((on) => {
+    localStorage.setItem("loors_canvas_minimap", on ? "0" : "1");
+    return !on;
+  });
+  const paletteOverlay = viewportWidth < NARROW_PALETTE_PX;
+  const inspectorOverlay = viewportWidth < NARROW_INSPECTOR_PX;
+  const setLeftPanelOpen = useGraphStore((st) => st.setLeftPanelOpen);
+  const setRightPanelOpen = useGraphStore((st) => st.setRightPanelOpen);
+  // Entering a narrow window starts with the canvas free; the rail toggles reopen the panels.
+  useEffect(() => {
+    if (paletteOverlay) setLeftPanelOpen(false);
+  }, [paletteOverlay, setLeftPanelOpen]);
+  useEffect(() => {
+    if (inspectorOverlay) setRightPanelOpen(false);
+  }, [inspectorOverlay, setRightPanelOpen]);
   return (
     <>
       <div
-        className="loors-workspace"
+        className={`loors-workspace${paletteOverlay ? " palette-overlay" : ""}${inspectorOverlay ? " inspector-overlay" : ""}`}
         style={{
           display: appMode === "harness" ? "grid" : "none",
           gridTemplateColumns: [
-            paletteHidden ? null : `minmax(0, min(${harnessLeftWidth}px, 22vw))`,
-            paletteHidden ? null : "4px",
+            paletteHidden || paletteOverlay ? null : `minmax(0, min(${harnessLeftWidth}px, 22vw))`,
+            paletteHidden || paletteOverlay ? null : "4px",
             "minmax(0, 1fr)",
-            rightPanelCollapsed ? null : "4px",
-            rightPanelCollapsed ? null : inspectorExpanded ? "min(680px, 62%)" : `minmax(0, min(${harnessRightWidth}px, 34vw))`,
+            rightPanelCollapsed || inspectorOverlay ? null : "4px",
+            rightPanelCollapsed || inspectorOverlay ? null : inspectorExpanded ? "min(680px, 62%)" : `minmax(0, min(${harnessRightWidth}px, 34vw))`,
           ]
             .filter(Boolean)
             .join(" "),
         }}
       >
         <Sidebar collapsed={paletteHidden} />
-        {!paletteHidden && (
+        {!paletteHidden && !paletteOverlay && (
           <PanelResizer
             label={locale === "es" ? "Ajustar panel izquierdo" : "Resize left panel"}
             side="left"
@@ -78,6 +113,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
             </div>
           )}
           <div className="harness-tabbar harness-header" role="tablist" aria-label="Harness tabs">
+            <PanelToggle side="left" locale={locale} />
             <div className="harness-tabs-scroll">
               {harnessTabs.map((tab, tabIndex) => {
                 const isActive = tab.id === activeHarnessTabId;
@@ -163,30 +199,17 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   </div>
                 );
               })}
-              <button
-                type="button"
-                className="harness-tab-add"
-                aria-label={locale === "es" ? "Nuevo flujo" : "New workflow"}
-                title={locale === "es" ? "Nuevo flujo" : "New workflow"}
-                onClick={() => { setStudioWelcome(false); setLauncherOpen(true); }}
-              >
-                <Plus size={14} />
-              </button>
+              <TabAddMenu
+                locale={locale}
+                onNew={() => { setStudioWelcome(false); setLauncherOpen(true); }}
+                onOpenLibrary={() => setIoOpen(true)}
+              />
             </div>
             {harnessNotice?.tabId === activeHarnessTabId && (
               <span className="harness-tab-notice" role="status" title={harnessNotice.text}>{harnessNotice.text}</span>
             )}
             <div className="harness-header-actions">
               {statusCluster}
-              <button
-                type="button"
-                className="icon-btn"
-                title={t("nav.library")}
-                aria-label={t("nav.library")}
-                onClick={() => setIoOpen(true)}
-              >
-                <FolderOpen size={16} />
-              </button>
               {!noHarness && (
               <button
                   type="button"
@@ -225,6 +248,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   <span>{t("nav.run")}</span>
                 </button>
               )}
+              <PanelToggle side="right" locale={locale} />
             </div>
           </div>
 
@@ -325,7 +349,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
               colorMode={resolvedTheme}
             >
               <Background gap={22} size={1} color="var(--line)" />
-              {!consoleOpen && (
+              {showMinimap && !consoleOpen && (
                 <MiniMap
                   nodeColor="var(--muted)"
                   nodeStrokeWidth={0}
@@ -335,7 +359,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   zoomable
                 />
               )}
-              <Panel position="bottom-center" className="canvas-toolbar">
+              <Panel position="bottom-left" className="canvas-toolbar">
                 <div className="canvas-toolbar-group">
                   <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Alejar" : "Zoom out"} aria-label={locale === "es" ? "Alejar" : "Zoom out"} onClick={() => zoomOut({ duration: 160 })}>
                     <Minus size={16} />
@@ -373,6 +397,16 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                     onClick={() => setDimResourceEdges(!dimResourceEdges)}
                   >
                     {dimResourceEdges ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={`canvas-tool-btn ${showMinimap ? "active" : ""}`}
+                    aria-pressed={showMinimap}
+                    aria-label={locale === "es" ? "Minimapa" : "Minimap"}
+                    title={locale === "es" ? "Minimapa" : "Minimap"}
+                    onClick={toggleMinimap}
+                  >
+                    <MapIcon size={16} />
                   </button>
                   {selectedNodeId && (
                     <button
@@ -457,7 +491,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
           <ConsolePanel onFocusNode={focusHarnessNode} />
         </div>
 
-        {!rightPanelCollapsed && (
+        {!rightPanelCollapsed && !inspectorOverlay && (
           !inspectorExpanded ? <PanelResizer
             label={locale === "es" ? "Ajustar panel derecho" : "Resize right panel"}
             side="right"

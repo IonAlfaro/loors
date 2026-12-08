@@ -1,39 +1,28 @@
-import { Plus } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
+import type { ReactNode } from "react";
 
 
 import { VarInserter, TOOL_GROUPS, TOOL_PRESETS, WorkspaceField } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
 
+/** Collapsible group: the prompt stays in view, the long lists fold away. */
+function Group({ title, hint, defaultOpen = false, children }: { title: string; hint?: string; defaultOpen?: boolean; children: ReactNode }) {
+  return (
+    <details className="insp-group" open={defaultOpen}>
+      <summary>
+        <ChevronRight size={14} className="insp-group-chev" aria-hidden="true" />
+        <span className="insp-group-title">{title}</span>
+        {hint && <span className="insp-group-hint">{hint}</span>}
+      </summary>
+      <div className="insp-group-body">{children}</div>
+    </details>
+  );
+}
+
 export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
   const { locale, L, updateNodeConfig, attachResourceToNode, cfg, toggleTool, node } = ctx;
           return (
           <>
-            <div className="field">
-              <span>{L("Add resources", "Añadir recursos")}</span>
-              <div className="tool-chips">
-                <button
-                  type="button"
-                  className="btn-mini"
-                  onClick={() => attachResourceToNode(node.id, "skill")}
-                >
-                  <Plus size={12} /> Skill
-                </button>
-                <button
-                  type="button"
-                  className="btn-mini"
-                  onClick={() => attachResourceToNode(node.id, "mcp_server")}
-                >
-                  <Plus size={12} /> MCP
-                </button>
-                <button
-                  type="button"
-                  className="btn-mini"
-                  onClick={() => attachResourceToNode(node.id, "knowledge_rag")}
-                >
-                  <Plus size={12} /> RAG
-                </button>
-              </div>
-            </div>
             <label className="field">
               <span>System Prompt</span>
               <textarea
@@ -51,6 +40,7 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
                 }
               />
             </label>
+            <Group title={L("Tools", "Herramientas")} hint={Array.isArray(cfg.tools) ? String(cfg.tools.length) : "0"}>
             <div className="field">
               <span>{locale === "es" ? "Presets de herramientas" : "Tool presets"}</span>
               <div className="tool-chips">
@@ -97,6 +87,36 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
                 ))}
               </div>
             </div>
+            </Group>
+            <Group title={L("Resources", "Recursos")}>
+            <div className="field">
+              <span>{L("Add resources", "Añadir recursos")}</span>
+              <div className="tool-chips">
+                <button
+                  type="button"
+                  className="btn-mini"
+                  onClick={() => attachResourceToNode(node.id, "skill")}
+                >
+                  <Plus size={12} /> Skill
+                </button>
+                <button
+                  type="button"
+                  className="btn-mini"
+                  onClick={() => attachResourceToNode(node.id, "mcp_server")}
+                >
+                  <Plus size={12} /> MCP
+                </button>
+                <button
+                  type="button"
+                  className="btn-mini"
+                  onClick={() => attachResourceToNode(node.id, "knowledge_rag")}
+                >
+                  <Plus size={12} /> RAG
+                </button>
+              </div>
+            </div>
+            </Group>
+            <Group title={L("Advanced", "Avanzado")}>
             <label className="field">
               <span>
                 {locale === "es"
@@ -171,6 +191,7 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
               placeholder={L("Empty = inherit from Task Input", "Vacío = heredar de Task Input")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
+            </Group>
           </>
           );
 }
