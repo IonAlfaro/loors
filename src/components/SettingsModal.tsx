@@ -349,9 +349,6 @@ export function SettingsModal({
                 </div>
 
                 <div className="settings-group">
-                  <div className="settings-group-title settings-section-label">
-                    {locale === "es" ? "Guardado de arneses" : "Harness saving"}
-                  </div>
                   <label className="settings-toggle-row">
                     <span>
                       <strong>{locale === "es" ? "Guardar automáticamente" : "Autosave changes"}</strong>

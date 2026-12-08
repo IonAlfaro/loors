@@ -382,15 +382,17 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                       <span>{es ? "Descartar" : "Discard"}</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    disabled={savingCloud || !isDirty}
-                    onClick={() => void saveCloudProviders(false)}
-                  >
-                    <Save size={14} />
-                    <span>{savingCloud ? t("models.saving") : t("models.save")}</span>
-                  </button>
+                  {isDirty && (
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={savingCloud}
+                      onClick={() => void saveCloudProviders(false)}
+                    >
+                      <Save size={14} />
+                      <span>{savingCloud ? t("models.saving") : t("models.save")}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
