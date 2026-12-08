@@ -67,6 +67,16 @@ export function recordDiagnostic(level: "DEBUG" | "INFO" | "WARN" | "ERROR", eve
   }
 }
 
+/** A short, privacy-safe reason for the log: one line, user folders masked, capped at 160 characters. */
+export function diagnosticReason(message: string): string {
+  const oneLine = message
+    .replace(/[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"']+/gi, "<home>")
+    .replace(/\/(?:home|Users)\/[^/\s"']+/g, "<home>")
+    .replace(/\s+/g, " ")
+    .trim();
+  return oneLine.length > 160 ? `${oneLine.slice(0, 160)}…` : oneLine;
+}
+
 export async function invoke<T>(
   cmd: string,
   args?: Record<string, unknown>
@@ -79,8 +89,10 @@ export async function invoke<T>(
       return result;
     } catch (error) {
       // "Browser busy" is the normal answer while the agent drives the browser, not a failure.
-      const busy = String(error instanceof Error ? error.message : error).includes("__BROWSER_BUSY__");
-      recordDiagnostic(busy ? "DEBUG" : "ERROR", `Command ${cmd} ${busy ? "was busy" : "rejected"} after ${Math.round(performance.now() - started)} ms`);
+      const message = String(error instanceof Error ? error.message : error);
+      const busy = message.includes("__BROWSER_BUSY__");
+      const reason = busy ? "" : `: ${diagnosticReason(message)}`;
+      recordDiagnostic(busy ? "DEBUG" : "ERROR", `Command ${cmd} ${busy ? "was busy" : "rejected"} after ${Math.round(performance.now() - started)} ms${reason}`);
       throw error;
     }
   }
