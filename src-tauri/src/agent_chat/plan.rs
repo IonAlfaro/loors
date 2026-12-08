@@ -366,11 +366,12 @@ impl ExecutionPlan {
                     (PlanTaskStatus::Pending, PlanTaskStatus::InProgress)
                         | (PlanTaskStatus::InProgress, PlanTaskStatus::Done)
                         | (PlanTaskStatus::InProgress, PlanTaskStatus::Failed)
+                        | (PlanTaskStatus::Pending, PlanTaskStatus::Failed)
                         | (PlanTaskStatus::Failed, PlanTaskStatus::Pending)
                 );
                 if !allowed {
                     return Err(format!(
-                        "Invalid status transition for task {} ({:?} -> {:?}). Allowed: pending -> in_progress -> done|failed, failed -> pending. Set it in_progress first, do the work, then mark it done with evidence.",
+                        "Invalid status transition for task {} ({:?} -> {:?}). Allowed: pending -> in_progress -> done|failed, pending -> failed (cannot be done), failed -> pending. Set it in_progress first, do the work, then mark it done with evidence.",
                         old.id, old.status, new.status
                     ));
                 }
