@@ -12,6 +12,7 @@ import {
 import { invoke, listen } from "../lib/bridge";
 import { useI18n } from "../i18n";
 import { useGraphStore } from "../store/useGraphStore";
+import { Notice } from "./Notice";
 
 export interface UpdateCheckResult {
   currentVersion: string;
@@ -333,7 +334,7 @@ export function UpdateModal({
           <span>{statusMsg}</span>
         </div>
       )}
-      {error && <div className="hw-error" role="alert">{error}</div>}
+      {error && <Notice>{error}</Notice>}
     </div>
   );
 

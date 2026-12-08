@@ -14236,3 +14236,20 @@ button.log-node-link {
 /* Stop button inside the "Harness running" / "Agent running" header pills */
 .vram-unload { background: transparent; border: none; color: var(--accent-fg); cursor: pointer; padding: 0; display: inline-flex; }
 .vram-unload:hover { color: var(--text); }
+
+/* ---- Notice levels (error uses the base .hw-error look) ------------------ */
+.notice.is-warning {
+  color: var(--warning-fg);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+}
+.notice.is-info {
+  color: var(--info-fg);
+  background: color-mix(in srgb, var(--info) 10%, transparent);
+  border-color: color-mix(in srgb, var(--info) 30%, transparent);
+}
+.notice-action {
+  flex-shrink: 0; background: transparent; border: 1px solid currentColor; color: inherit;
+  border-radius: var(--r-sm); padding: 1px 8px; font-size: var(--fs-xs); cursor: pointer;
+}
+.notice-action:hover { background: color-mix(in srgb, currentColor 14%, transparent); }

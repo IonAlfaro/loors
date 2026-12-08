@@ -3,6 +3,7 @@ import { PlugZap, Plus, Trash2 } from "lucide-react";
 import { invoke } from "../lib/bridge";
 import { useI18n } from "../i18n";
 import type { SavedMcpServer } from "../types/graph";
+import { Notice } from "./Notice";
 
 interface McpToolInfo {
   name: string;
@@ -140,7 +141,7 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
         )}
       </div>
 
-      {error && <p className="hw-error mcp-settings-error" role="alert">{error}</p>}
+      {error && <Notice className="mcp-settings-error">{error}</Notice>}
 
       {loading ? (
         <p className="mcp-settings-note" role="status">{L("Loading servers…", "Cargando servidores…")}</p>
