@@ -394,7 +394,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             </select>
           )}
 
-          {tab === "logs" && (
+          {tab === "logs" && logs.length > 0 && (
             <button
               type="button"
               className={`console-icon-btn ${autoScroll ? "active" : ""}`}
@@ -451,6 +451,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
               type="button"
               className="console-icon-btn"
               title={L("Clear logs", "Limpiar logs")}
+              disabled={logs.length === 0}
               onClick={clearLogs}
             >
               <Trash2 size={14} />
@@ -470,7 +471,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
 
       {consoleOpen && (
         <>
-        {tab === "logs" && (
+        {tab === "logs" && (logs.length > 0 || logQuery !== "" || streamFilter !== "all") && (
           <div className="log-filters">
             <input type="search" value={logQuery} onChange={event => setLogQuery(event.target.value)}
               aria-label={L("Search messages or nodes", "Buscar mensajes o nodos")}
