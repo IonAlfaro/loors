@@ -185,3 +185,21 @@
 .settings-section-stack { max-width: none; }
 .runtime-previous-row { justify-content: space-between; width: 100%; }
 .cloud-scroll { padding-right: 0; scrollbar-gutter: auto; }
+
+/* Architect composer: the model pill uses the free room instead of a fixed 175px,
+   keeps its chevron visible, and reads as a quiet control like the effort pill. */
+.architect-drawer .architect-attach-actions { flex-wrap: nowrap; }
+.architect-drawer .composer-model-wrap { flex: 0 1 auto; min-width: 0; }
+.architect-drawer .composer-model-wrap > .effort-pill-btn {
+  max-width: 100%;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.architect-drawer .composer-model-wrap > .effort-pill-btn .truncate-text { min-width: 0; }
+.architect-drawer .composer-model-wrap > .effort-pill-btn.is-empty { color: var(--muted); }
+.architect-drawer .architect-composer-box { container-type: inline-size; }
+@container (max-width: 380px) {
+  .architect-drawer .architect-attach-actions .effort-pop-wrap .effort-pill-chev { display: none; }
+  .architect-drawer .architect-attach-actions .effort-pill-btn { padding: 0 6px; }
+}
