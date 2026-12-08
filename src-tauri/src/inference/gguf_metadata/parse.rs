@@ -280,6 +280,38 @@ pub(super) fn read_metadata_inner(
             get("ssm.group_count")?,
         )
     })();
+    let known_layout = matches!(architecture.as_str(), "qwen3next" | "qwen35" | "qwen35moe");
+    let approx_attention_layers = if known_layout {
+        None
+    } else {
+        (|| {
+            let layers = get("block_count")?;
+            if layers > MAX_ARRAY_ITEMS {
+                return None;
+            }
+            let layout = format!("{architecture}.attention.recurrent_layers");
+            if seen.contains(&layout) {
+                let &(count, full) = recurrent_layouts.get(&layout)?;
+                return (count == layers && full > 0).then_some(full);
+            }
+            let interval = format!("{architecture}.full_attention_interval");
+            if seen.contains(&interval) {
+                let full = layers.checked_div(get("full_attention_interval")?)?;
+                return (full > 0).then_some(full);
+            }
+            Some(layers)
+        })()
+    };
+    let approx_recurrent_bytes_per_sequence = (|| {
+        let layers = get("block_count")?.checked_sub(approx_attention_layers?)?;
+        qwen_recurrent_bytes(
+            layers,
+            get("ssm.conv_kernel")?,
+            get("ssm.inner_size")?,
+            get("ssm.state_size")?,
+            get("ssm.group_count")?,
+        )
+    })();
     let split_no = values.get("split.no").copied();
     let split_count = values.get("split.count").copied();
     let expert_groups = (|| {
@@ -311,6 +343,8 @@ pub(super) fn read_metadata_inner(
         architecture: architecture.clone(),
         hybrid_attention_layers,
         recurrent_bytes_per_sequence,
+        approx_attention_layers,
+        approx_recurrent_bytes_per_sequence,
         context_length: get("context_length").and_then(|v| u32::try_from(v).ok()),
         block_count: get("block_count"),
         nextn_predict_layers: get("nextn_predict_layers"),
@@ -430,6 +464,16 @@ impl GgufMetadata {
             return None;
         }
         self.attention_cache_bytes(self.hybrid_attention_layers?, cache_k, cache_v)
+    }
+
+    /// Upper-bound cache size for an architecture Loors has no exact layout for: every attention
+    /// layer stored at full size. Compressed or windowed attention takes less, so this can only
+    /// overstate. For showing a range to the user, never for sizing a load.
+    pub(in super::super) fn approx_kv_bytes_per_token(&self, cache_k: &str, cache_v: &str) -> Option<u64> {
+        if !self.uniform_attention {
+            return None;
+        }
+        self.attention_cache_bytes(self.approx_attention_layers?, cache_k, cache_v)
     }
 
     /// Logical context storage, including known recurrent state for hybrid models.

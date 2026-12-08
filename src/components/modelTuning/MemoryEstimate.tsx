@@ -11,6 +11,7 @@ export function MemoryEstimate({ s }: { s: ModelTuningState }) {
     hostContextEstimate,
     weightsGb,
     estimatedKvGb,
+    approxKvGb,
     hybridAttentionKvGb,
     recurrentReservedGb,
     weightsPct,
@@ -25,6 +26,7 @@ export function MemoryEstimate({ s }: { s: ModelTuningState }) {
                 {weightsGb == null ? "—" : `${weightsGb.toFixed(2)} GiB ${L("weights", "pesos")}`} ·{" "}
                 {estimatedKvGb != null ? `${estimatedKvGb.toFixed(2)} GiB KV`
                   : hybridAttentionKvGb != null ? `${hybridAttentionKvGb.toFixed(2)} GiB ${L("attention KV only", "solo KV de atención")}`
+                  : approxKvGb != null ? `≤ ${approxKvGb.toFixed(2)} GiB KV`
                   : L("KV unknown", "KV sin estimación")}
               </span>
             </div>

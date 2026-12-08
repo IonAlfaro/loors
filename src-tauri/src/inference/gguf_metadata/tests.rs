@@ -373,3 +373,26 @@ fn rejects_excessive_metadata_counts() {
     file.write_all(&bytes).unwrap();
     assert!(read_metadata(file.path()).is_none());
 }
+
+#[test]
+fn an_unknown_architecture_gets_an_upper_bound_from_its_own_layout_keys() {
+    let meta = GgufMetadata {
+        architecture: "qwen4exp".into(),
+        block_count: Some(41),
+        head_count: Some(16),
+        head_count_kv: Some(2),
+        key_length: Some(256),
+        value_length: Some(256),
+        approx_attention_layers: Some(10),
+        uniform_attention: true,
+        ..Default::default()
+    };
+    // The exact estimates stay unknown for it; only the display bound exists.
+    assert_eq!(meta.kv_bytes_per_token("f16", "f16"), None);
+    assert_eq!(meta.hybrid_attention_kv_bytes_per_token("f16", "f16"), None);
+    // 10 layers x 2 KV heads x (256 + 256) elements x 2 bytes.
+    assert_eq!(meta.approx_kv_bytes_per_token("f16", "f16"), Some(20480));
+    assert!(meta.approx_kv_bytes_per_token("q8_0", "q8_0") < Some(20480));
+    let without_layers = GgufMetadata { approx_attention_layers: None, ..meta };
+    assert_eq!(without_layers.approx_kv_bytes_per_token("f16", "f16"), None);
+}
