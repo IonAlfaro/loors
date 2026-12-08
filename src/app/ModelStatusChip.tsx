@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Boxes, RefreshCw, X } from "lucide-react";
+import { Boxes, MemoryStick, X } from "lucide-react";
 import { parseGgufMetadata } from "../types/graph";
 import type { StudioCtx } from "./useStudioState";
 
@@ -51,7 +51,15 @@ export function ModelStatusChip({ ctx }: { ctx: StudioCtx }) {
         title={title}
         onClick={() => setOpen((v) => !v)}
       >
-        {loading ? <RefreshCw size={16} className="spin" /> : <span className="model-chip-dot" aria-hidden="true" />}
+        {/* A memory module that fills up while the model is copied into RAM/VRAM, and stays lit once loaded. */}
+        <span
+          className={`model-chip-ram${loading ? " is-filling" : ""}${loading && modelLoadProgress?.percent != null ? " has-percent" : ""}`}
+          style={loading && modelLoadProgress?.percent != null ? ({ "--fill": `${Math.min(100, Math.max(0, modelLoadProgress.percent))}%` } as React.CSSProperties) : undefined}
+          aria-hidden="true"
+        >
+          <MemoryStick size={18} className="model-chip-ram-base" />
+          <MemoryStick size={18} className="model-chip-ram-lit" />
+        </span>
       </button>
       {open && (
         <div className="model-chip-pop" role="dialog" aria-label={es ? "Modelo local" : "Local model"}>
