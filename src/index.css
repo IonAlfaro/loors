@@ -14135,7 +14135,7 @@ button.log-node-link {
 }
 .loors-workspace.palette-overlay > .loors-sidebar {
   position: absolute;
-  top: 0;
+  top: var(--header-h); /* keep the header (and its panel toggles) reachable */
   bottom: 0;
   left: 0;
   width: min(280px, 80vw);
@@ -14144,7 +14144,7 @@ button.log-node-link {
 }
 .loors-workspace.inspector-overlay > .loors-right-panel {
   position: absolute;
-  top: 0;
+  top: var(--header-h);
   bottom: 0;
   right: 0;
   width: min(380px, 92vw);
@@ -14253,3 +14253,13 @@ button.log-node-link {
   border-radius: var(--r-sm); padding: 1px 8px; font-size: var(--fs-xs); cursor: pointer;
 }
 .notice-action:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
+
+/* ---- Variable inserter: folded by default ------------------------------ */
+.var-details > summary {
+  cursor: pointer; list-style: none; user-select: none; width: fit-content;
+  margin-top: 6px; font-size: var(--fs-xs); color: var(--muted);
+}
+.var-details > summary::-webkit-details-marker { display: none; }
+.var-details > summary::before { content: "+ "; }
+.var-details[open] > summary::before { content: "2  "; }
+.var-details > summary:hover { color: var(--text); }

@@ -43,6 +43,8 @@ export function VarInserter({
   );
 
   return (
+    <details className="var-details">
+      <summary>{locale === "es" ? "Insertar variable" : "Insert variable"}</summary>
     <div className="var-bar">
       {TEMPLATE_VARS.map((v) => (
         <button
@@ -76,6 +78,7 @@ export function VarInserter({
         );
       })}
     </div>
+    </details>
   );
 }
 
