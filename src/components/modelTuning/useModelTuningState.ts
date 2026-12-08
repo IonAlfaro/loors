@@ -340,6 +340,8 @@ export function useModelTuningState() {
     compactTokens,
     compactPct,
     hostContextEstimate,
+    totalRamGb,
+    freeVramGb: hw?.largest_free_vram_mb ? hw.largest_free_vram_mb / 1024 : null,
     weightsGb,
     estimatedKvGb,
     hybridAttentionKvGb,
