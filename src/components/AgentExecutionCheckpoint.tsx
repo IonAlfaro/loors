@@ -11,6 +11,25 @@ function object(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
+/**
+ * The pending action of a saved plan (resume, or approve in Plan mode), or null when the
+ * checkpoint is missing, belongs to another workspace, or every task is done. The Tasks
+ * panel uses it so the plan is shown once, not in two components.
+ */
+export function pendingCheckpointAction(
+  checkpoint: unknown,
+  workspace: string,
+): { command: "/approve" | "/resume"; approval: boolean } | null {
+  const data = object(checkpoint);
+  const plan = object(data?.plan);
+  if (data?.version !== 1 || data.workspace !== workspace || !Array.isArray(plan?.tasks)) return null;
+  const tasks = plan.tasks.map(object);
+  if (!tasks.length || tasks.some(task => !task || typeof task.id !== "string" || typeof task.title !== "string")) return null;
+  if (tasks.every(task => task?.status === "done")) return null;
+  const approval = data.awaitingApproval === true;
+  return { command: approval ? "/approve" : "/resume", approval };
+}
+
 export function AgentExecutionCheckpoint({ checkpoint, workspace, locale, disabled, onContinue }: Props) {
   const data = object(checkpoint);
   const plan = object(data?.plan);
