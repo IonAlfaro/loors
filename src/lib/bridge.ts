@@ -78,7 +78,9 @@ export async function invoke<T>(
       recordDiagnostic("DEBUG", `Command ${cmd} completed in ${Math.round(performance.now() - started)} ms`);
       return result;
     } catch (error) {
-      recordDiagnostic("ERROR", `Command ${cmd} rejected after ${Math.round(performance.now() - started)} ms`);
+      // "Browser busy" is the normal answer while the agent drives the browser, not a failure.
+      const busy = String(error instanceof Error ? error.message : error).includes("__BROWSER_BUSY__");
+      recordDiagnostic(busy ? "DEBUG" : "ERROR", `Command ${cmd} ${busy ? "was busy" : "rejected"} after ${Math.round(performance.now() - started)} ms`);
       throw error;
     }
   }
