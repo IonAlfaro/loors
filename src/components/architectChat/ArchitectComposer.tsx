@@ -1,4 +1,5 @@
-import { ArrowUp, Check, ChevronUp, Cloud, FolderPlus, Paperclip, RefreshCw, Square, X } from "lucide-react";
+import { useState } from "react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Cloud, FolderPlus, Paperclip, RefreshCw, Square, X } from "lucide-react";
 import { ReasoningEffortSelect } from "../ChatActivity";
 import type { ArchitectChatState } from "./useArchitectChatState";
 import { getAttachTag } from "./useArchitectChatState";
@@ -30,6 +31,26 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
     handleStop,
     L,
   } = s;
+  // Providers can list hundreds of models: let each group fold. Big groups start folded unless
+  // the active model lives in them; a click always wins over that default.
+  const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>({});
+  const isGroupOpen = (id: string, count: number, hasActive: boolean) =>
+    groupOpen[id] ?? (count <= 12 || hasActive);
+  const groupTitle = (id: string, label: string, count: number, hasActive: boolean) => {
+    const open = isGroupOpen(id, count, hasActive);
+    return (
+      <button
+        type="button"
+        className="effort-popover-title effort-group-toggle"
+        aria-expanded={open}
+        onClick={() => setGroupOpen((prev) => ({ ...prev, [id]: !open }))}
+      >
+        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        <span>{label}</span>
+        <span className="effort-group-count">{count}</span>
+      </button>
+    );
+  };
   return (
     <>
       {(pendingAttachments.length > 0 || stagingFiles) && (
@@ -139,10 +160,12 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
                 >
                   {cloudProviders
                     .filter((p) => p.enabled && p.models.length > 0)
-                    .map((p) => (
+                    .map((p) => {
+                      const hasActive = p.models.some((mid) => activeModelPath === `cloud::${p.id}::${mid}`);
+                      return (
                       <div key={p.id}>
-                        <div className="effort-popover-title">{p.name}</div>
-                        {p.models.map((mid) => {
+                        {groupTitle(`cloud:${p.id}`, p.name, p.models.length, hasActive)}
+                        {isGroupOpen(`cloud:${p.id}`, p.models.length, hasActive) && p.models.map((mid) => {
                           const uri = `cloud::${p.id}::${mid}`;
                           const active = activeModelPath === uri;
                           return (
@@ -165,12 +188,14 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
                           );
                         })}
                       </div>
-                    ))}
+                      );
+                    })}
 
                   {localModels.length > 0 && (
                     <div>
-                      <div className="effort-popover-title">{L("Local models (GGUF)", "Modelos locales (GGUF)")}</div>
-                      {localModels.map((m) => {
+                      {groupTitle("local", L("Local models (GGUF)", "Modelos locales (GGUF)"), localModels.length,
+                        localModels.some((m) => m.path === activeModelPath))}
+                      {isGroupOpen("local", localModels.length, localModels.some((m) => m.path === activeModelPath)) && localModels.map((m) => {
                         const active = activeModelPath === m.path;
                         return (
                           <button
