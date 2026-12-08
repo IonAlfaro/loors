@@ -419,6 +419,8 @@ pub(crate) fn run() {
             save_workflow_to_library,
             load_workflow_from_library,
             delete_workflow_from_library,
+            detect_python_environments,
+            create_python_environment,
             list_custom_nodes,
             save_custom_node,
             delete_custom_node,

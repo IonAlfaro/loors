@@ -72,6 +72,24 @@ pub(super) async fn get_workspace_diff(workspace: String) -> String {
     capture_git_diff(&workspace).await
 }
 
+/// The Pythons a person could run the Kernel node in: Loors environments, virtual environments
+/// of the project, conda environments and the machine's Pythons.
+#[tauri::command]
+pub(super) async fn detect_python_environments(
+    workspace: String,
+) -> Vec<engine::pyenv::PyInterpreter> {
+    engine::pyenv::detect(&workspace).await
+}
+
+/// Creates a Loors-managed virtual environment from the Python at `base`.
+#[tauri::command]
+pub(super) async fn create_python_environment(
+    base: String,
+    name: String,
+) -> Result<engine::pyenv::PyInterpreter, String> {
+    engine::pyenv::create_env(&base, &name).await
+}
+
 #[tauri::command]
 pub(super) async fn list_custom_nodes(workspace: String) -> Result<Vec<CustomNodeDef>, String> {
     tokio::task::spawn_blocking(move || list_custom_nodes_blocking(workspace))
