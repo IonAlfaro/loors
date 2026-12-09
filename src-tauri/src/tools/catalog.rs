@@ -61,7 +61,7 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Reads a text file, document (.pdf with pages and automatic OCR, .docx, .xlsx, .csv, .pptx, .odt, .epub) or image (.png/.jpg via OCR) from the workspace with line numbers (supports start_line..end_line and start_page..end_page).",
+                "description": "Reads a text file, document (.pdf with pages and automatic OCR, .docx/.doc, .xlsx/.xls, .csv, .pptx/.ppt, .odt, .epub) or image (.png/.jpg via OCR) from the workspace with line numbers (supports start_line..end_line and start_page..end_page).",
                 "parameters": {
                     "type": "object",
                     "properties": {

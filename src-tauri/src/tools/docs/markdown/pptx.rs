@@ -1,6 +1,5 @@
 //! PPTX to Markdown: slides in presentation order, titles, bullets, tables, charts, notes.
 
-use super::xlsx::trim_float;
 use super::*;
 
 fn shape_pos(el: &Elem) -> Option<(i64, i64)> {
@@ -202,84 +201,6 @@ impl Slide<'_> {
         }
         rows
     }
-}
-
-fn chart_to_markdown(root: &Elem) -> String {
-    let mut out = String::from("**Chart**");
-    let mut title_parts = Vec::new();
-    if let Some(chart) = root.child("chart") {
-        if let Some(title) = chart.child("title") {
-            let mut ts = Vec::new();
-            title.descendants("t", &mut ts);
-            for t in ts {
-                title_parts.push(t.text());
-            }
-        }
-    }
-    let title = title_parts.join("").trim().to_string();
-    if !title.is_empty() {
-        out = format!("**Chart: {title}**");
-    }
-    let mut series = Vec::new();
-    root.descendants("ser", &mut series);
-    if series.is_empty() {
-        return String::new();
-    }
-    let points = |el: Option<&Elem>| -> Vec<(usize, String)> {
-        let mut pts = Vec::new();
-        if let Some(el) = el {
-            let mut found = Vec::new();
-            el.descendants("pt", &mut found);
-            for (pos, pt) in found.into_iter().enumerate() {
-                let idx = pt.attr("idx").and_then(|i| i.parse().ok()).unwrap_or(pos);
-                let value = pt.child("v").map(|v| v.text()).unwrap_or_default();
-                pts.push((idx, value));
-            }
-        }
-        pts
-    };
-    let categories = points(series[0].child("cat").or_else(|| series[0].child("xVal")));
-    let mut header = vec!["Category".to_string()];
-    let mut columns: Vec<Vec<(usize, String)>> = Vec::new();
-    for (i, s) in series.iter().enumerate() {
-        let name = s
-            .child("tx")
-            .map(|t| t.text().trim().to_string())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| format!("Series {}", i + 1));
-        header.push(name);
-        columns.push(points(s.child("val").or_else(|| s.child("yVal"))));
-    }
-    let n_rows = columns
-        .iter()
-        .flat_map(|c| c.iter().map(|(i, _)| *i + 1))
-        .chain(categories.iter().map(|(i, _)| *i + 1))
-        .max()
-        .unwrap_or(0)
-        .min(500);
-    let mut rows = vec![header];
-    for i in 0..n_rows {
-        let cat = categories
-            .iter()
-            .find(|(idx, _)| *idx == i)
-            .map(|(_, v)| v.clone())
-            .unwrap_or_default();
-        let mut row = vec![cat];
-        for col in &columns {
-            row.push(
-                col.iter()
-                    .find(|(idx, _)| *idx == i)
-                    .map(|(_, v)| {
-                        v.parse::<f64>()
-                            .map(trim_float)
-                            .unwrap_or_else(|_| v.clone())
-                    })
-                    .unwrap_or_default(),
-            );
-        }
-        rows.push(row);
-    }
-    format!("{out}\n\n{}", md_table(rows))
 }
 
 fn slide_order(archive: &mut Archive) -> Vec<String> {

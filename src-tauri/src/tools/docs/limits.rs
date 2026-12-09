@@ -14,7 +14,10 @@ pub(super) const MAX_ARCHIVE_ENTRIES: usize = 4096;
 pub(super) const MAX_ENTRY_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 
 pub fn is_rich_document_ext(ext: &str) -> bool {
-    matches!(ext, "pdf" | "docx" | "odt" | "xlsx" | "pptx" | "epub")
+    matches!(
+        ext,
+        "pdf" | "docx" | "odt" | "xlsx" | "pptx" | "epub" | "doc" | "xls" | "ppt"
+    )
 }
 
 pub fn is_ocr_image_ext(ext: &str) -> bool {
@@ -93,6 +96,9 @@ pub fn read_document_or_text_sync(path: &Path) -> Result<String, String> {
         "xlsx" => extract_xlsx(path),
         "pptx" => extract_pptx(path),
         "epub" => extract_epub(path),
+        "doc" => super::markdown::doc_to_markdown(path),
+        "xls" => super::markdown::xls_to_markdown(path),
+        "ppt" => super::markdown::ppt_to_markdown(path),
         "pdf" => extract_pdf_sync(path),
         ext if is_ocr_image_ext(ext) => {
             let text = ocr_image_file(path)?;

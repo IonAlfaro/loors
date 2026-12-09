@@ -6,9 +6,9 @@ import type { AgentChatMessage } from "../types/graph";
 export function getAttachmentBadge(pathOrName: string): { tag: string; cls: string } {
   const lower = pathOrName.toLowerCase();
   if (lower.endsWith(".pdf")) return { tag: "PDF", cls: "att-pdf" };
-  if (lower.endsWith(".docx") || lower.endsWith(".odt")) return { tag: "DOC", cls: "att-doc" };
-  if (lower.endsWith(".xlsx") || lower.endsWith(".csv")) return { tag: "XLS", cls: "att-xls" };
-  if (lower.endsWith(".pptx")) return { tag: "PPT", cls: "att-doc" };
+  if (/\.(docx?|odt)$/.test(lower)) return { tag: "DOC", cls: "att-doc" };
+  if (/\.(xlsx?|csv)$/.test(lower)) return { tag: "XLS", cls: "att-xls" };
+  if (/\.pptx?$/.test(lower)) return { tag: "PPT", cls: "att-doc" };
   if (lower.endsWith(".epub")) return { tag: "EPUB", cls: "att-doc" };
   if (/\.(png|jpe?g|webp|gif|bmp)$/i.test(lower)) return { tag: "IMG", cls: "att-img" };
   const ext = lower.split(".").pop();

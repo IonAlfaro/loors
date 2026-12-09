@@ -42,6 +42,9 @@ sysinfo = "0.33"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 futures-util = "0.3"
 quick-xml = "0.42"
+# Legacy binary Office files: .xls reader and the OLE/CFB container behind .doc and .ppt.
+calamine = "0.40"
+cfb = "0.17"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 dirs = "6"
 tokio-tungstenite = { version = "0.24", features = ["native-tls"] }

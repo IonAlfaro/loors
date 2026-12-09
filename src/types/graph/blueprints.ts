@@ -566,7 +566,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     label: "Read Document",
     accent: "#a78bfa",
     description:
-      "Extrae texto y tablas de .pdf (con páginas y OCR automático), .docx, .odt, .xlsx, .pptx, .epub, .csv e imágenes.",
+      "Extrae texto y tablas de .pdf (con páginas y OCR automático), .docx/.doc, .odt, .xlsx/.xls, .pptx/.ppt, .epub, .csv e imágenes.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
     defaultConfig: { path: "", startPage: 0, endPage: 0 },

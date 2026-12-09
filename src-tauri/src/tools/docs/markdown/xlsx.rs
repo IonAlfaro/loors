@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
-enum CellKind {
+pub(super) enum CellKind {
     General,
     Date,
     DateTime,
@@ -109,7 +109,7 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
-fn format_serial(serial: f64, kind: CellKind, date1904: bool) -> String {
+pub(super) fn format_serial(serial: f64, kind: CellKind, date1904: bool) -> String {
     let mut whole = serial.floor();
     let mut secs = ((serial - whole) * 86_400.0).round() as i64;
     if secs >= 86_400 {
@@ -249,7 +249,9 @@ fn read_sheet_rows(
     budget: &mut usize,
 ) -> Result<Vec<Vec<String>>, String> {
     let mut reader = Reader::from_str(xml);
-    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut rows: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut merges: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut row_num = 0usize;
     let mut row: Vec<String> = Vec::new();
     let mut in_row = false;
     // Current cell: (column, type, style index, collected text)
@@ -296,6 +298,30 @@ fn read_sheet_rows(
                         in_row = true;
                         row = Vec::new();
                         next_col = 0;
+                        row_num = e
+                            .attributes()
+                            .flatten()
+                            .find(|a| local(a.key.as_ref()) == "r")
+                            .and_then(|a| {
+                                a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                    .ok()
+                                    .and_then(|v| v.parse::<usize>().ok())
+                            })
+                            .map_or(row_num + 1, |n| n.saturating_sub(1).max(row_num));
+                    }
+                    "mergeCell" if merges.len() < 20_000 => {
+                        let range = e
+                            .attributes()
+                            .flatten()
+                            .find(|a| local(a.key.as_ref()) == "ref")
+                            .and_then(|a| {
+                                a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                    .ok()
+                                    .map(|v| v.into_owned())
+                            });
+                        if let Some(m) = range.as_deref().and_then(parse_range) {
+                            merges.push(m);
+                        }
                     }
                     "c" if in_row => {
                         let mut col = next_col;
@@ -355,7 +381,7 @@ fn read_sheet_rows(
                     "row" => {
                         in_row = false;
                         if row.iter().any(|c| !c.trim().is_empty()) {
-                            rows.push(std::mem::take(&mut row));
+                            rows.push((row_num, std::mem::take(&mut row)));
                         }
                     }
                     _ => {}
@@ -388,7 +414,77 @@ fn read_sheet_rows(
             _ => {}
         }
     }
-    Ok(rows)
+    apply_merges(&mut rows, &merges);
+    Ok(rows.into_iter().map(|(_, r)| r).collect())
+}
+
+/// `A1:C3` -> (first row, first col, last row, last col), zero-based.
+fn parse_range(range: &str) -> Option<(usize, usize, usize, usize)> {
+    let (a, b) = range.split_once(':')?;
+    let split = |r: &str| -> Option<(usize, usize)> {
+        let col = column_index(r)?;
+        let row: usize = r
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+            .parse()
+            .ok()?;
+        Some((row.checked_sub(1)?, col))
+    };
+    let (r1, c1) = split(a)?;
+    let (r2, c2) = split(b)?;
+    Some((r1, c1, r2.max(r1), c2.max(c1)))
+}
+
+/// Repeats a merged cell's value over the rows and columns it spans, so every row of a table
+/// still carries its label and every column its header.
+fn apply_merges(rows: &mut [(usize, Vec<String>)], merges: &[(usize, usize, usize, usize)]) {
+    for &(r1, c1, r2, c2) in merges {
+        let value = rows
+            .iter()
+            .find(|(n, _)| *n == r1)
+            .and_then(|(_, cells)| cells.get(c1))
+            .filter(|v| !v.trim().is_empty())
+            .cloned();
+        let Some(value) = value else { continue };
+        for (n, cells) in rows.iter_mut() {
+            if *n < r1 || *n > r2 {
+                continue;
+            }
+            for col in c1..=c2.min(c1 + 63) {
+                if cells.len() <= col {
+                    cells.resize(col + 1, String::new());
+                }
+                if cells[col].trim().is_empty() {
+                    cells[col] = value.clone();
+                }
+            }
+        }
+    }
+}
+
+/// Charts drawn on a sheet, as data tables.
+fn sheet_charts(archive: &mut Archive, sheet_part: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for drawing in read_rels(archive, sheet_part)
+        .values()
+        .filter(|r| r.kind.ends_with("/drawing"))
+    {
+        let drawing_part = resolve_part(sheet_part, &drawing.target);
+        let mut chart_parts: Vec<String> = read_rels(archive, &drawing_part)
+            .values()
+            .filter(|r| r.kind.ends_with("/chart"))
+            .map(|r| resolve_part(&drawing_part, &r.target))
+            .collect();
+        chart_parts.sort();
+        for part in chart_parts {
+            if let Some(root) = read_xml(archive, &part) {
+                let md = chart_to_markdown(&root);
+                if !md.is_empty() {
+                    out.push(md);
+                }
+            }
+        }
+    }
+    out
 }
 
 pub(crate) fn xlsx_to_markdown(path: &Path) -> Result<String, String> {
@@ -422,8 +518,14 @@ pub(crate) fn xlsx_to_markdown(path: &Path) -> Result<String, String> {
             sheet.name,
             if sheet.hidden { " (hidden)" } else { "" }
         ));
+        let charts = sheet_charts(&mut archive, &sheet.part);
         if rows.is_empty() {
-            out.push_str("(empty)\n\n");
+            if charts.is_empty() {
+                out.push_str("(empty)\n\n");
+            } else {
+                out.push_str(&charts.join("\n\n"));
+                out.push_str("\n\n");
+            }
             continue;
         }
         // Drop columns that are empty in every row.
@@ -444,6 +546,10 @@ pub(crate) fn xlsx_to_markdown(path: &Path) -> Result<String, String> {
             .collect();
         out.push_str(&md_table(rows));
         out.push_str("\n\n");
+        for chart in charts {
+            out.push_str(&chart);
+            out.push_str("\n\n");
+        }
         if out.len() > MAX_OUTPUT_BYTES {
             return Err("Spreadsheet output exceeds limit".into());
         }
