@@ -20,7 +20,10 @@ export const createWorkflowIoSlice: StateCreator<GraphStoreState, [], [], Workfl
   }),
 
   importWorkflow: (file, libraryName, opts) => {
-    if (!get().activeHarnessTabId) get().createHarnessTab();
+    // Only the Designer rewrites the open harness in place (it passes `preserveModels`).
+    // Anything else (library, file, paste, drop) is a different harness and gets its own
+    // tab; overwriting the active one would orphan a run still going in it.
+    if (!get().activeHarnessTabId || !opts?.preserveModels) get().createHarnessTab();
     graphDocumentHistory.delete(get().activeHarnessTabId);
     // The Designer applies its own proposals with `preserveModels`; anything else is a different workflow.
     if (!opts?.preserveModels) get().bumpArchitectEpoch(get().activeHarnessTabId);
