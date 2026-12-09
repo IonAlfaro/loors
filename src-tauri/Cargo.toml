@@ -44,6 +44,8 @@ futures-util = "0.3"
 quick-xml = "0.42"
 # Legacy binary Office files: .xls reader and the OLE/CFB container behind .doc and .ppt.
 calamine = "0.40"
+# Markdown parsing for generated Word and PDF reports.
+pulldown-cmark = { version = "0.13", default-features = false }
 cfb = "0.17"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 dirs = "6"
