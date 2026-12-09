@@ -2513,6 +2513,7 @@ dependencies = [
  "objc2",
  "oracle",
  "postgres-native-tls",
+ "quick-xml",
  "regex",
  "reqwest 0.12.28",
  "ring",

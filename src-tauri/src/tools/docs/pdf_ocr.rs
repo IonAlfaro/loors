@@ -396,7 +396,15 @@ pub(super) fn extract_pdf_sync(path: &Path) -> Result<String, String> {
 
     for (page_num, &page_id) in &pages {
         let raw_page = document.extract_text(&[*page_num]).unwrap_or_default();
-        let cleaned = clean_pdf_page_text(&raw_page);
+        let mut cleaned = clean_pdf_page_text(&raw_page);
+        // Tables and forms: keep the layout when the positions explain (almost) all the text.
+        if let Some(layout) = super::pdf_layout::page_markdown(&document, page_id) {
+            let layout = clean_pdf_page_text(&layout);
+            let count = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).count();
+            if count(&layout) * 10 >= count(&cleaned) * 8 && layout.contains("| --- |") {
+                cleaned = layout;
+            }
+        }
         let alpha_count = cleaned.chars().filter(|c| c.is_alphanumeric()).count();
 
         if alpha_count >= 10 {
