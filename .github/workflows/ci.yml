@@ -23,6 +23,8 @@ jobs:
       - run: npm ci
       - name: Run frontend contract and store regressions
         run: npm run test:frontend
+      - name: Run component tests
+        run: npm run test:components
       - name: Lint
         run: npm run lint
       - run: npm run build
