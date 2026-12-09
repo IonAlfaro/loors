@@ -104,15 +104,28 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": name,
-                "description": format!("Creates a new .{extension} file in the workspace from a list of JSON objects. Returns the file's relative path."),
+                "description": if name == "create_excel" {
+                    "Creates a new .xlsx workbook in the workspace from lists of JSON objects (one object per row). The header row is styled and frozen, columns are sized to their content, filters are on, and ISO dates (2026-03-15 or 2026-03-15T08:30) are stored as real Excel dates. Pass `rows` for one sheet or `sheets` for several. Returns the file's relative path.".to_string()
+                } else {
+                    format!("Creates a new .{extension} file in the workspace from a list of JSON objects. Returns the file's relative path.")
+                },
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": format!("Relative path of the new .{extension} file") },
                         "rows": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
-                        "columns": { "type": "array", "items": { "type": "string" }, "description": "Column keys in order. If omitted, all keys are used." }
+                        "columns": { "type": "array", "items": { "type": "string" }, "description": "Column keys in order. Pass it to control the order; if omitted, all keys are used in alphabetical order." },
+                        "sheets": { "type": "array", "description": "create_excel only: several sheets instead of `rows`.", "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string", "description": "Sheet name, up to 31 characters" },
+                                "rows": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+                                "columns": { "type": "array", "items": { "type": "string" } }
+                            },
+                            "required": ["name", "rows"]
+                        } }
                     },
-                    "required": ["path", "rows"]
+                    "required": ["path"]
                 }
             }
         }));
@@ -124,13 +137,15 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                 "type": "function",
                 "function": {
                     "name": name,
-                    "description": format!("Creates a new .{extension} report in the workspace and returns its path."),
+                    "description": format!("Creates a new .{extension} document in the workspace and returns its path. Write the body as Markdown in `markdown`: headings (# ##), paragraphs, **bold**, *italic*, `code`, links, bullet and numbered lists, task lists, tables, block quotes, code blocks and horizontal rules are all rendered with real document styles. The older structured `content` object (title and sections) is still accepted."),
                     "parameters": {
                         "type": "object",
                         "properties": {
                             "path": { "type": "string", "description": format!("Relative path of the new .{extension} file") },
+                            "markdown": { "type": "string", "description": "The document as Markdown (preferred). The first # heading is the title." },
                             "content": {
                                 "type": "object",
+                                "description": "Alternative to `markdown`: a title with sections.",
                                 "properties": {
                                     "title": { "type": "string" },
                                     "sections": { "type": "array", "items": {
@@ -147,7 +162,7 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                                 "required": ["title", "sections"]
                             }
                         },
-                        "required": ["path", "content"]
+                        "required": ["path"]
                     }
                 }
             }));

@@ -41,6 +41,8 @@ pub(crate) mod report;
 pub(crate) mod research;
 pub mod scheduler;
 pub(crate) mod spreadsheet;
+#[cfg(test)]
+mod spreadsheet_tests;
 mod status;
 pub(crate) mod templates;
 #[cfg(test)]

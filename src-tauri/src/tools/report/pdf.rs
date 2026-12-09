@@ -1,0 +1,90 @@
+//! PDF export through the system browser's print-to-PDF.
+
+use std::io::Write as _;
+use std::time::Duration;
+use tempfile::NamedTempFile;
+
+pub(super) async fn write_pdf(staged: &mut NamedTempFile, html: &str) -> Result<(), String> {
+    let browser = crate::tools::browser::find_system_browser()
+        .ok_or("Instala Chrome, Chromium o Edge para generar PDF.")?;
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let html_path = temp.path().join("report.html");
+    let pdf = temp.path().join("report.pdf");
+    let profile = temp.path().join("profile");
+    let stderr_path = temp.path().join("browser-stderr.log");
+    let stderr_file = std::fs::File::create(&stderr_path).map_err(|error| error.to_string())?;
+    tokio::fs::write(&html_path, html)
+        .await
+        .map_err(|error| error.to_string())?;
+    let html_url =
+        reqwest::Url::from_file_path(&html_path).map_err(|_| "Invalid temporary HTML path.")?;
+
+    let mut command = tokio::process::Command::new(&browser);
+    command
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr_file)
+        .args([
+            "--headless",
+            "--no-first-run",
+            "--disable-background-networking",
+            "--no-pdf-header-footer",
+        ])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg(format!("--print-to-pdf={}", pdf.display()))
+        .arg(html_url.as_str());
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    // Chromium subprocesses can keep inherited pipes open after the launcher exits.
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Could not start the browser to export PDF: {error}"))?;
+    drop(command);
+    let diagnostic = || {
+        let stderr_bytes = std::fs::read(&stderr_path).unwrap_or_default();
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        let message = stderr
+            .lines()
+            .rev()
+            .find(|line| {
+                let line = line.to_ascii_lowercase();
+                line.contains("print") || line.contains("pdf")
+            })
+            .or_else(|| stderr.lines().rev().find(|line| !line.trim().is_empty()));
+        let detail: String = message
+            .unwrap_or("no diagnostics in stderr")
+            .chars()
+            .take(500)
+            .collect();
+        format!("{}: {detail}", browser.display())
+    };
+    let status = tokio::time::timeout(Duration::from_secs(45), child.wait())
+        .await
+        .map_err(|_| format!("Timed out generating the PDF. {}", diagnostic()))?
+        .map_err(|error| format!("Could not wait for the browser to export PDF: {error}"))?;
+    if !status.success() {
+        return Err(format!(
+            "El navegador no pudo generar el PDF ({status}). {}",
+            diagnostic()
+        ));
+    }
+    // Some launchers (Edge on Windows) exit before the browser process they started has written
+    // the file, so wait for it to appear instead of trusting the exit.
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    while !pdf.exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    // Let a still-running writer finish before reading.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let bytes = tokio::fs::read(&pdf).await.map_err(|error| {
+        format!(
+            "El navegador no produjo el PDF ({status}): {error}. {}",
+            diagnostic()
+        )
+    })?;
+    if !bytes.starts_with(b"%PDF-") {
+        return Err("The browser did not produce a valid PDF.".into());
+    }
+    staged.write_all(&bytes).map_err(|error| error.to_string())
+}

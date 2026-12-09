@@ -46,6 +46,12 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
 
         "create_excel" | "create_csv" => {
             let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
+            if let (Some(sheets), "create_excel") = (args.get("sheets"), name) {
+                return match spreadsheet::create_workbook(workspace, path, sheets.clone()).await {
+                    Ok(path) => ToolResult::success(json!({ "path": path }).to_string()),
+                    Err(error) => ToolResult::failed(json!({ "error": error }).to_string()),
+                };
+            }
             let rows = args.get("rows").cloned().unwrap_or(Value::Null);
             let columns = args.get("columns").cloned();
             let format = if name == "create_csv" {
@@ -62,7 +68,19 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
             let path = args.get("path").and_then(Value::as_str).unwrap_or_default();
             let content = args.get("content").cloned().unwrap_or(Value::Null);
             let format = if name == "create_word" { "docx" } else { "pdf" };
-            match report::create_report(workspace, path, format, content).await {
+            // Markdown can come as `markdown` or as a string `content`; objects keep the
+            // structured {title, sections} form.
+            let markdown = args
+                .get("markdown")
+                .and_then(Value::as_str)
+                .or_else(|| content.as_str());
+            let created = match markdown {
+                Some(markdown) => {
+                    report::create_report_from_markdown(workspace, path, format, markdown).await
+                }
+                None => report::create_report(workspace, path, format, content).await,
+            };
+            match created {
                 Ok(path) => ToolResult::success(json!({ "path": path }).to_string()),
                 Err(error) => ToolResult::failed(json!({ "error": error }).to_string()),
             }

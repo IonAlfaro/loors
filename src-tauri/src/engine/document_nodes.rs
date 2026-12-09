@@ -122,7 +122,15 @@ pub(crate) async fn execute(
         )
         .await;
     }
-    let content = super::executor::parse_json_output(&source, "object")?;
     let format = if kind == "create_word" { "docx" } else { "pdf" };
+    // An upstream JSON object keeps the structured {title, sections} form; anything else is
+    // Markdown, which is what models write best.
+    if !source.trim_start().starts_with('{') {
+        return crate::tools::report::create_report_from_markdown(
+            workspace, &path, format, &source,
+        )
+        .await;
+    }
+    let content = super::executor::parse_json_output(&source, "object")?;
     crate::tools::report::create_report(workspace, &path, format, content).await
 }
