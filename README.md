@@ -29,8 +29,11 @@
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/workflow-studio.jpg" alt="Workflow Studio: node palette, a fix-the-tests loop on the canvas, and the setup checklist" width="100%" />
+  <img src="docs/screenshots/workflow-studio.jpg" alt="Workflow Studio: a fix-the-tests loop on the canvas with a Loop Guard, and the setup checklist in the inspector" width="100%" />
 </p>
+
+> [!IMPORTANT]
+> **Loors is in alpha.** Expect rough edges, and behaviour that changes between releases. It is developed mostly on Windows, so reports from **macOS, Linux and other setups** (different GPUs, drivers, local models and providers) are especially valuable. If something fails or feels wrong, please [open an issue](https://github.com/IonAlfaro/loors/issues/new/choose) with your operating system, Loors version (**Settings → Updates**), the model or provider you used, and the steps to reproduce it. Logs and screenshots help, but remove any API keys or private data first. Ideas and questions are welcome too.
 
 ## What Loors does
 
@@ -77,7 +80,7 @@ For the desktop app, follow the steps below. For CI/CD or server deployments, se
     <td align="center"><sub>Creating a workflow</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/workflow-designer.jpg" alt="Workflow Designer panel with suggested starting points" /></td>
+    <td width="50%"><img src="docs/screenshots/workflow-designer.jpg" alt="Workflow Designer panel with Create, Review and Improve actions" /></td>
     <td width="50%"><img src="docs/screenshots/workflow-studio-light.jpg" alt="Workflow Studio in the light theme" /></td>
   </tr>
   <tr>
