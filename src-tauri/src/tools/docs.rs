@@ -1,5 +1,7 @@
 mod compare_html;
 mod limits;
+mod markdown;
+mod pdf_layout;
 mod pdf_ocr;
 #[cfg(test)]
 mod tests;

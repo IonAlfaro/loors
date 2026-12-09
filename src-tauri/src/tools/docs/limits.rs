@@ -135,8 +135,8 @@ pub fn slice_document_pages(
     }
     let min_p = start_page.unwrap_or(1).max(1);
     let max_p = end_page.unwrap_or(usize::MAX);
-    let re_marker =
-        Regex::new(r"^(?:---\s*\[(?:Page|Chapter)\s+(\d+)|##\s*Slide\s+(\d+))").unwrap();
+    let re_marker = Regex::new(r"^(?:---\s*\[(?:Page|Chapter)\s+(\d+)|##\s*Slide\s+(\d+))")
+        .expect("static regex is valid");
 
     let mut sections: Vec<(usize, Vec<&str>)> = Vec::new();
     let mut preamble: Vec<&str> = Vec::new();
@@ -226,209 +226,27 @@ pub(super) fn decode_xml_entities(input: &str) -> String {
 }
 
 pub(super) fn extract_docx(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("Could not open DOCX: {e}"))?;
-    let mut archive = checked_archive(file)?;
-    let mut doc = archive
-        .by_name("word/document.xml")
-        .map_err(|_| "El DOCX no contiene word/document.xml".to_string())?;
-    let mut xml = String::new();
-    read_bounded_limit(&mut doc, &mut xml, MAX_ENTRY_TEXT_BYTES)
-        .map_err(|e| format!("Error reading the DOCX XML: {e}"))?;
-
-    let xml = xml
-        .replace("</w:p>", "\n")
-        .replace("<w:br/>", "\n")
-        .replace("<w:br />", "\n")
-        .replace("</w:tc>", " | ")
-        .replace("<w:tab/>", "\t");
-    let re_tags = Regex::new(r"<[^>]+>").unwrap();
-    let stripped = re_tags.replace_all(&xml, "");
-    let decoded = decode_xml_entities(&stripped);
-    let cleaned: Vec<&str> = decoded
-        .lines()
-        .map(|l| l.trim_end())
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-    Ok(cleaned.join("\n"))
+    super::markdown::docx_to_markdown(path)
 }
 
 pub(super) fn extract_odt(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("Could not open ODT: {e}"))?;
-    let mut archive = checked_archive(file)?;
-    let mut doc = archive
-        .by_name("content.xml")
-        .map_err(|_| "El ODT no contiene content.xml".to_string())?;
-    let mut xml = String::new();
-    read_bounded_limit(&mut doc, &mut xml, MAX_ENTRY_TEXT_BYTES)
-        .map_err(|e| format!("Could not read content.xml of the ODT: {e}"))?;
-
-    let xml = xml
-        .replace("</text:p>", "\n")
-        .replace("</text:h>", "\n")
-        .replace("<text:line-break/>", "\n")
-        .replace("</table:table-cell>", " | ");
-    let re_tags = Regex::new(r"<[^>]+>").unwrap();
-    let stripped = re_tags.replace_all(&xml, "");
-    let decoded = decode_xml_entities(&stripped);
-    Ok(decoded
-        .lines()
-        .map(|l| l.trim_end())
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n"))
+    super::markdown::odt_to_markdown(path)
 }
 
 pub(super) fn extract_xlsx(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("Could not open XLSX: {e}"))?;
-    let mut archive = checked_archive(file)?;
-
-    // Load shared strings if present
-    let mut shared: Vec<String> = Vec::new();
-    if let Ok(mut ss_file) = archive.by_name("xl/sharedStrings.xml") {
-        let mut ss_xml = String::new();
-        if read_bounded_limit(&mut ss_file, &mut ss_xml, MAX_ENTRY_TEXT_BYTES).is_ok() {
-            let re_si = Regex::new(r"(?s)<si[^>]*>(.*?)</si>").unwrap();
-            let re_t = Regex::new(r"(?s)<t[^>]*>(.*?)</t>").unwrap();
-            for cap in re_si.captures_iter(&ss_xml) {
-                let mut val = String::new();
-                for tcap in re_t.captures_iter(&cap[1]) {
-                    val.push_str(&decode_xml_entities(&tcap[1]));
-                }
-                shared.push(val);
-            }
-        }
-    }
-
-    let mut sheet_names: Vec<String> = (0..archive.len())
-        .filter_map(|i| {
-            archive
-                .by_index(i)
-                .ok()
-                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
-        })
-        .filter(|name| name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml"))
-        .collect();
-    sheet_names.sort();
-
-    if sheet_names.is_empty() {
-        return Err("No xl/worksheets/sheet*.xml sheets found in the XLSX.".to_string());
-    }
-
-    let re_row = Regex::new(r"(?s)<row[^>]*>(.*?)</row>").unwrap();
-    let re_cell = Regex::new(r#"(?s)<c\b([^>]*)>(.*?)</c>"#).unwrap();
-    let re_v = Regex::new(r"(?s)<v>(.*?)</v>").unwrap();
-    let re_is = Regex::new(r"(?s)<t[^>]*>(.*?)</t>").unwrap();
-    let re_type_s = Regex::new(r#"t\s*=\s*["']s["']"#).unwrap();
-
-    let mut out = String::new();
-    for sname in sheet_names {
-        let Ok(mut sf) = archive.by_name(&sname) else {
-            continue;
-        };
-        let mut sxml = String::new();
-        if read_bounded_limit(&mut sf, &mut sxml, MAX_ENTRY_TEXT_BYTES).is_err() {
-            continue;
-        }
-        let label = sname
-            .trim_start_matches("xl/worksheets/")
-            .trim_end_matches(".xml");
-        out.push_str(&format!("## {label}\n"));
-        for rcap in re_row.captures_iter(&sxml) {
-            let mut cells = Vec::new();
-            for ccap in re_cell.captures_iter(&rcap[1]) {
-                let attrs = &ccap[1];
-                let inner = &ccap[2];
-                let cell_val = if re_type_s.is_match(attrs) {
-                    re_v.captures(inner)
-                        .and_then(|vc| vc[1].trim().parse::<usize>().ok())
-                        .and_then(|idx| shared.get(idx))
-                        .cloned()
-                        .unwrap_or_default()
-                } else if let Some(vc) = re_v.captures(inner) {
-                    decode_xml_entities(vc[1].trim())
-                } else {
-                    re_is
-                        .captures_iter(inner)
-                        .map(|tc| decode_xml_entities(&tc[1]))
-                        .collect::<String>()
-                };
-                let cell_val = cell_val.replace('\n', " ");
-                if cells
-                    .iter()
-                    .map(String::len)
-                    .sum::<usize>()
-                    .saturating_add(cell_val.len())
-                    > MAX_ENTRY_TEXT_BYTES as usize
-                {
-                    return Err("Spreadsheet row exceeds output limit".into());
-                }
-                cells.push(cell_val);
-            }
-            if cells.iter().any(|c| !c.trim().is_empty()) {
-                if out
-                    .len()
-                    .saturating_add(cells.iter().map(String::len).sum::<usize>())
-                    .saturating_add(cells.len() * 3 + 5)
-                    > MAX_ENTRY_TEXT_BYTES as usize
-                {
-                    return Err("Spreadsheet output exceeds limit".into());
-                }
-                out.push_str(&format!("| {} |\n", cells.join(" | ")));
-            }
-        }
-        out.push('\n');
-    }
-    Ok(out.trim().to_string())
+    super::markdown::xlsx_to_markdown(path)
 }
 
 pub(super) fn extract_pptx(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("Could not open PPTX: {e}"))?;
-    let mut archive = checked_archive(file)?;
-    let mut slide_names: Vec<String> = (0..archive.len())
-        .filter_map(|i| {
-            archive
-                .by_index(i)
-                .ok()
-                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
-        })
-        .filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))
-        .collect();
-    slide_names.sort_by_key(|n| {
-        n.trim_start_matches("ppt/slides/slide")
-            .trim_end_matches(".xml")
-            .parse::<usize>()
-            .unwrap_or(9999)
-    });
-
-    let re_t = Regex::new(r"(?s)<a:t[^>]*>(.*?)</a:t>").unwrap();
-    let re_p = Regex::new(r"(?s)<a:p\b[^>]*>(.*?)</a:p>").unwrap();
-    let mut out = String::new();
-
-    for (idx, sname) in slide_names.iter().enumerate() {
-        let Ok(mut sf) = archive.by_name(sname) else {
-            continue;
-        };
-        let mut sxml = String::new();
-        if read_bounded(&mut sf, &mut sxml).is_err() {
-            continue;
-        }
-        out.push_str(&format!("## Slide {}\n", idx + 1));
-        for pcap in re_p.captures_iter(&sxml) {
-            let line: String = re_t
-                .captures_iter(&pcap[1])
-                .map(|c| decode_xml_entities(&c[1]))
-                .collect();
-            if !line.trim().is_empty() {
-                out.push_str(line.trim());
-                out.push('\n');
-            }
-        }
-        out.push('\n');
-    }
-    Ok(out.trim().to_string())
+    super::markdown::pptx_to_markdown(path)
 }
 
 pub(super) fn extract_epub(path: &Path) -> Result<String, String> {
+    super::markdown::epub_to_markdown(path).or_else(|_| extract_epub_by_filename(path))
+}
+
+/// Fallback for packages whose OPF/spine cannot be read: chapters in filename order.
+fn extract_epub_by_filename(path: &Path) -> Result<String, String> {
     let file = File::open(path).map_err(|e| format!("Could not open EPUB: {e}"))?;
     let mut archive = checked_archive(file)?;
     let mut html_files: Vec<String> = (0..archive.len())

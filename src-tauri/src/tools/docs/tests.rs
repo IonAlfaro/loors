@@ -188,3 +188,315 @@ async fn compare_documents_produces_multi_hunk_redline_across_docx_or_text() {
     assert!(diff.contains("Clause 12"), "got: {diff}");
     assert!(diff.contains("+ Importe maximo: 5000 EUR."), "got: {diff}");
 }
+
+fn write_zip(name: &str, entries: &[(&str, &str)]) -> std::path::PathBuf {
+    let (stem, ext) = name.rsplit_once('.').unwrap();
+    let p = std::env::temp_dir().join(format!(
+        "loors-{stem}-{}.{ext}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let f = File::create(&p).unwrap();
+    let mut zw = zip::ZipWriter::new(f);
+    let opts = zip::write::SimpleFileOptions::default();
+    for (entry, body) in entries {
+        zw.start_file(*entry, opts).unwrap();
+        zw.write_all(body.as_bytes()).unwrap();
+    }
+    zw.finish().unwrap();
+    p
+}
+
+const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+
+#[tokio::test]
+async fn docx_becomes_structured_markdown() {
+    let document = format!(
+        r#"<w:document {W_NS}><w:body>
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Contract</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Plain </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>bold</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> text</w:t></w:r>
+<w:hyperlink r:id="rId5"><w:r><w:t>site</w:t></w:r></w:hyperlink><w:r><w:footnoteReference w:id="2"/></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>first</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>second</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>dot</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Item</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Price | EUR</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>Tea</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>3</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:p><w:del><w:r><w:delText>removed</w:delText></w:r></w:del></w:p>
+</w:body></w:document>"#
+    );
+    let styles = format!(
+        r#"<w:styles {W_NS}><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles>"#
+    );
+    let numbering = format!(
+        r#"<w:numbering {W_NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
+<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
+<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+    );
+    let rels = r#"<Relationships><Relationship Id="rId5" Type="http://x/hyperlink" Target="https://example.com/a b" TargetMode="External"/></Relationships>"#;
+    let notes = format!(
+        r#"<w:footnotes {W_NS}><w:footnote w:type="separator" w:id="0"><w:p/></w:footnote><w:footnote w:id="2"><w:p><w:r><w:t>See annex.</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let p = write_zip(
+        "rich.docx",
+        &[
+            ("word/document.xml", &document),
+            ("word/styles.xml", &styles),
+            ("word/numbering.xml", &numbering),
+            ("word/_rels/document.xml.rels", rels),
+            ("word/footnotes.xml", &notes),
+        ],
+    );
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(md.starts_with("# Contract\n\n"), "{md}");
+    assert!(
+        md.contains("Plain **bold text**[site](https://example.com/a%20b)[^2]"),
+        "{md}"
+    );
+    assert!(md.contains("1. first\n2. second"), "{md}");
+    assert!(md.contains("- dot"), "{md}");
+    assert!(
+        md.contains("| Item | Price \\| EUR |\n| --- | --- |\n| Tea | 3 |"),
+        "{md}"
+    );
+    assert!(md.contains("[^2]: See annex."), "{md}");
+    assert!(!md.contains("removed"), "{md}");
+}
+
+#[tokio::test]
+async fn xlsx_keeps_dates_percentages_booleans_and_sheet_names() {
+    let workbook = r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>
+<sheet name="Ventas" sheetId="1" r:id="rId1"/><sheet name="Oculta" sheetId="2" state="hidden" r:id="rId2"/></sheets></workbook>"#;
+    let rels = r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>"#;
+    let styles = r#"<styleSheet><numFmts><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts>
+<cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="9"/></cellXfs></styleSheet>"#;
+    let shared = r#"<sst><si><t>Name</t></si><si><r><t>Ana</t></r><r><t> Ruiz</t></r></si><si><t>When</t></si></sst>"#;
+    let sheet1 = r#"<worksheet><sheetData>
+<row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="inlineStr"><is><t>Rate</t></is></c><c r="E1" t="inlineStr"><is><t>OK</t></is></c></row>
+<row r="2"><c r="A2" t="s"><v>1</v></c><c r="C2" s="1"><v>45000</v></c><c r="D2" s="2"><v>0.155</v></c><c r="E2" t="b"><v>1</v></c></row>
+<row r="3"><c r="A3"><v>0.30000000000000004</v></c></row>
+</sheetData></worksheet>"#;
+    let sheet2 = r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>secret</t></is></c></row></sheetData></worksheet>"#;
+    let p = write_zip(
+        "book.xlsx",
+        &[
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/styles.xml", styles),
+            ("xl/sharedStrings.xml", shared),
+            ("xl/worksheets/sheet1.xml", sheet1),
+            ("xl/worksheets/sheet2.xml", sheet2),
+        ],
+    );
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(md.starts_with("## Ventas\n"), "{md}");
+    assert!(md.contains("| Name | When | Rate | OK |"), "{md}");
+    assert!(
+        md.contains(
+            "| Ana Ruiz | 15/03/2023"
+                .replace("15/03/2023", "2023-03-15")
+                .as_str()
+        ),
+        "{md}"
+    );
+    assert!(md.contains("| 15.5% | TRUE |"), "{md}");
+    assert!(md.contains("| 0.3 |"), "{md}");
+    assert!(md.contains("## Oculta (hidden)"), "{md}");
+}
+
+#[tokio::test]
+async fn pptx_orders_slides_and_extracts_title_bullets_tables_and_notes() {
+    let ns = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+    let pres = format!(
+        r#"<p:presentation {ns}><p:sldIdLst><p:sldId id="1" r:id="rId2"/><p:sldId id="2" r:id="rId1"/></p:sldIdLst></p:presentation>"#
+    );
+    let pres_rels = r#"<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/><Relationship Id="rId2" Target="slides/slide2.xml"/></Relationships>"#;
+    let slide = |title: &str| {
+        format!(
+            r#"<p:sld {ns}><p:cSld><p:spTree>
+<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:nvSpPr><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="100"/></a:xfrm></p:spPr><p:txBody><a:p><a:r><a:t>point one</a:t></a:r></a:p><a:p><a:pPr lvl="1"/><a:r><a:t>sub point</a:t></a:r></a:p></p:txBody></p:sp>
+<p:graphicFrame><p:xfrm><a:off x="0" y="200"/></p:xfrm><a:graphic><a:graphicData><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>H1</a:t></a:r></a:p></a:txBody></a:tc></a:tr><a:tr><a:tc><a:txBody><a:p><a:r><a:t>v1</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>
+</p:spTree></p:cSld></p:sld>"#
+        )
+    };
+    let first = slide("Opening");
+    let second = slide("Closing");
+    let slide2_rels = r#"<Relationships><Relationship Id="rId9" Type="http://x/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>"#;
+    let notes = format!(
+        r#"<p:notes {ns}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Say hello</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>"#
+    );
+    let p = write_zip(
+        "deck.pptx",
+        &[
+            ("ppt/presentation.xml", &pres),
+            ("ppt/_rels/presentation.xml.rels", pres_rels),
+            ("ppt/slides/slide1.xml", &first),
+            ("ppt/slides/slide2.xml", &second),
+            ("ppt/slides/_rels/slide2.xml.rels", slide2_rels),
+            ("ppt/notesSlides/notesSlide1.xml", &notes),
+        ],
+    );
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    // presentation.xml lists slide2.xml first.
+    assert!(
+        md.starts_with(
+            "## Slide 1\n\n### Closing\n\n- point one\n  - sub point\n\n| H1 |\n| --- |\n| v1 |"
+        ),
+        "{md}"
+    );
+    assert!(md.contains("### Notes\n\nSay hello"), "{md}");
+    assert!(md.contains("## Slide 2\n\n### Opening"), "{md}");
+    let slide_two = slice_document_pages(&md, Some(2), Some(2));
+    assert!(
+        slide_two.contains("Opening") && !slide_two.contains("Closing"),
+        "{slide_two}"
+    );
+}
+
+#[tokio::test]
+async fn odt_keeps_headings_lists_and_emphasis() {
+    let content = r#"<office:document-content xmlns:office="o" xmlns:text="t" xmlns:style="s" xmlns:fo="f" xmlns:table="tb" xmlns:xlink="x">
+<office:automatic-styles><style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
+<text:list-style style:name="L1"><text:list-level-style-number/></text:list-style></office:automatic-styles>
+<office:body><office:text>
+<text:h text:outline-level="2">Chapter</text:h>
+<text:p>Hello <text:span text:style-name="T1">world</text:span> <text:a xlink:href="https://e.org">link</text:a></text:p>
+<text:list text:style-name="L1"><text:list-item><text:p>one</text:p></text:list-item><text:list-item><text:p>two</text:p></text:list-item></text:list>
+<table:table><table:table-row><table:table-cell><text:p>a</text:p></table:table-cell><table:table-cell><text:p>b</text:p></table:table-cell></table:table-row></table:table>
+</office:text></office:body></office:document-content>"#;
+    let p = write_zip("doc.odt", &[("content.xml", content)]);
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(
+        md.starts_with("## Chapter\n\nHello **world** [link](https://e.org)"),
+        "{md}"
+    );
+    assert!(md.contains("1. one\n2. two"), "{md}");
+    assert!(md.contains("| a | b |\n| --- | --- |"), "{md}");
+}
+
+#[tokio::test]
+async fn epub_follows_spine_order_and_lists_metadata() {
+    let container = r#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#;
+    let opf = r#"<package xmlns:dc="d"><metadata><dc:title>My Book</dc:title><dc:creator>A. Writer</dc:creator></metadata>
+<manifest><item id="a" href="b.xhtml"/><item id="b" href="a.xhtml"/><item id="nav" href="nav.xhtml" properties="nav"/></manifest>
+<spine><itemref idref="a"/><itemref idref="b"/><itemref idref="nav"/></spine></package>"#;
+    let p = write_zip(
+        "book.epub",
+        &[
+            ("META-INF/container.xml", container),
+            ("OEBPS/content.opf", opf),
+            (
+                "OEBPS/a.xhtml",
+                "<html><body><p>second file, read last</p></body></html>",
+            ),
+            (
+                "OEBPS/b.xhtml",
+                "<html><body><p>first file, read first</p></body></html>",
+            ),
+            (
+                "OEBPS/nav.xhtml",
+                "<html><body><p>table of contents</p></body></html>",
+            ),
+        ],
+    );
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(
+        md.starts_with("**Title:** My Book\n**Authors:** A. Writer\n\n--- [Chapter 1] ---"),
+        "{md}"
+    );
+    assert!(
+        md.find("read first").unwrap() < md.find("read last").unwrap(),
+        "{md}"
+    );
+    assert!(!md.contains("table of contents"), "{md}");
+}
+
+#[test]
+fn xml_parser_rejects_deep_nesting_and_ignores_entities() {
+    let deep = format!("{}{}", "<a>".repeat(500), "</a>".repeat(500));
+    assert!(super::markdown::parse_xml(&deep).is_err());
+    let doc = r#"<!DOCTYPE x [<!ENTITY boom "BOOM">]><x>a &boom; &amp; &#233;</x>"#;
+    let root = super::markdown::parse_xml(doc).unwrap();
+    assert_eq!(root.text(), "a  & é");
+}
+
+#[tokio::test]
+async fn pdf_tables_are_rebuilt_from_text_positions() {
+    use lopdf::{Document, Object, Stream};
+    let p = std::env::temp_dir().join(format!(
+        "loors-pdf-table-{}.pdf",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(lopdf::Dictionary::from_iter(vec![
+        ("Type", Object::Name(b"Font".to_vec())),
+        ("Subtype", Object::Name(b"Type1".to_vec())),
+        ("BaseFont", Object::Name(b"Helvetica".to_vec())),
+    ]));
+    let mut res_font = lopdf::Dictionary::new();
+    res_font.set("F1", font_id);
+    let mut resources = lopdf::Dictionary::new();
+    resources.set("Font", res_font);
+    let res_id = doc.add_object(resources);
+
+    let mut content = String::from("BT /F1 11 Tf 1 0 0 1 72 760 Tm (Quarterly statement) Tj ET\n");
+    let rows = [
+        ("Concept", "Units", "Amount"),
+        ("Hosting", "12", "480.00"),
+        ("Support plan", "4", "1200.00"),
+        ("Training", "2", "300.00"),
+    ];
+    for (i, (a, b, c)) in rows.iter().enumerate() {
+        let y = 700 - i as i32 * 18;
+        content.push_str(&format!(
+            "BT /F1 11 Tf 1 0 0 1 72 {y} Tm ({a}) Tj 1 0 0 1 250 {y} Tm ({b}) Tj 1 0 0 1 400 {y} Tm ({c}) Tj ET\n"
+        ));
+    }
+    let c_id = doc.add_object(Stream::new(lopdf::Dictionary::new(), content.into_bytes()));
+    let page_id = doc.add_object(lopdf::Dictionary::from_iter(vec![
+        ("Type", Object::Name(b"Page".to_vec())),
+        ("Parent", Object::Reference(pages_id)),
+        (
+            "MediaBox",
+            Object::Array(vec![0.into(), 0.into(), 595.into(), 842.into()]),
+        ),
+        ("Resources", Object::Reference(res_id)),
+        ("Contents", Object::Reference(c_id)),
+    ]));
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(lopdf::Dictionary::from_iter(vec![
+            ("Type", Object::Name(b"Pages".to_vec())),
+            ("Kids", Object::Array(vec![Object::Reference(page_id)])),
+            ("Count", Object::Integer(1)),
+        ])),
+    );
+    let cat_id = doc.add_object(lopdf::Dictionary::from_iter(vec![
+        ("Type", Object::Name(b"Catalog".to_vec())),
+        ("Pages", Object::Reference(pages_id)),
+    ]));
+    doc.trailer.set("Root", cat_id);
+    doc.save(&p).unwrap();
+
+    let text = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(text.contains("Quarterly statement"), "{text}");
+    assert!(
+        text.contains(
+            "| Concept | Units | Amount |\n| --- | --- | --- |\n| Hosting | 12 | 480.00 |"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("| Support plan | 4 | 1200.00 |"), "{text}");
+}
