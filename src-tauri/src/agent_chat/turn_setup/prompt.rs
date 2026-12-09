@@ -335,7 +335,7 @@ pub(in super::super) fn base_system_prompt(
              Permission mode: {:?}\n\n\
              WORKING RULES:\n\
              - Always verify by reading real files before stating behaviours or paths.\n\
-             - If the user mentions a document (.pdf, .docx, .xlsx, .csv, .pptx, .epub), use `read_file` directly.\n\
+             - If the user mentions a document (.pdf, .docx/.doc, .xlsx/.xls, .csv, .pptx/.ppt, .epub), use `read_file` directly.\n\
              - If asked to search the internet for prices, products, news or to browse a website, use `browser_action` (for example `action: \"goto\"` to `https://duckduckgo.com/?q=...` or `https://www.google.com/search?q=...` or to the target shop/site, followed by `snapshot` / `click` / `type` / `scroll`) so the user can watch your navigation and clicks live in the Browser panel on the right. You can also complement it with `web_search` or `fetch_url`.\n\
              - Reply clearly and concisely, in the language the user writes in, with verified paths/lines or links.",
             session.workspace, session.permission_mode

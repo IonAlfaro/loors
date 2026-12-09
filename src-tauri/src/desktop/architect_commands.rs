@@ -30,7 +30,7 @@ pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String
              $d = New-Object System.Windows.Forms.OpenFileDialog; \
              $d.Title = 'Attach files, documents or images'; \
              $d.Multiselect = $true; \
-             $d.Filter = 'Supported|*.pdf;*.docx;*.xlsx;*.pptx;*.epub;*.odt;*.txt;*.md;*.csv;*.json;*.png;*.jpg;*.jpeg;*.webp;*.rs;*.ts;*.tsx;*.js;*.py;*.cpp;*.c;*.h;*.html;*.css|Documents (PDF, Office, EPUB)|*.pdf;*.docx;*.xlsx;*.pptx;*.epub;*.odt;*.txt;*.md;*.csv|Images|*.png;*.jpg;*.jpeg;*.webp|All files (*.*)|*.*'; \
+             $d.Filter = 'Supported|*.pdf;*.docx;*.doc;*.xlsx;*.xls;*.pptx;*.ppt;*.epub;*.odt;*.txt;*.md;*.csv;*.json;*.png;*.jpg;*.jpeg;*.webp;*.rs;*.ts;*.tsx;*.js;*.py;*.cpp;*.c;*.h;*.html;*.css|Documents (PDF, Office, EPUB)|*.pdf;*.docx;*.doc;*.xlsx;*.xls;*.pptx;*.ppt;*.epub;*.odt;*.txt;*.md;*.csv|Images|*.png;*.jpg;*.jpeg;*.webp|All files (*.*)|*.*'; \
              if ('{init}' -ne '' -and (Test-Path '{init}')) {{ $d.InitialDirectory = (Resolve-Path '{init}').Path }}; \
              $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
              if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ $d.FileNames }}"

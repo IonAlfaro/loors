@@ -396,7 +396,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   create_csv: "Writes an array of JSON objects to a comma-separated CSV file.",
   create_word: "Creates an editable .docx report with a title, sections, and tables.",
   create_pdf: "Creates a PDF report with a title, sections, and tables.",
-  read_document: "Extracts text and tables from .pdf (with pages & automatic OCR), .docx, .odt, .xlsx, .pptx, .epub, .csv, and images.",
+  read_document: "Extracts text and tables from .pdf (with pages & automatic OCR), .docx/.doc, .odt, .xlsx/.xls, .pptx/.ppt, .epub, .csv, and images.",
   compare_documents: "Compares two documents (.pdf, .docx, .odt, .xlsx, .txt) and outputs a structured redline diff with page/section headers.",
   git_checkpoint: "Creates a Git snapshot before edits or reverts changes on failure.",
   context_compactor: "Compresses long conversation history and logs to stay within context budget.",
@@ -499,8 +499,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Usa la misma estructura JSON que Crear Word y la imprime a PDF con un navegador Chromium disponible. La salida es la ruta del archivo.",
   },
   read_document: {
-    en: "Enter a workspace-relative path (or variable) and optional page range. Supports .pdf (with automatic OCR for scans), .docx, .odt, .xlsx, .pptx, .epub, .csv, and images.",
-    es: "Escribe una ruta relativa al workspace (o variable) y rango de páginas opcional. Soporta .pdf (con OCR automático si está escaneado), .docx, .odt, .xlsx, .pptx, .epub, .csv e imágenes.",
+    en: "Enter a workspace-relative path (or variable) and optional page range. Supports .pdf (with automatic OCR for scans), .docx/.doc, .odt, .xlsx/.xls, .pptx/.ppt, .epub, .csv, and images.",
+    es: "Escribe una ruta relativa al workspace (o variable) y rango de páginas opcional. Soporta .pdf (con OCR automático si está escaneado), .docx/.doc, .odt, .xlsx/.xls, .pptx/.ppt, .epub, .csv e imágenes.",
   },
   compare_documents: {
     en: "Set Base (A) and Revised (B) document paths. Outputs a multi-hunk redline diff with page/clause headers to {{node:<id>}}.",

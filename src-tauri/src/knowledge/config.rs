@@ -25,8 +25,9 @@ pub(super) const DEFAULT_EXTENSIONS: &[&str] = &[
     "yml", "sql", "sh", "ps1", "cmake", "html", "css", "scss",
 ];
 
-pub(super) const DOCUMENT_EXTENSIONS: &[&str] =
-    &["pdf", "docx", "odt", "xlsx", "pptx", "epub", "csv"];
+pub(super) const DOCUMENT_EXTENSIONS: &[&str] = &[
+    "pdf", "docx", "doc", "odt", "xlsx", "xls", "pptx", "ppt", "epub", "csv",
+];
 
 pub(super) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub(super) const MAX_DOC_BYTES: u64 = 32 * 1024 * 1024;
@@ -192,7 +193,17 @@ pub(super) fn extract_symbols(content: &str, ext: &str) -> Vec<String> {
 
     let is_doc = matches!(
         ext,
-        "md" | "rst" | "pdf" | "docx" | "odt" | "epub" | "txt" | "pptx" | "xlsx"
+        "md" | "rst"
+            | "pdf"
+            | "docx"
+            | "doc"
+            | "odt"
+            | "epub"
+            | "txt"
+            | "pptx"
+            | "ppt"
+            | "xlsx"
+            | "xls"
     );
 
     for line in content.lines().take(5000) {

@@ -500,3 +500,244 @@ async fn pdf_tables_are_rebuilt_from_text_positions() {
     );
     assert!(text.contains("| Support plan | 4 | 1200.00 |"), "{text}");
 }
+
+#[tokio::test]
+async fn docx_hyperlink_fields_and_equations() {
+    let document = format!(
+        r#"<w:document {W_NS} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>
+<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r>
+<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.org/doc" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>
+<w:r><w:t>the page</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>.</w:t></w:r></w:p>
+<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK \l "top" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>inside</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+<w:p><m:oMathPara><m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:sSup><m:e><m:r><m:t>b</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:den></m:f><m:r><m:t>=</m:t></m:r>
+<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub><m:r><m:t>i=1</m:t></m:r></m:sub><m:sup><m:r><m:t>n</m:t></m:r></m:sup><m:e><m:r><m:t>α</m:t></m:r></m:e></m:nary>
+<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e><m:r><m:t>x</m:t></m:r></m:e></m:rad></m:oMath></m:oMathPara></w:p>
+</w:body></w:document>"#
+    );
+    let p = write_zip("fields.docx", &[("word/document.xml", &document)]);
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(
+        md.contains("See [the page](https://example.org/doc)."),
+        "{md}"
+    );
+    assert!(
+        md.contains("\ninside\n") || md.ends_with("inside") || md.contains("inside\n\n"),
+        "{md}"
+    );
+    assert!(!md.contains("](top)") && !md.contains("HYPERLINK"), "{md}");
+    assert!(
+        md.contains(r"$$\frac{a}{b^{2}}=\sum _{i=1}^{n} {\alpha }\sqrt{x}$$"),
+        "{md}"
+    );
+}
+
+#[tokio::test]
+async fn xlsx_merged_cells_are_repeated_and_charts_listed() {
+    let workbook = r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Q" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let rels = r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#;
+    let sheet = r#"<worksheet><sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>Region</t></is></c><c r="B1" t="inlineStr"><is><t>2026</t></is></c></row>
+<row r="2"><c r="A2" t="inlineStr"><is><t>North</t></is></c><c r="B2"><v>5</v></c></row>
+<row r="3"><c r="B3"><v>7</v></c></row>
+</sheetData><mergeCells count="1"><mergeCell ref="A2:A3"/></mergeCells></worksheet>"#;
+    let sheet_rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#;
+    let drawing_rels = r#"<Relationships><Relationship Id="rId1" Type="http://x/chart" Target="../charts/chart1.xml"/></Relationships>"#;
+    let chart = r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title>
+<c:plotArea><c:barChart><c:ser><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>2026</c:v></c:pt></c:strCache></c:strRef></c:tx>
+<c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>North</c:v></c:pt></c:strCache></c:strRef></c:cat>
+<c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>12</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let p = write_zip(
+        "merged.xlsx",
+        &[
+            ("xl/workbook.xml", workbook),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/worksheets/sheet1.xml", sheet),
+            ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels),
+            ("xl/drawings/_rels/drawing1.xml.rels", drawing_rels),
+            ("xl/charts/chart1.xml", chart),
+        ],
+    );
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(md.contains("| North | 5 |\n| North | 7 |"), "{md}");
+    assert!(md.contains("**Chart: Sales**"), "{md}");
+    assert!(
+        md.contains("| Category | 2026 |\n| --- | --- |\n| North | 12 |"),
+        "{md}"
+    );
+}
+
+fn write_cfb(name: &str, streams: &[(&str, Vec<u8>)]) -> std::path::PathBuf {
+    let (stem, ext) = name.rsplit_once('.').unwrap();
+    let p = std::env::temp_dir().join(format!(
+        "loors-{stem}-{}.{ext}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let mut cf = cfb::create(&p).unwrap();
+    for (path, bytes) in streams {
+        let mut s = cf.create_stream(path).unwrap();
+        s.write_all(bytes).unwrap();
+    }
+    cf.flush().unwrap();
+    p
+}
+
+#[tokio::test]
+async fn legacy_doc_text_links_and_tables() {
+    let text = "Title\rHello \u{13} HYPERLINK \"https://e.org\" \u{14}site\u{15} end\rA\u{7}B\u{7}\u{7}C\u{7}D\u{7}\u{7}";
+    let text_bytes: Vec<u8> = text.chars().map(|c| c as u8).collect();
+    let mut word = vec![0u8; 0x400];
+    word[0..2].copy_from_slice(&0xA5ECu16.to_le_bytes());
+    word[0x4C..0x50].copy_from_slice(&(text.chars().count() as u32).to_le_bytes());
+    word[0x1A2..0x1A6].copy_from_slice(&0u32.to_le_bytes()); // fcClx
+    word[0x1A6..0x1AA].copy_from_slice(&21u32.to_le_bytes()); // lcbClx
+    word.extend_from_slice(&text_bytes);
+    // Clx: type 2, length 16, PlcPcd with one piece starting at byte 0x400 (compressed text).
+    let mut clx = vec![2u8];
+    clx.extend_from_slice(&16u32.to_le_bytes());
+    clx.extend_from_slice(&0u32.to_le_bytes());
+    clx.extend_from_slice(&(text.chars().count() as u32).to_le_bytes());
+    clx.extend_from_slice(&[0, 0]);
+    clx.extend_from_slice(&(0x4000_0000u32 | (0x400 * 2)).to_le_bytes());
+    clx.extend_from_slice(&[0, 0]);
+    let p = write_cfb("legacy.doc", &[("/WordDocument", word), ("/0Table", clx)]);
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(
+        md.starts_with("Title\n\nHello [site](https://e.org) end\n\n"),
+        "{md}"
+    );
+    assert!(md.contains("| A | B |\n| --- | --- |\n| C | D |"), "{md}");
+}
+
+fn ppt_record(ver: u8, instance: u16, kind: u16, body: &[u8]) -> Vec<u8> {
+    let mut out = ((instance << 4) | u16::from(ver)).to_le_bytes().to_vec();
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+#[tokio::test]
+async fn legacy_ppt_slides_outline_text_and_notes() {
+    let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let mut persist = vec![0u8; 20];
+    persist[12..16].copy_from_slice(&256u32.to_le_bytes());
+    let outline = ppt_record(
+        0xF,
+        0,
+        0x0FF0,
+        &[
+            ppt_record(0, 0, 0x03F3, &persist),
+            ppt_record(0, 0, 0x0F9F, &1u32.to_le_bytes()),
+            ppt_record(0, 0, 0x0FA8, b"point a\rpoint b"),
+        ]
+        .concat(),
+    );
+    let slide = ppt_record(
+        0xF,
+        0,
+        0x03EE,
+        &[
+            ppt_record(0, 0, 0x0F9F, &0u32.to_le_bytes()),
+            ppt_record(0, 0, 0x0FA0, &utf16("Opening")),
+            ppt_record(0, 0, 0x0F9E, &0u32.to_le_bytes()),
+        ]
+        .concat(),
+    );
+    let mut notes_atom = 256u32.to_le_bytes().to_vec();
+    notes_atom.extend_from_slice(&[0, 0, 0, 0]);
+    let notes = ppt_record(
+        0xF,
+        0,
+        0x03F0,
+        &[
+            ppt_record(0, 0, 0x03F1, &notes_atom),
+            ppt_record(0, 0, 0x0F9F, &2u32.to_le_bytes()),
+            ppt_record(0, 0, 0x0FA8, b"remember the demo"),
+        ]
+        .concat(),
+    );
+    let document = ppt_record(0xF, 0, 0x03E8, &outline);
+    let stream = [document, slide, notes].concat();
+    let p = write_cfb("legacy.ppt", &[("/PowerPoint Document", stream)]);
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert_eq!(
+        md,
+        "## Slide 1\n\n### Opening\n\n- point a\n- point b\n\n### Notes\n\nremember the demo"
+    );
+}
+
+#[tokio::test]
+async fn legacy_xls_sheets_become_tables() {
+    fn rec(kind: u16, body: &[u8]) -> Vec<u8> {
+        let mut out = kind.to_le_bytes().to_vec();
+        out.extend_from_slice(&(body.len() as u16).to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+    fn bof(kind: u16) -> Vec<u8> {
+        let mut b = 0x0600u16.to_le_bytes().to_vec();
+        b.extend_from_slice(&kind.to_le_bytes());
+        b.extend_from_slice(&[0u8; 12]);
+        rec(0x0809, &b)
+    }
+    fn label(row: u16, col: u16, text: &str) -> Vec<u8> {
+        let mut b = row.to_le_bytes().to_vec();
+        b.extend_from_slice(&col.to_le_bytes());
+        b.extend_from_slice(&0u16.to_le_bytes());
+        b.extend_from_slice(&(text.len() as u16).to_le_bytes());
+        b.push(0);
+        b.extend_from_slice(text.as_bytes());
+        rec(0x0204, &b)
+    }
+    fn number(row: u16, col: u16, value: f64) -> Vec<u8> {
+        let mut b = row.to_le_bytes().to_vec();
+        b.extend_from_slice(&col.to_le_bytes());
+        b.extend_from_slice(&0u16.to_le_bytes());
+        b.extend_from_slice(&value.to_le_bytes());
+        rec(0x0203, &b)
+    }
+    let globals_without_sheet = |offset: u32| -> Vec<u8> {
+        let mut sheet = offset.to_le_bytes().to_vec();
+        sheet.extend_from_slice(&[0, 0, 5, 0]);
+        sheet.extend_from_slice(b"Stock");
+        [
+            bof(0x0005),
+            rec(0x0042, &1252u16.to_le_bytes()),
+            rec(0x0085, &sheet),
+            rec(0x000A, &[]),
+        ]
+        .concat()
+    };
+    let globals_len = globals_without_sheet(0).len() as u32;
+    let mut dims = 0u32.to_le_bytes().to_vec();
+    dims.extend_from_slice(&2u32.to_le_bytes());
+    dims.extend_from_slice(&0u16.to_le_bytes());
+    dims.extend_from_slice(&2u16.to_le_bytes());
+    dims.extend_from_slice(&0u16.to_le_bytes());
+    let sheet = [
+        bof(0x0010),
+        rec(0x0200, &dims),
+        label(0, 0, "Item"),
+        label(0, 1, "Qty"),
+        label(1, 0, "Tea"),
+        number(1, 1, 3.0),
+        rec(0x000A, &[]),
+    ]
+    .concat();
+    let stream = [globals_without_sheet(globals_len), sheet].concat();
+    let p = write_cfb("legacy.xls", &[("/Workbook", stream)]);
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(md.starts_with("## Stock\n"), "{md}");
+    assert!(
+        md.contains("| Item | Qty |\n| --- | --- |\n| Tea | 3 |"),
+        "{md}"
+    );
+}

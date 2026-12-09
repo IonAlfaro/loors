@@ -40,14 +40,14 @@ pub(crate) async fn execute(
     if kind == "read_document" {
         let supported = Path::new(&path).extension().is_some_and(|ext| {
             [
-                "docx", "odt", "xlsx", "pptx", "epub", "pdf", "csv", "txt", "md", "png", "jpg",
-                "jpeg", "webp", "bmp", "tiff", "tif",
+                "docx", "doc", "odt", "xlsx", "xls", "pptx", "ppt", "epub", "pdf", "csv", "txt",
+                "md", "png", "jpg", "jpeg", "webp", "bmp", "tiff", "tif",
             ]
             .iter()
             .any(|format| ext.eq_ignore_ascii_case(format))
         });
         if !supported {
-            return Err("Formato no soportado en Leer Documento (usa .pdf, .docx, .odt, .xlsx, .pptx, .epub, .csv, .txt, .md o imagen).".into());
+            return Err("Formato no soportado en Leer Documento (usa .pdf, .docx, .doc, .odt, .xlsx, .xls, .pptx, .ppt, .epub, .csv, .txt, .md o imagen).".into());
         }
         if renders_pages(node) {
             let out_dir = ctx.render_template(

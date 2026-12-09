@@ -1,5 +1,6 @@
 //! DOCX to Markdown: styles, numbering, runs, hyperlinks, tables, footnotes.
 
+use super::omml::omml_to_latex;
 use super::*;
 
 #[derive(Default)]
@@ -53,6 +54,32 @@ impl Numbering {
         let abs = self.num_to_abstract.get(num_id)?;
         self.ordered.get(&(abs.clone(), ilvl)).copied()
     }
+}
+
+/// Per-paragraph inline state: pending note references and the stack of open fields.
+#[derive(Default)]
+struct Inline {
+    refs: Option<Vec<(String, String)>>,
+    fields: Vec<Field>,
+}
+
+#[derive(Default)]
+struct Field {
+    code: String,
+    in_result: bool,
+    url: Option<String>,
+}
+
+/// External target of a `HYPERLINK "url"` field code; `\l` (in-document anchors) has none.
+pub(super) fn hyperlink_target(code: &str) -> Option<String> {
+    let code = code.trim();
+    let rest = code.strip_prefix("HYPERLINK")?;
+    if rest.split_whitespace().any(|t| t == r"\l") {
+        return None;
+    }
+    let start = rest.find('"')? + 1;
+    let end = start + rest[start..].find('"')?;
+    safe_link(&rest[start..end])
 }
 
 struct Docx {
@@ -183,15 +210,18 @@ impl Docx {
     /// Inline content without footnote resolution (used inside notes themselves).
     fn inline_plain(&self, p: &Elem) -> Vec<Seg> {
         let mut segs = Vec::new();
-        self.collect_inline(p, None, &mut segs, &mut None);
+        self.collect_inline(p, None, &mut segs, &mut Inline::default());
         segs
     }
 
     fn inline(&mut self, p: &Elem) -> Vec<Seg> {
         let mut segs = Vec::new();
-        let mut refs: Option<Vec<(String, String)>> = Some(Vec::new());
-        self.collect_inline(p, None, &mut segs, &mut refs);
-        if let Some(refs) = refs {
+        let mut st = Inline {
+            refs: Some(Vec::new()),
+            fields: Vec::new(),
+        };
+        self.collect_inline(p, None, &mut segs, &mut st);
+        if let Some(refs) = st.refs {
             for (kind, id) in refs {
                 if let Some(label) = self.note_label(&kind, &id) {
                     let marker = format!("[^{label}]");
@@ -217,41 +247,41 @@ impl Docx {
         parent: &Elem,
         link: Option<&str>,
         segs: &mut Vec<Seg>,
-        refs: &mut Option<Vec<(String, String)>>,
+        st: &mut Inline,
     ) {
         for el in parent.children() {
             match el.name.as_str() {
-                "r" => self.run(el, link, segs, refs),
+                "r" => self.run(el, link, segs, st),
                 "hyperlink" => {
                     let url = el
                         .attr("r:id")
                         .and_then(|id| self.rels.get(id))
                         .filter(|r| r.external)
                         .and_then(|r| safe_link(&r.target));
-                    self.collect_inline(el, url.as_deref().or(link), segs, refs);
+                    self.collect_inline(el, url.as_deref().or(link), segs, st);
                 }
                 "ins" | "smartTag" | "fldSimple" | "customXml" | "moveTo" => {
-                    self.collect_inline(el, link, segs, refs)
+                    self.collect_inline(el, link, segs, st)
                 }
                 "sdt" => {
                     if let Some(content) = el.child("sdtContent") {
-                        self.collect_inline(content, link, segs, refs);
+                        self.collect_inline(content, link, segs, st);
                     }
                 }
-                "oMath" => segs.push(plain_seg(format!("${}$", el.text().trim()))),
-                "oMathPara" => segs.push(plain_seg(format!("$${}$$", el.text().trim()))),
+                "oMath" => segs.push(plain_seg(format!("${}$", omml_to_latex(el)))),
+                "oMathPara" => {
+                    let mut maths = Vec::new();
+                    el.descendants("oMath", &mut maths);
+                    for m in maths {
+                        segs.push(plain_seg(format!("$${}$$", omml_to_latex(m))));
+                    }
+                }
                 _ => {}
             }
         }
     }
 
-    fn run(
-        &self,
-        r: &Elem,
-        link: Option<&str>,
-        segs: &mut Vec<Seg>,
-        refs: &mut Option<Vec<(String, String)>>,
-    ) {
+    fn run(&self, r: &Elem, link: Option<&str>, segs: &mut Vec<Seg>, st: &mut Inline) {
         let mut fmt = Fmt {
             link: link.map(str::to_string),
             ..Fmt::default()
@@ -265,36 +295,56 @@ impl Docx {
             fmt.strike =
                 rpr.child("strike").is_some_and(is_on) || rpr.child("dstrike").is_some_and(is_on);
         }
-        self.run_content(r, &fmt, segs, refs);
+        self.run_content(r, &fmt, segs, st);
     }
 
-    fn run_content(
-        &self,
-        r: &Elem,
-        fmt: &Fmt,
-        segs: &mut Vec<Seg>,
-        refs: &mut Option<Vec<(String, String)>>,
-    ) {
-        let push = |segs: &mut Vec<Seg>, text: String, fmt: &Fmt| {
-            if !text.is_empty() {
-                segs.push(Seg {
-                    text,
-                    fmt: fmt.clone(),
-                });
+    fn run_content(&self, r: &Elem, fmt: &Fmt, segs: &mut Vec<Seg>, st: &mut Inline) {
+        // Text inside a field's instruction part is never shown; a HYPERLINK field links the
+        // text of its result part.
+        let push = |segs: &mut Vec<Seg>, text: String, fmt: &Fmt, fields: &[Field]| {
+            if text.is_empty() || fields.last().is_some_and(|f| !f.in_result) {
+                return;
             }
+            let mut fmt = fmt.clone();
+            if fmt.link.is_none() {
+                fmt.link = fields
+                    .iter()
+                    .rev()
+                    .find(|f| f.in_result && f.url.is_some())
+                    .and_then(|f| f.url.clone());
+            }
+            segs.push(Seg { text, fmt });
         };
         for c in r.children() {
             match c.name.as_str() {
-                "t" => push(segs, c.text(), fmt),
-                "tab" => push(segs, " ".into(), fmt),
-                "br" | "cr" => {
-                    if c.attr("type") != Some("page") {
-                        push(segs, BREAK.to_string(), fmt);
+                "fldChar" => match c.attr("fldCharType") {
+                    Some("begin") => st.fields.push(Field::default()),
+                    Some("separate") => {
+                        if let Some(f) = st.fields.last_mut() {
+                            f.in_result = true;
+                            f.url = hyperlink_target(&f.code);
+                        }
+                    }
+                    Some("end") => {
+                        st.fields.pop();
+                    }
+                    _ => {}
+                },
+                "instrText" => {
+                    if let Some(f) = st.fields.last_mut().filter(|f| !f.in_result) {
+                        f.code.push_str(&c.text());
                     }
                 }
-                "noBreakHyphen" => push(segs, "-".into(), fmt),
+                "t" => push(segs, c.text(), fmt, &st.fields),
+                "tab" => push(segs, " ".into(), fmt, &st.fields),
+                "br" | "cr" => {
+                    if c.attr("type") != Some("page") {
+                        push(segs, BREAK.to_string(), fmt, &st.fields);
+                    }
+                }
+                "noBreakHyphen" => push(segs, "-".into(), fmt, &st.fields),
                 "footnoteReference" | "endnoteReference" => {
-                    if let (Some(id), Some(refs)) = (c.attr("id"), refs.as_mut()) {
+                    if let (Some(id), Some(refs)) = (c.attr("id"), st.refs.as_mut()) {
                         refs.push((c.name.clone(), id.to_string()));
                         segs.push(plain_seg(format!("\u{1}{}:{}\u{1}", c.name, id)));
                     }
@@ -302,7 +352,7 @@ impl Docx {
                 "AlternateContent" => {
                     let chosen = c.child("Choice").or_else(|| c.child("Fallback"));
                     if let Some(chosen) = chosen {
-                        self.run_content(chosen, fmt, segs, refs);
+                        self.run_content(chosen, fmt, segs, st);
                     }
                 }
                 "drawing" | "pict" => {
@@ -316,6 +366,7 @@ impl Docx {
                             segs,
                             format!("![{}](image)", alt.replace(['[', ']'], "")),
                             &Fmt::default(),
+                            &st.fields,
                         );
                     }
                     let mut boxes = Vec::new();
@@ -329,7 +380,12 @@ impl Docx {
                             }
                         }
                         if !texts.is_empty() {
-                            push(segs, format!(" {} ", texts.join(" ")), &Fmt::default());
+                            push(
+                                segs,
+                                format!(" {} ", texts.join(" ")),
+                                &Fmt::default(),
+                                &st.fields,
+                            );
                         }
                     }
                 }
