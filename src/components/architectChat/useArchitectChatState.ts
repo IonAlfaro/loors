@@ -162,6 +162,23 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     return "medium";
   });
   const [skillInfo, setSkillInfo] = useState<ArchitectSkillInfo | null>(null);
+  // A tab whose workflow was replaced by a different one (New, open, import) starts a fresh
+  // conversation: the old messages, queue and "Apply" buttons describe a graph that is gone.
+  const architectEpochs = useGraphStore((s) => s.architectEpochByTab);
+  const seenEpochs = useRef<Record<string, number>>({});
+  useEffect(() => {
+    const stale = Object.keys(architectEpochs).filter(
+      (tabId) => (seenEpochs.current[tabId] ?? 0) !== architectEpochs[tabId]
+    );
+    seenEpochs.current = { ...architectEpochs };
+    if (stale.length === 0) return;
+    setMessages((prev) => prev.filter((m) => !stale.includes(m.tabId)));
+    setQueue((prev) => prev.filter((item) => !stale.includes(item.tabId)));
+    if (stale.includes(activeTabId)) {
+      setError(null);
+      setPendingAttachments([]);
+    }
+  }, [architectEpochs, activeTabId]);
   const [error, setError] = useState<string | null>(null);
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -486,16 +503,16 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     setError(null);
     if (state.activeHarnessTabId !== message.tabId || state.runStatus === "running") {
       setError(locale === "es"
-        ? "Abre la pestaña original y detén cualquier ejecución antes de cambiar el arnés."
-        : "Open the original tab and stop any run before changing the harness.");
+        ? "Abre la pestaña original y detén cualquier ejecución antes de cambiar el flujo de trabajo."
+        : "Open the original tab and stop any run before changing the workflow.");
       return;
     }
     const applied = message.applied;
     if (undo && applied) {
       if (revision !== applied.revision) {
         setError(locale === "es"
-          ? "El arnés cambió después de aplicar la propuesta. Deshacer reemplazaría esas ediciones."
-          : "The harness changed after the proposal was applied. Undo would replace those edits.");
+          ? "El flujo de trabajo cambió después de aplicar la propuesta. Deshacer reemplazaría esas ediciones."
+          : "The workflow changed after the proposal was applied. Undo would replace those edits.");
         return;
       }
       onApplyGraph(applied.workflow, {
@@ -509,8 +526,8 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     if (applied) return;
     if (revision !== message.baseRevision) {
       setError(locale === "es"
-        ? "El arnés cambió desde que se pidió la propuesta. Pide una nueva propuesta para el grafo actual."
-        : "The harness changed since this proposal was requested. Ask for a new proposal for the current graph.");
+        ? "El flujo de trabajo cambió desde que se pidió la propuesta. Pide una nueva propuesta para el grafo actual."
+        : "The workflow changed since this proposal was requested. Ask for a new proposal for the current graph.");
       return;
     }
     const workflow = message.patch ? applyGraphPatch(current, message.patch) : message.workflow;
@@ -551,11 +568,11 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
       `defaultConfig: ${JSON.stringify(bp.defaultConfig)}`,
     ].join("\n");
     return locale === "es"
-      ? `Explícame el nodo «${label}»: qué es, para qué sirve, cómo se configura, cómo se conectan sus puertos y un ejemplo breve de uso en un arnés. No modifiques el grafo.
+      ? `Explícame el nodo «${label}»: qué es, para qué sirve, cómo se configura, cómo se conectan sus puertos y un ejemplo breve de uso en un flujo de trabajo. No modifiques el grafo.
 
 Referencia del nodo:
 ${reference}`
-      : `Explain the "${label}" node: what it is, what it's for, how to configure it, how its ports connect, and a short example of using it in a harness. Don't modify the graph.
+      : `Explain the "${label}" node: what it is, what it's for, how to configure it, how its ports connect, and a short example of using it in a workflow. Don't modify the graph.
 
 Node reference:
 ${reference}`;

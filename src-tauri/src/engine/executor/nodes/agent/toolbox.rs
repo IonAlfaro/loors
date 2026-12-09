@@ -104,7 +104,7 @@ impl AgentToolbox {
             }));
         }
 
-        // Connected Knowledge / RAG nodes (via knowledge_ref handle)
+        // Connected Knowledge Search nodes (via knowledge_ref handle)
         let knowledge_nodes = if isolated_mode {
             Vec::new()
         } else {
@@ -128,7 +128,7 @@ impl AgentToolbox {
                                     iter,
                                     LogStreamKind::System,
                                     format!(
-                                        "Knowledge / RAG connected ({} files, {} chunks, {} reindexed) -> search_knowledge and knowledge_tree tools active.",
+                                        "Knowledge Search connected ({} files, {} chunks, {} reindexed) -> search_knowledge and knowledge_tree tools active.",
                                         stats.total_files, stats.total_chunks, stats.reindexed_files
                                     ),
                                 );
@@ -169,7 +169,7 @@ impl AgentToolbox {
                     log(
                         iter,
                         LogStreamKind::Stderr,
-                        format!("Could not initialise Knowledge / RAG: {err}"),
+                        format!("Could not initialise Knowledge Search: {err}"),
                     );
                 }
             }
@@ -290,14 +290,14 @@ impl AgentToolbox {
                 );
                 ToolResult::success(out_text)
             } else {
-                ToolResult::failed("No Knowledge / RAG index is connected.")
+                ToolResult::failed("No Knowledge Search index is connected.")
             }
         } else if name == "knowledge_tree" {
             if let Some(idx) = &self.knowledge_index {
                 let sub = parsed_args.get("path").and_then(|v| v.as_str());
                 ToolResult::success(build_knowledge_tree(idx, sub, self.knowledge_max_chars))
             } else {
-                ToolResult::failed("No Knowledge / RAG index is connected.")
+                ToolResult::failed("No Knowledge Search index is connected.")
             }
         } else if let Some((idx, orig_name)) = self.mcp_routes.get(name) {
             match self.mcp_sessions[*idx]

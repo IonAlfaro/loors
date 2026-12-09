@@ -290,7 +290,7 @@ pub struct BranchSummary {
     pub outcome: String,
     /// What the attempt produced: its last agent answer, or else its last command output.
     pub result: String,
-    /// The last verifier verdict inside the attempt: `pass`, `fail`, `cheat`, or `none`.
+    /// The last verifier verdict inside the attempt: `pass`, `fail`, `violation`, or `none`.
     pub verdict: String,
     pub score: Option<f64>,
     /// Changes the attempt made in its own worktree, when it had one.

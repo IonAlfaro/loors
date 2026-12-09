@@ -32,7 +32,7 @@ cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml
 ```
 
 ## Understanding the code
-Read [docs/architecture.md](docs/architecture.md) first: it maps the backend modules, the agent turn, the harness run and the frontend.
+Read [docs/architecture.md](docs/architecture.md) first: it maps the backend modules, the agent turn, the workflow run and the frontend.
 
 ## Extending Loors
 

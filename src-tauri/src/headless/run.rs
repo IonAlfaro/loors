@@ -502,7 +502,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
 
     if !jsonl && !quiet {
         eprintln!(
-            "[loors-cli] Starting harness '{}' ({} nodes, backend={:?})",
+            "[loors-cli] Starting workflow '{}' ({} nodes, backend={:?})",
             graph.name,
             graph.nodes.len(),
             opts.backend
@@ -578,7 +578,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
     });
 
     if let Err(err) = start_res {
-        eprintln!("error: failed to start harness: {err}");
+        eprintln!("error: failed to start workflow: {err}");
         return 1;
     }
 
@@ -592,7 +592,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
         }
         _ = shutdown_signal() => {
             if !jsonl {
-                eprintln!("\n[loors-cli] Shutdown signal received — stopping harness and cleaning up...");
+                eprintln!("\n[loors-cli] Shutdown signal received — stopping workflow and cleaning up...");
             }
             let _ = engine.stop_run();
             let _ = tokio::time::timeout(Duration::from_secs(5), done_rx.recv()).await;

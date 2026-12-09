@@ -316,7 +316,7 @@ pub fn swarm_tool_definitions(is_coordinator: bool, allow_spawn: bool) -> Vec<Va
             "type": "function",
             "function": {
                 "name": "swarm_finish",
-                "description": "Conclude the Swarm once the objective is met and deliver the final synthesized output to the downstream harness nodes.",
+                "description": "Conclude the Swarm once the objective is met and deliver the final synthesized output to the downstream workflow nodes.",
                 "parameters": {
                     "type": "object",
                     "properties": {

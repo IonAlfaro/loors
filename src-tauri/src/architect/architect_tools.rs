@@ -653,7 +653,7 @@ where
                     on_event(ArchitectStreamEvent::Token {
                         is_thinking: true,
                         token: format!(
-                            "\nValidating the harness JSON: fixing {validation_err}...\n"
+                            "\nValidating the workflow JSON: fixing {validation_err}...\n"
                         ),
                     });
                     chat_msgs.push(chat_message("assistant", Some(resp.content)));

@@ -24,7 +24,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
     );
     const activeModel = s.activeModelPath.trim();
     const shortModelTitle =
-      activeModel.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Local Model (GGUF)";
+      activeModel.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Model";
     const newId = makeHarnessTabId();
     const newNodes: LoorsFlowNode[] = [
       {

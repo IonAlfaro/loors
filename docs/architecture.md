@@ -23,8 +23,8 @@ loors-cli (src-tauri/src/bin/loors-cli.rs) ─────► loors_lib::headles
 | Module | Responsibility |
 | :--- | :--- |
 | `agent_chat/` | The Agent Mode loop, sessions, permissions, sub-agents, plan, checkpoints |
-| `engine/` | The harness executor and everything a node needs (gates, verifier, kernel, ingest, research store, data rules, artifacts, resume, eval, swarm) |
-| `architect/` | The AI Architect: prompt, `skill.md`, JSON validation of the workflows it proposes |
+| `engine/` | The workflow executor and everything a node needs (gates, verifier, kernel, ingest, research store, data rules, artifacts, resume, eval, swarm) |
+| `architect/` | The Workflow Designer: prompt, `skill.md`, JSON validation of the workflows it proposes |
 | `inference/` | `llama_cpp/` (runtime load, monitor, chat), `cloud/`, GGUF metadata, embeddings |
 | `tools/` | Tools the agent and nodes call: files, commands (sandbox and broker), browser (CDP), documents, spreadsheets, PDF pages, web, research, scheduler |
 | `triggers/` | Cron, interval, webhook, Telegram, Slack and e-mail triggers and their service loop |
@@ -44,7 +44,7 @@ loors-cli (src-tauri/src/bin/loors-cli.rs) ─────► loors_lib::headles
 
 `StepFlow` (`Next`, `Continue`, `Break`) is how the helpers tell the loop what to do. Persisted sessions are in `session_storage.rs` (encrypted with `storage_crypto.rs`). Commands that edit files outside the workspace go through `isolated.rs` and the broker, never straight to the shell.
 
-## The harness run (`engine/`)
+## The workflow run (`engine/`)
 
 `executor.rs::execute_graph` runs a `WorkflowGraph`:
 

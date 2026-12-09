@@ -20,13 +20,13 @@ async function openApp(page: Page) {
 
 /** A fresh profile opens the "New workflow" dialog on first entry to Studio; dismiss it. */
 async function openStudio(page: Page) {
-  await page.getByRole("tab", { name: "Harnesses" }).click();
+  await page.getByRole("tab", { name: "Workflows" }).click();
   const newWorkflow = page.getByRole("dialog", { name: "New workflow" });
   if (await newWorkflow.isVisible().catch(() => false)) await page.keyboard.press("Escape");
   await expect(newWorkflow).toBeHidden();
 }
 
-test("the app opens on Agent Mode and switches to Harness Studio", async ({ page }) => {
+test("the app opens on Agent Mode and switches to Workflow Studio", async ({ page }) => {
   const errors = collectPageErrors(page);
   await openApp(page);
   await expect(page.getByRole("tab", { name: "Agent" })).toBeVisible();
@@ -96,7 +96,7 @@ test("a node can be deleted from the canvas with the keyboard", async ({ page })
   expect(errors).toEqual([]);
 });
 
-test("closing the last harness leaves Studio with nothing loaded, and it can be reopened", async ({ page }) => {
+test("closing the last workflow leaves Studio with nothing loaded, and it can be reopened", async ({ page }) => {
   const errors = collectPageErrors(page);
   await openApp(page);
   await openStudio(page);
@@ -106,10 +106,10 @@ test("closing the last harness leaves Studio with nothing loaded, and it can be 
     const discard = page.getByRole("button", { name: /discard|don.t save/i });
     if (await discard.isVisible().catch(() => false)) await discard.click();
   }
-  await expect(page.getByText("No harness loaded")).toBeVisible();
+  await expect(page.getByText("No workflow loaded")).toBeVisible();
   await expect(page.locator(".harness-save-btn")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /step.* left|^Run$/i })).toHaveCount(0);
-  await page.getByRole("button", { name: "New harness" }).click();
+  await page.getByRole("button", { name: "New workflow" }).click();
   await expect(page.getByRole("dialog", { name: "New workflow" })).toBeVisible();
   expect(errors).toEqual([]);
 });

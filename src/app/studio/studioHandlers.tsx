@@ -61,7 +61,7 @@ export function useStudioHandlers(prev: StudioCore) {
       .trim()
       .split(" ")
       .slice(0, 5)
-      .join("-") || (locale === "es" ? "nuevo-arnes" : "new-harness");
+      .join("-") || (locale === "es" ? "nuevo-flujo" : "new-workflow");
 
   const launcherHandlers = {
     onBasic: () => {
@@ -92,8 +92,8 @@ export function useStudioHandlers(prev: StudioCore) {
     if (agentRunning) {
       const stopFirst = window.confirm(
         locale === "es"
-          ? "El Modo Agente está respondiendo ahora mismo usando la GPU local.\n¿Detener al Agente para liberar la GPU y ejecutar este Arnés?"
-          : "Agent Mode is responding right now on the local GPU.\nStop the agent to free the GPU and run this harness?"
+          ? "El Modo Agente está respondiendo ahora mismo usando la GPU local.\n¿Detener al Agente para liberar la GPU y ejecutar este Flujo de trabajo?"
+          : "Agent Mode is responding right now on the local GPU.\nStop the agent to free the GPU and run this workflow?"
       );
       if (!stopFirst) return;
       try {
@@ -120,8 +120,8 @@ export function useStudioHandlers(prev: StudioCore) {
           .join("\n");
         const proceed = window.confirm(
           locale === "es"
-            ? `Este arnés viene de fuera de Loors y usa modelos cloud:\n${list}\n\nAl ejecutarlo, sus prompts y el contenido del workspace que procese se enviarán a estos proveedores, y se gastará crédito de tus API keys.\n\n¿Ejecutarlo?`
-            : `This harness came from outside Loors and uses cloud models:\n${list}\n\nRunning it sends its prompts and the workspace content it processes to these providers, and spends credit on your API keys.\n\nRun it?`
+            ? `Este flujo de trabajo viene de fuera de Loors y usa modelos cloud:\n${list}\n\nAl ejecutarlo, sus prompts y el contenido del workspace que procese se enviarán a estos proveedores, y se gastará crédito de tus API keys.\n\n¿Ejecutarlo?`
+            : `This workflow came from outside Loors and uses cloud models:\n${list}\n\nRunning it sends its prompts and the workspace content it processes to these providers, and spends credit on your API keys.\n\nRun it?`
         );
         if (!proceed) return;
       }
@@ -180,8 +180,8 @@ export function useStudioHandlers(prev: StudioCore) {
           setTriggerArmed(true);
           setConsoleOpen(true);
           setBanner(locale === "es"
-            ? "Bot de Telegram escuchando mensajes. Envía un mensaje a tu bot para disparar el arnés."
-            : "Telegram bot is listening. Send your bot a message to trigger the harness.");
+            ? "Bot de Telegram escuchando mensajes. Envía un mensaje a tu bot para iniciar el flujo de trabajo."
+            : "Telegram bot is listening. Send your bot a message to trigger the workflow.");
           return;
         }
         if (tType === "cron") {
@@ -194,8 +194,8 @@ export function useStudioHandlers(prev: StudioCore) {
           setTriggerArmed(true);
           setConsoleOpen(true);
           setBanner(locale === "es"
-            ? `Trigger Cron activo (${cronExpr} UTC). El arnés se disparará automáticamente en cada programación.`
-            : `Cron trigger active (${cronExpr} UTC). The harness will fire automatically on schedule.`);
+            ? `Trigger Cron activo (${cronExpr} UTC). El flujo de trabajo se disparará automáticamente en cada programación.`
+            : `Cron trigger active (${cronExpr} UTC). The workflow will fire automatically on schedule.`);
           return;
         }
         if (tType === "email") {
@@ -326,9 +326,9 @@ export function useStudioHandlers(prev: StudioCore) {
     try {
       const parsed = parseWorkflowJson(await file.text());
       importWorkflow(parsed, null, { external: true });
-      setBanner(locale === "es" ? `Arnés importado: ${parsed.name}` : `Harness imported: ${parsed.name}`);
+      setBanner(locale === "es" ? `Flujo de trabajo importado: ${parsed.name}` : `Workflow imported: ${parsed.name}`);
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : locale === "es" ? "JSON de arnés inválido." : "Invalid harness JSON.");
+      setBanner(err instanceof Error ? err.message : locale === "es" ? "JSON de flujo de trabajo inválido." : "Invalid workflow JSON.");
     }
   };
 
@@ -366,7 +366,7 @@ export function useStudioHandlers(prev: StudioCore) {
       if (applied && (revision(snapshot) !== revision(applied)
         || snapshot.savedLibraryName !== applied.savedLibraryName)) return false;
       const linkedName = snapshot.savedLibraryName;
-      const workflowName = snapshot.workflowName.trim() || linkedName || "harness";
+      const workflowName = snapshot.workflowName.trim() || linkedName || "workflow";
       const name = linkedName || workflowName;
       const path = await invoke<string>("save_workflow_to_library", {
         name,
@@ -404,7 +404,7 @@ export function useStudioHandlers(prev: StudioCore) {
 
   const saveFailure = (error: unknown) =>
     typeof error === "string" ? error : error instanceof Error ? error.message
-      : locale === "es" ? "No se pudo guardar el arnés." : "Could not save the harness.";
+      : locale === "es" ? "No se pudo guardar el flujo de trabajo." : "Could not save the workflow.";
 
   const handleSaveWorkflow = async (silent = false) => {
     const tabId = activeHarnessTabId;
@@ -432,8 +432,8 @@ export function useStudioHandlers(prev: StudioCore) {
     try {
       if (save && !(await saveHarness(tabId))) {
         throw new Error(locale === "es"
-          ? "El arnés cambió mientras se guardaba. Vuelve a guardar antes de cerrar."
-          : "The harness changed during saving. Save again before closing.");
+          ? "El flujo de trabajo cambió mientras se guardaba. Vuelve a guardar antes de cerrar."
+          : "The workflow changed during saving. Save again before closing.");
       }
       if (getHarnessSnapshot(tabId)?.runStatus === "running" && !(await handleStop(tabId))) {
         throw new Error(locale === "es" ? "No se pudo detener la ejecución." : "Could not stop the run.");

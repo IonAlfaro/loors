@@ -5,10 +5,10 @@ async function openStudio(page: Page) {
   const welcome = page.locator(".modal-backdrop", { hasText: "Welcome to Loors" });
   await welcome.waitFor({ state: "visible", timeout: 5000 }).catch(() => undefined);
   if (await welcome.isVisible()) await welcome.getByRole("button").first().click();
-  await page.getByRole("tab", { name: "Harnesses" }).click();
+  await page.getByRole("tab", { name: "Workflows" }).click();
   const dialog = page.getByRole("dialog", { name: "New workflow" });
   if (await dialog.isVisible().catch(() => false)) {
-    await dialog.getByText("Basic harness").click();
+    await dialog.getByText("Basic workflow").click();
   }
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
 }
@@ -77,7 +77,7 @@ test("the local-model chip only shows when a model is in memory", async ({ page 
 test("menus that open from the composer stay inside the window", async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 700 });
   await openStudio(page);
-  await page.getByRole("tab", { name: /Architect/ }).click();
+  await page.getByRole("tab", { name: /Designer/ }).click();
   await page.getByRole("button", { name: /Reasoning effort/ }).click();
   const menu = page.locator(".effort-popover");
   await expect(menu).toBeVisible();

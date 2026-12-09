@@ -44,7 +44,7 @@ Servers run locally (`command`, `args`, `envJson`) or remotely (`url`). Remote s
 | `headers` | Extra headers; credential-like names must use `${ENV_VAR}` |
 | `allowPrivateNetwork` | This server is on a private network; lifts the SSRF guard for it only (`LOORS_HTTP_BLOCK_PRIVATE=1` still wins) |
 
-Redirects are never followed; server-initiated requests (sampling, roots) are ignored; Isolated Workflow mode disables MCP. Configure globally in **Settings → MCP** or `mcp_servers.json`, or per harness with an `mcp_server` node.
+Redirects are never followed; server-initiated requests (sampling, roots) are ignored; Isolated Workflow mode disables MCP. Configure globally in **Settings → MCP** or `mcp_servers.json`, or per workflow with an `mcp_server` node.
 
 ## Slack (Socket Mode)
 
@@ -78,7 +78,7 @@ The `email` node fetches (IMAP), sends (SMTP) or drafts. The e-mail trigger work
 
 The `database` node runs one SQL statement against SQLite (bundled; a file inside the workspace), PostgreSQL, MySQL/MariaDB, SQL Server or Oracle.
 
-- **Read-only by default.** Reads use read-only sessions where the engine has them and accept only row-returning statements; writes need `mode: "write"` explicitly. Also give the database user only the permissions the harness needs.
+- **Read-only by default.** Reads use read-only sessions where the engine has them and accept only row-returning statements; writes need `mode: "write"` explicitly. Also give the database user only the permissions the workflow needs.
 - **No injection by construction.** `query` is static SQL with one statement and placeholders (`?`, `$1`, `@P1`, `:1`); values go in `paramsTemplate`, a JSON array rendered and bound as parameters. `{{variables}}` inside `query` are rejected at validation. Convert text with `{"type": "int|float|bool|text|json", "value": "{{x}}"}`.
 - **Connection** is an environment variable (`${DB_URL}`) holding the URL: `postgres://…`, `mysql://…`, `mssql://user:pass@host:1433/db`, `oracle://user:pass@host:1521/SERVICE`. Passwords are masked in errors. Server policy: `LOORS_DB_ALLOWED_HOSTS`, `LOORS_DB_REQUIRE_TLS=1`, `LOORS_DB_TLS_ACCEPT_INVALID_CERTS=1`.
 - **SQL Server** connections are encrypted by default (`?encrypt=off` to opt out, `?encrypt=strict` for TDS 8) and the certificate must be trusted unless `?trust_server_certificate=true`. Named instances and Windows authentication are not supported.

@@ -10,7 +10,7 @@ interface NewHarnessLauncherProps {
   open: boolean;
   welcome: boolean;
   onClose: () => void;
-  /** Build the harness from a plain-language description with the AI Architect. */
+  /** Build the harness from a plain-language description with the Workflow Designer. */
   onDescribe: (description: string) => void;
   onTemplate: (templateId: string, useDemo: boolean) => void;
   onBasic: () => void;
@@ -77,14 +77,14 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
           <div className="harness-launcher-section-title" id="launcher-describe-title">
             <Sparkles size={16} aria-hidden="true" />
             {L("Describe it", "Descríbelo")}
-            <span>{L("The AI Architect builds the graph for you", "El Arquitecto IA monta el grafo por ti")}</span>
+            <span>{L("The Workflow Designer builds the graph for you", "El Diseñador de flujos genera el grafo por ti")}</span>
           </div>
           <div className="harness-launcher-prompt">
             <textarea
               ref={describeRef}
               rows={3}
               value={description}
-              aria-label={L("Describe the harness", "Describe el arnés")}
+              aria-label={L("Describe the workflow", "Describe el flujo de trabajo")}
               placeholder={L(
                 "Every night, run the tests, fix what fails and retry up to 3 times",
                 "Cada noche, ejecuta los tests, arregla lo que falle y reintenta hasta 3 veces",
@@ -150,7 +150,7 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
         <button type="button" className="harness-launcher-basic" onClick={onBasic}>
           <SquarePlus size={16} aria-hidden="true" />
           <span>
-            <strong>{L("Basic harness", "Arnés básico")}</strong>
+            <strong>{L("Basic workflow", "Flujo de trabajo básico")}</strong>
             <small>{L("Task → Agent → Output, ready to edit", "Tarea → Agente → Salida, listo para editar")}</small>
           </span>
           <ChevronRight size={16} aria-hidden="true" />

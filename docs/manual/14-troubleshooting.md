@@ -3,7 +3,7 @@
 | Symptom | Likely cause | What to do |
 | :--- | :--- | :--- |
 | Panel asks for a token again and again | Token invalid, or the server restarted with a different tokens file | Check the token in the tokens file; the panel keeps it only for the browser session. An operator whose token is valid but lacks event access is **not** logged out |
-| Operator sees only the Inbox | By design: `readonly`, `approver`, `operator` have no Studio | Give the person `execute` or `full` if they build harnesses |
+| Operator sees only the Inbox | By design: `readonly`, `approver`, `operator` have no Studio | Give the person `execute` or `full` if they build workflows |
 | `RPC method disabled by server policy` | Token role (or `LOORS_HEADLESS_RPC_ACCESS`) is too low for that call | Use a higher role, or raise the ceiling |
 | HTTP 429 on login | Too many failed attempts | Wait, then use the right token |
 | Inbox says nothing is published | No workflow has `publishedForOperators: true` on its entry node, or its file is malformed | Publish it in the Inspector; check the library folder |
@@ -32,4 +32,4 @@
 3. `gate_decisions.jsonl` for gate history.
 4. `GET /metrics` and, if configured, your OTLP traces.
 5. `loors-cli validate <file> --service --json` for configuration problems before deploying.
-6. `loors-cli dry-run <file>` to see what a harness would do without doing it.
+6. `loors-cli dry-run <file>` to see what a workflow would do without doing it.

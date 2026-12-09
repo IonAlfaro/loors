@@ -10,8 +10,8 @@ export function DatabaseSection({ ctx }: { ctx: InspectorCtx }) {
           <>
             <div className="hw-note">
               {L(
-                "The SQL is static: put values in Parameters, never {{variables}} in the query. Read mode cannot modify anything; write mode must be chosen explicitly. For PostgreSQL / MySQL use a database user with only the permissions the harness needs.",
-                "El SQL es fijo: pon los valores en Parámetros, nunca {{variables}} en la consulta. El modo lectura no puede modificar nada; el modo escritura hay que elegirlo explícitamente. En PostgreSQL / MySQL usa un usuario de base de datos con solo los permisos que el arnés necesita.",
+                "The SQL is static: put values in Parameters, never {{variables}} in the query. Read mode cannot modify anything; write mode must be chosen explicitly. For PostgreSQL / MySQL use a database user with only the permissions the workflow needs.",
+                "El SQL es fijo: pon los valores en Parámetros, nunca {{variables}} en la consulta. El modo lectura no puede modificar nada; el modo escritura hay que elegirlo explícitamente. En PostgreSQL / MySQL usa un usuario de base de datos con solo los permisos que el flujo de trabajo necesita.",
               )}
             </div>
             <label className="field">

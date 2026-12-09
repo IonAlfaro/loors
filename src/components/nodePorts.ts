@@ -78,7 +78,7 @@ export function getPortLabel(port: PortSpec, locale: "en" | "es", nodeKind?: Loo
     : nodeKind === "select" && port.id === "none" ? ["None qualified", "Ninguno cumple"]
     : nodeKind === "verifier" && port.id === "pass" ? ["Verified", "Verificado"]
     : nodeKind === "verifier" && port.id === "fail" ? ["Not verified", "No verificado"]
-    : nodeKind === "verifier" && port.id === "cheat" ? ["Rule broken", "Regla rota"]
+    : nodeKind === "verifier" && port.id === "violation" ? ["Rule violation", "Infracción de regla"]
     : nodeKind === "llm_judge" && port.id === "pass" ? ["Passed", "Aprobado"]
     : nodeKind === "llm_judge" && port.id === "fail" ? ["Failed", "No aprobado"]
     : labels[port.id];

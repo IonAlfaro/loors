@@ -412,7 +412,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
                 );
             }
         }
-        // Put the originals back, so one cheating attempt does not make every later
+        // Put the originals back, so one violating attempt does not make every later
         // check (honest or not) fail on the same file.
         // Attempts running side by side share the workspace: one attempt's check would
         // undo another's tampering before that one is checked. The parallel node puts

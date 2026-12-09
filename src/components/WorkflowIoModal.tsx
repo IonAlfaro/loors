@@ -90,8 +90,8 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
       const saved = await onSave();
       if (!saved) {
         setErrorMsg(L(
-          "The harness changed during saving. Save again to keep the latest changes.",
-          "El arnés cambió mientras se guardaba. Vuelve a guardar los últimos cambios."
+          "The workflow changed during saving. Save again to keep the latest changes.",
+          "El flujo de trabajo cambió mientras se guardaba. Vuelve a guardar los últimos cambios."
         ));
         return;
       }
@@ -114,10 +114,10 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
         wf = parseWorkflowJson(raw);
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
-        throw new Error(L(`The harness "${entry.name}" is malformed and was not loaded: ${reason}`, `El arnés «${entry.name}» está mal formado y no se ha cargado: ${reason}`));
+        throw new Error(L(`The workflow "${entry.name}" is malformed and was not loaded: ${reason}`, `El flujo de trabajo «${entry.name}» está mal formado y no se ha cargado: ${reason}`));
       }
       importWorkflow(wf, entry.name);
-      onNotice(L(`Loaded harness: ${wf.name}`, `Arnés cargado: ${wf.name}`));
+      onNotice(L(`Loaded workflow: ${wf.name}`, `Flujo de trabajo cargado: ${wf.name}`));
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -132,7 +132,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
       setErrorMsg(
         typeof err === "string"
           ? err
-          : L("Could not delete harness.", "No se pudo eliminar.")
+          : L("Could not delete workflow.", "No se pudo eliminar.")
       );
     }
   };
@@ -159,7 +159,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
         }
         if (result.status === "cancelled") return;
       } catch (error) {
-        setErrorMsg(typeof error === "string" ? error : L("Could not export harness.", "No se pudo exportar el arnés."));
+        setErrorMsg(typeof error === "string" ? error : L("Could not export workflow.", "No se pudo exportar el flujo de trabajo."));
         return;
       } finally {
         setExporting(false);
@@ -304,7 +304,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                 className={`io-tab-btn ${tab === "library" ? "active" : ""}`}
                 onClick={() => setTab("library")}
               >
-                <span>{L("My Harnesses", "Mis arneses")}</span>
+                <span>{L("My Workflows", "Mis flujos de trabajo")}</span>
                 <span className="io-tab-count">{savedList.length}</span>
               </button>
               <button
@@ -337,7 +337,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={
                     tab === "library"
-                      ? L("Filter saved harnesses...", "Filtrar arneses...")
+                      ? L("Filter saved workflows...", "Filtrar flujos de trabajo...")
                       : L("Filter templates...", "Filtrar plantillas...")
                   }
                 />
@@ -356,12 +356,12 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                 <div className="hw-note">
                   {savedList.length === 0
                     ? L(
-                        "No saved harnesses yet. Click Save to library, or drag & drop any .loors.json directly onto the canvas.",
-                        "Aún no has guardado arneses en tu biblioteca local. También puedes arrastrar y soltar un archivo .loors.json directamente sobre el canvas."
+                        "No saved workflows yet. Click Save to library, or drag & drop any .loors.json directly onto the canvas.",
+                        "Aún no has guardado flujos de trabajo en tu biblioteca local. También puedes arrastrar y soltar un archivo .loors.json directamente sobre el canvas."
                       )
                     : L(
-                        "No saved harnesses match your search.",
-                        "Ningún arnés guardado coincide con tu búsqueda."
+                        "No saved workflows match your search.",
+                        "Ningún flujo de trabajo guardado coincide con tu búsqueda."
                       )}
                 </div>
               ) : (
@@ -381,7 +381,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                     <button
                       type="button"
                       className="icon-btn danger"
-                      title={L("Delete harness", "Eliminar arnés")}
+                      title={L("Delete workflow", "Eliminar flujo de trabajo")}
                       onClick={() => handleDeleteFromLibrary(entry)}
                     >
                       <Trash2 size={14} />

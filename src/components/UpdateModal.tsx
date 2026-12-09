@@ -283,7 +283,7 @@ export function UpdateModal({
                     <p>
                       {[
                         runningHarnesses > 0
-                          ? L(`${runningHarnesses} harness run${runningHarnesses === 1 ? "" : "s"} in progress`, `${runningHarnesses} ejecución${runningHarnesses === 1 ? "" : "es"} de arnés en curso`)
+                          ? L(`${runningHarnesses} workflow run${runningHarnesses === 1 ? "" : "s"} in progress`, `${runningHarnesses} ejecución${runningHarnesses === 1 ? "" : "es"} de flujo de trabajo en curso`)
                           : null,
                         agentRunning ? L("an agent is working", "un agente está trabajando") : null,
                       ].filter(Boolean).join(" · ")}

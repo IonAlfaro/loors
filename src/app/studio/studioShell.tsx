@@ -73,10 +73,10 @@ export function useStudioShell(prev: StudioCore & StudioHandlers) {
                   {locale === "es"
                     ? runningHarnessCount > 1
                       ? `${runningHarnessCount} arneses ejecutándose`
-                      : "Arnés ejecutándose"
+                      : "Flujo de trabajo ejecutándose"
                     : runningHarnessCount > 1
                       ? `${runningHarnessCount} harnesses running`
-                      : "Harness running"}
+                      : "Workflow running"}
                 </span>
                 <button
                   type="button"
@@ -88,8 +88,8 @@ export function useStudioShell(prev: StudioCore & StudioHandlers) {
                 <button
                   type="button"
                   className="vram-unload"
-                  title={locale === "es" ? "Detener todos los arneses" : "Stop all harnesses"}
-                  onClick={() => void invoke("stop_workflow", { tabId: null }).catch(ignoreFailure("stop all harnesses"))}
+                  title={locale === "es" ? "Detener todos los flujos de trabajo" : "Stop all workflows"}
+                  onClick={() => void invoke("stop_workflow", { tabId: null }).catch(ignoreFailure("stop all workflows"))}
                 >
                   <Square size={12} />
                 </button>

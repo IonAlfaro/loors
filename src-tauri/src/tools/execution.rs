@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::Value;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -316,6 +316,66 @@ pub(super) fn walk_files(
             out.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
+}
+
+/// Most files the Files panel lists for one project.
+pub const PROJECT_SCAN_MAX_FILES: usize = 5000;
+/// Most directory entries one scan reads before it stops (a guard for huge trees).
+const PROJECT_SCAN_MAX_ENTRIES: usize = 60_000;
+
+/// Lists a project's files for the Files panel, breadth first, so the top levels are always
+/// present however large a subfolder is. Hidden folders (`.git`, `.gradle`...), dependency and
+/// build folders and symbolic links are skipped. `query` keeps the paths that contain it.
+pub fn scan_project_files(workspace: &str, query: &str) -> Result<Vec<String>, String> {
+    let root = workspace_root(workspace)?;
+    let needle = query.trim().to_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    let mut queue = std::collections::VecDeque::from([(root.clone(), 0usize)]);
+    let mut entries_read = 0usize;
+    while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            entries_read += 1;
+            if entries_read > PROJECT_SCAN_MAX_ENTRIES {
+                return Ok(finish_scan(out));
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let path = entry.path();
+            if kind.is_dir() {
+                if name.starts_with('.') || IGNORED_DIRS.iter().any(|d| *d == name) {
+                    continue;
+                }
+                if depth < 12 {
+                    subdirs.push(path);
+                }
+            } else if let Ok(rel) = path.strip_prefix(&root) {
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if needle.is_empty() || rel.to_lowercase().contains(&needle) {
+                    out.push(rel);
+                    if out.len() >= PROJECT_SCAN_MAX_FILES {
+                        return Ok(finish_scan(out));
+                    }
+                }
+            }
+        }
+        subdirs.sort();
+        queue.extend(subdirs.into_iter().map(|d| (d, depth + 1)));
+    }
+    Ok(finish_scan(out))
+}
+
+fn finish_scan(mut out: Vec<String>) -> Vec<String> {
+    out.sort();
+    out
 }
 
 pub(crate) fn apply_fuzzy_edit(

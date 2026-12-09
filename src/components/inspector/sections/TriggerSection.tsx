@@ -484,9 +484,9 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                 )}
                 <div className="hw-note">
                   {locale === "es" ? (
-                    <>Lanza este arnés como servicio independiente con <code>loors-cli up mi-arnes.loors.json</code> o varios juntos con <code>loors-cli daemon --dir ./arneses</code>.</>
+                    <>Lanza este flujo de trabajo como servicio independiente con <code>loors-cli up mi-flujo.loors.json</code> o varios juntos con <code>loors-cli daemon --dir ./flujos de trabajo</code>.</>
                   ) : (
-                    <>Run this harness as a standalone service with <code>loors-cli up harness.loors.json</code> or multiple together via <code>loors-cli daemon --dir ./harnesses</code>.</>
+                    <>Run this workflow as a standalone service with <code>loors-cli up my-workflow.loors.json</code> or multiple together via <code>loors-cli daemon --dir ./harnesses</code>.</>
                   )}
                 </div>
               </details>

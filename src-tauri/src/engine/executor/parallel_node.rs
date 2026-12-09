@@ -93,7 +93,7 @@ async fn run_branch_graph(
         id: synthetic_id.clone(),
         data: crate::engine::types::GraphNodeData {
             kind: "task_input".into(),
-            title: format!("Fan-Out {label}"),
+            title: format!("Branch {label}"),
             config: entry_config,
         },
     });
@@ -239,7 +239,7 @@ struct Selection {
 }
 
 /// The `select` node's decision. Only attempts that ended well enough qualify: never one that
-/// cheated, and with `require_pass` (the default) only ones a verifier passed.
+/// violated, and with `require_pass` (the default) only ones a verifier passed.
 fn select_attempts(
     attempts: &[BranchSummary],
     strategy: &str,
@@ -259,7 +259,7 @@ fn select_attempts(
         };
     }
     let qualifies = |b: &BranchSummary| {
-        b.verdict != "cheat"
+        b.verdict != "violation"
             && !b.result.trim().is_empty()
             && if require_pass {
                 b.verdict == "pass"
@@ -447,7 +447,7 @@ pub(super) async fn run_fanout_node(
         iter,
         LogStreamKind::System,
         format!(
-            "Parallel Fan-Out: running Branch A and Branch B in parallel (git worktrees = {use_worktrees})..."
+            "Parallel Branches: running Branch A and Branch B in parallel (git worktrees = {use_worktrees})..."
         ),
     );
 
@@ -467,7 +467,7 @@ pub(super) async fn run_fanout_node(
     log(
         iter,
         LogStreamKind::System,
-        "Parallel Fan-Out finished. Combined results available in {{custom_output}} y {{current_prompt}}.".into(),
+        "Parallel Branches finished. Combined results available in {{custom_output}} and {{current_prompt}}.".into(),
     );
     NodeStepOutcome::Continue("merged".to_string())
 }
@@ -605,10 +605,10 @@ pub(super) async fn run_parallel_map_node(
         iter,
         LogStreamKind::System,
         format!(
-            "Parallel Map finished: {} pass, {} fail, {} cheat, {} unverified.",
+            "Parallel Map finished: {} pass, {} fail, {} violation, {} unverified.",
             count("pass"),
             count("fail"),
-            count("cheat"),
+            count("violation"),
             count("none")
         ),
     );

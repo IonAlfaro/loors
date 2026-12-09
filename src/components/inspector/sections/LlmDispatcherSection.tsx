@@ -115,7 +115,7 @@ export function LlmDispatcherSection({ ctx }: { ctx: InspectorCtx }) {
                     </select>
                   </label>
                   <label className="field">
-                    <span>{L("Input context template", "Contexto enviado al Dispatcher")}</span>
+                    <span>{L("Input context template", "Contexto enviado al Router")}</span>
                     <textarea
                       rows={3}
                       value={String(cfg.inputTemplate ?? "{{current_prompt}}")}

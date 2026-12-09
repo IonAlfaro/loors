@@ -15,7 +15,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
     if depth >= 5 {
-        let msg = "Maximum sub-harness depth reached (5).".to_string();
+        let msg = "Maximum sub-workflow depth reached (5).".to_string();
         log(iter, LogStreamKind::Stderr, msg.clone());
         return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
     }
@@ -26,7 +26,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
         log(
             iter,
             LogStreamKind::Stderr,
-            "Sub-harness has no .loors.json path configured.".into(),
+            "Sub-workflow has no .loors.json path configured.".into(),
         );
         return NodeStepOutcome::Continue("error".to_string());
     }
@@ -58,7 +58,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
             log(
                 iter,
                 LogStreamKind::Stderr,
-                format!("Could not read sub-harness '{}': {e}", wf_path),
+                format!("Could not read sub-workflow '{}': {e}", wf_path),
             );
             return NodeStepOutcome::Continue("error".to_string());
         }
@@ -70,7 +70,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
             log(
                 iter,
                 LogStreamKind::Stderr,
-                format!("Invalid sub-harness JSON: {e}"),
+                format!("Invalid sub-workflow JSON: {e}"),
             );
             return NodeStepOutcome::Continue("error".to_string());
         }
@@ -99,7 +99,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
         iter,
         LogStreamKind::System,
         format!(
-            "Running sub-harness '{}' (level {})...",
+            "Running sub-workflow '{}' (level {})...",
             sub_graph.name,
             depth + 1
         ),
@@ -136,25 +136,25 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
 
     match sub_outcome {
         RunOutcomeKind::Exhausted => {
-            NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, "Sub-harness exhausted.".into())
+            NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, "Sub-workflow exhausted.".into())
         }
         RunOutcomeKind::Completed => {
             log(
                 iter,
                 LogStreamKind::System,
-                "Sub-harness completed successfully.".into(),
+                "Sub-workflow completed successfully.".into(),
             );
             NodeStepOutcome::Continue("ok".to_string())
         }
         RunOutcomeKind::Cancelled => NodeStepOutcome::Finish(
             RunOutcomeKind::Cancelled,
-            "Sub-harness cancelled.".to_string(),
+            "Sub-workflow cancelled.".to_string(),
         ),
         other => {
             log(
                 iter,
                 LogStreamKind::Stderr,
-                format!("Sub-harness finished with status {:?}.", other),
+                format!("Sub-workflow finished with status {:?}.", other),
             );
             NodeStepOutcome::Continue("error".to_string())
         }

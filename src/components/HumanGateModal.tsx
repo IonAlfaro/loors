@@ -195,7 +195,7 @@ export function HumanGateModal() {
 
           <div className="modal-footer">
             <button type="button" className="btn-secondary" disabled={submitting} onClick={stop}>
-              {L("Stop harness", "Detener arnés")}
+              {L("Stop workflow", "Detener flujo de trabajo")}
             </button>
             <button
               type="button"

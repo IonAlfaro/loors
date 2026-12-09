@@ -10,7 +10,7 @@ export function LocalModelSection({ ctx }: { ctx: InspectorCtx }) {
           <>
             <div className="field">
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                <span>{L("Model for this harness", "Modelo de este arnés")}</span>
+                <span>{L("Model for this workflow", "Modelo de este flujo de trabajo")}</span>
                 <span className="runtime-mini-tag">{runtimeLabel}</span>
               </div>
               <div className="u-row-6">

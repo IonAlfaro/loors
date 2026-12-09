@@ -54,7 +54,7 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
         <div className="architect-subhead">
           {skillInfo && (
             <details className="architect-skill inspector-disclosure">
-              <summary>{locale === "es" ? "Configuración del arquitecto" : "Architect configuration"}</summary>
+              <summary>{locale === "es" ? "Configuración del diseñador" : "Designer configuration"}</summary>
               <p title={skillInfo.path}>{skillInfo.name} · {skillInfo.source}</p>
               <p>{locale === "es" ? "6 herramientas de solo lectura" : "6 read-only tools"}</p>
             </details>

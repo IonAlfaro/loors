@@ -170,7 +170,7 @@ pub(super) async fn cmd_workflows(args: &[String]) -> i32 {
         println!("{}", serde_json::to_string_pretty(&val).unwrap());
     } else if let Some(arr) = val.as_array() {
         if arr.is_empty() {
-            println!("No saved harnesses in library.");
+            println!("No saved workflows in library.");
         } else {
             for w in arr {
                 println!(

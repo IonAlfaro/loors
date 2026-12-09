@@ -291,7 +291,7 @@ pub(super) async fn export_harness_file(
     let title = if spanish {
         "Exportar arnés"
     } else {
-        "Export harness"
+        "Export workflow"
     };
     let path = match pick_json_file(true, &filename, title).await {
         Ok(Some(path)) => path,

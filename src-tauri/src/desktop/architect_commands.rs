@@ -134,7 +134,8 @@ pub(super) async fn architect_chat(
     let is_cloud = inference::cloud::is_cloud_model(&model_path);
     if !is_cloud && (model_path.trim().is_empty() || !Path::new(&model_path).exists()) {
         return Err(
-            "Select a valid GGUF model or a Cloud/API model to use the Architect Chat.".to_string(),
+            "Select a valid GGUF model or a Cloud/API model to use the Workflow Designer chat."
+                .to_string(),
         );
     }
 

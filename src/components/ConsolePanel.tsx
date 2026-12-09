@@ -437,8 +437,8 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                 return (
                   <div className="console-empty">
                     {L(
-                      "Run a harness with an Agent Swarm node to watch the live roster and @mention message board here.",
-                      "Ejecuta un arnés con un nodo Agent Swarm para ver aquí el equipo en vivo y la pizarra de mensajes (@menciones)."
+                      "Run a workflow with an Agent Team node to watch the live roster and @mention message board here.",
+                      "Ejecuta un flujo de trabajo con un nodo Agent Team para ver aquí el equipo en vivo y el tablero de mensajes (@menciones)."
                     )}
                   </div>
                 );
@@ -484,7 +484,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                   <div className="swarm-board-feed">
                     {filteredMsgs.length === 0 ? (
                       <div className="console-empty">
-                        {L("No board messages yet.", "Todavía no hay mensajes en la pizarra.")}
+                        {L("No board messages yet.", "Todavía no hay mensajes en el tablero.")}
                       </div>
                     ) : (
                       filteredMsgs.map((msg) => (

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 pub(super) fn print_help() {
     println!(
-        r#"loors-cli v{} — Headless AI Agent & Self-Contained Harness Runner
+        r#"loors-cli v{} — Headless AI Agent & Self-Contained Workflow Runner
 
 USAGE:
   loors-cli [--data-dir <dir>] <COMMAND> [OPTIONS]
@@ -18,7 +18,7 @@ COMMANDS:
   test <suite.json>                Test a workflow against fixtures (JUnit with --junit)
   dry-run <workflow|name>          Rehearse a workflow: nothing executed, calls listed
 
-  run <workflow.loors.json|name>   Run a harness once headlessly (CI/CD, SSH)
+  run <workflow.loors.json|name>   Run a workflow once headlessly (CI/CD, SSH)
       -w, --workspace <dir>        Override workspace folder
       -p, --prompt <text>          Override initial prompt
       -m, --model <path|cloud::..> Override model path or cloud URI
@@ -26,11 +26,11 @@ COMMANDS:
       --timeout <secs>             Max execution time in seconds
       --max-llm-calls <n>          Max LLM calls budget
       --on-human-gate <fail|approve|reject>  Policy when hitting a human gate (default: fail)
-      -o, --output <file>          Write final harness output to a file
+      -o, --output <file>          Write final workflow output to a file
       --jsonl                      Emit structured JSONL events to stdout
       -q, --quiet                  Print only final output to stdout
 
-  up <workflow.loors.json|name>    Keep a single harness running via its embedded Trigger node
+  up <workflow.loors.json|name>    Keep a single workflow running via its embedded Trigger node
                                    (cron, interval, webhook, telegram, or email)
       --id <service-id>            Custom service ID for logs & persisted trigger state
       -w, --workspace <dir>        Override workspace folder
@@ -46,11 +46,11 @@ COMMANDS:
       --health-port <port>         Expose read-only GET /health and GET /metrics on this port
       --jsonl                      Emit structured JSONL events to stdout
 
-  daemon [wf1 wf2...] [OPTIONS]    Run multiple independent harnesses in one shared process
-      --dir <folder>               Auto-load all *.loors.json harnesses from a directory
+  daemon [wf1 wf2...] [OPTIONS]    Run multiple independent workflows in one shared process
+      --dir <folder>               Auto-load all *.loors.json workflows from a directory
       (accepts all `up` options except --id)
 
-  validate <workflow> [OPTIONS]    Validate a harness graph (and trigger config with --service)
+  validate <workflow> [OPTIONS]    Validate a workflow graph (and trigger config with --service)
       --service                    Require and validate an embedded Trigger node
       --json                       Print JSON validation report
 
@@ -63,7 +63,7 @@ COMMANDS:
       --no-auth                    Disable auth on loopback hosts only
       --dist <dir>                 Path to built frontend dist/ directory
 
-  workflows [--json]               List saved harnesses in library
+  workflows [--json]               List saved workflows in library
   models [--json]                  List local GGUF models and cloud providers
   status [--json]                  Show detected hardware and llama.cpp status
   update [--check] [--json]        Check for a newer release; without --check, download it,
@@ -319,7 +319,7 @@ pub(super) fn parse_service_args(
             return Err("Missing workflow path or library name.\nUsage: loors-cli up <workflow.loors.json|name> [options]".into());
         }
         if targets.len() > 1 {
-            return Err("`loors-cli up` runs a single harness. Use `loors-cli daemon <wf1> <wf2>...` for multiple harnesses.".into());
+            return Err("`loors-cli up` runs a single workflow. Use `loors-cli daemon <wf1> <wf2>...` for multiple workflows.".into());
         }
         targets[0].service_id = explicit_id;
     }

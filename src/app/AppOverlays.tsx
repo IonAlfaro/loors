@@ -31,7 +31,7 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
       </Suspense>
       {pendingHarnessClose && (
         <ModalBackdrop
-          label={locale === "es" ? "Cerrar arnés" : "Close harness"}
+          label={locale === "es" ? "Cerrar flujo de trabajo" : "Close workflow"}
           onClose={closingHarnessId ? undefined : dismissHarnessClose}
         >
           <div className="modal-card">

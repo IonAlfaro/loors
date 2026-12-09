@@ -3,7 +3,7 @@
 ## Local models with `llama.cpp`
 
 - **Runtime**: one-click install with GPU detection (**CUDA**, **Vulkan**, **Metal**, **CPU**; `rocm` is accepted on the CLI), or point Loors at your own `llama-server` binary (**Settings → Runtime**).
-- **Models**: browse Hugging Face (trending, most downloaded, most liked, newest) and download the quantization that fits your hardware; models downloaded by LM Studio are detected. In a harness, a `local_model` node's `modelPath` is the GGUF file.
+- **Models**: browse Hugging Face (trending, most downloaded, most liked, newest) and download the quantization that fits your hardware; models downloaded by LM Studio are detected. In a workflow, a `local_model` node's `modelPath` is the GGUF file.
 - **Tuning**: context size (0 = auto from RAM), KV cache, GPU layers, temperature, compaction per model; load and unload progress is shown in VRAM.
 - Runtimes already loaded are reused when the slot layout fits, instead of reloading the model.
 
@@ -11,7 +11,7 @@
 
 Streaming support for OpenAI, Anthropic (extended thinking, tool use), Google Gemini, GitHub Models / Copilot, OpenRouter, OpenCode, LM Studio (`:1234`), Ollama (`:11434`), DeepSeek, Qwen, Mistral, xAI, Groq, Moonshot, Z.ai, Together, Fireworks, Cerebras and any OpenAI- or Anthropic-compatible endpoint. Configure in **Settings → APIs / Cloud**; keys may be `${ENV_VAR}`. Provider environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`…) are detected when no key is saved.
 
-In a harness or on the CLI, a cloud model is written `cloud::<provider>::<model>` (for example `cloud::openai::gpt-4o-mini`); `LOORS_MODEL` sets the CLI default.
+In a workflow or on the CLI, a cloud model is written `cloud::<provider>::<model>` (for example `cloud::openai::gpt-4o-mini`); `LOORS_MODEL` sets the CLI default.
 
 ## Rate limits and fallback
 
@@ -38,7 +38,7 @@ Nothing is retried once the first token has been delivered, and authentication, 
 
 ## Structured output
 
-A prompt node with `outputSchema` (JSON Schema as text) appends the schema to the prompt, extracts the JSON from the answer (bare, fenced or inside prose) and validates it. On a mismatch the model sees the exact problems (`$.lines[1]: missing required property 'qty'`) and is asked to correct it up to `schemaRepairAttempts` times (default 2, max 5; each attempt counts against call limits and budgets). A valid answer leaves the node as compact JSON; one that never fits takes the `error` branch. Supported keywords: `type`, `enum`, `const`, `properties`, `required`, `additionalProperties: false`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `anyOf`, `oneOf`; others are ignored.
+An `agent`, `llm_judge` or Prompt-mode custom node with `outputSchema` (JSON Schema as text) appends the schema to the prompt, extracts the JSON from the answer (bare, fenced or inside prose) and validates it. On a mismatch the model sees the exact problems (`$.lines[1]: missing required property 'qty'`) and is asked to correct it up to `schemaRepairAttempts` times (default 2, max 5; each attempt counts against call limits and budgets). A valid answer leaves the node as compact JSON; one that never fits takes the `error` branch. Supported keywords: `type`, `enum`, `const`, `properties`, `required`, `additionalProperties: false`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `anyOf`, `oneOf`; others are ignored.
 
 ## Usage, cost and budgets
 

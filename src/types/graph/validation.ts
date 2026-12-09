@@ -201,7 +201,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: L("Connect a Model node to the 'model' port.", "Falta conectar un nodo Local Model al puerto 'model'."),
+          message: L("Connect a Model node to the 'model' port.", "Falta conectar un nodo Model al puerto 'model'."),
           port: { direction: "input", id: "model_ref" },
         });
       }

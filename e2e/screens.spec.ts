@@ -41,15 +41,15 @@ for (const theme of THEMES) {
       await shot(page, theme, width, "01-agent-empty");
 
       // Studio: new-workflow dialog, then a basic harness with the Agent node selected
-      await page.getByRole("tab", { name: "Harnesses" }).click();
+      await page.getByRole("tab", { name: "Workflows" }).click();
       const dialog = page.getByRole("dialog", { name: "New workflow" });
       if (await dialog.isVisible().catch(() => false)) {
         await shot(page, theme, width, "02-studio-new-workflow");
-        await dialog.getByText("Basic harness").click();
+        await dialog.getByText("Basic workflow").click();
       } else {
         await page.getByRole("button", { name: "New or open" }).click();
         await page.getByRole("menuitem", { name: /New workflow/ }).click();
-        await page.getByText("Basic harness").click();
+        await page.getByText("Basic workflow").click();
       }
       await page.waitForTimeout(500);
       await shot(page, theme, width, "03-studio-harness");
@@ -58,7 +58,7 @@ for (const theme of THEMES) {
       const left = page.getByRole("button", { name: /^(Show|Hide) left panel$/ });
       if ((await left.getAttribute("aria-pressed")) !== "true") await left.click();
       await shot(page, theme, width, "05-studio-palette-open");
-      await page.getByRole("tab", { name: /Architect/ }).click();
+      await page.getByRole("tab", { name: /Designer/ }).click();
       await shot(page, theme, width, "06-studio-architect");
       await page.getByRole("button", { name: "New or open" }).click();
       await shot(page, theme, width, "07-studio-tab-menu");

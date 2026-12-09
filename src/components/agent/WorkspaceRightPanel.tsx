@@ -83,7 +83,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 </div>
                 {rightPanelTab === "files" && session.workspace && session.workspace !== "." && (
                   <div className="workbench-file-controls">
-                    {fileScanState === "ready" && <span>{workspaceFiles.length === 100 ? "100+" : workspaceFiles.length}</span>}
+                    {fileScanState === "ready" && <span>{workspaceFiles.length >= 5000 ? "5000+" : workspaceFiles.length}</span>}
                     <button type="button" className="btn-mini"
                       aria-label={locale === "es" ? "Actualizar archivos" : "Refresh files"}
                       title={locale === "es" ? "Actualizar archivos" : "Refresh files"}

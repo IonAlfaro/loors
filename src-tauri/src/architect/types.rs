@@ -200,6 +200,7 @@ pub fn ensure_and_load_architect_skill(workspace: &str) -> (String, ArchitectSki
         // A copy seeded by an older version (Spanish, or v7 with the whole node catalogue inside)
         // is replaced; the previous file is kept next to it.
         let old_default = existing.contains("# Arquitecto de Arneses Loors")
+            || existing.contains("# Loors Harness Architect (v8)")
             || existing.contains("# Loors Harness Architect (v7)")
             || existing.contains("# Loors Harness Architect (v6)");
         if old_default {
@@ -486,7 +487,7 @@ pub(super) fn architect_tool_definitions() -> Vec<Value> {
         "type": "function",
         "function": {
             "name": "read_skill",
-            "description": "Reads the full content of an installed SKILL.md file to learn its exact instructions before adding it to a harness.",
+            "description": "Reads the full content of an installed SKILL.md file to learn its exact instructions before adding it to a workflow.",
             "parameters": {
                 "type": "object",
                 "properties": {

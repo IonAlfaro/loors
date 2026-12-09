@@ -35,7 +35,7 @@ export class RenderErrorBoundary extends Component<{ children: ReactNode }, Stat
       <div role="alert" style={{ padding: 32, maxWidth: 560, margin: "10vh auto", fontFamily: "system-ui, sans-serif", color: "var(--text, #ddd)" }}>
         <h1 style={{ fontSize: 20, marginBottom: 12 }}>Loors could not draw this workspace</h1>
         <p style={{ opacity: 0.8, lineHeight: 1.5 }}>
-          The open harnesses may use features from a newer version of Loors. Your saved harnesses on disk are not touched.
+          The open workflows may use features from a newer version of Loors. Your saved workflows on disk are not touched.
           Discarding the unsaved draft restores a clean workspace.
         </p>
         <div style={{ display: "flex", gap: 8, marginTop: 20 }}>

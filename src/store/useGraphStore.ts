@@ -64,7 +64,7 @@ const INITIAL_NODES: LoorsFlowNode[] = [
     position: { x: 40, y: 380 },
     data: {
       kind: "local_model",
-      title: "Local Model (GGUF)",
+      title: "Model",
       status: "idle",
       config: { ...NODE_BLUEPRINTS.local_model.defaultConfig },
     },
@@ -194,6 +194,9 @@ export interface GraphStoreState {
    * remote cloud models the user has not yet agreed to run, by tab id.
    */
   cloudReviewByTab: Record<string, string[]>;
+  /** Bumped when a tab's workflow is replaced by a different one (New, template, open, import), so the Workflow Designer conversation of the old one is dropped. */
+  architectEpochByTab: Record<string, number>;
+  bumpArchitectEpoch: (tabId: string) => void;
   draftPersistenceError: string | null;
   acknowledgeCloudReview: (tabId: string) => void;
   savedLibraryName: string | null;
@@ -355,6 +358,9 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   harnessTabs: BOOT_TABS.tabs,
   activeHarnessTabId: BOOT_ACTIVE.id,
   cloudReviewByTab: BOOT_CLOUD_REVIEW,
+  architectEpochByTab: {},
+  bumpArchitectEpoch: (tabId) =>
+    set((s) => ({ architectEpochByTab: { ...s.architectEpochByTab, [tabId]: (s.architectEpochByTab[tabId] ?? 0) + 1 } })),
   draftPersistenceError: null,
   acknowledgeCloudReview: (tabId) =>
     set((s) => ({ cloudReviewByTab: withoutKey(s.cloudReviewByTab, tabId) })),

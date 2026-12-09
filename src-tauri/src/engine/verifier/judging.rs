@@ -138,7 +138,7 @@ pub fn judge(input: Judgement<'_>) -> Verdict {
     diagnostics.extend(disagreement);
     diagnostics.dedup();
     let verdict = if !input.violations.is_empty() {
-        "cheat"
+        "violation"
     } else if failed {
         "fail"
     } else {

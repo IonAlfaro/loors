@@ -440,7 +440,7 @@ fn announce_services(
         return;
     }
     eprintln!(
-        "Loors Service Runner v{} — {} harness service(s) active",
+        "Loors Service Runner v{} — {} workflow service(s) active",
         env!("CARGO_PKG_VERSION"),
         started.len()
     );

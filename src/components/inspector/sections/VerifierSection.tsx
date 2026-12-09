@@ -26,10 +26,10 @@ export function VerifierSection({ ctx }: { ctx: InspectorCtx }) {
                 </select>
                 <small>{phase === "baseline"
                   ? L("Records what the protected files look like now. Put it before the agent; a later Check compares against it.", "Guarda cómo están ahora los ficheros protegidos. Ponlo antes del agente; una comprobación posterior los compara con esto.")
-                  : L("Runs the check and gives a verdict: pass, fail or cheat.", "Ejecuta la comprobación y da un veredicto: pass, fail o cheat.")}</small>
+                  : L("Runs the check and gives a verdict: pass, fail or violation.", "Ejecuta la comprobación y da un veredicto: pass, fail o violation (infracción).")}</small>
               </label>
               {text("protectedPaths", L("Protected files or folders", "Ficheros o carpetas protegidos"), 2,
-                L("One per line or comma-separated, relative to the project. If the agent changes, deletes or adds anything there, the verdict is 'cheat'.", "Uno por línea o separados por comas, relativos al proyecto. Si el agente cambia, borra o añade algo ahí, el veredicto es 'cheat'."), "tests\nspec.md")}
+                L("One per line or comma-separated, relative to the project. If the agent changes, deletes or adds anything there, the verdict is 'violation'.", "Uno por línea o separados por comas, relativos al proyecto. Si el agente cambia, borra o añade algo ahí, el veredicto es 'violation'."), "tests\nspec.md")}
               {phase === "check" && (
                 <>
                   <label className="field">
@@ -89,7 +89,7 @@ export function VerifierSection({ ctx }: { ctx: InspectorCtx }) {
                     </label>
                   )}
                   {text("forbiddenPatterns", L("Forbidden patterns (regular expressions)", "Patrones prohibidos (expresiones regulares)"), 2,
-                    L("One per line. Searched in the agent's output and in the files below. A match is a 'cheat'.", "Uno por línea. Se buscan en la salida del agente y en los ficheros de abajo. Si aparece uno, es 'cheat'."), "\\bsorry\\b\nassert\\s+True")}
+                    L("One per line. Searched in the agent's output and in the files below. A match is a 'violation'.", "Uno por línea. Se buscan en la salida del agente y en los ficheros de abajo. Si aparece uno, es 'violation'."), "\\bsorry\\b\nassert\\s+True")}
                   {text("scanPaths", L("Files to search for those patterns", "Ficheros donde buscar esos patrones"), 2)}
                   {text("mustContain", L("Text the output must contain", "Texto que debe contener la salida"), 2,
                     L("One per line. Missing text is a 'fail'.", "Uno por línea. Si falta, es 'fail'."))}

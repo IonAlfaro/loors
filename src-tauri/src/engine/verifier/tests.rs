@@ -250,19 +250,22 @@ fn the_verdict_follows_exit_code_score_agreement_and_rules() {
         judged(&[(0, "SCORE: 1"), (0, "SCORE: 2")], vec![], None, "score").verdict,
         "fail"
     );
-    let cheat = judged(
+    let violation = judged(
         &[(0, "SCORE: 1")],
         vec!["edited the tests".into()],
         Some(0.5),
         "none",
     );
     assert_eq!(
-        (cheat.verdict, cheat.port()),
-        ("cheat", "cheat"),
+        (violation.verdict, violation.port()),
+        ("violation", "violation"),
         "a pass obtained by breaking a rule is not a pass"
     );
-    assert!(cheat.feedback().contains("edited the tests") && cheat.feedback().contains("Score: 1"));
-    assert!(cheat.to_json().contains("\"verdict\":\"cheat\""));
+    assert!(
+        violation.feedback().contains("edited the tests")
+            && violation.feedback().contains("Score: 1")
+    );
+    assert!(violation.to_json().contains("\"verdict\":\"violation\""));
 }
 
 #[test]

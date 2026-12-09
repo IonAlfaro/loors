@@ -137,8 +137,8 @@ export function useStudioCore() {
     if (BOOT_REJECTED_DRAFTS.length === 0) return;
     const first = BOOT_REJECTED_DRAFTS[0];
     setBanner(locale === "es"
-      ? `El arnés «${first.name}» está mal formado y no se ha cargado: ${first.reason}`
-      : `The harness "${first.name}" is malformed and was not loaded: ${first.reason}`);
+      ? `El flujo de trabajo «${first.name}» está mal formado y no se ha cargado: ${first.reason}`
+      : `The workflow "${first.name}" is malformed and was not loaded: ${first.reason}`);
     BOOT_REJECTED_DRAFTS.length = 0;
   }, [locale, setBanner]);
   useEffect(() => {
