@@ -644,7 +644,9 @@ fn test_anchor_registry() -> &'static std::sync::Mutex<Vec<std::path::PathBuf>> 
 
 #[cfg(all(windows, test))]
 pub(super) fn forget_test_anchors_under(root: &std::path::Path) {
-    let mut registry = test_anchor_registry().lock().unwrap();
+    let mut registry = test_anchor_registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     registry.retain(|path| {
         if path.starts_with(root) {
             let _ = crate::native_credentials::windows::remove(&windows_anchor_target(path));
