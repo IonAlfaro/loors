@@ -28,6 +28,7 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Research loop template**: a built-in harness that wires the verifier, parallel attempts, selection, stagnation pause and notebook report together.
 
 ### Fixed
+- Opening a harness from the library, or importing, pasting or dropping one, replaced the active tab instead of opening a new one. A harness that was running lost its tab while its Run button still showed it as running. Each one now opens in its own tab; only the Workflow Designer's own proposals still rewrite the open harness.
 - The Files panel in Agent Mode listed only a handful of entries in large projects: it used the agent's `find_files` tool, which stops at 100 results in disk order. It now scans the project level by level (up to 5000 files), skipping hidden, dependency and build folders.
 - Opening, creating or importing a workflow in a tab no longer keeps the Workflow Designer conversation of the previous one, so its "Apply" buttons cannot be used on a different workflow.
 - A parallel attempt that stops at a failing verifier keeps its verdict and score for `select`.
