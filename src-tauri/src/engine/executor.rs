@@ -223,7 +223,7 @@ fn execute_graph_inner(
         let mut current_id: Option<String> = Some(start.id.clone());
         let mut safety_steps: u32 = checkpoint.as_ref().map_or(0, |cp| cp.steps);
 
-        // Only top-level runs are checkpointed: a sub-harness or a worker re-runs with its parent.
+        // Only top-level runs are checkpointed: a sub-workflow or a worker re-runs with its parent.
         let checkpoint_hash = (depth == 0)
             .then(|| {
                 open_run_checkpoint(&graph, &run_id, &ctx, &start.id, safety_steps, run_started)

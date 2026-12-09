@@ -105,7 +105,7 @@ pub(super) fn resumed_run_start(checkpoint: Option<&RunCheckpoint>) -> tokio::ti
 }
 
 /// Records the graph and a first checkpoint so the run can be resumed. Only top-level runs are
-/// checkpointed: a sub-harness or a worker re-runs with its parent.
+/// checkpointed: a sub-workflow or a worker re-runs with its parent.
 pub(super) fn open_run_checkpoint(
     graph: &WorkflowGraph,
     run_id: &str,

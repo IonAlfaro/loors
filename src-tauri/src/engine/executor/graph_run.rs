@@ -63,7 +63,7 @@ pub(super) fn run_research_store(
         .find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
     let dir = super::super::research_store::campaign_dir(
         &config_str(entry, "workspace", "."),
-        // The notebook belongs to the harness, not to one run: pressing Run again continues
+        // The notebook belongs to the workflow, not to one run: pressing Run again continues
         // from what the previous runs recorded (claims, dead ends, scores, sources).
         &config_str(entry, "researchCampaign", &graph.name),
         run_id,

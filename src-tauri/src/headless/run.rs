@@ -275,7 +275,7 @@ pub fn validate_workflow_headless(
     }))
 }
 
-/// Runs a single Loors harness headless from CLI and returns a standard process exit code:
+/// Runs a single Loors workflow headless from CLI and returns a standard process exit code:
 /// 0 = Completed, 1 = Failed/Error, 2 = Budget/Timeout exhausted, 130 = Interrupted (SIGINT/SIGTERM).
 /// Waits until the run history writer has committed everything queued so far.
 /// Call it before the process exits so the last events of a run are not lost.

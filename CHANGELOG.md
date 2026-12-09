@@ -4,7 +4,7 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased] — Enterprise readiness
 
-Full documentation: the new [Loors Manual](docs/manual/README.md) (also built into the AI Architect through a `read_manual` tool).
+Full documentation: the new [Loors Manual](docs/manual/README.md) (also built into the Workflow Designer through a `read_manual` tool).
 
 ### Added
 - **Reliability**: run history, checkpoints, resume and replay from the failed node, durable human gates, a durable trigger queue with a dead-letter queue, per-run usage and cost, spending budgets, OpenTelemetry trace export.
@@ -14,14 +14,14 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **People in the loop**: human-gate forms with pre-filled values and a diff of corrections, the four-eyes rule, SLA with reminder, escalation, working hours and holidays, single-use approval links in e-mail, the Operator Inbox with published workflows, typed launch forms and downloadable result files.
 - **Documents and knowledge**: deterministic value checks in `json_validator` (NIF/NIE/CIF, IBAN, Luhn, dates, sums, ranges), Word and Excel template filling, PDF pages rendered as images for vision models, external search over Meilisearch, Qdrant and OpenSearch with administrator-declared collections.
 - **Testing**: `loors-cli test` (fixtures, cassettes, JUnit) and `loors-cli dry-run`.
-- **Documentation**: the Loors Manual and a feature map; the AI Architect can read it.
+- **Documentation**: the Loors Manual and a feature map; the Workflow Designer can read it.
 - **Verifier node**: an independent check of the agent's work with three outcomes, `pass`, `fail` and `violation`. It protects files (tests, specifications) with a baseline taken before the agent works, searches for forbidden patterns, runs a command (once, or several times that must agree) and confirms that cited quotes are really on their pages.
 - **Parallel attempts**: a `parallel_map` node runs N attempts of a set of steps side by side, each with its own variant and budget, and a `select` node chooses the best verified one, the first that passed, or merges them. Attempts that violation are never selected.
 - **Python Kernel**: `packages` installs numpy, pandas and the like once into the project and reuses them offline; `snapshot` keeps the session's variables on disk so a timeout, crash or restart no longer loses them. The new `python_exec` agent tool gives agents the same sessions, always in an isolated container.
 - **Python Kernel environments**: a drop-down chooses where Python runs: a Docker container, a virtual environment that Loors creates and keeps apart from your Python, an environment of yours (venv or conda, detected for you) or the machine's Python. Without Docker, nothing else is needed but a Python.
 - **Browser tool**: a tab that turns up blank is reloaded and stale control numbers are refused; a `select` action for dropdowns; `type` clicks, clears and types like a person, with `submit` to press Enter; real key codes for `press`; click or hover at an `x`,`y` point; failed steps name the closest controls and cost far less context.
 - **Agent**: the Browser tab opens by itself when the agent starts using the browser; a shared-context readout when several chats use one local model; right-click menus on the canvas, tabs, chats, projects, files, messages and log lines; foldable provider groups in the model pickers.
-- **Studio**: the loaded model shows as a memory module that fills while it loads; Swarm tab only when the harness has a Swarm node; the Reports and Diff tabs are gone from the console.
+- **Studio**: the loaded model shows as a memory module that fills while it loads; Swarm tab only when the workflow has a Swarm node; the Reports and Diff tabs are gone from the console.
 - **Model options**: the memory cost of the context window under its slider (with an upper bound for architectures Loors does not know yet) and a cache-precision comparison; "Save and reload" closes the sheet at once; PDF text no longer keeps ligatures.
 - **Knowledge Ingest** now saves PDFs (the file and its text, with OCR for scanned pages).
 - **Studio**: the research and computation nodes have their own palette section, search terms in both languages, and a "Analyse data with Python" template; the Research loop agent can use `python_exec`.
@@ -40,10 +40,12 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Research store**: shared, append-only research state per run or campaign (claims, evidence, sources, dead ends, questions, scores) that every node and parallel branch can read through `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}`. This is the foundation for research harnesses; nodes that write to it come next.
 
 ### Changed
+- **Terminology, second pass**: the remaining "harness" wording in code comments, error messages, the manual and the contribution guides now says "workflow", the manual chapter is `04-workflow-studio.md`, and the contribution guide and docs call the assistant the Workflow Designer.
+- **Screenshots**: the README images are named after the Workflow Studio, the new-workflow dialog and the Workflow Designer.
 - `operator` is now its own role; it used to be an alias of `execute`.
 - Windows deleted-session markers expire after 7 days (`LOORS_DELETION_MARKER_DAYS`).
 - The container image includes `poppler-utils` for PDF page rendering.
-- **Terminology**: a saved graph is a *workflow* everywhere (Workflow Studio, Workflow Library, Sub-workflow); the AI Architect is the *Workflow Designer*. Node names that did not describe what they do are renamed: Model, Run Command, HTTP Request, LLM Router (the multi-way classifier), Research Notebook, Git Snapshot, Agent Team, Parallel Branches, Select Result, Knowledge Search and State File. The Verifier's third outcome is `violation` (it was `cheat`). The CLI help, installer description and Spanish texts follow the same vocabulary. Saved files keep working: node kinds are unchanged.
+- **Terminology**: a saved graph is a *workflow* everywhere (Workflow Studio, Workflow Library, Sub-workflow); the Workflow Designer is the *Workflow Designer*. Node names that did not describe what they do are renamed: Model, Run Command, HTTP Request, LLM Router (the multi-way classifier), Research Notebook, Git Snapshot, Agent Team, Parallel Branches, Select Result, Knowledge Search and State File. The Verifier's third outcome is `violation` (it was `cheat`). The CLI help, installer description and Spanish texts follow the same vocabulary. Saved files keep working: node kinds are unchanged.
 
 ### Fixed
 - Operators are no longer sent back to the login page when the event stream answers 403.

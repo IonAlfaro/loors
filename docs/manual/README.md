@@ -4,7 +4,7 @@ Loors is a local-first platform for AI agents and repeatable workflows (agent ha
 
 | You are… | Start with |
 | :--- | :--- |
-| **A user or builder** who designs workflows | [Getting started](02-getting-started.md), [Workflow Studio](04-harness-studio.md), [Node reference](05-node-reference.md) |
+| **A user or builder** who designs workflows | [Getting started](02-getting-started.md), [Workflow Studio](04-workflow-studio.md), [Node reference](05-node-reference.md) |
 | **An administrator** who deploys and secures a server | [Getting started](02-getting-started.md), [Configuration reference](13-configuration-reference.md), [Security and privacy](12-security-and-privacy.md), [Headless and enterprise guide](16-headless-deployment.md) |
 | **An operator** who launches work and approves requests | [Operators and the Inbox](09-operators.md), [Human gates](08-human-gates.md) |
 
@@ -15,7 +15,7 @@ Loors is a local-first platform for AI agents and repeatable workflows (agent ha
 | 1 | [Overview and architecture](01-overview.md) | Editions, components, data directory, glossary |
 | 2 | [Getting started](02-getting-started.md) | Installing the desktop app, the CLI, the web panel and Docker; your first workflow |
 | 3 | [Agent Mode](03-agent-mode.md) | The coding and research agent, permissions, shell isolation |
-| 4 | [Workflow Studio](04-harness-studio.md) | The canvas, running, templates, variables, budgets |
+| 4 | [Workflow Studio](04-workflow-studio.md) | The canvas, running, templates, variables, budgets |
 | 5 | [Node reference](05-node-reference.md) | Every node: ports, settings, outputs |
 | 6 | [Models and providers](06-models-and-providers.md) | Local `llama.cpp`, cloud APIs, fallbacks, structured output |
 | 7 | [Integrations](07-integrations.md) | OAuth connections, MCP, e-mail, Slack, Telegram, webhooks, databases, HTTP |

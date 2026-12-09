@@ -457,7 +457,7 @@ fn announce_services(
     eprintln!("  Press Ctrl+C or send SIGTERM to stop cleanly.");
 }
 
-/// Runs one or more self-contained Loors harnesses as independent background services
+/// Runs one or more self-contained Loors workflows as independent background services
 /// driven by their own embedded `trigger` nodes (cron, interval, webhook, telegram, email).
 pub async fn run_workflow_services(opts: HeadlessServiceOptions) -> i32 {
     let prepared = match collect_service_targets(&opts.targets, opts.scan_dir.as_deref())

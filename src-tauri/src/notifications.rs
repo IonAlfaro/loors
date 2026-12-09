@@ -16,7 +16,7 @@ pub struct Prefs {
     pub gates: bool,
     /// An agent asks permission to run a tool or asks a question.
     pub agent_requests: bool,
-    /// A harness run ended.
+    /// A workflow run ended.
     pub runs: bool,
     /// An agent turn finished.
     pub agent_turns: bool,

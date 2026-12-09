@@ -40,7 +40,7 @@ for (const theme of THEMES) {
       await page.getByRole("tab", { name: "Agent" }).click();
       await shot(page, theme, width, "01-agent-empty");
 
-      // Studio: new-workflow dialog, then a basic harness with the Agent node selected
+      // Studio: new-workflow dialog, then a basic workflow with the Agent node selected
       await page.getByRole("tab", { name: "Workflows" }).click();
       const dialog = page.getByRole("dialog", { name: "New workflow" });
       if (await dialog.isVisible().catch(() => false)) {
@@ -52,7 +52,7 @@ for (const theme of THEMES) {
         await page.getByText("Basic workflow").click();
       }
       await page.waitForTimeout(500);
-      await shot(page, theme, width, "03-studio-harness");
+      await shot(page, theme, width, "03-studio-workflow");
       await page.locator(".react-flow__node", { hasText: "Agent Node" }).first().click();
       await shot(page, theme, width, "04-studio-inspector-agent");
       const left = page.getByRole("button", { name: /^(Show|Hide) left panel$/ });

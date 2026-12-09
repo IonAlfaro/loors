@@ -13,7 +13,7 @@ pub(super) struct ChosenEnvironment {
 
 /// Turns the `environment` setting into a launch choice. `environment` is `docker`, `venv` (a
 /// Loors-managed environment named `venv_name`), `existing` (an interpreter the person points to)
-/// or `system` (the machine's Python). Empty means a harness from before the setting existed:
+/// or `system` (the machine's Python). Empty means a workflow from before the setting existed:
 /// a Docker image runs isolated, otherwise `allow_host` has to be on. Choosing anything but
 /// Docker is itself the permission to run without isolation.
 pub(super) fn resolve_environment(
@@ -310,7 +310,7 @@ mod kernel_node_tests {
 
     #[test]
     fn the_environment_setting_picks_where_python_runs() {
-        // Harnesses from before the setting keep working, and still must opt out of Docker.
+        // Workflows from before the setting keep working, and still must opt out of Docker.
         assert!(resolve_environment("", "", false, "", "").is_err());
         assert_eq!(
             resolve_environment("", "python:3.12-slim", false, "", "")

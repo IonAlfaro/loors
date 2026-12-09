@@ -76,7 +76,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
         }
     };
 
-    // Inject parent's rendered prompt and workspace into sub-harness task_input
+    // Inject parent's rendered prompt and workspace into sub-workflow task_input
     let injected_prompt = ctx.render_template(&input_tpl);
     if let Some(sub_in) = sub_graph
         .nodes
@@ -112,7 +112,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     );
     let sub_emit = emit.clone();
     let sub_emitter: EventEmitter = Arc::new(move |ev| {
-        // Forward logs and human gates from sub-harness, keep parent run lifecycle clean
+        // Forward logs and human gates from sub-workflow, keep parent run lifecycle clean
         if matches!(
             ev,
             EngineEvent::NodeLog { .. } | EngineEvent::HumanGateWaiting { .. }

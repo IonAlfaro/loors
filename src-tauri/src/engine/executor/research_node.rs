@@ -157,7 +157,7 @@ mod research_node_tests {
     async fn running_a_harness_again_continues_its_notebook_without_naming_a_campaign() {
         let ws = tempfile::tempdir().unwrap();
         let graph = |key: &str| WorkflowGraph {
-            name: "my harness".into(),
+            name: "my workflow".into(),
             nodes: vec![
                 node(
                     "in",
@@ -175,7 +175,7 @@ mod research_node_tests {
         };
         run(graph("c1"), "first-run").await;
         run(graph("c2"), "second-run").await;
-        let state = store(ws.path(), "my harness").state();
+        let state = store(ws.path(), "my workflow").state();
         assert!(
             state.get(Kind::Claim, "c1").is_some() && state.get(Kind::Claim, "c2").is_some(),
             "{state:?}"

@@ -1,11 +1,11 @@
-//! `python_exec`: lets an agent of a harness run Python in the run's kernel sessions
+//! `python_exec`: lets an agent of a workflow run Python in the run's kernel sessions
 //! (`engine::kernel`), so what it computes stays available to its next call and to the Python
 //! Kernel nodes that use the same session name.
 //!
 //! The code always runs in a throwaway Docker container with the workspace mounted, no network
 //! and memory and CPU limits; the agent cannot choose to run on the machine. Packages are
 //! installed once, with network, into the workspace and then used offline. Like the research
-//! tools, it only works inside a harness run, which owns the sessions.
+//! tools, it only works inside a workflow run, which owns the sessions.
 use super::ToolResult;
 use crate::engine::kernel::{self, KernelError, Launch};
 use serde_json::{json, Value};
@@ -38,7 +38,7 @@ pub fn definition() -> Value {
 
 pub async fn run(workspace: &str, args: &Value) -> ToolResult {
     let Some(sessions) = kernel::current() else {
-        return ToolResult::failed("python_exec only works inside a harness run.");
+        return ToolResult::failed("python_exec only works inside a workflow run.");
     };
     let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
     if code.trim().is_empty() {
@@ -109,7 +109,7 @@ mod tests {
     #[tokio::test]
     async fn it_refuses_to_run_outside_a_harness_run() {
         let result = run(".", &json!({ "code": "print(1)" })).await;
-        assert!(format!("{result:?}").contains("only works inside a harness run"));
+        assert!(format!("{result:?}").contains("only works inside a workflow run"));
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //!
 //! The process runs inside a throwaway Docker container (`--network none`, memory and CPU
 //! limits, the workspace mounted) when an image is given. Without an image it runs directly on
-//! the machine, which the node only allows when the harness says so (`allowHost`).
+//! the machine, which the node only allows when the workflow says so (`allowHost`).
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;

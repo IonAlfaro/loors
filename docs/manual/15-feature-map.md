@@ -77,7 +77,7 @@ Every capability in the enterprise release line: where to find it, how to enable
 
 | Capability | Where / how | Details |
 | :--- | :--- | :--- |
-| Shared research store (claims, evidence, dead ends, scores) | Automatic per run; `researchCampaign` on the entry node shares one between runs; `{{research:digest}}` | [4](04-harness-studio.md#variables) |
+| Shared research store (claims, evidence, dead ends, scores) | Automatic per run; `researchCampaign` on the entry node shares one between runs; `{{research:digest}}` | [4](04-workflow-studio.md#variables) |
 | Independent check with `pass` / `fail` / `violation` | `verifier` node | [5](05-node-reference.md#verifier) |
 | Several attempts at once, then pick the best verified one | `parallel_map` + `select` nodes; `{{variant}}`, `{{branch_index}}` | [5](05-node-reference.md#parallel-attempts) |
 | Outside sources saved as text with origin, noted in the notebook and indexed | `knowledge_ingest` node | [5](05-node-reference.md#knowledge-ingest) |

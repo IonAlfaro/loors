@@ -5,7 +5,7 @@ import type { InspectorCtx } from "../nodeView";
 type PyInterpreter = { kind: string; label: string; path: string; version: string };
 type Environment = "docker" | "venv" | "existing" | "system";
 
-/** A harness from before the `environment` setting: an image means Docker, else this machine. */
+/** A workflow from before the `environment` setting: an image means Docker, else this machine. */
 function environmentOf(cfg: Record<string, unknown>): Environment {
   const chosen = String(cfg.environment ?? "");
   if (chosen === "docker" || chosen === "venv" || chosen === "existing" || chosen === "system") return chosen;
