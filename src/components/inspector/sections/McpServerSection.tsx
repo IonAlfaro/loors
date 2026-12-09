@@ -107,7 +107,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
               </>
             )}
             <label className="field">
-              <span>{L("Tool allowlist (optional, comma-separated)", "Allowlist de tools (opcional, separadas por coma)")}</span>
+              <span>{L("Tool allowlist (optional, comma-separated)", "Lista de herramientas permitidas (opcional, separadas por coma)")}</span>
               <input
                 type="text"
                 placeholder={L("e.g. get_issue, add_comment (empty = all)", "Ej: get_issue, add_comment (vacío = todas)")}
@@ -127,7 +127,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
               <span>
                 {mcpTesting
                   ? L("Testing MCP connection…", "Probando conexión MCP…")
-                  : L("Test MCP & list tools", "Probar MCP y listar tools")}
+                  : L("Test MCP & list tools", "Probar MCP y listar herramientas")}
               </span>
             </button>
             {mcpError && <div className="hw-error">{mcpError}</div>}

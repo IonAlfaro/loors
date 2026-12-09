@@ -424,7 +424,7 @@ pub(crate) async fn knowledge_vectors(
     }
 }
 
-/// Async Knowledge / RAG query supporting optional dense vector embeddings + RRF fusion.
+/// Async Knowledge Search query supporting optional dense vector embeddings + RRF fusion.
 #[allow(clippy::too_many_arguments)]
 pub async fn query_knowledge_with_embeddings(
     workspace: &str,

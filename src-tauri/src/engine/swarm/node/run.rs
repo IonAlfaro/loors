@@ -179,7 +179,7 @@ impl SwarmRun<'_> {
             let extra = if self.extra_context.trim().is_empty() {
                 String::new()
             } else {
-                format!("\n\n## Additional harness context\n{}", self.extra_context)
+                format!("\n\n## Additional workflow context\n{}", self.extra_context)
             };
             let prompt = format!(
                 "## Swarm Objective\n{}{}\n\n{}",

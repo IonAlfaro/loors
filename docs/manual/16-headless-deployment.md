@@ -2,7 +2,7 @@
 
 > This is the long-form operations reference. For an overview of the whole product start with the [Loors Manual](manual/README.md); its [feature map](manual/15-feature-map.md) tells you which chapter covers each capability.
 
-`loors-cli` runs Loors agents, single-shot harnesses, self-contained background harness services, and the headless HTTP/SSE Web Panel without requiring a desktop GUI.
+`loors-cli` runs Loors agents, single-shot workflows, self-contained background workflow services, and the headless HTTP/SSE Web Panel without requiring a desktop GUI.
 
 Build with `--no-default-features` for a **headless binary** that runs without the Tauri desktop runtime, Wry, WebKitGTK, or GTK.
 
@@ -50,7 +50,7 @@ loors-cli --data-dir /var/lib/loors-team-a daemon --dir /etc/loors/team-a
 
 ## Commands
 
-### 1. Validate Harnesses (`validate`)
+### 1. Validate Workflows (`validate`)
 
 Validate graph connectivity, node policies, and (with `--service`) embedded trigger configuration before deploying in CI/CD:
 
@@ -60,9 +60,9 @@ loors-cli validate ./hourly-audit.loors.json --service --json
 
 Exit code `0` on valid configuration, `1` on invalid graph or trigger settings.
 
-### 2. Single-Shot Harness Execution (`run`)
+### 2. Single-Shot Workflow Execution (`run`)
 
-Run a harness once from CI/CD or scripts, override parameters, capture output to a file, or stream structured JSONL events:
+Run a workflow once from CI/CD or scripts, override parameters, capture output to a file, or stream structured JSONL events:
 
 ```bash
 loors-cli run ./fix-tests.loors.json \
@@ -80,7 +80,7 @@ loors-cli run ./fix-tests.loors.json \
 - A `human_gate` node with `telegramBotToken` and `telegramChatId` is decided over Telegram instead: it sends the message with a short code and waits for the reply `aprobar <CODE>` or `rechazar <CODE>: reason` (`approve` / `reject` also work) from an allowed chat. Only outbound connections are used. `--on-human-gate` does not apply to such gates, so set `timeoutMinutes` to avoid waiting forever. Use a dedicated bot: a Telegram trigger polling the same bot would compete for its updates.
 - The same gate can use email instead (or as well): set `emailTo`, `emailSmtpHost` and `emailImapHost` (plus `emailSmtpUser/Password`; `emailFrom`, `emailSmtpPort/TlsMode`, `emailImapPort/Tls/User/Password` are optional, and every credential supports `${ENV_VAR}`). The gate emails `emailTo` with the subject `[Loors Human Gate <CODE>] …`. A reply is accepted only from one of those addresses, only if the first line of the text the person wrote is `aprobar <CODE>` or `rechazar <CODE>: reason`, and the subject still contains the code; quoted text is ignored. The mailbox is polled every 15 s over IMAP, and a wrong SMTP/IMAP setting is reported in the node log when the gate opens. Sender addresses can be spoofed, so use an internal mail system that enforces SPF/DKIM/DMARC.
 - Every gate outcome is appended to `<data-dir>/gate_decisions.jsonl` (override with `LOORS_GATE_AUDIT_LOG`, disable with `off`): timestamp, run, node, iteration, `outcome` (`approved`, `rejected`, `expired`, `cancelled`), `channel` (`studio`, `api`, `telegram`, `email`, `policy`), `decidedBy` (OS user in the Studio, token id over the API, Telegram user and chat, sender address for email, or the policy flag), the reviewer's `feedback` (reason), and a SHA-256 of the exact preview shown. `channel` and `decidedBy` are filled in by the server and are ignored if a client sends them. The file rotates at 10 MiB.
-- `-o, --output <file>` writes the final harness output to disk (creating parent directories automatically).
+- `-o, --output <file>` writes the final workflow output to disk (creating parent directories automatically).
 - `--jsonl` streams every engine event as one JSON object per line, ending with a `{"type":"run_usage", ...}` event containing LLM call count, prompt/completion tokens, and estimated USD cost.
 
 | Exit code | Meaning |
@@ -112,9 +112,9 @@ loors-cli agent \
 - `-p, --permission-mode <read_only|ask|auto_review|full_auto>` sets tool approval policy (in `ask` mode, stdin accepts `y`, `a` for always-allow, or `N`).
 - `--max-iterations <1..=200>` and `--max-inferences <1..=1000>` enforce per-turn loop and model call limits.
 
-### 4. Self-Contained Background Harness Services (`up` & `daemon`)
+### 4. Self-Contained Background Workflow Services (`up` & `daemon`)
 
-Harnesses with an embedded **Trigger** node can run autonomously as independent asynchronous services — no external cron daemon required.
+Workflows with an embedded **Trigger** node can run autonomously as independent asynchronous services — no external cron daemon required.
 
 Supported embedded trigger types:
 
@@ -139,7 +139,7 @@ loors-cli --data-dir /var/lib/loors up ./telegram-triage.loors.json \
   --health-port 7701
 ```
 
-Run multiple independent harnesses in one shared process (with automatic port conflict detection before startup):
+Run multiple independent workflows in one shared process (with automatic port conflict detection before startup):
 
 ```bash
 loors-cli --data-dir /var/lib/loors daemon \
@@ -249,7 +249,7 @@ Every run started by the desktop app, `serve`, `up` and `daemon` is recorded in 
 - A run still marked `running` or `waiting_human` by a process that no longer exists is reported as `interrupted` the next time the database is opened.
 - Runs older than `LOORS_RUN_RETENTION_DAYS` (default `30`, `0` keeps everything) are deleted at startup, together with their events. Active runs are never deleted.
 - After every node the engine also stores a **checkpoint** (the full run state: variables, loop and `for_each` positions, remaining model call budget) and, once per run, the exact graph the run started with. A run that stops without completing (`failed`, `exhausted`, `cancelled`, `interrupted`) keeps its last checkpoint, which names the node to resume from; a completed run drops it. Checkpoints are replaced in place, so only the latest one per run is kept, and one larger than 64 MiB is skipped. The stored graph is the workflow as written, so keep secrets in `${ENV_VAR}` references rather than literal values.
-- **Resuming interrupted runs.** When `serve`, `up` or `daemon` starts, runs that a previous process left `interrupted` are continued from their checkpoint, with the same variables, loop positions and remaining model call budget (the run keeps its id, shows a `run_resumed` event and appends to its log). Resuming is *at-least-once*: the node that was in progress when the process died is executed again. For that reason `LOORS_RESUME_RUNS` defaults to `safe`, which only resumes a run whose next node can be repeated without side effects (reads, transforms, model calls, human gates, `GET` requests, read-only queries...). Runs whose next node sends email or notifications, runs shell commands, writes to a database, or is a sub-harness/swarm/fan-out are left `interrupted` with the reason recorded. A node can override the classification with `"resumeSafe": true|false` in its config. A run is resumed at most 3 times. A human gate that was waiting is asked again after a resume. The desktop app never resumes automatically.
+- **Resuming interrupted runs.** When `serve`, `up` or `daemon` starts, runs that a previous process left `interrupted` are continued from their checkpoint, with the same variables, loop positions and remaining model call budget (the run keeps its id, shows a `run_resumed` event and appends to its log). Resuming is *at-least-once*: the node that was in progress when the process died is executed again. For that reason `LOORS_RESUME_RUNS` defaults to `safe`, which only resumes a run whose next node can be repeated without side effects (reads, transforms, model calls, human gates, `GET` requests, read-only queries...). Runs whose next node sends email or notifications, runs shell commands, writes to a database, or is a sub-workflow/swarm/fan-out are left `interrupted` with the reason recorded. A node can override the classification with `"resumeSafe": true|false` in its config. A run is resumed at most 3 times. A human gate that was waiting is asked again after a resume. The desktop app never resumes automatically.
 - **Durable Human Gates.** A gate is stored in `loors.db` before anyone is notified, together with its absolute deadline (`timeoutMinutes` counts from the first time the gate was opened, so a restart never extends it). If the process stops while a run waits, the resumed run finds the same gate again: same request id (the code in the Telegram or email message stays valid, and the message is sent again as a reminder) and the same deadline. An answer given while the process was down, through `resolve_human_gate`, is stored and applied the moment the run resumes, without asking again. `list_pending_gates` also lists stored gates whose run is not waiting in this process (`"stored": true`). The first answer wins; a second one is refused. Limits: replies through Telegram or email are only read by a running process, and a graceful stop (`SIGTERM`) still cancels the runs that are waiting.
 - `LOORS_RESUME_RUNS=off|safe|all` selects the policy (`all` also repeats nodes with external effects: use it only if they are idempotent). Operators with the `full` role can resume one run by hand with `POST /api/rpc/resume_run` (`runId`, optional `force: true` to apply `all` to that run).
 - **Usage and cost.** Every model call a run makes is recorded with its node, model, tokens and an *estimated* cost (reference list prices; local and unknown models count as $0, so treat the figures as a guide, not an invoice). Calls made on other tasks than the run's own (for example inside some parallel or swarm nodes) are not attributed to it. Read them with `get_run_usage` (`runId`: totals plus a row per node and model) and `get_usage_summary` (`sinceMs`, `untilMs`, `groupBy` = `model`, `workflow` or `day`), both for roles `approver` and above.
@@ -274,8 +274,8 @@ Outbound HTTP requests and Discord/custom webhooks validate URLs (and every redi
 
 The `database` node runs one SQL statement against **SQLite** (a file inside the workflow workspace, default `.loors/db/loors.sqlite`, bundled so no client is needed), **PostgreSQL** or **MySQL / MariaDB**. The result is available to later nodes as `{{db_result}}` (JSON with `columns`, `rows`, `rowCount`, `truncated`, `affectedRows`) and `{{db_row_count}}`. `ok` and `error` are the two output ports.
 
-- **Read-only by default.** SQLite opens read-only behind an authorizer; PostgreSQL runs `SET TRANSACTION READ ONLY`; MySQL runs `START TRANSACTION READ ONLY`. In read mode only statements that return rows are accepted (use `SELECT`). `mode: "write"` must be set on the node explicitly. This is a second line of defense: give the database user only the permissions the harness needs.
-- **No SQL injection by construction.** `query` is static SQL with `?` (SQLite, MySQL) or `$1`, `$2` (PostgreSQL) and one statement. Values go in `paramsTemplate`, a JSON array; each string element is rendered on its own and bound as a parameter. `{{variables}}` inside `query` are rejected when the harness is validated. To convert text (LLM output, stdout) use `{"type": "int|float|bool|text|json", "value": "{{x}}"}`.
+- **Read-only by default.** SQLite opens read-only behind an authorizer; PostgreSQL runs `SET TRANSACTION READ ONLY`; MySQL runs `START TRANSACTION READ ONLY`. In read mode only statements that return rows are accepted (use `SELECT`). `mode: "write"` must be set on the node explicitly. This is a second line of defense: give the database user only the permissions the workflow needs.
+- **No SQL injection by construction.** `query` is static SQL with `?` (SQLite, MySQL) or `$1`, `$2` (PostgreSQL) and one statement. Values go in `paramsTemplate`, a JSON array; each string element is rendered on its own and bound as a parameter. `{{variables}}` inside `query` are rejected when the workflow is validated. To convert text (LLM output, stdout) use `{"type": "int|float|bool|text|json", "value": "{{x}}"}`.
 - **PostgreSQL parameter types** come from the server. Types without a direct mapping (`numeric`, dates, `uuid`...) are sent as text, cast in the SQL: `$1::text::numeric`, `$1::text::timestamptz`.
 - **Connection.** `connectionUrl` for PostgreSQL / MySQL must be an environment variable such as `${DB_URL}` holding `postgres://user:pass@host:5432/db` or `mysql://user:pass@host:3306/db`; the password never goes in the workflow file or through templates, and error messages mask it. TLS uses the system store; add `?sslmode=require` (PostgreSQL) or `?require_ssl=true` (MySQL).
 - **Server policy:** `LOORS_DB_ALLOWED_HOSTS` (comma list) restricts which hosts a node may connect to; `LOORS_DB_REQUIRE_TLS=1` refuses non-TLS connections to non-loopback hosts; `LOORS_DB_TLS_ACCEPT_INVALID_CERTS=1` accepts self-signed PostgreSQL certificates.
@@ -310,7 +310,7 @@ export OPENAI_API_KEY="sk-..."
 # Start the headless server + Web Panel on 127.0.0.1:7700
 docker compose up -d --build loors-server
 
-# Also start the multi-harness service daemon (reading ./workflows/*.loors.json) on 127.0.0.1:7701
+# Also start the multi-workflow service daemon (reading ./workflows/*.loors.json) on 127.0.0.1:7701
 docker compose --profile daemon up -d --build
 ```
 
@@ -328,7 +328,7 @@ Setting `LOORS_SHELL_ISOLATION=host` inside the container lets shell commands ac
 
 ```ini
 [Unit]
-Description=Loors Autonomous Harness Daemon
+Description=Loors Autonomous Workflow Daemon
 After=network-online.target
 Wants=network-online.target
 
@@ -400,7 +400,7 @@ Nothing is retried once the first token has been delivered, and authentication, 
 
 ## Structured output (JSON Schema)
 
-A custom prompt node accepts `outputSchema`, a JSON Schema as text. Loors appends the schema to the prompt, extracts the JSON from the answer (bare, fenced or surrounded by prose) and validates it. If it does not fit, the model is shown the exact problems (`$.lines[1]: missing required property 'qty'`) and asked to correct it, up to `schemaRepairAttempts` times (default 2, maximum 5; each attempt counts against the run's LLM call limit and budgets). A valid answer leaves the node as compact JSON as the node's output; one that never fits takes the `error` branch with the problems in the log.
+A custom node in Prompt mode accepts `outputSchema`, a JSON Schema as text. Loors appends the schema to the prompt, extracts the JSON from the answer (bare, fenced or surrounded by prose) and validates it. If it does not fit, the model is shown the exact problems (`$.lines[1]: missing required property 'qty'`) and asked to correct it, up to `schemaRepairAttempts` times (default 2, maximum 5; each attempt counts against the run's LLM call limit and budgets). A valid answer leaves the node as compact JSON as the node's output; one that never fits takes the `error` branch with the problems in the log.
 
 Supported keywords: `type` (also lists), `enum`, `const`, `properties`, `required`, `additionalProperties: false`, `items`, `minItems`, `maxItems`, `minLength`, `maxLength`, `minimum`, `maximum`, `anyOf`, `oneOf`. Other keywords are ignored rather than rejected. It works the same on local and cloud models; provider-native constrained decoding is not used yet.
 

@@ -45,10 +45,7 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
         log(
             iter,
             LogStreamKind::System,
-            format!(
-                "LLM Dispatcher clasificando con Cloud/API '{}'...",
-                model_path
-            ),
+            format!("LLM Router classifying with Cloud/API '{}'...", model_path),
         );
         (Ok(None), crate::inference::ModelTuningProfile::default())
     } else {
@@ -63,7 +60,7 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
         log(
             iter,
             LogStreamKind::System,
-            format!("LLM Dispatcher clasificando con '{}'...", model_path),
+            format!("LLM Router classifying with '{}'...", model_path),
         );
         (
             llama
@@ -141,7 +138,7 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
         Err(err) if err == "__CANCELLED__" => {
             return NodeStepOutcome::Finish(
                 RunOutcomeKind::Cancelled,
-                "Run stopped during LLM Dispatcher.".to_string(),
+                "Run stopped during LLM Router.".to_string(),
             );
         }
         Err(err) => return judge_unavailable(&err),
@@ -162,7 +159,7 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
     log(
         iter,
         LogStreamKind::Agent,
-        format!("LLM Dispatcher => {} | {}", chosen_route, reason),
+        format!("LLM Router => {} | {}", chosen_route, reason),
     );
     if find_next_node(&graph.edges, &node.id, &chosen_route).is_some() {
         NodeStepOutcome::Continue(chosen_route)

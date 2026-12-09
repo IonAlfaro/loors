@@ -368,7 +368,7 @@
       "outputs": [
         "pass",
         "fail",
-        "cheat"
+        "violation"
       ],
       "resumePolicy": "conditional"
     },

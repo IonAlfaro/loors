@@ -71,7 +71,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
       return (
         <div className="loors-inspector harness-overview">
           <div className="harness-overview-head">
-            <h2>{L("Start a harness", "Empieza un arnés")}</h2>
+            <h2>{L("Start a workflow", "Empieza un flujo de trabajo")}</h2>
             <p>{L("Give an agent a task you can run again.", "Dale al agente una tarea que puedas volver a ejecutar.")}</p>
           </div>
           <div className="harness-overview-flow">
@@ -80,7 +80,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             <span>{L("Output", "Salida")}</span>
           </div>
           <button type="button" className="btn-primary harness-overview-action" onClick={onStartHarness}>
-            <Plus size={14} /> {L("Create a starter harness", "Crear un arnés básico")}
+            <Plus size={14} /> {L("Create a starter workflow", "Crear un flujo de trabajo básico")}
           </button>
         </div>
       );
@@ -196,7 +196,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
           </button>
         )}
         <button type="button" className="harness-overview-link" onClick={onStartHarness}>
-          <Plus size={14} /> {L("New harness", "Nuevo arnés")}
+          <Plus size={14} /> {L("New workflow", "Nuevo flujo de trabajo")}
         </button>
       </div>
     );
@@ -253,7 +253,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
 
       <div className="inspector-body">
         <button type="button" className="harness-overview-link" onClick={() => setSelectedNodeId(null)}>
-          <ArrowDownLeft size={14} /> {L("Harness overview", "Resumen del arnés")}
+          <ArrowDownLeft size={14} /> {L("Workflow overview", "Resumen del flujo de trabajo")}
         </button>
         {previousNode && (
           <button type="button" className="harness-overview-link" onClick={() => {

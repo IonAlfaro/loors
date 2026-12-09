@@ -22,6 +22,8 @@ export const createWorkflowIoSlice: StateCreator<GraphStoreState, [], [], Workfl
   importWorkflow: (file, libraryName, opts) => {
     if (!get().activeHarnessTabId) get().createHarnessTab();
     graphDocumentHistory.delete(get().activeHarnessTabId);
+    // The Designer applies its own proposals with `preserveModels`; anything else is a different workflow.
+    if (!opts?.preserveModels) get().bumpArchitectEpoch(get().activeHarnessTabId);
     const activeModel = get().activeModelPath.trim();
     const shortModelTitle =
       activeModel.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "";

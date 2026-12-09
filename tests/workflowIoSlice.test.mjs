@@ -28,6 +28,10 @@ function makeStore() {
     activeHarnessTabId: initialTab.id,
     activeModelPath: "C:/models/coder.gguf",
     cloudReviewByTab: { "tab-1": ["cloud::openai::old"] },
+    architectEpochByTab: {},
+    bumpArchitectEpoch: (tabId) => {
+      state = { ...state, architectEpochByTab: { ...state.architectEpochByTab, [tabId]: (state.architectEpochByTab[tabId] ?? 0) + 1 } };
+    },
   };
   const set = (patch) => {
     state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
@@ -79,4 +83,13 @@ test("workflow import resets execution and records external cloud review", () =>
   assert.deepEqual(get().nodeResults, {});
   assert.equal(get().selectedNodeId, null);
   assert.equal(get().harnessTabs[0].workflowName, "imported");
+});
+
+test("opening or importing a workflow resets the Designer conversation, but its own proposals do not", () => {
+  const { get, slice } = makeStore();
+  const file = { schemaVersion: 1, name: "other", nodes: [], edges: [] };
+  slice.importWorkflow(file, "other");
+  assert.equal(get().architectEpochByTab["tab-1"], 1);
+  slice.importWorkflow(file, null, { preserveModels: true, preserveSelection: true });
+  assert.equal(get().architectEpochByTab["tab-1"], 1);
 });

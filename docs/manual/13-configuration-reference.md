@@ -6,7 +6,7 @@ All paths are inside the data directory (`--data-dir`, `LOORS_DATA_DIR`, or the 
 
 | Path | Purpose | Written by |
 | :--- | :--- | :--- |
-| `workflows/*.loors.json` | Harness library; `daemon --dir` and the Inbox read it | Studio, you |
+| `workflows/*.loors.json` | Workflow library; `daemon --dir` and the Inbox read it | Studio, you |
 | `loors.db` | Run history, checkpoints, gates, trigger queue, usage, budgets, link use | Engine |
 | `audit.jsonl`, `audit.jsonl.1` | Audit log | Server |
 | `gate_decisions.jsonl` | Human-gate audit log | Engine |

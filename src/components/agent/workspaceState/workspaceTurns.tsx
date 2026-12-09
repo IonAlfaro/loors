@@ -202,7 +202,7 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
           setInput(draft.text);
           setPendingAttachments(draft.attachments);
         }
-        if (msg.includes("__GPU_BUSY_HARNESS__")) {
+        if (msg.includes("__GPU_BUSY_WORKFLOW__")) {
           setGpuBusyPrompt(trimmed);
         } else {
           setError(msg);

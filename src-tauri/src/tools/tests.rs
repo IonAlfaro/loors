@@ -535,3 +535,25 @@ async fn edit_file_and_read_file_line_ranges_work() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_files_panel_scan_reaches_the_top_level_even_when_a_subfolder_is_huge() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    std::fs::write(root.join("README.md"), "x").unwrap();
+    std::fs::create_dir_all(root.join("android/.gradle/caches")).unwrap();
+    std::fs::create_dir_all(root.join("android/app")).unwrap();
+    for i in 0..1800 {
+        std::fs::write(root.join(format!("android/.gradle/caches/c{i}.bin")), "x").unwrap();
+    }
+    std::fs::write(root.join("android/app/Main.kt"), "x").unwrap();
+    std::fs::create_dir_all(root.join("src/deep")).unwrap();
+    std::fs::write(root.join("src/deep/lib.rs"), "x").unwrap();
+    std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+    std::fs::write(root.join("node_modules/pkg/index.js"), "x").unwrap();
+
+    let all = super::scan_project_files(root.to_str().unwrap(), "").unwrap();
+    assert_eq!(all, ["README.md", "android/app/Main.kt", "src/deep/lib.rs"]);
+    let found = super::scan_project_files(root.to_str().unwrap(), "LIB").unwrap();
+    assert_eq!(found, ["src/deep/lib.rs"]);
+}

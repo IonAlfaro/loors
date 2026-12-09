@@ -13,7 +13,7 @@ Every capability in the enterprise release line: where to find it, how to enable
 | Usage, cost and budgets | `get_run_usage`, `get_usage_summary`, `set_budget` | [11](11-testing-and-operations.md#usage-cost-and-budgets) |
 | OpenTelemetry traces and replay | `LOORS_OTLP_*` | [11](11-testing-and-operations.md#tracing-opentelemetry) |
 | Prometheus metrics | `GET /metrics` | [11](11-testing-and-operations.md#metrics) |
-| Hyper HTTP gateway | `serve`, health ports, webhook listeners | [Headless guide](16-headless-deployment.md#http-transport) |
+| HTTP gateway | `serve`, health ports, webhook listeners | [Headless guide](16-headless-deployment.md#http-transport) |
 
 ## Models
 
@@ -21,7 +21,7 @@ Every capability in the enterprise release line: where to find it, how to enable
 | :--- | :--- | :--- |
 | Retry on rate limits and fallback models | `LOORS_MODEL_FALLBACKS` | [6](06-models-and-providers.md#rate-limits-and-fallback) |
 | Personal-data redaction | `LOORS_PII_POLICY` | [6](06-models-and-providers.md#personal-data-redaction) |
-| Structured output with repair | Prompt node `outputSchema`, `schemaRepairAttempts` | [6](06-models-and-providers.md#structured-output) |
+| Structured output with repair | `agent` / `llm_judge` / custom Prompt node `outputSchema`, `schemaRepairAttempts` | [6](06-models-and-providers.md#structured-output) |
 
 ## Access and security
 
@@ -70,15 +70,15 @@ Every capability in the enterprise release line: where to find it, how to enable
 | Capability | Where / how | Details |
 | :--- | :--- | :--- |
 | `loors-cli test` with fixtures, cassettes, JUnit | Suite JSON | [11](11-testing-and-operations.md#testing-workflows) |
-| `loors-cli eval`: repetitions, models, pass@k, cost | Eval JSON | [11](11-testing-and-operations.md#measuring-a-harness-with-eval) |
+| `loors-cli eval`: repetitions, models, pass@k, cost | Eval JSON | [11](11-testing-and-operations.md#measuring-a-workflow-with-eval) |
 | `loors-cli dry-run` | Command | [11](11-testing-and-operations.md#testing-workflows) |
 
-## Research harnesses
+## Research workflows
 
 | Capability | Where / how | Details |
 | :--- | :--- | :--- |
 | Shared research store (claims, evidence, dead ends, scores) | Automatic per run; `researchCampaign` on the entry node shares one between runs; `{{research:digest}}` | [4](04-harness-studio.md#variables) |
-| Independent check with `pass` / `fail` / `cheat` | `verifier` node | [5](05-node-reference.md#verifier) |
+| Independent check with `pass` / `fail` / `violation` | `verifier` node | [5](05-node-reference.md#verifier) |
 | Several attempts at once, then pick the best verified one | `parallel_map` + `select` nodes; `{{variant}}`, `{{branch_index}}` | [5](05-node-reference.md#parallel-attempts) |
 | Outside sources saved as text with origin, noted in the notebook and indexed | `knowledge_ingest` node | [5](05-node-reference.md#knowledge-ingest) |
 | Python that keeps its variables between steps, in Docker (no network), a Loors-managed virtual environment, an environment of your own (venv, conda) or the machine's Python; optional packages and variables kept on disk; the same sessions for agents | `kernel` node; agent tool `python_exec` | [5](05-node-reference.md#python-kernel) |

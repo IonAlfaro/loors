@@ -25,7 +25,7 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
               {m.role !== "user" && (
                 <div className="chat-role">
                   <span className="architect-avatar" aria-hidden="true"><Sparkles size={12} /></span>
-                  {L("Architect", "Arquitecto")}
+                  {L("Designer", "Diseñador")}
                 </div>
               )}
               {m.attachments && m.attachments.length > 0 && (
@@ -187,7 +187,7 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                 <div className="architect-patch-card">
                   <div className="architect-patch-head">
                     <Wand2 size={14} aria-hidden="true" />
-                    {L("Proposed harness", "Arnés propuesto")}
+                    {L("Proposed workflow", "Flujo de trabajo propuesto")}
                   </div>
                   <div className="architect-patch-summary">
                     <strong>{m.workflow.name}</strong> · {m.workflow.nodes.length} {L("nodes", "nodos")}
@@ -208,7 +208,7 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                       <button
                         type="button"
                         className="btn-secondary architect-undo-btn"
-                        title={locale === "es" ? "Restaurar arnés anterior" : "Restore previous harness"}
+                        title={locale === "es" ? "Restaurar flujo de trabajo anterior" : "Restore previous workflow"}
                         onClick={() => applyProposal(m, true)}
                       >
                         <Undo2 size={14} />

@@ -23,7 +23,7 @@ export function ArchitectPending({ s }: { s: ArchitectChatState }) {
           <div className="chat-bubble role-assistant">
             <div className="chat-role">
               <span className="architect-avatar" aria-hidden="true"><Sparkles size={12} /></span>
-              {L("Architect", "Arquitecto")}
+              {L("Designer", "Diseñador")}
             </div>
             {streamThinking && (
               <ThinkingDisclosure

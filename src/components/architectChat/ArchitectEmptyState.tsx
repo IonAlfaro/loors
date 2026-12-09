@@ -17,18 +17,18 @@ export function ArchitectEmptyState({ s }: { s: ArchitectChatState }) {
             <div className="architect-hero-icon" aria-hidden="true">
               <Sparkles size={20} />
             </div>
-            <h3>{L("AI Architect", "Arquitecto IA")}</h3>
+            <h3>{L("Workflow Designer", "Diseñador de flujos")}</h3>
             <p>
               {L(
-                "Describe what you want and I'll propose changes to this harness. You review them before applying.",
-                "Describe lo que quieres y propondré cambios para este arnés. Tú los revisas antes de aplicarlos.",
+                "Describe what you want and I'll propose changes to this workflow. You review them before applying.",
+                "Describe lo que quieres y propondré cambios para este flujo de trabajo. Tú los revisas antes de aplicarlos.",
               )}
             </p>
             <div className="architect-quick">
               {[
                 {
                   icon: <Wand2 size={16} />,
-                  label: L("Create a harness", "Crear un arnés"),
+                  label: L("Create a workflow", "Crear un flujo de trabajo"),
                   hint: L("From a goal, step by step", "A partir de un objetivo, paso a paso"),
                   prompt: t("architect.p2"),
                 },
@@ -43,8 +43,8 @@ export function ArchitectEmptyState({ s }: { s: ArchitectChatState }) {
                   label: L("Improve a node", "Mejorar un nodo"),
                   hint: L("Prompts, limits and wiring", "Prompts, límites y conexiones"),
                   prompt: L(
-                    "Help me improve a node in this harness. Ask which node and what I want to change.",
-                    "Ayúdame a mejorar un nodo de este arnés. Pregúntame cuál y qué quiero cambiar.",
+                    "Help me improve a node in this workflow. Ask which node and what I want to change.",
+                    "Ayúdame a mejorar un nodo de este flujo de trabajo. Pregúntame cuál y qué quiero cambiar.",
                   ),
                 },
               ].map(({ icon, label, hint, prompt }) => (

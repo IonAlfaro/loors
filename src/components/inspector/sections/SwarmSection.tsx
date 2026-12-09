@@ -171,7 +171,7 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
 
               <label className="field">
-                <span>{L("Objective Template", "Objetivo del enjambre")}</span>
+                <span>{L("Objective Template", "Objetivo del equipo")}</span>
                 <textarea
                   rows={2}
                   value={String(cfg.objectiveTemplate ?? "{{current_prompt}}")}

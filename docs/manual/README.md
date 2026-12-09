@@ -1,10 +1,10 @@
 # Loors Manual
 
-Loors is a local-first platform for AI agents and repeatable workflows ("harnesses"). This manual explains how every part works and how to configure it. It is written for three readers:
+Loors is a local-first platform for AI agents and repeatable workflows (agent harnesses). This manual explains how every part works and how to configure it. It is written for three readers:
 
 | You are… | Start with |
 | :--- | :--- |
-| **A user or builder** who designs harnesses | [Getting started](02-getting-started.md), [Harness Studio](04-harness-studio.md), [Node reference](05-node-reference.md) |
+| **A user or builder** who designs workflows | [Getting started](02-getting-started.md), [Workflow Studio](04-harness-studio.md), [Node reference](05-node-reference.md) |
 | **An administrator** who deploys and secures a server | [Getting started](02-getting-started.md), [Configuration reference](13-configuration-reference.md), [Security and privacy](12-security-and-privacy.md), [Headless and enterprise guide](16-headless-deployment.md) |
 | **An operator** who launches work and approves requests | [Operators and the Inbox](09-operators.md), [Human gates](08-human-gates.md) |
 
@@ -13,9 +13,9 @@ Loors is a local-first platform for AI agents and repeatable workflows ("harness
 | # | Chapter | What it covers |
 | :-- | :--- | :--- |
 | 1 | [Overview and architecture](01-overview.md) | Editions, components, data directory, glossary |
-| 2 | [Getting started](02-getting-started.md) | Installing the desktop app, the CLI, the web panel and Docker; your first harness |
+| 2 | [Getting started](02-getting-started.md) | Installing the desktop app, the CLI, the web panel and Docker; your first workflow |
 | 3 | [Agent Mode](03-agent-mode.md) | The coding and research agent, permissions, shell isolation |
-| 4 | [Harness Studio](04-harness-studio.md) | The canvas, running, templates, variables, budgets |
+| 4 | [Workflow Studio](04-harness-studio.md) | The canvas, running, templates, variables, budgets |
 | 5 | [Node reference](05-node-reference.md) | Every node: ports, settings, outputs |
 | 6 | [Models and providers](06-models-and-providers.md) | Local `llama.cpp`, cloud APIs, fallbacks, structured output |
 | 7 | [Integrations](07-integrations.md) | OAuth connections, MCP, e-mail, Slack, Telegram, webhooks, databases, HTTP |
@@ -32,11 +32,11 @@ Loors is a local-first platform for AI agents and repeatable workflows ("harness
 
 ## Conventions
 
-- **Settings** are written as they appear in the harness file (`camelCase`), for example `timeoutMinutes`. The Inspector shows a friendly label for each; the chapter tells you which.
-- `${NAME}` in a setting means "read this from the environment variable `NAME`". Secrets belong there, never in a harness file.
+- **Settings** are written as they appear in the workflow file (`camelCase`), for example `timeoutMinutes`. The Inspector shows a friendly label for each; the chapter tells you which.
+- `${NAME}` in a setting means "read this from the environment variable `NAME`". Secrets belong there, never in a workflow file.
 - "Desktop" means the Tauri app; "server" means `loors-cli serve` plus the web panel; "headless" means any run without the desktop window.
 - Roles, from lowest to highest: `readonly`, `approver`, `operator`, `execute`, `full`.
 
-## Getting help from the AI Architect
+## Getting help from the Workflow Designer
 
-The AI Architect has this manual built in. Ask it things like "how do I make a gate escalate after two hours?" or "which node fills a Word template?" and it reads the relevant chapter before answering.
+The Workflow Designer has this manual built in. Ask it things like "how do I make a gate escalate after two hours?" or "which node fills a Word template?" and it reads the relevant chapter before answering.

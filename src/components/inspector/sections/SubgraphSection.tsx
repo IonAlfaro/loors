@@ -9,10 +9,10 @@ export function SubgraphSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("Sub-harness .loors.json file", "Archivo .loors.json del Sub-arnés")}</span>
+              <span>{L("Sub-workflow .loors.json file", "Archivo .loors.json del Sub-flujo")}</span>
               <input
                 type="text"
-                placeholder={L("Path to a .loors.json harness", "Ruta a un flujo .loors.json")}
+                placeholder={L("Path to a .loors.json workflow", "Ruta a un flujo .loors.json")}
                 value={String(cfg.workflowPath ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { workflowPath: e.target.value })
@@ -32,7 +32,7 @@ export function SubgraphSection({ ctx }: { ctx: InspectorCtx }) {
                 {savedWorkflows.length === 0 ? (
                   <div className="hw-note">
                     {L(
-                      "No saved harnesses in library yet (use Harnesses / Import → Save).",
+                      "No saved workflows in library yet (use Workflows / Import → Save).",
                       "Aún no hay flujos guardados en la biblioteca (usa Flujos / Importar → Guardar)."
                     )}
                   </div>
@@ -55,7 +55,7 @@ export function SubgraphSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             )}
             <label className="field">
-              <span>{L("Prompt injected into sub-harness", "Prompt inyectado al sub-arnés")}</span>
+              <span>{L("Prompt injected into sub-workflow", "Prompt inyectado al sub-flujo")}</span>
               <textarea
                 rows={3}
                 value={String(cfg.inputTemplate ?? "{{current_prompt}}")}

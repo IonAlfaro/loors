@@ -21,7 +21,7 @@ pub type Hashes = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Verdict {
-    /// `pass`, `fail` or `cheat`.
+    /// `pass`, `fail` or `violation`.
     pub verdict: &'static str,
     pub score: Option<f64>,
     pub diagnostics: Vec<String>,

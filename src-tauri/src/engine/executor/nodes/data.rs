@@ -33,7 +33,7 @@ pub(in crate::engine::executor) async fn run_external_rag_node(
                 iter,
                 LogStreamKind::System,
                 format!(
-                    "Knowledge / RAG (external '{}'): {} chars available in {{{{rag_context}}}}.",
+                    "Knowledge Search (external '{}'): {} chars available in {{{{rag_context}}}}.",
                     name.trim(),
                     content.len()
                 ),
@@ -91,7 +91,7 @@ pub(in crate::engine::executor) async fn run_rag_node(
                         iter,
                         LogStreamKind::System,
                         format!(
-                            "Knowledge / RAG ({mode}): {} files ({} reindexed, {} chunks) -> {} chars available in {{{{rag_context}}}}.",
+                            "Knowledge Search ({mode}): {} files ({} reindexed, {} chunks) -> {} chars available in {{{{rag_context}}}}.",
                             stats.total_files, stats.reindexed_files, stats.total_chunks, chars
                         ),
                     );

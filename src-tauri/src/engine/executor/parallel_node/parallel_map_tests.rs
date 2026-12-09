@@ -20,10 +20,10 @@ fn attempt(
 }
 
 #[test]
-fn select_prefers_the_best_passing_attempt_and_never_a_cheat() {
+fn select_prefers_the_best_passing_attempt_and_never_a_violation() {
     let attempts = vec![
         attempt(1, "completed", "pass", Some(0.5), "slow answer"),
-        attempt(2, "completed", "cheat", Some(9.0), "edited the tests"),
+        attempt(2, "completed", "violation", Some(9.0), "edited the tests"),
         attempt(3, "completed", "pass", Some(0.8), "good answer"),
         attempt(4, "completed", "fail", Some(0.9), "wrong answer"),
     ];
@@ -49,7 +49,7 @@ fn select_prefers_the_best_passing_attempt_and_never_a_cheat() {
     assert_eq!(
         loose.picked.as_deref(),
         Some("wrong answer"),
-        "without requirePass a failed attempt can win, but a cheat never does"
+        "without requirePass a failed attempt can win, but a violation never does"
     );
 }
 
@@ -273,12 +273,12 @@ async fn when_no_attempt_passes_the_none_port_is_taken() {
 }
 
 #[tokio::test]
-async fn an_attempt_that_edits_its_protected_file_is_a_cheat_and_cannot_win() {
+async fn an_attempt_that_edits_its_protected_file_is_a_violation_and_cannot_win() {
     // The attempts share the workspace here, so each one is told whether to tamper with the test.
     let tamper = if cfg!(windows) {
-        "if ('{{variant}}' -eq 'cheat') { Set-Content -LiteralPath tests/t.txt -Value 'changed' }; Write-Output 'work-{{branch_index}}-{{variant}}'"
+        "if ('{{variant}}' -eq 'violation') { Set-Content -LiteralPath tests/t.txt -Value 'changed' }; Write-Output 'work-{{branch_index}}-{{variant}}'"
     } else {
-        "[ '{{variant}}' = 'cheat' ] && echo changed > tests/t.txt; echo 'work-{{branch_index}}-{{variant}}'"
+        "[ '{{variant}}' = 'violation' ] && echo changed > tests/t.txt; echo 'work-{{branch_index}}-{{variant}}'"
     };
     let build = |variant: &str| {
         let ws = tempfile::tempdir().unwrap();
@@ -315,11 +315,11 @@ async fn an_attempt_that_edits_its_protected_file_is_a_cheat_and_cannot_win() {
         summary.contains("chosen=work-1-fine"),
         "control: without tampering the same graph selects the attempt: {summary}"
     );
-    let (_keep2, cheating) = build("cheat");
-    let (_, summary) = run(cheating, "map-cheat").await;
+    let (_keep2, violating) = build("violation");
+    let (_, summary) = run(violating, "map-violation").await;
     assert!(
         summary.starts_with("nothing qualified"),
-        "a cheating attempt is never selected: {summary}"
+        "a violating attempt is never selected: {summary}"
     );
     assert_eq!(
         std::fs::read_to_string(_keep2.path().join("tests/t.txt"))

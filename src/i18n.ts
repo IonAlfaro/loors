@@ -7,7 +7,7 @@ const TRANSLATIONS = {
   en: {
     // Topbar & Modes
     "nav.agent": "Agent",
-    "nav.harnesses": "Harnesses",
+    "nav.harnesses": "Workflows",
     "nav.new": "New",
     "nav.library": "Library",
     "nav.run": "Run",
@@ -19,9 +19,9 @@ const TRANSLATIONS = {
 
     // Harness Canvas & Sidebar
     "canvas.arrange": "Arrange",
-    "canvas.wires": "Wires",
+    "canvas.wires": "Links",
     "canvas.inspector": "Inspector",
-    "canvas.architect": "AI Architect",
+    "canvas.architect": "Workflow Designer",
     "canvas.selectNodeHint": "Select a node on the canvas to edit its properties.",
     "canvas.console": "Console",
     "canvas.logs": "Logs",
@@ -126,18 +126,18 @@ const TRANSLATIONS = {
     "models.close": "Close",
 
     // Architect Chat
-    "architect.subtitle": "Visual harness designer (.loors.json)",
-    "architect.placeholder": "Describe the harness…",
+    "architect.subtitle": "Visual workflow designer (.loors.json)",
+    "architect.placeholder": "Describe the workflow…",
     "architect.queuePlaceholder": "Write another message to queue it… (Enter to queue)",
-    "architect.emptyIntro": "Ask me to design a harness from scratch or improve the current canvas. You can attach files, folders, or screenshots.",
-    "architect.p1": "Improve this harness and add a Devil's Advocate reviewer before the Judge.",
-    "architect.p2": "Create an autonomous TDD harness (Coder -> Tests -> Loop Guard -> Human Gate).",
-    "architect.p3": "Create a Jira-connected harness that reads a ticket, fixes the code, and posts a comment.",
-    "architect.p4": "Review the prompts and tools of the agents in my current harness and optimize them.",
+    "architect.emptyIntro": "Ask me to design a workflow from scratch or improve the current canvas. You can attach files, folders, or screenshots.",
+    "architect.p1": "Improve this workflow and add a Devil's Advocate reviewer before the Judge.",
+    "architect.p2": "Create an autonomous TDD workflow (Coder -> Tests -> Loop Guard -> Human Gate).",
+    "architect.p3": "Create a Jira-connected workflow that reads a ticket, fixes the code, and posts a comment.",
+    "architect.p4": "Review the prompts and tools of the agents in my current workflow and optimize them.",
     "architect.noModels": "No local models or connected APIs.",
     "architect.configModels": "Configure models or APIs…",
     "architect.localGroup": "Local models (GGUF)",
-    "architect.readTools": "6 read tools",
+    "architect.readTools": "6 read-only tools",
 
     // Runtime Modal
     "runtime.title": "Local Runtime (llama.cpp)",
@@ -159,13 +159,13 @@ const TRANSLATIONS = {
     "updates.downloading": "Downloading update…",
 
     // Library Modal
-    "library.title": "Harness Library (.loors.json)",
+    "library.title": "Workflow Library (.loors.json)",
     "library.save": "Save to library",
     "library.export": "Export",
     "library.copyJson": "Copy JSON",
     "library.import": "Import",
-    "library.localHeader": "LOCAL HARNESS LIBRARY",
-    "library.emptyLocal": "You haven't saved any harnesses to your local library yet. You can also drag and drop a .loors.json file directly onto the canvas.",
+    "library.localHeader": "LOCAL WORKFLOW LIBRARY",
+    "library.emptyLocal": "You haven't saved any workflows to your local library yet. You can also drag and drop a .loors.json file directly onto the canvas.",
     "library.templatesHeader": "EXAMPLE TEMPLATES",
     "library.use": "Use",
     "library.pasteLabel": "Import by pasting JSON directly",
@@ -174,7 +174,7 @@ const TRANSLATIONS = {
   es: {
     // Topbar & Modes
     "nav.agent": "Agente",
-    "nav.harnesses": "Arneses",
+    "nav.harnesses": "Flujos de trabajo",
     "nav.new": "Nuevo",
     "nav.library": "Biblioteca",
     "nav.run": "Ejecutar",
@@ -186,9 +186,9 @@ const TRANSLATIONS = {
 
     // Harness Canvas & Sidebar
     "canvas.arrange": "Ordenar",
-    "canvas.wires": "Cables",
+    "canvas.wires": "Enlaces",
     "canvas.inspector": "Inspector",
-    "canvas.architect": "Arquitecto IA",
+    "canvas.architect": "Diseñador de flujos",
     "canvas.selectNodeHint": "Selecciona un nodo en el lienzo para editar sus propiedades.",
     "canvas.console": "Consola",
     "canvas.logs": "Logs",
@@ -197,7 +197,7 @@ const TRANSLATIONS = {
     "canvas.ready": "Listo",
     "canvas.running": "Ejecutando",
     "canvas.autoScroll": "Auto",
-    "canvas.consoleEmpty": "Pulsa Ejecutar para ver el pensamiento, streaming de tokens, tools y stdout/stderr en vivo.",
+    "canvas.consoleEmpty": "Pulsa Ejecutar para ver el pensamiento, transmisión de tokens, llamadas a herramientas y stdout/stderr en vivo.",
     "sidebar.searchNode": "Buscar nodo…",
     "sidebar.essentials": "Esenciales",
     "sidebar.flowData": "Flujo y Datos",
@@ -293,18 +293,18 @@ const TRANSLATIONS = {
     "models.close": "Cerrar",
 
     // Architect Chat
-    "architect.subtitle": "Diseñador de arneses .loors.json",
-    "architect.placeholder": "Describe el arnés…",
+    "architect.subtitle": "Diseñador de flujos de trabajo .loors.json",
+    "architect.placeholder": "Describe el flujo de trabajo…",
     "architect.queuePlaceholder": "Escribe otro mensaje para encolarlo… (Enter para encolar)",
-    "architect.emptyIntro": "Pídeme que diseñe un arnés desde cero o que mejore el arnés actual del lienzo. Puedes adjuntar archivos, carpetas o capturas.",
-    "architect.p1": "Mejora este arnés y añade un nodo Refutador (Devil's Advocate) antes del Judge.",
-    "architect.p2": "Crea un arnés TDD autónomo (Coder -> Tests -> Loop Guard -> Human Gate).",
-    "architect.p3": "Crea un arnés conectado a Jira que lea un ticket, corrija el código y comente el resultado.",
-    "architect.p4": "Revisa los prompts y tools de los agentes de mi arnés actual y optimízalos.",
+    "architect.emptyIntro": "Pídeme que diseñe un flujo de trabajo desde cero o que mejore el flujo de trabajo actual del lienzo. Puedes adjuntar archivos, carpetas o capturas.",
+    "architect.p1": "Mejora este flujo de trabajo y añade un nodo revisor crítico (Devil's Advocate) antes del LLM Judge.",
+    "architect.p2": "Crea un flujo de trabajo TDD autónomo (Coder -> Tests -> Loop Guard -> Human Gate).",
+    "architect.p3": "Crea un flujo de trabajo conectado a Jira que lea un ticket, corrija el código y comente el resultado.",
+    "architect.p4": "Revisa los prompts y tools de los agentes de mi flujo de trabajo actual y optimízalos.",
     "architect.noModels": "No hay modelos locales ni APIs conectadas.",
     "architect.configModels": "Configurar modelos o APIs…",
     "architect.localGroup": "Modelos locales (GGUF)",
-    "architect.readTools": "6 tools lectura",
+    "architect.readTools": "6 herramientas de solo lectura",
 
     // Runtime Modal
     "runtime.title": "Runtime local (llama.cpp)",
@@ -326,13 +326,13 @@ const TRANSLATIONS = {
     "updates.downloading": "Descargando actualización…",
 
     // Library Modal
-    "library.title": "Biblioteca de Arneses (.loors.json)",
+    "library.title": "Biblioteca de flujos de trabajo (.loors.json)",
     "library.save": "Guardar en biblioteca",
     "library.export": "Exportar",
     "library.copyJson": "Copiar JSON",
     "library.import": "Importar",
-    "library.localHeader": "BIBLIOTECA LOCAL DE ARNESES",
-    "library.emptyLocal": "Aún no has guardado arneses en tu biblioteca local. También puedes arrastrar y soltar un archivo .loors.json directamente sobre el canvas.",
+    "library.localHeader": "BIBLIOTECA LOCAL DE FLUJOS DE TRABAJO",
+    "library.emptyLocal": "Aún no has guardado flujos de trabajo en tu biblioteca local. También puedes arrastrar y soltar un archivo .loors.json directamente sobre el canvas.",
     "library.templatesHeader": "PLANTILLAS DE EJEMPLO",
     "library.use": "Usar",
     "library.pasteLabel": "Importar pegando JSON directamente",
@@ -346,25 +346,28 @@ export function translate(locale: AppLocale, key: TranslationKey): string {
   return TRANSLATIONS[locale][key] ?? TRANSLATIONS.en[key] ?? key;
 }
 
-const NODE_LABELS_EN: Partial<Record<LoorsNodeKind, string>> = {
-  data_transform: "Transform Data",
-  create_excel: "Create Excel",
-  create_csv: "Create CSV",
-  create_word: "Create Word",
-  create_pdf: "Create PDF",
-  read_document: "Read Document",
-  compare_documents: "Compare Documents",
-  workspace: "Workspace / Project",
-  subgraph: "Sub-harness (Subgraph)",
-  local_model: "Model (GGUF / API)",
-  llm_dispatcher: "LLM Dispatcher",
-  email: "Email (IMAP / SMTP / Draft)",
-  database: "Database (SQL)",
+// Node names are English in the blueprints; only these have a Spanish name.
+const NODE_LABELS_ES: Partial<Record<LoorsNodeKind, string>> = {
+  data_transform: "Transformar datos",
+  create_excel: "Crear Excel",
+  create_csv: "Crear CSV",
+  create_word: "Crear Word",
+  create_pdf: "Crear PDF",
+  read_document: "Leer documento",
+  compare_documents: "Comparar documentos",
+  workspace: "Workspace / Proyecto",
+  subgraph: "Sub-flujo",
+  database: "Base de datos (SQL)",
+  swarm: "Equipo de agentes",
+  select: "Seleccionar resultado",
+  parallel_fanout: "Ramas paralelas",
+  knowledge_rag: "Búsqueda de conocimiento",
+  memory_file: "Archivo de estado",
 };
 
 const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   task_input: "Defines the initial task prompt and project workspace.",
-  trigger: "Starts the harness via HTTP Webhook, Cron interval, or Telegram Bot.",
+  trigger: "Starts the workflow from a Webhook, Cron, interval, Telegram, Slack or incoming e-mail.",
   workspace: "Pluggable project folder: connect to Agent/Shell/RAG or run inline to switch workspace.",
   local_model: "Selects the local GGUF model (llama.cpp) or Cloud API for connected agents and judges.",
   skill: "Loads a Markdown Skill (.md) to inject specialized instructions into an Agent.",
@@ -382,12 +385,12 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   loop_guard: "Controls maximum loop iterations and injects feedback back into the agent.",
   for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",
   json_validator: "Extracts and validates strict JSON and required keys, routing to 'valid' or 'invalid'.",
-  parallel_map: "Runs N attempts of the connected steps in parallel, each with its own variant and budget, and collects the results for a Select node.",
+  parallel_map: "Runs N attempts of the connected steps in parallel, each with its own variant and budget, and collects the results for a Select Result node.",
   knowledge_ingest: "Saves web pages (or project files) as text with their origin, notes them as sources in the research notebook and refreshes the knowledge index.",
   kernel: "Runs Python in a session that keeps its variables between steps, for long calculations and data work. In Docker with no network, in a virtual environment Loors creates, in one of yours, or on this machine.",
-  select: "Chooses among the attempts of a Parallel Map: best score, first to pass, or merged. Never picks an attempt that cheated.",
+  select: "Chooses among the attempts of a Parallel Map: best score, first to pass, or merged. Never picks an attempt that broke a rule.",
   research_state: "Writes to or reads from the run's shared research notebook: claims, evidence, dead ends and questions.",
-  verifier: "Checks the agent's work independently (command, repeated run or citations) and catches cheating; routes to 'pass', 'fail' or 'cheat'.",
+  verifier: "Checks the agent's work independently (command, repeated run or citations) and detects tampering and rule violations; routes to 'pass', 'fail' or 'violation'.",
   data_transform: "Extracts a JSON value and selects or renames fields in an object or each element of an array.",
   create_excel: "Writes an array of JSON objects to an .xlsx workbook.",
   create_csv: "Writes an array of JSON objects to a comma-separated CSV file.",
@@ -397,13 +400,13 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   compare_documents: "Compares two documents (.pdf, .docx, .odt, .xlsx, .txt) and outputs a structured redline diff with page/section headers.",
   git_checkpoint: "Creates a Git snapshot before edits or reverts changes on failure.",
   context_compactor: "Compresses long conversation history and logs to stay within context budget.",
-  human_gate: "Pauses the harness so you can review the content or Git diff and approve or send feedback.",
+  human_gate: "Pauses the workflow so you can review the content or Git diff and approve or send feedback.",
   parallel_fanout: "Spawns isolated Git worktrees to run parallel branches concurrently.",
   swarm: "Synchronized multi-agent team with shared @mention message board, safe GPU/cloud concurrency, and optional Git worktrees.",
-  subgraph: "Executes another saved .loors.json harness as a reusable step.",
+  subgraph: "Runs another saved .loors.json workflow as a reusable step.",
   notify: "Sends notifications or reports to Telegram, Slack, Discord, or any webhook.",
-  custom: "User-defined reusable Shell, HTTP, or Prompt node.",
-  output: "Marks the final completion state and summarizes the harness run.",
+  custom: "User-defined reusable node: Shell, HTTP or Prompt.",
+  output: "Marks the final completion state and summarizes the workflow run.",
 };
 
 const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
@@ -413,27 +416,27 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
   },
   trigger: {
     en: "Choose Webhook, Cron interval, or Telegram Bot, then connect 'exec' to the first step to run automatically.",
-    es: "Elige Webhook, Cron o Bot de Telegram y conecta 'exec' al primer paso para disparar el arnés automáticamente.",
+    es: "Elige Webhook, Cron o Bot de Telegram y conecta 'exec' al primer paso para iniciar el flujo de trabajo automáticamente.",
   },
   workspace: {
     en: "Select a project folder and plug its 'workspace' port into Agent, Shell, or RAG nodes.",
-    es: "Selecciona una carpeta de proyecto y enchufa su puerto 'workspace' en nodos Agent, Shell o RAG.",
+    es: "Selecciona una carpeta de proyecto y conecta su puerto 'workspace' en nodos Agent, Shell o RAG.",
   },
   local_model: {
     en: "Pick a local GGUF model or a connected Cloud API, then plug its 'model' port into Agent or LLM Judge nodes.",
-    es: "Elige un GGUF local o una API Cloud conectada y enchufa su puerto 'model' en nodos Agent o LLM Judge.",
+    es: "Elige un GGUF local o una API Cloud conectada y conecta su puerto 'model' en nodos Agent o LLM Judge.",
   },
   skill: {
     en: "Choose a Markdown skill (.md) and plug its 'skill' port into an Agent to inject specialized instructions.",
-    es: "Elige una skill Markdown (.md) y enchufa 'skill' en un Agent para inyectarle instrucciones especializadas.",
+    es: "Elige una skill Markdown (.md) y conecta 'skill' en un Agent para inyectarle instrucciones especializadas.",
   },
   mcp_server: {
     en: "Configure an MCP stdio command, test its tools, and plug 'mcp' into an Agent node.",
-    es: "Configura un servidor MCP (stdio), prueba sus herramientas y enchufa 'mcp' en un nodo Agent.",
+    es: "Configura un servidor MCP (stdio), prueba sus herramientas y conecta 'mcp' en un nodo Agent.",
   },
   knowledge_rag: {
     en: "Plug 'knowledge' into an Agent (or run inline) for hybrid BM25 + vector RRF search across code, PDFs, and Office docs with page citations.",
-    es: "Enchufa 'knowledge' en un Agent (o ejecútalo en línea) para búsqueda híbrida BM25 + embeddings sobre código, PDFs y documentos con citas de página.",
+    es: "Conecta 'knowledge' en un Agent (o ejecútalo en línea) para búsqueda híbrida BM25 + embeddings sobre código, PDFs y documentos con citas de página.",
   },
   agent: {
     en: "Connect a Model node to 'model', write the System Prompt, pick allowed tools, and wire 'exec' to the next step.",
@@ -512,8 +515,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Define el tipo JSON esperado y las claves obligatorias separadas por comas. Conecta 'valid' para seguir e 'invalid' a un Loop Guard para auto-reparación.",
   },
   parallel_map: {
-    en: "Connect 'each' to the steps every attempt runs (they run side by side, 'Concurrency' at a time) and 'merged' to a Select node. Give it a number of attempts, or one variant per line to make each attempt try a different approach ({{variant}}, {{branch_index}}). Put a Verifier at the end of the attempt so Select can rank them. Attempts share the project folder unless you turn on worktrees: have each one write to its own subfolder (e.g. attempt-{{branch_index}}).",
-    es: "Conecta 'each' a los pasos que ejecuta cada intento (corren a la vez, tantos como 'Concurrencia') y 'merged' a un nodo Select. Indica cuántos intentos, o una variante por línea para que cada intento pruebe un enfoque distinto ({{variant}}, {{branch_index}}). Pon un Verifier al final del intento para que Select pueda ordenarlos. Los intentos comparten la carpeta del proyecto salvo que actives los worktrees: haz que cada uno escriba en su propia subcarpeta (p. ej. intento-{{branch_index}}).",
+    en: "Connect 'each' to the steps every attempt runs (they run side by side, 'Concurrency' at a time) and 'merged' to a Select Result node. Give it a number of attempts, or one variant per line to make each attempt try a different approach ({{variant}}, {{branch_index}}). Put a Verifier at the end of the attempt so Select can rank them. Attempts share the project folder unless you turn on worktrees: have each one write to its own subfolder (e.g. attempt-{{branch_index}}).",
+    es: "Conecta 'each' a los pasos que ejecuta cada intento (corren a la vez, tantos como 'Concurrencia') y 'merged' a un nodo Select Result. Indica cuántos intentos, o una variante por línea para que cada intento pruebe un enfoque distinto ({{variant}}, {{branch_index}}). Pon un Verifier al final del intento para que Select pueda ordenarlos. Los intentos comparten la carpeta del proyecto salvo que actives los worktrees: haz que cada uno escriba en su propia subcarpeta (p. ej. intento-{{branch_index}}).",
   },
   select: {
     en: "Place after a Parallel Map. 'best_score' picks the highest score among attempts that passed their verifier; 'first_pass' the lowest-numbered one that passed; 'merge' joins them all for a later step to combine. The chosen result goes to {{agent_output}}. If nothing qualifies, the 'none' port is taken with the reasons in {{judge_reason}}.",
@@ -532,8 +535,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Elige 'record' para escribir una entrada (dale una clave para que repetir el run la actualice en vez de duplicarla) o 'digest' para leer un resumen en {{custom_output}}. Cualquier nodo puede leer el cuaderno con {{research:digest}}, y los agentes pueden usar las herramientas research_record y research_recall.",
   },
   verifier: {
-    en: "Put a 'baseline' Verifier before the agent to protect files (tests, specs), and a 'check' Verifier after it. 'pass' continues; 'fail' means the work is not good enough; 'cheat' means a rule was broken (a protected file changed, a forbidden pattern appeared, a quote is not on the page). Wire 'fail' and 'cheat' to a Loop Guard to retry with the reasons in {{judge_reason}}.",
-    es: "Pon un Verifier en fase 'baseline' antes del agente para proteger ficheros (tests, especificaciones) y otro en 'check' después. 'pass' continúa; 'fail' significa que el trabajo no es suficiente; 'cheat' que se rompió una regla (cambió un fichero protegido, apareció un patrón prohibido, una cita no está en la página). Conecta 'fail' y 'cheat' a un Loop Guard para reintentar con los motivos en {{judge_reason}}.",
+    en: "Put a 'baseline' Verifier before the agent to protect files (tests, specs), and a 'check' Verifier after it. 'pass' continues; 'fail' means the work is not good enough; 'violation' means a rule was broken (a protected file changed, a forbidden pattern appeared, a quote is not on the page). Wire 'fail' and 'violation' to a Loop Guard to retry with the reasons in {{judge_reason}}.",
+    es: "Pon un Verifier en fase 'baseline' antes del agente para proteger ficheros (tests, especificaciones) y otro en 'check' después. 'pass' continúa; 'fail' significa que el trabajo no es suficiente; 'violation' que se rompió una regla (cambió un fichero protegido, apareció un patrón prohibido, una cita no está en la página). Conecta 'fail' y 'violation' a un Loop Guard para reintentar con los motivos en {{judge_reason}}.",
   },
   git_checkpoint: {
     en: "Choose 'diff' to inspect changes, 'snapshot' to save a commit before edits, or 'revert' to roll back on failure.",
@@ -556,16 +559,16 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Conecta un modelo al puerto 'model', configura tus workers especialistas (o elige un preset) y sigue su colaboración con @menciones en la pestaña Swarm.",
   },
   subgraph: {
-    en: "Pick another saved .loors.json harness from your library to run it as a modular step.",
-    es: "Elige otro arnés .loors.json guardado en tu biblioteca para ejecutarlo como un paso modular.",
+    en: "Pick another saved .loors.json workflow from your library to run it as a modular step.",
+    es: "Elige otro flujo de trabajo .loors.json guardado en tu biblioteca para ejecutarlo como un paso modular.",
   },
   notify: {
     en: "Configure Telegram, Slack, Discord, or Webhook and write the message template (supports {{agent_output}}, {{stdout}}).",
     es: "Configura Telegram, Slack, Discord o Webhook y escribe la plantilla del mensaje (admite {{agent_output}}, {{stdout}}).",
   },
   custom: {
-    en: "Fill in this custom node's parameters and connect 'ok' / 'error' to the rest of your harness.",
-    es: "Rellena los parámetros de este nodo personalizado y conecta 'ok' / 'error' al resto del arnés.",
+    en: "Fill in this custom node's parameters and connect 'ok' / 'error' to the rest of your workflow.",
+    es: "Rellena los parámetros de este nodo personalizado y conecta 'ok' / 'error' al resto del flujo de trabajo.",
   },
   output: {
     en: "Terminal node: connect your final 'exec' / 'pass' / 'true' edge here to finish the run cleanly.",
@@ -580,8 +583,8 @@ export function getNodeGuide(kind: LoorsNodeKind, locale: AppLocale): string {
 }
 
 export function getNodeLabel(kind: LoorsNodeKind, locale: AppLocale): string {
-  if (locale === "en" && NODE_LABELS_EN[kind]) {
-    return NODE_LABELS_EN[kind]!;
+  if (locale === "es" && NODE_LABELS_ES[kind]) {
+    return NODE_LABELS_ES[kind]!;
   }
   return NODE_BLUEPRINTS[kind]?.label ?? kind;
 }

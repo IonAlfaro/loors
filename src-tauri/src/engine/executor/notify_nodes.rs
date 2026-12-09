@@ -16,7 +16,7 @@ pub(super) async fn run_notify_node(
     let msg_tpl = config_str(node, "messageTemplate", "{{agent_output}}");
     let rendered_msg = ctx.render_template(&msg_tpl);
     let message = if rendered_msg.trim().is_empty() {
-        "Loors harness run finished.".to_string()
+        "Loors workflow run finished.".to_string()
     } else {
         rendered_msg
     };

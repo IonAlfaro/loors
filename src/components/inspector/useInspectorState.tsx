@@ -192,7 +192,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
           }
           const shortTitle = val.startsWith("cloud::")
             ? val.split("::").slice(1).join("/")
-            : val.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Local Model (GGUF)";
+            : val.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Model";
           updateNodeTitle(target.id, shortTitle);
           updateNodeConfig(target.id, { modelPath: val });
           if (val) setActiveModelPath(val);

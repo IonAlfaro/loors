@@ -456,7 +456,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                               return (
                                 <label key={sk.path} className="cs-row cs-switch-row" title={sk.description}>
                                   <span className="cs-row-title truncate-text">{sk.name === "architect-loopy"
-                                    ? locale === "es" ? "Guía antigua de arneses" : "Legacy harness guide"
+                                    ? locale === "es" ? "Guía antigua de flujos de trabajo" : "Legacy workflow guide"
                                     : sk.name}</span>
                                   <input
                                     type="checkbox"

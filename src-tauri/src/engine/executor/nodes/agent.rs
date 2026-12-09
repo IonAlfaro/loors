@@ -613,7 +613,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
             return NodeStepOutcome::Continue("exec".to_string());
         } else {
             let msg = format!(
-                        "GGUF model not found at '{}'. Select a valid GGUF model in the Local Model node (or scan your local models).",
+                        "GGUF model not found at '{}'. Select a valid GGUF model in the Model node (or scan your local models).",
                         model_path
                     );
             log(iter, LogStreamKind::Stderr, msg.clone());
@@ -623,7 +623,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
         log(
                     iter,
                     LogStreamKind::System,
-                    "The llama.cpp runtime is not installed yet (open 'Runtime' to download it) or no Local Model is connected. Using MockAgent.".to_string(),
+                    "The llama.cpp runtime is not installed yet (open 'Runtime' to download it) or no Model node is connected. Using MockAgent.".to_string(),
                 );
     }
 
@@ -640,7 +640,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
         );
     }
     let response = format!(
-                "[MockAgent iter {}] Install llama.cpp in Runtime and point the Local Model node to a valid .gguf for real inference.",
+                "[MockAgent iter {}] Install llama.cpp in Runtime and point the Model node to a valid .gguf for real inference.",
                 iter
             );
     ctx.last_agent_output = response.clone();

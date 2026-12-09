@@ -1,4 +1,4 @@
-//! The product manual, built into the binary so the AI Architect can read it on any install
+//! The product manual, built into the binary so the Workflow Designer can read it on any install
 //! (desktop, CLI or container) without the repository being present. The chapters are the
 //! Markdown files under `docs/manual/`.
 

@@ -3,7 +3,7 @@
   <h1>Loors</h1>
   <p><strong>A local-first platform for AI agents and repeatable workflows, with a desktop studio, CLI and self-hosted web panel.</strong></p>
   <p>
-    Work with a coding agent, build visual <em>harnesses</em> with checks and retry limits,
+    Work with a coding agent, build visual <em>workflows</em> with checks and retry limits,
     and run them on demand, in CI/CD or as background services. Use embedded <code>llama.cpp</code> or connect to a model API.
   </p>
 
@@ -19,7 +19,7 @@
   <p>
     <a href="#get-started">Get started</a> ·
     <a href="#agent-mode">Agent Mode</a> ·
-    <a href="#harness-studio">Harness Studio</a> ·
+    <a href="#workflow-studio">Workflow Studio</a> ·
     <a href="#models">Models</a> ·
     <a href="#headless-cli-and-web-server">CLI &amp; server</a> ·
     <a href="docs/manual/README.md">Manual</a> ·
@@ -29,7 +29,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/harness-studio.jpg" alt="Harness Studio: node palette, a fix-the-tests loop on the canvas, and the setup checklist" width="100%" />
+  <img src="docs/screenshots/harness-studio.jpg" alt="Workflow Studio: node palette, a fix-the-tests loop on the canvas, and the setup checklist" width="100%" />
 </p>
 
 ## What Loors does
@@ -37,16 +37,16 @@
 | | |
 | :--- | :--- |
 | **Agent Mode** | Chat with an agent that reads, edits and tests your project, with file tree, live Git diff, a browser you share with the agent, subagents and four permission levels. |
-| **Harness Studio** | Build workflows on a visual canvas — *Coder → Tests → Judge → Loop Guard → Done* — that retry until a check passes, then run them again with one click. |
-| **AI Architect** | Describe a workflow in plain language and get a harness, or ask for a review of the one you have. You see every proposed change before it is applied. |
+| **Workflow Studio** | Build workflows on a visual canvas — *Coder → Tests → Judge → Loop Guard → Done* — that retry until a check passes, then run them again with one click. |
+| **Workflow Designer** | Describe a workflow in plain language and get the graph, or ask for a review of the one you have. You see every proposed change before it is applied. |
 | **Your models** | Local GGUF models on an embedded `llama.cpp` (CUDA, Vulkan, Metal or CPU), or OpenAI, Anthropic, Gemini, GitHub Models, OpenRouter, LM Studio, Ollama and custom endpoints. |
-| **Headless** | `loors-cli` runs agents, one-shot CI harnesses and background services triggered by cron, intervals, webhooks, Telegram or email. The self-hosted web panel includes per-token roles, JSONL audit logs and Prometheus metrics. |
+| **Headless** | `loors-cli` runs agents, one-shot CI workflows and background services triggered by cron, intervals, webhooks, Telegram or email. The self-hosted web panel includes per-token roles, JSONL audit logs and Prometheus metrics. |
 
 With a local model, inference happens on your machine. Cloud inference and tools that access external services can send data to those services.
 
 ## Documentation
 
-The **[Loors Manual](docs/manual/README.md)** explains how every part works and how to configure it: architecture, Agent Mode, Harness Studio, the node reference, models, integrations, human gates, the operator Inbox, documents and data, testing and operations, security, the full configuration reference, troubleshooting and a feature map. The AI Architect has the same manual built in, so you can ask it how something works. Contributors can start with the [architecture map](docs/architecture.md).
+The **[Loors Manual](docs/manual/README.md)** explains how every part works and how to configure it: architecture, Agent Mode, Workflow Studio, the node reference, models, integrations, human gates, the operator Inbox, documents and data, testing and operations, security, the full configuration reference, troubleshooting and a feature map. The Workflow Designer has the same manual built in, so you can ask it how something works. Contributors can start with the [architecture map](docs/architecture.md).
 
 ## Get started
 
@@ -63,25 +63,25 @@ For the desktop app, follow the steps below. For CI/CD or server deployments, se
 2. **Choose a model.** The welcome screen offers two paths:
    - **Local:** install `llama.cpp` in one click (your GPU is detected automatically), then download a GGUF model from the built-in Hugging Face browser or reuse one you already have.
    - **API:** open **Settings → APIs / Cloud**, pick a provider, paste your key or server URL, and load its models.
-3. **Start working.** Open **Agent Mode** (`Ctrl+1`) to work on a project, or **Harness Studio** (`Ctrl+2`) and press **+** to create a harness.
+3. **Start working.** Open **Agent Mode** (`Ctrl+1`) to work on a project, or **Workflow Studio** (`Ctrl+2`) and press **+** to create a workflow.
 
 > **Windows:** check the digital signature of the installer you download. Unsigned builds can trigger SmartScreen warnings or be blocked by Smart App Control on Windows 11.
 
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/agent-mode.jpg" alt="Agent Mode with a project, a model and a task in the composer" /></td>
-    <td width="50%"><img src="docs/screenshots/new-harness.jpg" alt="New harness dialog: describe it, start from a template, or create a basic harness" /></td>
+    <td width="50%"><img src="docs/screenshots/new-harness.jpg" alt="New workflow dialog: describe it, start from a template, or create a basic workflow" /></td>
   </tr>
   <tr>
     <td align="center"><sub>Agent Mode</sub></td>
-    <td align="center"><sub>Creating a harness</sub></td>
+    <td align="center"><sub>Creating a workflow</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/ai-architect.jpg" alt="AI Architect panel with suggested starting points" /></td>
-    <td width="50%"><img src="docs/screenshots/harness-studio-light.jpg" alt="Harness Studio in the light theme" /></td>
+    <td width="50%"><img src="docs/screenshots/ai-architect.jpg" alt="Workflow Designer panel with suggested starting points" /></td>
+    <td width="50%"><img src="docs/screenshots/harness-studio-light.jpg" alt="Workflow Studio in the light theme" /></td>
   </tr>
   <tr>
-    <td align="center"><sub>AI Architect</sub></td>
+    <td align="center"><sub>Workflow Designer</sub></td>
     <td align="center"><sub>Light theme</sub></td>
   </tr>
 </table>
@@ -117,17 +117,17 @@ The `LOORS_SHELL_ISOLATION` environment variable overrides this setting.
 
 These controls make the agent easier to supervise; they do not guarantee that its changes are correct. Review the diff and the check results before you rely on them.
 
-## Harness Studio
+## Workflow Studio
 
-A harness is a workflow you can run again: a task, the steps that work on it, and the checks that decide whether to finish, retry or stop.
+A **workflow** is a saved graph you can run again (a `*.loors.json` file): a task, the steps that work on it, and the checks that decide whether to finish, retry or stop.
 
-### Creating a harness
+### Creating a workflow
 
-Press **+** next to the harness tabs and choose how to start:
+Press **+** next to the workflow tabs and choose how to start:
 
-- **Describe it** — write what you want; the AI Architect builds the graph in a new tab.
-- **Start from a template** — each card shows the steps and what the harness produces.
-- **Basic harness** — *Task → Agent → Output*, ready to edit.
+- **Describe it** — write what you want; the Workflow Designer builds the graph in a new tab.
+- **Start from a template** — each card shows the steps and what the workflow produces.
+- **Basic workflow** — *Task → Agent → Output*, ready to edit.
 
 The right panel then shows a **setup checklist** — project folder, task and model, editable in place — and **Run** tells you how many steps are still missing until everything is ready.
 
@@ -136,20 +136,20 @@ The right panel then shows a **setup checklist** — project folder, task and mo
 - Click a node in the palette to add it **after the selected step**, already connected; drag it to place it anywhere.
 - Hover a node and press its **+** to choose the next step from a searchable menu, or double-click empty canvas to add a node there.
 - Use the toolbar under the canvas to zoom, fit the view, arrange the graph automatically, or dim resource connections.
-- Edit any node in the **Inspector**, undo and redo changes, run from any node with **Run from here**, and keep several harnesses open in tabs, running at the same time.
+- Edit any node in the **Inspector**, undo and redo changes, run from any node with **Run from here**, and keep several workflows open in tabs, running at the same time.
 
 ### Nodes
 
 | Group | Nodes |
 | :--- | :--- |
-| **Essentials** | Task Input, Trigger (webhook, cron, interval, Telegram, email), Agent, Shell / Test, LLM Judge / Router, LLM Dispatcher, Loop Guard, For Each, JSON Validator, Transform Data, Output |
+| **Essentials** | Task Input, Trigger (webhook, cron, interval, Telegram, email), Agent, Run Command, LLM Judge, LLM Router, Loop Guard, For Each, JSON Validator, Transform Data, Output |
 | **Documents** | Read Document, Compare Documents, Create Excel, Create CSV, Create Word, Create PDF |
-| **Context & resources** | Model (GGUF or API), Knowledge / RAG, Memory / State File, Workspace |
-| **Advanced** | Condition, Human Gate, Git Checkpoint, Context Compactor, HTTP Request, Email, Database, Notify, Skill, MCP Server, Parallel Fan-Out, Swarm, Subgraph |
-| **Research** | Verifier (independent check that catches cheating), Research Notes, Knowledge Ingest, Python Kernel, Parallel Map, Select |
+| **Context & resources** | Model (GGUF or API), Knowledge Search, State File, Workspace |
+| **Advanced** | Condition, Human Gate, Git Snapshot, Context Compactor, HTTP Request, Email, Database, Notify, Skill, MCP Server, Parallel Branches, Agent Team, Subgraph |
+| **Research** | Verifier (independent check that detects tampering and rule violations), Research Notebook, Knowledge Ingest, Python Kernel, Parallel Map, Select Result |
 | **Custom** | Your own nodes, created from the palette |
 
-Harnesses can also set global run budgets (time and model calls), transform JSON with JSON Pointer paths, and write files with `{{run_id}}` in the path so each run keeps its own output.
+Workflows can also set global run budgets (time and model calls), transform JSON with JSON Pointer paths, and write files with `{{run_id}}` in the path so each run keeps its own output.
 
 ### Templates
 
@@ -161,9 +161,9 @@ Harnesses can also set global run budgets (time and model calls), transform JSON
 | **Review a repository with a swarm** | A repository and an optional focus area | A prioritised PDF report with file references and the swarm board transcript |
 | **Research loop** | A question and a check an independent verifier can run | Parallel attempts that share one research notebook (claims, evidence, dead ends, scores); the loop stops when scores stall, and Run again continues the same notebook |
 
-### AI Architect
+### Workflow Designer
 
-The **AI Architect** tab next to the Inspector designs and edits harnesses with you. It can inspect your workspace with read-only tools, propose a new harness or a patch to the current one, and show each proposal as a list of changes that you apply — and undo — with one click.
+The **Workflow Designer** tab next to the Inspector designs and edits workflows with you. It can inspect your workspace with read-only tools, propose a new workflow or a patch to the current one, and show each proposal as a list of changes that you apply — and undo — with one click.
 
 ## Models
 
@@ -184,30 +184,30 @@ Streaming support for **OpenAI**, **Anthropic** (including extended thinking and
 | Use case | Command |
 | :--- | :--- |
 | Work on a project from a terminal | `agent` |
-| Check a harness before deploying | `validate` |
-| Execute a harness once in CI/CD | `run` |
-| Keep one triggered harness running | `up` |
-| Host several triggered harnesses in one process | `daemon` |
+| Check a workflow before deploying | `validate` |
+| Execute a workflow once in CI/CD | `run` |
+| Keep one triggered workflow running | `up` |
+| Host several triggered workflows in one process | `daemon` |
 | Host the web panel, HTTP API and event stream | `serve` |
 
-Use the Trigger node to set the schedule or event source and choose whether overlapping runs are skipped, queued or run in parallel. Run `validate --service` before deploying a triggered harness.
+Use the Trigger node to set the schedule or event source and choose whether overlapping runs are skipped, queued or run in parallel. Run `validate --service` before deploying a triggered workflow.
 
 ```bash
 # Run an agent in an isolated Git worktree with explicit loop/inference budgets
 loors-cli agent --worktree --model /path/to/model.gguf --backend vulkan \
   --context 16384 --max-iterations 25 --max-inferences 60 "Fix the failing test"
 
-# Validate a harness (and its embedded trigger) in CI/CD before deploying
+# Validate a workflow (and its embedded trigger) in CI/CD before deploying
 loors-cli validate ./hourly-audit.loors.json --service --json
 
-# Run a harness once, save output to a file, or stream JSONL events + token/cost usage
-loors-cli run ./my-harness.loors.json --workspace ./repo --prompt "Fix failing tests" --output ./report.md --quiet
-loors-cli run ./my-harness.loors.json --jsonl
+# Run a workflow once, save output to a file, or stream JSONL events + token/cost usage
+loors-cli run ./my-workflow.loors.json --workspace ./repo --prompt "Fix failing tests" --output ./report.md --quiet
+loors-cli run ./my-workflow.loors.json --jsonl
 
-# Keep a single self-contained harness running via its embedded Trigger node (cron, webhook, Telegram, email)
+# Keep a single self-contained workflow running via its embedded Trigger node (cron, webhook, Telegram, email)
 loors-cli --data-dir /var/lib/loors up ./telegram-bot.loors.json --id tg-bot --health-port 7701
 
-# Run multiple independent harnesses asynchronously in one process (with /health and Prometheus /metrics)
+# Run multiple independent workflows asynchronously in one process (with /health and Prometheus /metrics)
 loors-cli --data-dir /var/lib/loors daemon --dir ./workflows --health-host 127.0.0.1 --health-port 7701 --jsonl
 
 # Serve the web panel, REST/RPC API, SSE stream, and /metrics with multi-token RBAC & JSONL audit logs
@@ -230,8 +230,8 @@ loors-cli update
 
 | Exit code | Meaning |
 | :--- | :--- |
-| `0` | The harness completed |
-| `1` | The harness failed, was blocked by `--on-human-gate=fail`, or the configuration is invalid |
+| `0` | The workflow completed |
+| `1` | The workflow failed, was blocked by `--on-human-gate=fail`, or the configuration is invalid |
 | `2` | A run budget (`--timeout`, `--max-llm-calls`) or a Loop Guard was exhausted |
 | `130` | Interrupted with `Ctrl+C` (`SIGINT`) or `SIGTERM`; active runs, `llama-server` and the browser are shut down cleanly |
 
@@ -246,7 +246,7 @@ export OPENAI_API_KEY="sk-..."
 # Headless Web Panel + REST/RPC/SSE API + /metrics on 127.0.0.1:7700
 docker compose up -d --build loors-server
 
-# Also run all *.loors.json harnesses in ./workflows/ asynchronously on 127.0.0.1:7701 (/health & /metrics)
+# Also run all *.loors.json workflows in ./workflows/ asynchronously on 127.0.0.1:7701 (/health & /metrics)
 docker compose --profile daemon up -d --build
 ```
 
@@ -258,12 +258,12 @@ Shell nodes in `linux-standard` mode require working unprivileged user namespace
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Ctrl+1` / `Ctrl+2` | Agent Mode / Harness Studio |
-| `Ctrl+S` | Save the current harness |
+| `Ctrl+1` / `Ctrl+2` | Agent Mode / Workflow Studio |
+| `Ctrl+S` | Save the current workflow |
 | `Ctrl+B` | Show or hide the left panel |
 | `Ctrl+Shift+B` | Show or hide the right panel |
-| `Ctrl+J` | Show or hide the harness console |
-| `Ctrl+Enter` | Build a described harness in the **New harness** dialog |
+| `Ctrl+J` | Show or hide the workflow console |
+| `Ctrl+Enter` | Build a described workflow in the **New workflow** dialog |
 
 Use `Cmd` instead of `Ctrl` on macOS. Language (English or Spanish) and theme (dark, light or system) are in **Settings → General**.
 
@@ -321,17 +321,17 @@ loors/
 ├── src/                          React 19 + TypeScript UI (React Flow, Zustand)
 │   ├── App.tsx                   Entry of the app shell
 │   ├── app/                      Studio shell: state hook, rail, workspace, overlays
-│   ├── components/               Agent Mode (agent/), Inspector, Models, AI Architect, Settings, dialogs
+│   ├── components/               Agent Mode (agent/), Inspector, Models, Workflow Designer, Settings, dialogs
 │   ├── lib/bridge.ts             Desktop (Tauri) / web (HTTP RPC) transport
 │   ├── store/                    Zustand store, one slice per concern (canvas, runs, tabs, persistence)
-│   ├── templates/harnesses.ts    Built-in harness templates
+│   ├── templates/workflows.ts    Built-in workflow templates
 │   ├── types/workflow-contract.json  Node ports and resume policies shared by Studio, CLI and engine
 │   └── i18n.ts                   English and Spanish strings
 ├── src-tauri/                    Rust backend (Tauri v2 desktop + pure headless CLI)
 │   ├── src/
 │   │   ├── agent_chat/           Agent loop, sub-agents, permissions, sessions, checkpoints
-│   │   ├── architect/            AI Architect and its read-only workspace tools
-│   │   ├── engine/               Harness executor, gates, verifier, kernel, ingest, research store, swarm, data rules
+│   │   ├── architect/            Workflow Designer and its read-only workspace tools
+│   │   ├── engine/               Workflow executor, gates, verifier, kernel, ingest, research store, swarm, data rules
 │   │   ├── inference/            llama.cpp manager, cloud APIs, GGUF metadata, token/cost accounting
 │   │   ├── runtime/, models/     GPU detection, llama.cpp installer, model files and downloads
 │   │   ├── tools/                Files, shell sandbox, CDP browser, documents, web, background tasks
@@ -342,7 +342,7 @@ loors/
 │   │   ├── desktop.rs            Desktop Tauri commands & window setup (`desktop` feature)
 │   │   └── bin/loors-cli.rs      Headless CLI entry point
 │   └── tests/cli_e2e.rs          Subprocess E2E tests for `loors-cli`
-├── docs/manual/                  The Loors Manual (also built into the AI Architect)
+├── docs/manual/                  The Loors Manual (also built into the Workflow Designer)
 ├── docs/architecture.md          Code map for contributors
 ├── Dockerfile                    Multi-stage pure headless container build
 ├── docker-compose.yml            Reference headless server + daemon stack

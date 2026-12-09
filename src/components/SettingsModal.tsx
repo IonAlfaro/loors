@@ -353,8 +353,8 @@ export function SettingsModal({
                     <span>
                       <strong>{locale === "es" ? "Guardar automáticamente" : "Autosave changes"}</strong>
                       <small>{locale === "es"
-                        ? "Guarda los arneses de la biblioteca cuando dejas de editar y al cerrar la pestaña."
-                        : "Saves library harnesses after you stop editing and when you close a tab."}</small>
+                        ? "Guarda los flujos de trabajo de la biblioteca cuando dejas de editar y al cerrar la pestaña."
+                        : "Saves library workflows after you stop editing and when you close a tab."}</small>
                     </span>
                     <input type="checkbox" role="switch" checked={autoSaveHarnesses}
                       onChange={(event) => setAutoSaveHarnesses(event.target.checked)} />
@@ -371,7 +371,7 @@ export function SettingsModal({
                       ["onlyWhenUnfocused", "Only when Loors is in the background", "Solo si Loors está en segundo plano", "No interrupts you while you are looking at the app.", "No te interrumpe mientras miras la aplicación."],
                       ["gates", "Human gates", "Decisiones humanas", "A gate is waiting or has escalated.", "Una gate espera o se ha escalado."],
                       ["agentRequests", "Agent permissions and questions", "Permisos y preguntas del agente", "The agent asks to run a tool or needs an answer.", "El agente pide ejecutar una herramienta o necesita una respuesta."],
-                      ["runs", "Run finished or failed", "Ejecución terminada o fallida", "A harness run ends.", "Termina una ejecución de arnés."],
+                      ["runs", "Run finished or failed", "Ejecución terminada o fallida", "A workflow run ends.", "Termina una ejecución de flujo de trabajo."],
                       ["agentTurns", "Agent turn finished", "Turno del agente terminado", "Every time the agent finishes answering.", "Cada vez que el agente termina de responder."],
                     ] as const).map(([key, en, es, descEn, descEs]) => (
                       <label key={key} className="settings-toggle-row">
@@ -486,7 +486,7 @@ export function SettingsModal({
                   <summary className="settings-group-title">{locale === "es" ? "Atajos de teclado" : "Keyboard shortcuts"}</summary>
                   <div className="settings-shortcuts-list">
                     <div className="settings-shortcut-row">
-                      <span>{locale === "es" ? "Guardar arnés actual" : "Save current harness"}</span>
+                      <span>{locale === "es" ? "Guardar flujo de trabajo actual" : "Save current workflow"}</span>
                       <kbd>Ctrl + S</kbd>
                     </div>
                     <div className="settings-shortcut-row">
@@ -494,7 +494,7 @@ export function SettingsModal({
                       <kbd>Ctrl + 1</kbd>
                     </div>
                     <div className="settings-shortcut-row">
-                      <span>{locale === "es" ? "Cambiar a Arneses" : "Switch to Harnesses"}</span>
+                      <span>{locale === "es" ? "Cambiar a flujos de trabajo" : "Switch to Workflows"}</span>
                       <kbd>Ctrl + 2</kbd>
                     </div>
                     <div className="settings-shortcut-row">

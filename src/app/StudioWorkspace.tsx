@@ -176,7 +176,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                 : "A local draft copy could not be saved. Unsaved changes may be lost when Studio closes."}
             </div>
           )}
-          <div className="harness-tabbar harness-header" role="tablist" aria-label="Harness tabs">
+          <div className="harness-tabbar harness-header" role="tablist" aria-label="Workflow tabs">
             <PanelToggle side="left" locale={locale} />
             <div className="harness-tabs-scroll">
               {harnessTabs.map((tab, tabIndex) => {
@@ -231,7 +231,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                         className="harness-tab-rename"
                         autoFocus
                         value={workflowName}
-                        aria-label={locale === "es" ? "Nombre del arnés" : "Harness name"}
+                        aria-label={locale === "es" ? "Nombre del flujo de trabajo" : "Workflow name"}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => setWorkflowName(e.target.value)}
                         onBlur={() => setRenamingHarness(false)}
@@ -245,7 +245,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                         className="harness-tab-title truncate-text"
                         onDoubleClick={() => { if (isActive) setRenamingHarness(true); }}
                       >
-                        {visibleTitle || (locale === "es" ? "Arnés" : "Harness")}
+                        {visibleTitle || (locale === "es" ? "Flujo de trabajo" : "Workflow")}
                       </span>
                     )}
                     {tabDirty && <span className="harness-tab-unsaved" aria-label={documentStatus} />}
@@ -279,8 +279,8 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
               <button
                   type="button"
                   className="icon-btn harness-save-btn"
-                  title={justSaved ? (locale === "es" ? "Guardado" : "Saved") : (locale === "es" ? "Guardar arnés (Ctrl+S)" : "Save harness (Ctrl+S)")}
-                  aria-label={locale === "es" ? "Guardar arnés" : "Save harness"}
+                  title={justSaved ? (locale === "es" ? "Guardado" : "Saved") : (locale === "es" ? "Guardar flujo de trabajo (Ctrl+S)" : "Save workflow (Ctrl+S)")}
+                  aria-label={locale === "es" ? "Guardar flujo de trabajo" : "Save workflow"}
                   onClick={() => void handleSaveWorkflow(false)}
                 >
                   {justSaved ? <Check size={16} className="u-success" /> : <Save size={16} />}
@@ -335,7 +335,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                 }}
               >
                 <strong style={{ color: "var(--text)", fontSize: 15 }}>
-                  {locale === "es" ? "No hay ningún arnés cargado" : "No harness loaded"}
+                  {locale === "es" ? "No hay ningún flujo de trabajo cargado" : "No workflow loaded"}
                 </strong>
                 <span style={{ fontSize: 13 }}>
                   {locale === "es"
@@ -345,7 +345,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                 <div style={{ display: "flex", gap: 8 }}>
                   <button type="button" className="btn-primary" onClick={() => { setStudioWelcome(false); setLauncherOpen(true); }}>
                     <Plus size={14} />
-                    <span>{locale === "es" ? "Nuevo arnés" : "New harness"}</span>
+                    <span>{locale === "es" ? "Nuevo flujo de trabajo" : "New workflow"}</span>
                   </button>
                   <button type="button" className="btn-secondary" onClick={() => setIoOpen(true)}>
                     <FolderOpen size={14} />
@@ -656,7 +656,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                     }
                   }, 30);
                 }
-                const applied = opts.summary || (locale === "es" ? `Arnés aplicado: ${wf.name}` : `Harness applied: ${wf.name}`);
+                const applied = opts.summary || (locale === "es" ? `Flujo de trabajo aplicado: ${wf.name}` : `Workflow applied: ${wf.name}`);
                 setHarnessNotice({ tabId, text: applied });
                 if (shouldSave) {
                   void saveHarness(tabId, true).catch((error) => setBanner(saveFailure(error)));

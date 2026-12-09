@@ -115,7 +115,7 @@ pub(super) fn parse_dispatcher_verdict(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("Clasificado por LLM Dispatcher")
+        .unwrap_or("Classified by LLM Router")
         .to_string();
 
     if route_raw.eq_ignore_ascii_case("fallback") {

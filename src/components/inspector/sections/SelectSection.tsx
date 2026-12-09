@@ -19,7 +19,7 @@ export function SelectSection({ ctx }: { ctx: InspectorCtx }) {
               <input type="checkbox" checked={cfg.requirePass !== false}
                 onChange={(e) => updateNodeConfig(node.id, { requirePass: e.target.checked })} />
               <span>{L("Only attempts that passed a Verifier", "Solo intentos que pasaron un Verifier")}</span>
-              <small>{L("Off: any finished attempt may be chosen (never one that cheated).", "Desactivado: puede elegirse cualquier intento terminado (nunca uno con trampa).")}</small>
+              <small>{L("Off: any finished attempt may be chosen (never one that broke a rule).", "Desactivado: puede elegirse cualquier intento terminado (nunca uno que incumpla una regla).")}</small>
             </label>
             <label className="check-inline">
               <input type="checkbox" checked={cfg.dedupe !== false}

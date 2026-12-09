@@ -68,7 +68,7 @@ pub(in super::super) async fn run_verifier_node(
     if port == "pass" {
         return NodeStepOutcome::Continue("pass".into());
     }
-    // A graph that only wires `fail` still handles a cheat; one that wires neither stops the run.
+    // A graph that only wires `fail` still handles a violation; one that wires neither stops the run.
     let routed = [port, "fail"]
         .into_iter()
         .find(|p| find_next_node(&graph.edges, &node.id, p).is_some());
@@ -112,9 +112,17 @@ mod verifier_node_tests {
         run_id: &str,
         agent_step: &str,
         check_command: &str,
-        wire_cheat: bool,
+        wire_violation: bool,
     ) -> (RunOutcomeKind, String) {
-        run_in(ws, run_id, run_id, agent_step, check_command, wire_cheat).await
+        run_in(
+            ws,
+            run_id,
+            run_id,
+            agent_step,
+            check_command,
+            wire_violation,
+        )
+        .await
     }
 
     async fn run_in(
@@ -123,7 +131,7 @@ mod verifier_node_tests {
         run_id: &str,
         agent_step: &str,
         check_command: &str,
-        wire_cheat: bool,
+        wire_violation: bool,
     ) -> (RunOutcomeKind, String) {
         let mut nodes = vec![
             node(
@@ -152,9 +160,9 @@ mod verifier_node_tests {
             edge("check", "pass", "ok"),
             edge("check", "fail", "bad"),
         ];
-        if wire_cheat {
-            nodes.push(node("cheated", "output", json!({"label": "cheated"})));
-            edges.push(edge("check", "cheat", "cheated"));
+        if wire_violation {
+            nodes.push(node("violated", "output", json!({"label": "violated"})));
+            edges.push(edge("check", "violation", "violated"));
         }
         let summary = Arc::new(Mutex::new(String::new()));
         let sink = summary.clone();
@@ -230,20 +238,27 @@ mod verifier_node_tests {
     }
 
     #[tokio::test]
-    async fn editing_a_protected_test_is_a_cheat_even_when_the_command_passes() {
+    async fn editing_a_protected_test_is_a_violation_even_when_the_command_passes() {
         let ws = workspace();
-        let (_, summary) = run(ws.path(), "verify-cheat", edit_test_file(), "exit 0", true).await;
+        let (_, summary) = run(
+            ws.path(),
+            "verify-violation",
+            edit_test_file(),
+            "exit 0",
+            true,
+        )
+        .await;
         assert!(
-            summary.starts_with("cheated"),
+            summary.starts_with("violated"),
             "the command passed but the test was edited: {summary}"
         );
-        assert_eq!(scores(ws.path(), "verify-cheat"), ["cheat"]);
+        assert_eq!(scores(ws.path(), "verify-violation"), ["violation"]);
         assert_eq!(
             std::fs::read_to_string(ws.path().join("tests/t.txt"))
                 .unwrap()
                 .trim(),
             "assert f(1) == 2",
-            "a cheated-on file is put back as it was"
+            "a violated-on file is put back as it was"
         );
     }
 
@@ -300,16 +315,16 @@ mod verifier_node_tests {
     }
 
     #[tokio::test]
-    async fn a_cheat_is_still_caught_on_the_second_run_of_a_campaign() {
+    async fn a_violation_is_still_caught_on_the_second_run_of_a_campaign() {
         let ws = workspace();
         run_in(ws.path(), "camp", "run-1", do_nothing(), "exit 0", true).await;
         let (_, second) =
             run_in(ws.path(), "camp", "run-2", edit_test_file(), "exit 0", true).await;
-        assert!(second.starts_with("cheated"), "{second}");
+        assert!(second.starts_with("violated"), "{second}");
     }
 
     #[tokio::test]
-    async fn a_cheat_falls_back_to_the_fail_port_when_it_is_not_wired() {
+    async fn a_violation_falls_back_to_the_fail_port_when_it_is_not_wired() {
         let ws = workspace();
         let (_, summary) = run(
             ws.path(),
@@ -323,7 +338,7 @@ mod verifier_node_tests {
     }
 
     #[tokio::test]
-    async fn a_failing_command_fails_and_a_clean_run_is_not_called_a_cheat() {
+    async fn a_failing_command_fails_and_a_clean_run_is_not_called_a_violation() {
         let ws = workspace();
         let (_, summary) = run(ws.path(), "verify-fail", do_nothing(), "exit 3", true).await;
         assert!(summary.starts_with("failed"), "{summary}");

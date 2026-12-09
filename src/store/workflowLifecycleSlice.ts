@@ -31,7 +31,7 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
         ? prevNodeModel
         : "");
     const shortModelTitle =
-      effectiveModel.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Local Model (GGUF)";
+      effectiveModel.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Model";
     const prevWorkspace = String(
       prevNodes.find((n) => n.data.kind === "task_input")?.data.config.workspace ?? "."
     );
@@ -107,8 +107,9 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
     ];
 
     graphDocumentHistory.delete(get().activeHarnessTabId);
+    get().bumpArchitectEpoch(get().activeHarnessTabId);
     set({
-      workflowName: "nuevo-arnes",
+      workflowName: "nuevo-flujo",
       nodes: baseNodes,
       edges: baseEdges,
       selectedNodeId: null,
@@ -117,7 +118,7 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
       pendingGate: null,
       harnessTabs: get().harnessTabs.map((t) =>
         t.id === get().activeHarnessTabId
-          ? { ...t, workflowName: "nuevo-arnes", runStatus: "idle", pendingGate: null }
+          ? { ...t, workflowName: "nuevo-flujo", runStatus: "idle", pendingGate: null }
           : t
       ),
     });

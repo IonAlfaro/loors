@@ -153,7 +153,7 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 <div className="permission-card" style={{ borderColor: "color-mix(in srgb, var(--accent) 50%, transparent)" }}>
                   <div className="permission-head">
                     <Zap size={16} className="u-accent-fg" />
-                    <span>{locale === "es" ? "El arnés está usando llama-server (GPU) ahora mismo" : "A harness is using llama-server (GPU) right now"}</span>
+                    <span>{locale === "es" ? "El flujo de trabajo está usando llama-server (GPU) ahora mismo" : "A workflow is using llama-server (GPU) right now"}</span>
                   </div>
                   <div className="permission-actions">
                     <button
@@ -161,7 +161,7 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       className="btn-primary"
                       onClick={() => void sendTurn(gpuBusyPrompt, true)}
                     >
-                      {locale === "es" ? "Detener arnés y enviar ahora" : "Stop harness and send now"}
+                      {locale === "es" ? "Detener flujo de trabajo y enviar ahora" : "Stop workflow and send now"}
                     </button>
                     <button
                       type="button"

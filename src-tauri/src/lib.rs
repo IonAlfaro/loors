@@ -289,7 +289,7 @@ fn write_library_workflow(
             .open(path)
             .map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    format!("A harness is already saved at «{}».", path.display())
+                    format!("A workflow is already saved at «{}».", path.display())
                 } else {
                     format!("Could not save the workflow: {e}")
                 }
@@ -309,7 +309,7 @@ fn write_library_workflow(
 #[test]
 fn new_library_workflow_preserves_existing_file_on_collision() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("harness.loors.json");
+    let path = dir.path().join("workflow.loors.json");
     write_library_workflow(&path, "original", true).unwrap();
     let error = write_library_workflow(&path, "replacement", true).unwrap_err();
     assert!(error.contains("already saved"));
@@ -613,28 +613,11 @@ pub(crate) async fn find_workspace_files(
     workspace: String,
     query: String,
 ) -> Result<Vec<String>, String> {
-    let result = tools::execute_tool_result_cancellable(
-        &workspace,
-        "find_files",
-        &serde_json::json!({ "pattern": query.trim() }),
-        None,
-    )
-    .await;
-    if result.status.record_status() != "success" {
-        return Err(result.error.unwrap_or(result.output));
-    }
-    if result.output.starts_with("No files found matching") {
-        return Ok(Vec::new());
-    }
-    Ok(result
-        .output
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| {
-            !l.is_empty() && *l != "[Partial listing: traversal limit or inaccessible entries]"
-        })
-        .take(600)
-        .collect())
+    // The Files panel has its own scan: the agent's `find_files` tool stops after 100 matches
+    // and walks folders in disk order, so one big subfolder could hide the rest of the project.
+    tokio::task::spawn_blocking(move || tools::scan_project_files(&workspace, &query))
+        .await
+        .map_err(|_| "The file scan failed.".to_string())?
 }
 
 pub(crate) async fn read_workspace_file_preview(

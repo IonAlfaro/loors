@@ -9,7 +9,7 @@ export function GitCheckpointSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("Git Checkpoint mode", "Modo de Git Checkpoint")}</span>
+              <span>{L("Git Snapshot mode", "Modo de Git Snapshot")}</span>
               <select
                 value={String(cfg.mode ?? "diff")}
                 onChange={(e) =>

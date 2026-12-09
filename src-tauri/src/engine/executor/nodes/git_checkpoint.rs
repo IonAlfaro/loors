@@ -83,7 +83,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
             log(
                 iter,
                 LogStreamKind::System,
-                format!("Git Checkpoint: {label}"),
+                format!("Git Snapshot: {label}"),
             );
         }
         _ => {
