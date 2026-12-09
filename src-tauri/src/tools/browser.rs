@@ -163,7 +163,9 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         *guard = Some(browser);
     }
 
-    let session = guard.as_mut().unwrap();
+    let session = guard
+        .as_mut()
+        .expect("browser session was initialised above");
     let agent_session_key = args
         .get("__session_id")
         .and_then(|v| v.as_str())

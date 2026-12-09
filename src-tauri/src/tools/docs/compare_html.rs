@@ -298,9 +298,11 @@ pub fn extract_html_page_meta(html: &str) -> String {
     let mut seen_imgs: Vec<String> = Vec::new();
 
     // 1. <meta property="og:image" content="..."> or <meta name="twitter:image" content="...">
-    let re_meta = Regex::new(r#"(?is)<meta\b[^>]*>"#).unwrap();
-    let re_prop = Regex::new(r#"(?is)\b(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap();
-    let re_content = Regex::new(r#"(?is)\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap();
+    let re_meta = Regex::new(r#"(?is)<meta\b[^>]*>"#).expect("static regex is valid");
+    let re_prop = Regex::new(r#"(?is)\b(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
+        .expect("static regex is valid");
+    let re_content = Regex::new(r#"(?is)\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')"#)
+        .expect("static regex is valid");
 
     let mut published_date: Option<String> = None;
 
@@ -341,7 +343,8 @@ pub fn extract_html_page_meta(html: &str) -> String {
 
     // 2. Fallback: JSON-LD "datePublished":"YYYY-MM-DD..."
     if published_date.is_none() {
-        let re_ld_date = Regex::new(r#""datePublished"\s*:\s*"([^"]{8,40})""#).unwrap();
+        let re_ld_date =
+            Regex::new(r#""datePublished"\s*:\s*"([^"]{8,40})""#).expect("static regex is valid");
         if let Some(cap) = re_ld_date.captures(html) {
             published_date = Some(cap[1].to_string());
         }
@@ -354,7 +357,7 @@ pub fn extract_html_page_meta(html: &str) -> String {
     let re_img = Regex::new(
         r#"(?is)<img\b[^>]*\b(?:src|data-src)\s*=\s*(?:"(https?://[^"]+)"|'(https?://[^']+)')"#,
     )
-    .unwrap();
+    .expect("static regex is valid");
     let mut extra_imgs = Vec::new();
     for cap in re_img.captures_iter(html) {
         let raw_u = cap
@@ -403,13 +406,14 @@ pub fn html_to_clean_markdown(html: &str) -> String {
     // Drop script, style, svg, noscript blocks cleanly
     let re_noise =
         Regex::new(r"(?is)<(script|style|svg|noscript)\b[^>]*>.*?</(script|style|svg|noscript)>")
-            .unwrap();
+            .expect("static regex is valid");
     let no_noise = re_noise.replace_all(html, " ");
 
     // Convert <a href="URL">TEXT</a> -> [TEXT](URL)
     let re_link =
-        Regex::new(r#"(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>(.*?)</a>"#).unwrap();
-    let re_tags = Regex::new(r"<[^>]+>").unwrap();
+        Regex::new(r#"(?is)<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>(.*?)</a>"#)
+            .expect("static regex is valid");
+    let re_tags = Regex::new(r"<[^>]+>").expect("static regex is valid");
 
     let with_links = re_link.replace_all(&no_noise, |caps: &regex::Captures| {
         let raw_href = caps
@@ -438,7 +442,8 @@ pub fn html_to_clean_markdown(html: &str) -> String {
 
     // Preserve newlines at block boundaries
     let re_blocks =
-        Regex::new(r"(?i)</?(p|div|li|tr|h[1-6]|br|section|article|blockquote)\b[^>]*>").unwrap();
+        Regex::new(r"(?i)</?(p|div|li|tr|h[1-6]|br|section|article|blockquote)\b[^>]*>")
+            .expect("static regex is valid");
     let blocked = re_blocks.replace_all(&with_links, "\n");
     let stripped = re_tags.replace_all(&blocked, " ");
     let decoded = decode_xml_entities(&stripped);

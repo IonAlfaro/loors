@@ -34,7 +34,8 @@ pub(in crate::engine::executor) async fn run_custom_node(
                     let (port_res, model_profile) = if is_cloud {
                         (Ok(None), crate::inference::ModelTuningProfile::default())
                     } else {
-                        let rt = installed_runtime.unwrap();
+                        let rt = installed_runtime
+                            .expect("installed runtime is resolved before local inference");
                         let raw_ctx = config_u64(model_node, "contextSize", 0) as u32;
                         let (load_cfg, prof) = resolve_load_config_with_profile(
                             rt.binary_path,

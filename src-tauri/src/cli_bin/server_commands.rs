@@ -167,7 +167,10 @@ pub(super) async fn cmd_workflows(args: &[String]) -> i32 {
     };
     let val = list_workflows_json();
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&val).unwrap());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&val).expect("JSON value is serialisable")
+        );
     } else if let Some(arr) = val.as_array() {
         if arr.is_empty() {
             println!("No saved workflows in library.");
@@ -194,7 +197,10 @@ pub(super) async fn cmd_models(args: &[String]) -> i32 {
     };
     let val = list_models_json();
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&val).unwrap());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&val).expect("JSON value is serialisable")
+        );
     } else {
         println!("Local GGUF models:");
         if let Some(arr) = val["local"].as_array() {
@@ -253,7 +259,10 @@ pub(super) async fn cmd_update(args: &[String]) -> i32 {
         }
     };
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&release).unwrap());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&release).expect("JSON value is serialisable")
+        );
         return 0;
     }
     if !release.update_available {
@@ -322,7 +331,10 @@ pub(super) async fn cmd_status(args: &[String]) -> i32 {
     };
     let val = status_json();
     if json_mode {
-        println!("{}", serde_json::to_string_pretty(&val).unwrap());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&val).expect("JSON value is serialisable")
+        );
     } else {
         println!("Loors v{}", val["version"].as_str().unwrap_or("0.1.0"));
         println!(
