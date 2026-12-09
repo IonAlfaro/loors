@@ -9,7 +9,7 @@ const issuesFor = (verifierConfig) =>
     [{ id: "e", source: "in", sourceHandle: "exec", target: "v", targetHandle: "exec" }],
   ).filter((issue) => issue.nodeId === "v");
 
-test("a verifier that checks with a command needs one before the harness can run", () => {
+test("a verifier that checks with a command needs one before the workflow can run", () => {
   assert.equal(issuesFor({ runner: "command", command: "" })[0]?.field, "command");
   assert.equal(issuesFor({ command: "  " })[0]?.field, "command", "the runner defaults to command");
   assert.equal(issuesFor({ runner: "rerun" })[0]?.field, "command");

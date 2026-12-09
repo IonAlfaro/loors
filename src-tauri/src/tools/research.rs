@@ -2,7 +2,7 @@
 //!
 //! `research_record` writes a claim, evidence, source, dead end or question; `research_recall`
 //! reads the notebook back (a summary, what is open, what was already ruled out, a search).
-//! They only work inside a harness run, which owns the store; there is no store in a plain chat.
+//! They only work inside a workflow run, which owns the store; there is no store in a plain chat.
 //! An agent cannot write scores or the engine's reserved keys: see `Store::record`.
 use super::ToolResult;
 use crate::engine::research_store::{self, kind_name, Kind};
@@ -61,7 +61,7 @@ pub fn recall_definition() -> Value {
 
 pub fn run(name: &str, args: &Value) -> ToolResult {
     let Some(store) = research_store::current() else {
-        return ToolResult::failed("The research notebook only exists inside a harness run.");
+        return ToolResult::failed("The research notebook only exists inside a workflow run.");
     };
     match name {
         "research_record" => {
@@ -232,7 +232,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_run_there_is_no_notebook() {
         let result = run("research_recall", &json!({}));
-        assert!(result.error.unwrap().contains("inside a harness run"));
+        assert!(result.error.unwrap().contains("inside a workflow run"));
     }
 
     #[test]

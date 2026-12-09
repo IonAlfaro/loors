@@ -4,7 +4,7 @@
 //! of them without touching the person's own Python.
 //!
 //! Managed environments live in `<Loors data>/venvs/<name>`, outside any project, so every
-//! harness can share one. Nothing here runs person-supplied code: interpreters are only asked
+//! workflow can share one. Nothing here runs person-supplied code: interpreters are only asked
 //! for their version.
 use serde::Serialize;
 use std::path::{Path, PathBuf};

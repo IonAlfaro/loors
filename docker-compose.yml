@@ -1,11 +1,11 @@
-# Enterprise reference deployment for Loors Headless Server + Self-Contained Harness Daemon.
+# Enterprise reference deployment for Loors Headless Server + Self-Contained Workflow Daemon.
 #
 # Quick start:
 #   export LOORS_TOKEN="$(openssl rand -hex 32)"
 #   export OPENAI_API_KEY="sk-..."
 #   docker compose up -d --build loors-server
 #
-# To also launch background harnesses (cron / telegram / email / webhook) from ./workflows:
+# To also launch background workflows (cron / telegram / email / webhook) from ./workflows:
 #   docker compose --profile daemon up -d --build
 
 services:

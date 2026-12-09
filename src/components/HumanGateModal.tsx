@@ -97,7 +97,7 @@ export function HumanGateModal() {
   const [error, setError] = useState<string | null>(null);
 
   if (!pendingGate) return null;
-  // Start each gate's form from the values the harness pre-filled.
+  // Start each gate's form from the values the workflow pre-filled.
   if (formFor !== pendingGate.requestId) {
     setFormFor(pendingGate.requestId);
     setFormData({ ...(pendingGate.formInitial ?? {}) });

@@ -24,7 +24,7 @@ export function useStudioShell(prev: StudioCore & StudioHandlers) {
     handleStopAgentFromTopbar,
     handleSaveWorkflow,
   } = prev;
-  // Auto-save active library harness after 1.5s of inactivity when enabled in Settings
+  // Auto-save active library workflow after 1.5s of inactivity when enabled in Settings
   useEffect(() => {
     if (!autoSaveHarnesses || !dirty || !savedLibraryName) return;
     const id = window.setTimeout(() => {
@@ -34,7 +34,7 @@ export function useStudioShell(prev: StudioCore & StudioHandlers) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- the save handler changes every render; the timer must restart only when the edited document does
   }, [activeHarnessTabId, autoSaveHarnesses, dirty, savedLibraryName, nodes, edges, workflowName]);
 
-  // Harness keyboard shortcuts
+  // Workflow keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (appMode !== "harness" || !(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -75,7 +75,7 @@ export function useStudioShell(prev: StudioCore & StudioHandlers) {
                       ? `${runningHarnessCount} arneses ejecutándose`
                       : "Flujo de trabajo ejecutándose"
                     : runningHarnessCount > 1
-                      ? `${runningHarnessCount} harnesses running`
+                      ? `${runningHarnessCount} workflows running`
                       : "Workflow running"}
                 </span>
                 <button

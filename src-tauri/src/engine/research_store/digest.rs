@@ -373,7 +373,7 @@ tokio::task_local! {
 }
 
 /// The store of the run this code is part of, when the run set one up. Parallel branches and
-/// sub-harnesses run inside the same task, so they see their parent's.
+/// sub-workflows run inside the same task, so they see their parent's.
 pub fn current() -> Option<Arc<Store>> {
     CURRENT.try_with(Arc::clone).ok()
 }
@@ -384,8 +384,8 @@ pub fn scope<F: Future>(store: Arc<Store>, future: F) -> impl Future<Output = F:
 }
 
 /// Where a run keeps its store: `<workspace>/.loors/research/<campaign>`. The campaign is the
-/// entry node's `researchCampaign`, else the harness name (so every run of a harness builds on the
-/// same store); the run id is only the last resort for a harness without a name.
+/// entry node's `researchCampaign`, else the workflow name (so every run of a workflow builds on the
+/// same store); the run id is only the last resort for a workflow without a name.
 /// The path is absolute, because a branch working in a temporary worktree must reach the same folder.
 pub fn campaign_dir(workspace: &str, campaign: &str, run_id: &str) -> PathBuf {
     let clean = |raw: &str| -> String {

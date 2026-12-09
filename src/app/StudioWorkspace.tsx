@@ -645,7 +645,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   preserveSelection: opts.isPatch || Boolean(restore),
                   dirty: shouldSave || Boolean(restore?.dirty),
                 });
-                // Applying with nothing loaded opens a harness, so read its id afterwards.
+                // Applying with nothing loaded opens a workflow, so read its id afterwards.
                 const tabId = useGraphStore.getState().activeHarnessTabId;
                 if (!opts.isPatch && !restore) {
                   autoLayout();

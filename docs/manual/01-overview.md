@@ -5,7 +5,7 @@
 Loors runs AI-driven work in a controlled, repeatable way. You can:
 
 - **Chat with an agent** that reads, edits and tests a project ([Agent Mode](03-agent-mode.md)).
-- **Build workflows**: visual workflows made of steps (nodes) and checks that decide whether to finish, retry or stop ([Workflow Studio](04-harness-studio.md)).
+- **Build workflows**: visual workflows made of steps (nodes) and checks that decide whether to finish, retry or stop ([Workflow Studio](04-workflow-studio.md)).
 - **Run them anywhere**: on demand, from CI, on a schedule or event, or as a shared server for a team ([Getting started](02-getting-started.md)).
 - **Keep people in the loop**: approvals, forms, escalation and an Inbox for non-technical operators ([Human gates](08-human-gates.md), [Operators](09-operators.md)).
 

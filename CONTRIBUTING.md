@@ -40,7 +40,7 @@ Read [docs/architecture.md](docs/architecture.md) first: it maps the backend mod
 1. Declare its ports and resume policy in `src/types/workflow-contract.json`; the UI, CLI validation, executor and resume policy all read it.
 2. Add its display blueprint in `src/types/graph/blueprints.ts` and an Inspector section in `src/components/inspector/sections/`.
 3. Add its arm to `run_node_live` in `src-tauri/src/engine/executor.rs`, with the logic in its own file (see `engine/executor/nodes/` or the `*_node.rs` files). Return `NodeStepOutcome::Continue(port)` or `Finish(outcome, summary)`.
-4. Add the UI strings to `src/i18n.ts` (English and Spanish) and document the node in `docs/manual/05-node-reference.md`; the AI Architect reads that chapter.
+4. Add the UI strings to `src/i18n.ts` (English and Spanish) and document the node in `docs/manual/05-node-reference.md`; the Workflow Designer reads that chapter.
 5. Cover it with an engine test that runs a small graph (see `engine/executor/ingest_node.rs` for an example).
 
 **A new agent tool**

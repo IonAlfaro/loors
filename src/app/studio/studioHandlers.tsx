@@ -105,9 +105,9 @@ export function useStudioHandlers(prev: StudioCore) {
 
     let graph = exportWorkflow();
 
-    // A harness imported from outside may name cloud models: running it sends
+    // A workflow imported from outside may name cloud models: running it sends
     // prompts and workspace content to those providers on the user's own keys.
-    // Ask once per imported harness, listing the models it uses now.
+    // Ask once per imported workflow, listing the models it uses now.
     const reviewTabId = useGraphStore.getState().activeHarnessTabId;
     if (useGraphStore.getState().cloudReviewByTab[reviewTabId]) {
       const models = remoteCloudModelsInNodes(graph.nodes);

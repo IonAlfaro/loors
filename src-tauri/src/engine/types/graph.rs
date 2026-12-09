@@ -372,7 +372,7 @@ pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 /// Everything needed to continue a run from the point after a node finished.
 ///
 /// The graph is not stored here: the caller keeps the exact graph the run started with and
-/// stores its hash in `graph_hash`, so a harness edited in the meantime is never resumed
+/// stores its hash in `graph_hash`, so a workflow edited in the meantime is never resumed
 /// against a different graph.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

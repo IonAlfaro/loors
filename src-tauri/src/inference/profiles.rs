@@ -413,7 +413,7 @@ pub(super) fn compute_auto_context_size_for_cache(
 ///
 /// Returns `Some("off" | "low" | "medium" | "high")`, or `None` for auto / unset / unknown,
 /// which leaves the model's own default untouched. Common aliases are accepted so a
-/// hand-written harness (`none`, `disabled`, `false`...) is honoured instead of ignored.
+/// hand-written workflow (`none`, `disabled`, `false`...) is honoured instead of ignored.
 pub fn normalize_reasoning_effort(raw: Option<&str>) -> Option<&'static str> {
     match raw?.trim().to_ascii_lowercase().as_str() {
         "off" | "none" | "disabled" | "disable" | "false" | "no" | "0" => Some("off"),

@@ -267,7 +267,7 @@ mod verifier_node_tests {
         let ws = workspace();
         let (_, first) = run_in(ws.path(), "camp", "run-1", do_nothing(), "exit 0", true).await;
         assert!(first.starts_with("passed"), "{first}");
-        // The person improves the protected test between two runs of the same harness.
+        // The person improves the protected test between two runs of the same workflow.
         std::fs::write(
             ws.path().join("tests/t.txt"),
             "assert f(1) == 2\nassert f(2) == 3",

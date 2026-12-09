@@ -15,7 +15,7 @@ const TOPICS: &[(&str, &str, &str)] = &[
     ),
     (
         "getting-started",
-        "Installing, CLI, shared server, Docker, first harness",
+        "Installing, CLI, shared server, Docker, first workflow",
         include_str!("../../docs/manual/02-getting-started.md"),
     ),
     (
@@ -24,9 +24,9 @@ const TOPICS: &[(&str, &str, &str)] = &[
         include_str!("../../docs/manual/03-agent-mode.md"),
     ),
     (
-        "harness-studio",
-        "Harness Studio, ports, variables, running, triggers",
-        include_str!("../../docs/manual/04-harness-studio.md"),
+        "workflow-studio",
+        "Workflow Studio, ports, variables, running, triggers",
+        include_str!("../../docs/manual/04-workflow-studio.md"),
     ),
     (
         "node-reference",

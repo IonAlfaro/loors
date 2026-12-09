@@ -29,7 +29,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/harness-studio.jpg" alt="Workflow Studio: node palette, a fix-the-tests loop on the canvas, and the setup checklist" width="100%" />
+  <img src="docs/screenshots/workflow-studio.jpg" alt="Workflow Studio: node palette, a fix-the-tests loop on the canvas, and the setup checklist" width="100%" />
 </p>
 
 ## What Loors does
@@ -70,15 +70,15 @@ For the desktop app, follow the steps below. For CI/CD or server deployments, se
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/agent-mode.jpg" alt="Agent Mode with a project, a model and a task in the composer" /></td>
-    <td width="50%"><img src="docs/screenshots/new-harness.jpg" alt="New workflow dialog: describe it, start from a template, or create a basic workflow" /></td>
+    <td width="50%"><img src="docs/screenshots/new-workflow.jpg" alt="New workflow dialog: describe it, start from a template, or create a basic workflow" /></td>
   </tr>
   <tr>
     <td align="center"><sub>Agent Mode</sub></td>
     <td align="center"><sub>Creating a workflow</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/ai-architect.jpg" alt="Workflow Designer panel with suggested starting points" /></td>
-    <td width="50%"><img src="docs/screenshots/harness-studio-light.jpg" alt="Workflow Studio in the light theme" /></td>
+    <td width="50%"><img src="docs/screenshots/workflow-designer.jpg" alt="Workflow Designer panel with suggested starting points" /></td>
+    <td width="50%"><img src="docs/screenshots/workflow-studio-light.jpg" alt="Workflow Studio in the light theme" /></td>
   </tr>
   <tr>
     <td align="center"><sub>Workflow Designer</sub></td>

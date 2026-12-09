@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { FolderOpen, Plus, FilePlus2 } from "lucide-react";
 
-/** The "+" at the end of the harness tabs: a new workflow, or open one from the library. */
+/** The "+" at the end of the workflow tabs: a new workflow, or open one from the library. */
 export function TabAddMenu({ locale, onNew, onOpenLibrary }: { locale: string; onNew: () => void; onOpenLibrary: () => void }) {
   const es = locale === "es";
   const [open, setOpen] = useState(false);

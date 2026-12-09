@@ -9,7 +9,7 @@ const LABELS: Record<string, [string, string]> = {
 };
 
 /**
- * Reasoning effort of a harness node. The levels follow the model wired to the node when it can be read
+ * Reasoning effort of a workflow node. The levels follow the model wired to the node when it can be read
  * (a model without a thinking mode says so instead of offering choices that do nothing).
  */
 export function NodeEffortField({
