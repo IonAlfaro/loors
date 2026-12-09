@@ -20,6 +20,11 @@ path = "src/bin/loors-cli.rs"
 name = "loors_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+
+[lints.clippy]
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"
+
 [features]
 default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-notification"]

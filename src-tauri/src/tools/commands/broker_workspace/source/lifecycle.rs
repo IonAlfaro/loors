@@ -296,8 +296,10 @@ pub(in crate::tools::commands::broker_workspace) fn apply_lifecycle_with_metadat
                     std::mem::size_of_val(&streams),
                 )
             };
-            let next = u32::from_le_bytes(raw[..4].try_into().unwrap());
-            let name_len = u32::from_le_bytes(raw[4..8].try_into().unwrap()) as usize;
+            let next = u32::from_le_bytes(raw[..4].try_into().expect("slice has a fixed length"));
+            let name_len =
+                u32::from_le_bytes(raw[4..8].try_into().expect("slice has a fixed length"))
+                    as usize;
             let default_name: Vec<u8> = "::$DATA"
                 .encode_utf16()
                 .flat_map(u16::to_le_bytes)

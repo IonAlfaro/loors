@@ -367,7 +367,10 @@ pub(super) async fn cmd_validate(args: &[String]) -> i32 {
     match validate_workflow_headless(&workflow_ref, require_trigger) {
         Ok(report) => {
             if json_mode {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).expect("JSON value is serialisable")
+                );
             } else {
                 println!(
                     "OK: '{}' ({} nodes, {} edges)",

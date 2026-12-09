@@ -101,7 +101,9 @@ pub async fn browser_interact(
         *guard = Some(browser);
     }
 
-    let session = guard.as_mut().unwrap();
+    let session = guard
+        .as_mut()
+        .expect("browser session was initialised above");
     let is_fast_input = matches!(action, "click" | "wheel" | "text" | "key");
     let is_light_input = matches!(action, "wheel" | "text" | "key");
 

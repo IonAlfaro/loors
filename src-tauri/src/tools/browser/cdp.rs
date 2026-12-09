@@ -228,9 +228,21 @@ pub(super) async fn ensure_actor<'a>(
         .await?;
         let _ = actor.call("Page.enable", json!({})).await;
         session.actor = Some(actor);
-        return Ok((session.actor.as_mut().unwrap(), true));
+        return Ok((
+            session
+                .actor
+                .as_mut()
+                .expect("CDP actor is connected above"),
+            true,
+        ));
     }
-    Ok((session.actor.as_mut().unwrap(), false))
+    Ok((
+        session
+            .actor
+            .as_mut()
+            .expect("CDP actor is connected above"),
+        false,
+    ))
 }
 
 impl PersistentBrowser {

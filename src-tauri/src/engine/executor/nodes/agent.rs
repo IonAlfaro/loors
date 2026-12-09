@@ -41,7 +41,8 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     "Cloud API".to_string(),
                 )
             } else {
-                let rt = installed_runtime.unwrap();
+                let rt = installed_runtime
+                    .expect("installed runtime is resolved before local inference");
                 let (cfg, prof) = resolve_load_config_with_profile(
                     rt.binary_path,
                     &model_path,

@@ -184,7 +184,7 @@ fn iban_ok(compact: &str) -> bool {
     let mut remainder: u32 = 0;
     for ch in rearranged.chars() {
         let value = match ch {
-            '0'..='9' => ch.to_digit(10).unwrap(),
+            '0'..='9' => ch.to_digit(10).expect("char is an ASCII digit"),
             'A'..='Z' => ch as u32 - 'A' as u32 + 10,
             'a'..='z' => ch as u32 - 'a' as u32 + 10,
             _ => return false,

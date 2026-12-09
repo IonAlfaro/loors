@@ -283,12 +283,17 @@ fn unwrap_bing_news_url(raw: &str) -> String {
 }
 
 fn parse_rss_search_results(xml: &str, max_items: usize) -> Vec<String> {
-    let re_item = regex::Regex::new(r"(?is)<item\b[^>]*>(.*?)</item>").unwrap();
-    let re_title = regex::Regex::new(r"(?is)<title\b[^>]*>(.*?)</title>").unwrap();
-    let re_link = regex::Regex::new(r"(?is)<link\b[^>]*>(.*?)</link>").unwrap();
-    let re_pub = regex::Regex::new(r"(?is)<pubDate\b[^>]*>(.*?)</pubDate>").unwrap();
-    let re_desc = regex::Regex::new(r"(?is)<description\b[^>]*>(.*?)</description>").unwrap();
-    let re_tags = regex::Regex::new(r"<[^>]+>").unwrap();
+    let re_item =
+        regex::Regex::new(r"(?is)<item\b[^>]*>(.*?)</item>").expect("static regex is valid");
+    let re_title =
+        regex::Regex::new(r"(?is)<title\b[^>]*>(.*?)</title>").expect("static regex is valid");
+    let re_link =
+        regex::Regex::new(r"(?is)<link\b[^>]*>(.*?)</link>").expect("static regex is valid");
+    let re_pub =
+        regex::Regex::new(r"(?is)<pubDate\b[^>]*>(.*?)</pubDate>").expect("static regex is valid");
+    let re_desc = regex::Regex::new(r"(?is)<description\b[^>]*>(.*?)</description>")
+        .expect("static regex is valid");
+    let re_tags = regex::Regex::new(r"<[^>]+>").expect("static regex is valid");
 
     let clean_field = |raw: &str| -> String {
         let no_cdata = raw

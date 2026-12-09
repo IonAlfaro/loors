@@ -361,7 +361,9 @@ pub(in crate::tools::commands) async fn supervise_broker_request(
                 receiving_progress = true;
             }
             let complete = if response.len() >= 4 {
-                let length = u32::from_le_bytes(response[..4].try_into().unwrap()) as usize;
+                let length =
+                    u32::from_le_bytes(response[..4].try_into().expect("slice has a fixed length"))
+                        as usize;
                 if length == 0 || length > max_response || response.len() > length + 4 {
                     break Err(io::Error::new(
                         io::ErrorKind::InvalidData,
