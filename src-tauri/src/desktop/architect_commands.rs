@@ -327,6 +327,9 @@ pub(super) fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.maximize();
     }
+    if let Err(e) = super::tray::install(app) {
+        let _ = record("WARN", "desktop", &format!("System tray unavailable: {e}"));
+    }
     tools::set_browser_frame_listener(move |ev| {
         let _ = handle.emit("loors://browser-frame", ev);
     });

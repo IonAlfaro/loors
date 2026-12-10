@@ -43,6 +43,7 @@ mod notify;
 mod picker_guard;
 mod recovery;
 mod settings_cmds;
+mod tray;
 mod trigger_cmds;
 mod workflow_commands;
 #[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
