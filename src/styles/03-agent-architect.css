@@ -283,7 +283,7 @@
   align-items: center;
   gap: 7px;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   font-size: var(--fs-sm);
   font-weight: 500;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
@@ -304,7 +304,7 @@
   font-size: var(--fs-xs);
   font-weight: 600;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   cursor: pointer;
 }
 
@@ -337,7 +337,7 @@
   font-weight: 600;
   color: var(--muted);
   background: color-mix(in srgb, var(--overlay) 10%, transparent);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   padding: 1px 6px;
 }
 
@@ -462,14 +462,14 @@
 .overview-model-path {
   font-size: var(--fs-sm);
   color: var(--accent-fg);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
 }
 
 .health-pill {
   font-size: var(--fs-xs);
   font-weight: 600;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
 }
 
 .health-pill.is-ok {
@@ -858,7 +858,7 @@
   align-items: center;
   gap: 7px;
   padding: 5px 12px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   color: var(--accent-fg);

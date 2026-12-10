@@ -53,11 +53,11 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
       {(skillInfo || messages.length > 0) && (
         <div className="architect-subhead">
           {skillInfo && (
-            <details className="architect-skill inspector-disclosure">
-              <summary>{locale === "es" ? "Configuración del diseñador" : "Designer configuration"}</summary>
-              <p title={skillInfo.path}>{skillInfo.name} · {skillInfo.source}</p>
-              <p>{locale === "es" ? "6 herramientas de solo lectura" : "6 read-only tools"}</p>
-            </details>
+            <p className="architect-skill-line truncate-text" title={`${skillInfo.name} · ${skillInfo.source}\n${skillInfo.path}`}>
+              <span>{skillInfo.name}</span>
+              <span aria-hidden="true"> · </span>
+              <span>{locale === "es" ? "6 herramientas de solo lectura" : "6 read-only tools"}</span>
+            </p>
           )}
           {messages.length > 0 && (
             <button

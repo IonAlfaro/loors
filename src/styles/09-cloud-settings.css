@@ -205,7 +205,7 @@
 .onboarding-step-num {
   width: 22px;
   height: 22px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -319,7 +319,7 @@
   position: relative;
   width: 34px;
   height: 19px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   border: 1px solid color-mix(in srgb, var(--overlay) 14%, transparent);
   background: color-mix(in srgb, var(--scrim) 90%, transparent);
   padding: 0;
@@ -339,7 +339,7 @@
   left: 2px;
   width: 13px;
   height: 13px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--muted);
   transition: transform 0.16s ease, background 0.16s ease;
 }
@@ -391,7 +391,7 @@
   right: 5px;
   width: 7px;
   height: 7px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--accent-fg);
   box-shadow: 0 0 0 2px var(--panel);
 }
@@ -471,7 +471,7 @@
   font-size: var(--fs-xs);
   font-weight: 600;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--accent) 20%, transparent);
   color: var(--accent-fg);
 }
@@ -594,7 +594,7 @@
 }
 
 .settings-shortcut-row kbd {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-xs);
   padding: 2px 7px;
   border-radius: var(--r-sm);
@@ -656,7 +656,7 @@
 .cloud-status-dot {
   width: 7px;
   height: 7px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--subtle);
   flex-shrink: 0;
 }
@@ -745,7 +745,7 @@
   font-size: var(--fs-xs);
   font-weight: 600;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
 }
 
 .cloud-pill.connected {

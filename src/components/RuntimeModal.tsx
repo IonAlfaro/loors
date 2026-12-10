@@ -28,6 +28,28 @@ const BACKEND_LABELS: Record<RuntimeBackendKind, string> = {
   cpu: "CPU (AVX2 / fallback)",
 };
 
+/** Trash icon that asks for a second click before deleting anything. */
+function TrashButton({ id, confirming, setConfirming, onConfirm, disabled, title, label, confirmLabel }: {
+  id: string; confirming: string | null; setConfirming: (id: string | null) => void; onConfirm: () => void;
+  disabled?: boolean; title: string; label: string; confirmLabel: string;
+}) {
+  if (confirming === id) {
+    return (
+      <span className="rt-confirm" role="group" aria-label={label}>
+        <button type="button" className="btn-danger rt-confirm-yes" disabled={disabled} onClick={() => { setConfirming(null); onConfirm(); }}>
+          <Trash2 size={13} /> {confirmLabel}
+        </button>
+        <button type="button" className="icon-btn" aria-label="Cancel" onClick={() => setConfirming(null)}><X size={13} /></button>
+      </span>
+    );
+  }
+  return (
+    <button type="button" className="icon-btn danger" disabled={disabled} title={title} aria-label={label} onClick={() => setConfirming(id)}>
+      <Trash2 size={14} />
+    </button>
+  );
+}
+
 export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalProps) {
   const { locale, t } = useI18n();
   const selectedBackend = useGraphStore((s) => s.selectedBackend);
@@ -46,6 +68,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   const [previewNote, setPreviewNote] = useState(false);
   const [versions, setVersions] = useState<{ backend: RuntimeBackendKind; version: string; binary_path: string; active: boolean }[]>([]);
   const [switching, setSwitching] = useState(false);
+  const [confirming, setConfirming] = useState<string | null>(null);
   const [checkNonce, setCheckNonce] = useState(0);
   const [reloadNote, setReloadNote] = useState<{ status: "reloading" | "loaded" | "failed"; model: string; message?: string | null } | null>(null);
 
@@ -289,70 +312,87 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
           </p>
         )}
         {installed.length > 0 ? (
-          <div className="runtime-installed-list">
-            {installed.map((runtime) => (
-              <div key={runtime.backend} className="runtime-installed-row">
-                <CheckCircle2 size={16} className="installed-ok" aria-hidden="true" />
-                <div className="runtime-installed-meta">
-                  <strong>
-                    {BACKEND_LABELS[runtime.backend]}
-                    {selectedBackend === runtime.backend && <span className="runtime-badge">{L("Selected", "Seleccionado")}</span>}
-                    {updates[runtime.backend] && <span className="runtime-badge is-update">{L("Update available", "Actualización disponible")}</span>}
-                  </strong>
-                  <span className="runtime-installed-path truncate-text" title={runtime.binary_path}>{runtime.binary_path}</span>
-                </div>
-                <span className="runtime-version">{runtime.version}</span>
-                {updates[runtime.backend] && (
-                  <button type="button" className="btn-secondary" disabled={downloading}
-                    onClick={() => void handleInstall(runtime.backend)}>
-                    {L("Update to", "Actualizar a")} {updates[runtime.backend]}
-                  </button>
-                )}
-                <button type="button" className="icon-btn danger" disabled={downloading}
-                  title={L("Uninstall runtime", "Desinstalar runtime")}
-                  aria-label={`${L("Uninstall", "Desinstalar")} ${BACKEND_LABELS[runtime.backend]}`}
-                  onClick={() => void handleUninstall(runtime.backend)}>
-                  <Trash2 size={14} />
-                </button>
-                {versions.filter((v) => v.backend === runtime.backend && !v.active).length > 0 && (
-                  <div className="runtime-previous" role="group" aria-label={L("Previous versions", "Versiones anteriores")}>
-                    <span className="runtime-previous-title">{L("Previous versions", "Versiones anteriores")}</span>
-                    {versions.filter((v) => v.backend === runtime.backend && !v.active).map((old) => (
-                      <div key={old.version} className="runtime-previous-row">
-                        <span className="runtime-version">{old.version}</span>
-                        <button type="button" className="btn-secondary" disabled={downloading || switching}
-                          title={L("A loaded model is stopped and loaded again with this version.", "Si hay un modelo cargado, se detiene y se vuelve a cargar con esta versión.")}
-                          onClick={() => void handleUseVersion(old.backend, old.version)}>
-                          {L("Use this version", "Usar esta versión")}
+          <div className="rt-list">
+            {installed.map((runtime) => {
+              const selected = selectedBackend === runtime.backend;
+              const previous = versions.filter((v) => v.backend === runtime.backend && !v.active);
+              return (
+                <div key={runtime.backend} className={`rt-card ${selected ? "is-selected" : ""}`}>
+                  <div className="rt-main">
+                    <CheckCircle2 size={16} className="installed-ok" aria-hidden="true" />
+                    <div className="rt-meta">
+                      <strong>
+                        {BACKEND_LABELS[runtime.backend]}
+                        {selected && <span className="runtime-badge">{L("In use", "En uso")}</span>}
+                        {updates[runtime.backend] && <span className="runtime-badge is-update">{L("Update available", "Actualización disponible")}</span>}
+                      </strong>
+                      <span className="runtime-installed-path truncate-text" title={runtime.binary_path}>{runtime.binary_path}</span>
+                    </div>
+                    <span className="runtime-version">{runtime.version}</span>
+                    <div className="rt-actions">
+                      {updates[runtime.backend] && (
+                        <button type="button" className="btn-primary" disabled={downloading}
+                          onClick={() => void handleInstall(runtime.backend)}>
+                          <Download size={13} /> {L("Update to", "Actualizar a")} {updates[runtime.backend]}
                         </button>
-                        <button type="button" className="icon-btn danger" disabled={downloading || switching}
-                          title={L("Delete this version", "Eliminar esta versión")}
-                          aria-label={`${L("Delete version", "Eliminar versión")} ${old.version}`}
-                          onClick={() => void handleDeleteVersion(old.backend, old.version)}>
-                          <Trash2 size={14} />
+                      )}
+                      {!selected && (
+                        <button type="button" className="btn-secondary" disabled={downloading}
+                          onClick={() => setSelectedBackend(runtime.backend)}>
+                          {L("Use this engine", "Usar este motor")}
                         </button>
-                      </div>
-                    ))}
+                      )}
+                      <TrashButton id={`rt:${runtime.backend}`} confirming={confirming} setConfirming={setConfirming}
+                        disabled={downloading} title={L("Uninstall runtime", "Desinstalar runtime")}
+                        label={`${L("Uninstall", "Desinstalar")} ${BACKEND_LABELS[runtime.backend]}`}
+                        confirmLabel={L("Uninstall", "Desinstalar")}
+                        onConfirm={() => void handleUninstall(runtime.backend)} />
+                    </div>
                   </div>
-                )}
-              </div>
-            ))}
+                  {previous.length > 0 && (
+                    <details className="rt-prev">
+                      <summary>
+                        {L("Previous versions", "Versiones anteriores")} <span className="rt-count">{previous.length}</span>
+                      </summary>
+                      {previous.map((old) => (
+                        <div key={old.version} className="rt-prev-row">
+                          <span className="runtime-version">{old.version}</span>
+                          <span className="rt-prev-note">{L("Installed, not in use", "Instalada, sin usar")}</span>
+                          <div className="rt-actions">
+                            <button type="button" className="btn-secondary" disabled={downloading || switching}
+                              title={L("A loaded model is stopped and loaded again with this version.", "Si hay un modelo cargado, se detiene y se vuelve a cargar con esta versión.")}
+                              onClick={() => void handleUseVersion(old.backend, old.version)}>
+                              {L("Use this version", "Usar esta versión")}
+                            </button>
+                            <TrashButton id={`rtv:${old.backend}:${old.version}`} confirming={confirming} setConfirming={setConfirming}
+                              disabled={downloading || switching} title={L("Delete this version", "Eliminar esta versión")}
+                              label={`${L("Delete version", "Eliminar versión")} ${old.version}`}
+                              confirmLabel={L("Delete", "Eliminar")}
+                              onConfirm={() => void handleDeleteVersion(old.backend, old.version)} />
+                          </div>
+                        </div>
+                      ))}
+                    </details>
+                  )}
+                </div>
+              );
+            })}
           </div>
         ) : status && (
           <p className="runtime-empty">{L("No Loors-managed runtimes installed.", "No hay runtimes gestionados por Loors instalados.")}</p>
         )}
         {installable.length > 0 && (
-          <div className="runtime-available" role="group" aria-label={L("Available runtimes", "Runtimes disponibles")}>
-            <span className="runtime-previous-title">{L("Available to install", "Disponibles para instalar")}</span>
+          <div className="rt-avail" role="group" aria-label={L("Available runtimes", "Runtimes disponibles")}>
+            <span className="rt-avail-title">{L("Available to install", "Disponibles para instalar")}</span>
             {installable.map((backend) => (
-              <div key={backend} className="runtime-previous-row">
+              <div key={backend} className="rt-avail-row">
                 <span className="runtime-available-name">
                   {BACKEND_LABELS[backend]}
                   {hardware?.recommended_backend === backend && <span className="runtime-badge">{L("Recommended", "Recomendado")}</span>}
                 </span>
-                <button type="button" className="btn-secondary" disabled={downloading || !hardware}
-                  onClick={() => void handleInstall(backend)}>
-                  <Download size={14} /> {downloading ? L("Downloading…", "Descargando…") : L("Install", "Instalar")}
+                <button type="button" className={hardware?.recommended_backend === backend ? "btn-primary" : "btn-secondary"}
+                  disabled={downloading || !hardware} onClick={() => void handleInstall(backend)}>
+                  <Download size={13} /> {downloading ? L("Downloading…", "Descargando…") : L("Install", "Instalar")}
                 </button>
               </div>
             ))}

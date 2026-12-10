@@ -17,7 +17,7 @@
   font-size: var(--fs-2xs);
   font-weight: 600;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   white-space: nowrap;
   flex-shrink: 0;
   background: color-mix(in srgb, var(--warning) 14%, transparent);
@@ -31,7 +31,7 @@
   font-size: var(--fs-2xs);
   font-weight: 600;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   white-space: nowrap;
   letter-spacing: 0.02em;
   border: 1px solid color-mix(in srgb, var(--overlay) 12%, transparent);
@@ -61,7 +61,7 @@
   font-size: var(--fs-xs);
   font-weight: 600;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
 }
 
 .fit-badge.fit-good {
@@ -450,7 +450,7 @@
   gap: 6px;
   background: var(--panel-2);
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   padding: 2px 9px 2px 6px;
   max-width: 270px;
 }
@@ -606,7 +606,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 10px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   border: 1px solid transparent;
   cursor: pointer;
   color: var(--text-2);
@@ -698,7 +698,7 @@
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
 }
 
 .sidebar-context-body {
@@ -717,7 +717,7 @@
   gap: 5px;
   max-width: 190px;
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   border: 1px solid var(--border);
   background: var(--panel-2);
   color: var(--info);
@@ -870,7 +870,7 @@
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--success) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
   color: var(--success);
@@ -894,7 +894,7 @@
 .tuning-preset-chip {
   background: var(--panel-2);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   padding: 4px 10px;
   color: var(--text);
   font-size: var(--fs-sm);

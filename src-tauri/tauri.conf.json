@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Loors — Agentic Loop Studio",
+        "title": "Loors",
         "width": 1280,
         "height": 740,
         "minWidth": 960,

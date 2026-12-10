@@ -8,64 +8,68 @@
   color-scheme: dark;
 
   /* Surfaces, from the window background up */
-  --bg: #0b0c0e;
-  --panel: #111214;
-  --panel-2: #17181b;
-  --panel-3: #1f2024;
-  --line: #2a2c31;
+  --bg: #070b09;
+  --panel: #0c1210;
+  --panel-2: #111917;
+  --panel-3: #18211e;
+  --line: #26302c;
   --surface-glass: var(--panel);
 
   /* Translucent bases: hover/borders mix --overlay, shadows mix --shadow,
      translucent surfaces (glass bars, pills) mix --scrim */
   --overlay: #ffffff;
   --shadow: #000000;
-  --scrim: #0b0c0e;
+  --scrim: #070b09;
 
   /* Text */
-  --text: #ececee;
-  --text-2: #c6c7cc;
-  --muted: #8d8f96;
-  --subtle: #62646b;
+  --text: #d8e4dc;
+  --text-2: #b4c0ba;
+  --muted: #7d8d84;
+  --subtle: #55605b;
 
   /* Brand accent: the Loors green */
-  --accent: #3ecf72;
-  --accent-strong: #2fb862;
-  --accent-fg: #5ee08c;
-  --on-accent: #04210f;
+  --accent: #62f2a8;
+  --accent-strong: #3fd68c;
+  --accent-fg: #8bf7c0;
+  --on-accent: #03140b;
 
   /* Status */
-  --success: #3ecf72;
+  --success: #62f2a8;
   --success-fg: #86efac;
-  --danger: #ef4444;
-  --danger-fg: #fca5a5;
-  --warning: #f59e0b;
-  --warning-fg: #fcd34d;
-  --info: #38bdf8;
-  --info-fg: #93d8fb;
-  --pink: #f472b6;
+  --danger: #ff5d73;
+  --danger-fg: #ff9aa8;
+  --warning: #ffb454;
+  --warning-fg: #ffcb7d;
+  --info: #5cc8ff;
+  --info-fg: #9ddcff;
+  --pink: #c4a1ff;
+
+  /* Ember: the second voice. Prompts, cursor, in-progress. */
+  --ember: #ffb454;
+  --ember-fg: #ffcb7d;
 }
 
 [data-theme="light"] {
   color-scheme: light;
 
   /* Light palette: warm stone greys, tonal layers (canvas < panel < raised) */
-  --bg: #e5e3de;
-  --panel: #faf9f7;
-  --panel-2: #f0eee9;
-  --panel-3: #e2dfd8;
-  --line: #cbc7be;
+  --bg: #e4e6e1;
+  --panel: #f4f5f1;
+  --panel-2: #eaece6;
+  --panel-3: #dcdfd6;
+  --line: #bcc2b6;
 
   --overlay: rgba(32, 30, 26, 0.85);
   --shadow: rgba(32, 30, 26, 0.4);
-  --scrim: #faf9f7;
+  --scrim: #f4f5f1;
 
-  --text: #1c1b19;
-  --text-2: #33312d;
-  --muted: #5f5c55;
-  --subtle: #8a867d;
+  --text: #16201a;
+  --text-2: #2b362f;
+  --muted: #55615a;
+  --subtle: #7f8a83;
 
-  --accent: #16a34a;
-  --accent-strong: #15803d;
+  --accent: #138a3f;
+  --accent-strong: #0f7433;
   --accent-fg: #15803d;
   --on-accent: #ffffff;
 
@@ -77,21 +81,23 @@
   --warning-fg: #a16207;
   --info: #0284c7;
   --info-fg: #0369a1;
-  --pink: #db2777;
+  --pink: #7c3aed;
+  --ember: #c2650a;
+  --ember-fg: #9a4f06;
 }
 
 :root {
   /* Derived colours (same formula in both themes) */
-  --border: color-mix(in srgb, var(--overlay) 8%, transparent);
-  --border-strong: color-mix(in srgb, var(--overlay) 14%, transparent);
-  --hover: color-mix(in srgb, var(--overlay) 5%, transparent);
+  --border: color-mix(in srgb, var(--overlay) 11%, transparent);
+  --border-strong: color-mix(in srgb, var(--overlay) 20%, transparent);
+  --hover: color-mix(in srgb, var(--accent) 8%, transparent);
   --primary: var(--accent);
   --primary-hover: var(--accent-strong);
-  --specular: inset 0 1px 0 color-mix(in srgb, var(--overlay) 5%, transparent);
-  --focus-ring: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
-  --elev-1: 0 1px 2px color-mix(in srgb, var(--shadow) 30%, transparent);
-  --elev-2: 0 8px 24px color-mix(in srgb, var(--shadow) 35%, transparent);
-  --elev-3: 0 24px 60px color-mix(in srgb, var(--shadow) 50%, transparent);
+  --specular: none;
+  --focus-ring: 0 0 0 1px var(--accent);
+  --elev-1: none;
+  --elev-2: 0 0 0 1px var(--border-strong), 6px 6px 0 color-mix(in srgb, var(--shadow) 55%, transparent);
+  --elev-3: 0 0 0 1px var(--border-strong), 8px 8px 0 color-mix(in srgb, var(--shadow) 60%, transparent);
 
   /* Aliases kept for older class names */
   --text-primary: var(--text);
@@ -102,24 +108,26 @@
   --bg-surface-2: var(--panel-2);
 
   /* Type scale */
-  --fs-2xs: 11px; /* floor for readable text */
-  --fs-xs: 11px;
-  --fs-sm: 12px;
-  --fs-md: 13px;
-  --fs-lg: 14px;
-  --fs-xl: 16px;
-  --mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --fs-2xs: 10px; /* floor for readable text */
+  --fs-xs: 10.5px;
+  --fs-sm: 11.5px;
+  --fs-md: 12.5px;
+  --fs-lg: 13.5px;
+  --fs-xl: 15px;
+  --mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --font-mono: var(--mono);
 
   /* Radius scale */
-  --r-xs: 4px;
-  --r-sm: 6px;
-  --r-md: 8px;
-  --r-lg: 12px;
-  --r-xl: 16px;
+  --r-xs: 0px;
+  --r-sm: 2px;
+  --r-md: 2px;
+  --r-lg: 3px;
+  --r-xl: 4px;
+  --r-pill: 2px;
 
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--mono);
   font-size: var(--fs-md);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  font-feature-settings: "calt", "zero";
   -webkit-font-smoothing: antialiased;
   color: var(--text);
   background: var(--bg);
@@ -634,7 +642,7 @@ body,
   border-radius: var(--r-sm);
   padding: 4px 8px;
   font-size: var(--fs-sm);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   cursor: pointer;
 }
 
@@ -749,7 +757,7 @@ dialog.loors-dialog::backdrop {
 .pill {
   display: inline-block;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--success) 18%, transparent);
   color: var(--success);
   font-size: var(--fs-sm);
@@ -949,7 +957,7 @@ dialog.loors-dialog::backdrop {
 
 .console-tab-count {
   font-size: var(--fs-xs);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   color: var(--muted);
   opacity: 0.75;
 }
@@ -976,7 +984,7 @@ dialog.loors-dialog::backdrop {
 .console-status-dot {
   width: 6px;
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--subtle);
   flex-shrink: 0;
 }

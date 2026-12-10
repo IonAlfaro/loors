@@ -735,7 +735,7 @@
 .setup-progress-track {
   flex: 1;
   height: 4px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--panel-3);
   overflow: hidden;
 }
