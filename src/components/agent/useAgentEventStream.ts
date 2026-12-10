@@ -9,6 +9,7 @@ import {
   type PendingAgentQuestion,
 } from "../../types/graph";
 import { saveAgentAuxMap } from "./agentHelpers";
+import { clearPromptProgress, setPromptProgress } from "./promptProgressStore";
 
 export type PermissionRequest = {
   requestId: string;
@@ -122,6 +123,11 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       const p = ev.payload;
       if (!runningTurns.current.has(p.session_id) || p.turn_id !== activeTurnIds.current.get(p.session_id)) return;
       if (p.type !== "token" && pendingTokens.size) flushTokens();
+      if (p.type === "prompt_progress") {
+        setPromptProgress(p.session_id, { processed: p.processed, total: p.total, cache: p.cache });
+        return;
+      }
+      if (p.type === "token" || p.type === "turn_finished" || p.type === "tool_started") clearPromptProgress(p.session_id);
       if (p.type === "harness_progress") {
         setHarnessProgress(prev => ({ ...prev, [p.session_id]: p }));
         return;

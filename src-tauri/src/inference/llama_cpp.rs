@@ -21,7 +21,9 @@ mod chat;
 mod runtime_load;
 mod runtime_monitor;
 
-use crate::inference::{ChatRequest, ChatResponse, ModelLoadConfig, ToolCall, ToolCallFunction};
+use crate::inference::{
+    ChatRequest, ChatResponse, ModelLoadConfig, PromptProgress, ToolCall, ToolCallFunction,
+};
 use futures_util::StreamExt;
 use serde::Serialize;
 use serde_json::{json, Value};

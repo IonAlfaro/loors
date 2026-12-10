@@ -196,10 +196,24 @@ where
             step_started_content: true,
         };
         let chat_res = if let Some(p) = self.port {
-            self.llama
-                .chat_stream(p, chat_req, Some(&self.cancel), |is_thinking, tok| {
-                    sink.push(is_thinking, tok)
+            let emit = &self.emit;
+            let progress_session = sink.session_id.clone();
+            let mut report = |progress: crate::inference::PromptProgress| {
+                emit(AgentChatEvent::PromptProgress {
+                    session_id: progress_session.clone(),
+                    processed: progress.processed,
+                    total: progress.total,
+                    cache: progress.cache,
                 })
+            };
+            self.llama
+                .chat_stream_with_progress(
+                    p,
+                    chat_req,
+                    Some(&self.cancel),
+                    |is_thinking, tok| sink.push(is_thinking, tok),
+                    Some(&mut report),
+                )
                 .await
         } else {
             crate::inference::cloud::chat_stream_cloud(

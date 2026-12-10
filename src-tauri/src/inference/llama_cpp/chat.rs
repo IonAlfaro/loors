@@ -110,9 +110,26 @@ impl LlamaCppManager {
     pub async fn chat_stream<F>(
         &self,
         port: u16,
+        request: ChatRequest,
+        cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        on_token: F,
+    ) -> Result<ChatResponse, String>
+    where
+        F: FnMut(bool, &str),
+    {
+        self.chat_stream_with_progress(port, request, cancel, on_token, None)
+            .await
+    }
+
+    /// Like `chat_stream`, and also reports prompt-evaluation progress while the server has not
+    /// produced a token yet. Progress also counts as liveness for the idle watchdog.
+    pub async fn chat_stream_with_progress<F>(
+        &self,
+        port: u16,
         mut request: ChatRequest,
         cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
         mut on_token: F,
+        mut on_progress: Option<&mut (dyn FnMut(PromptProgress) + Send)>,
     ) -> Result<ChatResponse, String>
     where
         F: FnMut(bool, &str),
@@ -133,6 +150,10 @@ impl LlamaCppManager {
             )
         };
         let mut body = local_chat_body(&model_id, &mut request)?;
+        if on_progress.is_some() {
+            // llama-server streams `prompt_progress` chunks during prefill; older builds ignore it.
+            body["return_progress"] = json!(true);
+        }
 
         let shared_context = self.active.lock().await.as_ref().and_then(|runtime| {
             runtime
@@ -206,6 +227,13 @@ impl LlamaCppManager {
 
                 let parsed = serde_json::from_str::<Value>(data)
                     .map_err(|_| "Invalid JSON event in llama-server SSE stream")?;
+                if let Some(progress) = parsed.get("prompt_progress").and_then(parse_prompt_progress)
+                {
+                    watchdog.progress(tokio::time::Instant::now());
+                    if let Some(report) = on_progress.as_mut() {
+                        report(progress);
+                    }
+                }
                 state.apply_event(&parsed, &mut watchdog, &mut on_token)?;
             }
         }
@@ -394,6 +422,17 @@ async fn post_chat_request(
         return Err(format!("llama-server returned HTTP {status}: {err_body}"));
     }
     Ok(resp)
+}
+
+fn parse_prompt_progress(value: &Value) -> Option<PromptProgress> {
+    let total = value.get("total").and_then(Value::as_u64)?;
+    let processed = value.get("processed").and_then(Value::as_u64)?;
+    let cache = value.get("cache").and_then(Value::as_u64).unwrap_or(0);
+    (total > 0).then_some(PromptProgress {
+        processed: processed.min(total),
+        total,
+        cache: cache.min(total),
+    })
 }
 
 /// What a local generation has produced so far, and how fast.

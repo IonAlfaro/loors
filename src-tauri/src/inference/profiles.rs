@@ -437,6 +437,15 @@ pub struct ChatRequest {
     pub reasoning_effort: Option<String>,
 }
 
+/// How far a local server is through evaluating the prompt (prefill), before the first token.
+/// `cache` tokens were reused from the KV cache, so only `total - cache` are actually computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptProgress {
+    pub processed: u64,
+    pub total: u64,
+    pub cache: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatResponse {
     pub tokens_per_second: Option<f64>,
