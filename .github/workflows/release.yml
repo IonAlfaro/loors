@@ -282,6 +282,26 @@ jobs:
     needs: [validate-tag, publish-unix, publish-windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      # The in-app updater shows the release body as the changelog.
+      - name: Write release notes from the commits since the previous release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.validate-tag.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          bash scripts/release-notes.sh "$TAG" > notes.md
+          if [ -s notes.md ]; then
+            printf 'Native installers for Windows, macOS and Linux, and standalone `loors-cli` binaries.\n' >> notes.md
+            gh release edit "$TAG" --notes-file notes.md
+          fi
+
       # Sign the final (Authenticode-signed where configured) installers so the
       # in-app updater can verify they were produced by the project's key.
       - name: Sign installers for the in-app updater
