@@ -24,7 +24,7 @@
   position: relative;
   width: 72px;
   height: 4px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--border-strong);
 }
 .composer-ctx-bar .context-fill { background: var(--context-accent); }
@@ -301,7 +301,7 @@
 .ctx-mem-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .ctx-mem-total { font-size: var(--fs-lg); font-weight: 650; color: var(--text); }
 .ctx-mem-split { font-size: var(--fs-xs); color: var(--muted); }
-.ctx-mem-track { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--scrim) 80%, transparent); border: 1px solid var(--border); }
+.ctx-mem-track { display: flex; height: 8px; border-radius: var(--r-pill); overflow: hidden; background: color-mix(in srgb, var(--scrim) 80%, transparent); border: 1px solid var(--border); }
 .ctx-mem-weights { background: var(--accent); transition: width 0.25s ease; }
 .ctx-mem-cache { background: var(--info); transition: width 0.25s ease, background 0.2s ease; }
 .ctx-mem[data-fit="tight"] .ctx-mem-total { color: var(--warning, var(--text)); }

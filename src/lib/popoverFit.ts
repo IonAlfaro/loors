@@ -6,7 +6,21 @@
 const POPOVER_SELECTOR = ".effort-popover, .model-popover";
 const MARGIN = 8;
 
+/** Fixed menus are placed by the component that opened them (inline top/left): only clamp them. */
+function clampFixed(el: HTMLElement) {
+  const rect = el.getBoundingClientRect();
+  if (rect.width === 0) return;
+  const left = Math.max(MARGIN, Math.min(rect.left, window.innerWidth - MARGIN - rect.width));
+  const top = Math.max(MARGIN, Math.min(rect.top, window.innerHeight - MARGIN - rect.height));
+  if (Math.abs(left - rect.left) > 0.5) el.style.left = `${left}px`;
+  if (Math.abs(top - rect.top) > 0.5) el.style.top = `${top}px`;
+}
+
 function fitInside(el: HTMLElement) {
+  if (getComputedStyle(el).position === "fixed") {
+    clampFixed(el);
+    return;
+  }
   el.style.left = "";
   el.style.right = "";
   let rect = el.getBoundingClientRect();

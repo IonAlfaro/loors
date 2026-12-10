@@ -193,7 +193,7 @@
 }
 
 .cli-preview-box code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-sm);
   color: var(--info-fg);
   word-break: break-all;
@@ -278,7 +278,7 @@
 }
 
 .attachment-ext-badge {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-2xs);
   font-weight: 700;
   padding: 1px 5px;
@@ -385,7 +385,7 @@
   font-size: var(--fs-2xs);
   font-weight: 700;
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--accent) 20%, transparent);
   color: var(--accent-fg);
 }
@@ -542,7 +542,7 @@
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted);
@@ -593,7 +593,7 @@
 }
 
 .composer-model-quant {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-xs);
   color: var(--muted);
   background: color-mix(in srgb, var(--overlay) 6%, transparent);
@@ -695,7 +695,7 @@
   position: relative;
   height: 6px;
   margin-inline: 2px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--border-strong);
 }
 
@@ -751,7 +751,7 @@
 .composer-send-btn {
   width: 30px;
   height: 30px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   border: none;
   background: var(--accent);
   color: var(--on-accent);

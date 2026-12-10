@@ -71,7 +71,7 @@
   height: 20px;
   padding: 2px;
   border: 1px solid var(--border-strong);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--panel);
   cursor: pointer;
 }
@@ -292,7 +292,7 @@
 .runtime-badge {
   margin-inline-start: 8px;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   border: 1px solid var(--border);
   color: var(--muted);
   font-size: var(--fs-xs);
@@ -534,7 +534,7 @@
 
 .context-threshold-slider::-webkit-slider-runnable-track {
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--border-strong);
 }
 
@@ -549,7 +549,7 @@
 
 .context-threshold-slider::-moz-range-track {
   height: 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--border-strong);
 }
 

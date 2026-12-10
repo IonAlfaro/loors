@@ -826,7 +826,7 @@ button.log-node-link {
   flex: 0 1 140px;
   min-width: 60px;
   height: 4px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   overflow: hidden;
   background: color-mix(in srgb, var(--text-muted) 25%, transparent);
 }

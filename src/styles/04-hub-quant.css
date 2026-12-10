@@ -2,7 +2,7 @@
   margin: 8px 0 2px;
   white-space: pre-wrap;
   word-break: break-word;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-sm);
   color: var(--warning-fg);
   line-height: 1.45;
@@ -78,7 +78,7 @@
 
 .tool-name {
   color: var(--text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-sm);
 }
 
@@ -95,7 +95,7 @@
 }
 
 .diff-count-badge {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-xs);
   font-weight: 600;
 }
@@ -135,7 +135,7 @@
   color: var(--muted);
   background: color-mix(in srgb, var(--overlay) 12%, transparent);
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
 }
 
 .tool-ms {
@@ -154,7 +154,7 @@
 
 .tool-output-pre {
   margin: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-sm);
   line-height: 1.45;
   color: var(--text-2);
@@ -170,7 +170,7 @@
   border-radius: var(--r-md);
   background: var(--bg);
   border: 1px solid var(--border);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-sm);
   line-height: 1.42;
   max-height: 240px;
@@ -270,7 +270,7 @@
   padding: 4px 8px;
   font-size: var(--fs-xs);
   color: var(--text-2);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
 }
 
 .live-cdp-badge {
@@ -280,7 +280,7 @@
   font-weight: 700;
   letter-spacing: 0.06em;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--success) 16%, transparent);
   color: var(--success);
 }
@@ -327,7 +327,7 @@
   border-radius: var(--r-md);
   background: color-mix(in srgb, var(--scrim) 72%, transparent);
   border: 1px solid var(--border);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-sm);
   color: var(--text);
   max-height: 130px;
@@ -540,7 +540,7 @@
 
 .vram-bar-track {
   height: 10px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--scrim) 90%, transparent);
   border: 1px solid var(--border);
   display: flex;
@@ -664,7 +664,7 @@
   background: color-mix(in srgb, var(--overlay) 10%, transparent);
   border: 1px solid var(--border);
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   white-space: nowrap;
 }
 
@@ -706,7 +706,7 @@
 .hub-tab-count {
   font-size: var(--fs-xs);
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--overlay) 8%, transparent);
   color: var(--text);
 }
@@ -840,7 +840,7 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
   color: var(--accent-fg);
@@ -940,7 +940,7 @@
 .quant-path-sub {
   font-size: var(--fs-xs);
   color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
 }
 
 .quant-row-actions {
@@ -963,7 +963,7 @@
   justify-content: center;
   padding: 3px 8px;
   border-radius: var(--r-sm);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--fs-xs);
   font-weight: 700;
   letter-spacing: 0.02em;

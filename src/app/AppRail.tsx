@@ -3,10 +3,10 @@ import {
   Boxes,
   Inbox,
   MessageSquare,
-  RefreshCw,
   Settings,
   Workflow,
 } from "lucide-react";
+import { LoorsMark } from "../components/LoorsMark";
 import { ModelStatusChip } from "./ModelStatusChip";
 import type { StudioCtx } from "./useStudioState";
 
@@ -16,10 +16,7 @@ export function AppRail({ ctx }: { ctx: StudioCtx }) {
     <>
       <nav className="app-rail" aria-label={locale === "es" ? "Navegación principal" : "Main navigation"}>
         <div className="app-rail-brand" title="Loors">
-          <RefreshCw
-            size={18}
-            className={`brand-icon ${anyHarnessRunning || agentRunning ? "spin" : ""}`}
-          />
+          <LoorsMark size={22} running={anyHarnessRunning || agentRunning} className="brand-icon" />
         </div>
         <div className="app-rail-group" role="tablist" aria-orientation="vertical" aria-label={locale === "es" ? "Modo de trabajo" : "Work mode"}>
           <button
