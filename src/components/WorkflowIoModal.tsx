@@ -137,10 +137,8 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     }
   };
 
-  const handleDownloadFile = async () => {
-    if (!hasHarness) return;
-    const data = exportWorkflow();
-    const content = JSON.stringify(data, null, 2);
+  /** Writes `content` to a file the user picks (desktop) or downloads it (browser). */
+  const exportAs = async (name: string, content: string) => {
     setErrorMsg(null);
     setStatusMsg(null);
     if (isTauriDesktop()) {
@@ -149,7 +147,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
         const result = await invoke<
           { status: "saved"; path: string } | { status: "cancelled" | "picker_unavailable" }
         >("export_harness_file", {
-          name: data.name,
+          name,
           content,
           spanish: locale === "es",
         });
@@ -171,15 +169,33 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${data.name || "workflow"}.loors.json`;
+    a.download = `${name || "workflow"}.loors.json`;
     a.click();
     URL.revokeObjectURL(url);
     setStatusMsg(
       L(
-        `Exported ${data.name || "workflow"}.loors.json`,
-        `Exportado ${data.name || "workflow"}.loors.json`
+        `Exported ${name || "workflow"}.loors.json`,
+        `Exportado ${name || "workflow"}.loors.json`
       )
     );
+  };
+
+  /** The workflow open on the canvas. */
+  const handleDownloadFile = async () => {
+    if (!hasHarness) return;
+    const data = exportWorkflow();
+    await exportAs(data.name, JSON.stringify(data, null, 2));
+  };
+
+  /** A workflow already saved in the library, without opening it. */
+  const handleExportFromLibrary = async (entry: SavedWorkflowEntry) => {
+    setErrorMsg(null);
+    try {
+      const raw = await invoke<string>("load_workflow_from_library", { path: entry.path });
+      await exportAs(entry.name, raw);
+    } catch (err) {
+      setErrorMsg(typeof err === "string" ? err : L("Could not export workflow.", "No se pudo exportar el flujo de trabajo."));
+    }
   };
 
   const handleCopyJson = async () => {
@@ -249,50 +265,33 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
         </div>
 
         <div className="io-modal-toolbar">
-          <div className="io-actions" style={{ flexWrap: "wrap", gap: 8 }}>
-            <button
-              type="button"
-              className="btn-primary"
-              title={workflowName}
-              onClick={handleSaveLibrary}
-              disabled={!hasHarness}
-            >
-              <Save size={14} />
-              <span>{t("library.save")}</span>
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={handleDownloadFile}
-              disabled={exporting || !hasHarness}
-            >
-              <Upload size={14} />
-              <span>{t("library.export")}</span>
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={handleCopyJson}
-              disabled={!hasHarness}
-            >
-              <ClipboardCopy size={14} />
-              <span>{t("library.copyJson")}</span>
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => fileRef.current?.click()}
-            >
+          <div className="io-current" role="group" aria-label={L("Open workflow", "Flujo abierto")}>
+            <div className="io-current-info">
+              <span className="io-current-label">{L("Open workflow", "Flujo abierto")}</span>
+              <span className="io-current-name truncate-text" title={workflowName}>
+                {hasHarness ? workflowName || L("Untitled", "Sin título") : L("None open", "Ninguno abierto")}
+              </span>
+            </div>
+            <div className="io-actions">
+              <button type="button" className="btn-primary" title={workflowName} onClick={handleSaveLibrary} disabled={!hasHarness}>
+                <Save size={14} />
+                <span>{t("library.save")}</span>
+              </button>
+              <button type="button" className="btn-secondary" onClick={handleDownloadFile} disabled={exporting || !hasHarness}>
+                <Upload size={14} />
+                <span>{t("library.export")}</span>
+              </button>
+              <button type="button" className="btn-secondary" onClick={handleCopyJson} disabled={!hasHarness}>
+                <ClipboardCopy size={14} />
+                <span>{t("library.copyJson")}</span>
+              </button>
+            </div>
+            <span className="io-current-sep" aria-hidden="true" />
+            <button type="button" className="btn-secondary" onClick={() => fileRef.current?.click()}>
               <Download size={14} />
               <span>{t("library.import")}</span>
             </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".json,.loors.json"
-              hidden
-              onChange={handleImportFile}
-            />
+            <input ref={fileRef} type="file" accept=".json,.loors.json" hidden onChange={handleImportFile} />
           </div>
 
           <div className="io-tabs-bar">
@@ -377,6 +376,16 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                       onClick={() => handleLoadFromLibrary(entry)}
                     >
                       {L("Load", "Cargar")}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={L("Export to a file", "Exportar a un archivo")}
+                      aria-label={`${L("Export", "Exportar")} ${entry.name}`}
+                      disabled={exporting}
+                      onClick={() => handleExportFromLibrary(entry)}
+                    >
+                      <Upload size={14} />
                     </button>
                     <button
                       type="button"

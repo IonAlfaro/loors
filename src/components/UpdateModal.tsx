@@ -47,6 +47,22 @@ function formatSize(bytes: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Renders the small Markdown subset used in release notes (### headings, - bullets, text). */
+function ReleaseNotes({ text }: { text: string }) {
+  const lines = text.trim().split("\n").map((line) => line.trimEnd()).filter((line) => line.trim() !== "");
+  return (
+    <div className="update-notes-body">
+      {lines.map((line, index) => {
+        const heading = /^#{1,4}\s+(.*)$/.exec(line);
+        if (heading) return <h4 key={index}>{heading[1]}</h4>;
+        const bullet = /^[-*]\s+(.*)$/.exec(line);
+        if (bullet) return <p key={index} className="update-notes-item">{bullet[1].replace(/`/g, "")}</p>;
+        return <p key={index} className="update-notes-text">{line.replace(/`/g, "")}</p>;
+      })}
+    </div>
+  );
+}
+
 export function UpdateModal({
   open,
   embedded = false,
@@ -242,7 +258,14 @@ export function UpdateModal({
           </div>
 
           {result.releaseNotes.trim() && (
-            <pre className="update-notes-pre">{result.releaseNotes.trim()}</pre>
+            <div className="update-notes">
+              <div className="update-notes-title">
+                {result.updateAvailable
+                  ? L(`What's new in v${result.latestVersion}`, `Novedades de v${result.latestVersion}`)
+                  : L(`What's in v${result.currentVersion}`, `Novedades de v${result.currentVersion}`)}
+              </div>
+              <ReleaseNotes text={result.releaseNotes} />
+            </div>
           )}
 
           {result.updateAvailable && result.assetUrl && result.assetName && (

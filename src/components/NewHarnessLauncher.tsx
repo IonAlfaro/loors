@@ -29,12 +29,14 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
   const L = (en: string, es: string) => (locale === "es" ? es : en);
   const invoiceDemo = HARNESS_TEMPLATES.find((template) => template.id === "invoice-batch-report" && template.demo);
   const [description, setDescription] = useState("");
+  const [showAll, setShowAll] = useState(false);
   const describeRef = useRef<HTMLTextAreaElement>(null);
   const demoRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setDescription("");
+    setShowAll(false);
     const id = window.setTimeout(() => (demoRef.current ?? describeRef.current)?.focus(), 40);
     return () => window.clearTimeout(id);
   }, [open, welcome]);
@@ -73,16 +75,24 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
           </div>
         )}
 
+        <button type="button" className="harness-launcher-basic" onClick={onBasic}>
+          <SquarePlus size={16} aria-hidden="true" />
+          <span>
+            <strong>{L("Basic workflow", "Flujo de trabajo básico")}</strong>
+            <small>{L("Task → Agent → Output, ready to edit", "Tarea → Agente → Salida, listo para editar")}</small>
+          </span>
+          <ChevronRight size={16} aria-hidden="true" />
+        </button>
+
         <section className="harness-launcher-describe" aria-labelledby="launcher-describe-title">
           <div className="harness-launcher-section-title" id="launcher-describe-title">
             <Sparkles size={16} aria-hidden="true" />
             {L("Describe it", "Descríbelo")}
-            <span>{L("The Workflow Designer builds the graph for you", "El Diseñador de flujos genera el grafo por ti")}</span>
           </div>
           <div className="harness-launcher-prompt">
             <textarea
               ref={describeRef}
-              rows={3}
+              rows={2}
               value={description}
               aria-label={L("Describe the workflow", "Describe el flujo de trabajo")}
               placeholder={L(
@@ -110,7 +120,7 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
             {L("Start from a template", "Parte de una plantilla")}
           </div>
           <div className="harness-launcher-templates">
-            {HARNESS_TEMPLATES.map((template) => {
+            {(showAll ? HARNESS_TEMPLATES : HARNESS_TEMPLATES.slice(0, 4)).map((template) => {
               const copy = template.copy[locale];
               return (
                 <div key={template.id} className="harness-template-card">
@@ -145,16 +155,15 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
               );
             })}
           </div>
+          {HARNESS_TEMPLATES.length > 4 && (
+            <button type="button" className="harness-launcher-more" onClick={() => setShowAll((v) => !v)}>
+              {showAll
+                ? L("Show fewer templates", "Mostrar menos plantillas")
+                : L(`Show all ${HARNESS_TEMPLATES.length} templates`, `Ver las ${HARNESS_TEMPLATES.length} plantillas`)}
+            </button>
+          )}
         </section>
 
-        <button type="button" className="harness-launcher-basic" onClick={onBasic}>
-          <SquarePlus size={16} aria-hidden="true" />
-          <span>
-            <strong>{L("Basic workflow", "Flujo de trabajo básico")}</strong>
-            <small>{L("Task → Agent → Output, ready to edit", "Tarea → Agente → Salida, listo para editar")}</small>
-          </span>
-          <ChevronRight size={16} aria-hidden="true" />
-        </button>
       </div>
     </ModalBackdrop>
   );
