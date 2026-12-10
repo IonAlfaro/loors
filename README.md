@@ -161,7 +161,7 @@ Workflows can also set global run budgets (time and model calls), transform JSON
 | **Fix a failing check** | A Git project, a bug description and a verification command | Check results and a Git diff to approve, after up to three repair attempts |
 | **Invoices to Excel and PDF** | Invoice PDFs with selectable text and a tool-capable model | An Excel sheet with one row per file and a PDF with totals by currency and exceptions |
 | **Inspect a binary** | A local PE, ELF or Mach-O file | A PDF inventory of format, architecture, sections, symbols and relevant strings |
-| **Review a repository with a swarm** | A repository and an optional focus area | A prioritised PDF report with file references and the swarm board transcript |
+| **Software studio** | A project folder, requirements in plain language and a test command | Spec, architecture and backlog in `docs/`, tests written first, code built by a team and checked by them, and a diff to approve; it pauses to ask you questions and to approve the design |
 | **Research loop** | A question and a check an independent verifier can run | Parallel attempts that share one research notebook (claims, evidence, dead ends, scores); the loop stops when scores stall, and Run again continues the same notebook |
 
 ### Workflow Designer
