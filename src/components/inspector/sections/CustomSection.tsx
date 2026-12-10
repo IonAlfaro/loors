@@ -2,9 +2,10 @@ import { type CustomFieldDef } from "../../../types/graph";
 
 
 import type { InspectorCtx } from "../nodeView";
+import { NodeEffortField } from "../NodeEffortField";
 
 export function CustomSection({ ctx }: { ctx: InspectorCtx }) {
-  const { L, updateNodeConfig, cfg, node } = ctx;
+  const { L, updateNodeConfig, cfg, node, connectedModel } = ctx;
   return (
     <>
           <>
@@ -69,19 +70,12 @@ export function CustomSection({ ctx }: { ctx: InspectorCtx }) {
                     }
                   />
                 </label>
-                <label className="field">
-                  <span>{L("Thinking / Reasoning Effort", "Thinking / Esfuerzo")}</span>
-                  <select
-                    value={String(cfg.reasoningEffort ?? "")}
-                    onChange={(e) => updateNodeConfig(node.id, { reasoningEffort: e.target.value })}
-                  >
-                    <option value="">{L("Auto (model default)", "Auto (por defecto del modelo)")}</option>
-                    <option value="off">{L("Off (no thinking, fast)", "Off (sin thinking, rápido)")}</option>
-                    <option value="low">{L("Low", "Bajo (Low)")}</option>
-                    <option value="medium">{L("Medium", "Medio (Medium)")}</option>
-                    <option value="high">{L("High", "Alto (High)")}</option>
-                  </select>
-                </label>
+                <NodeEffortField
+                  value={String(cfg.reasoningEffort ?? "")}
+                  modelPath={String(connectedModel?.data.config.modelPath ?? "")}
+                  onChange={(next) => updateNodeConfig(node.id, { reasoningEffort: next })}
+                  L={L}
+                />
               </>
             )}
             {cfg.runner === "http" && (

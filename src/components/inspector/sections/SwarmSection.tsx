@@ -3,9 +3,10 @@ import { ChevronRight, Plus, Trash2 } from "lucide-react";
 
 import { WorkerTools } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
+import { NodeEffortField } from "../NodeEffortField";
 
 export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
-  const { L, updateNodeConfig, openWorker, setOpenWorker, cfg, node } = ctx;
+  const { L, updateNodeConfig, openWorker, setOpenWorker, cfg, node, connectedModel } = ctx;
           const workers = Array.isArray(cfg.workers)
             ? (cfg.workers as import("../../../types/graph").SwarmWorkerSpec[])
             : [];
@@ -219,19 +220,12 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
                       />
                     </label>
                   </div>
-                  <label className="field">
-                    <span>{L("Thinking / Reasoning Effort", "Thinking / Esfuerzo")}</span>
-                    <select
-                      value={String(cfg.reasoningEffort ?? "")}
-                      onChange={(e) => updateNodeConfig(node.id, { reasoningEffort: e.target.value })}
-                    >
-                      <option value="">{L("Auto (model default)", "Auto (por defecto del modelo)")}</option>
-                      <option value="off">{L("Off (no thinking, fast)", "Off (sin thinking, rápido)")}</option>
-                      <option value="low">{L("Low", "Bajo (Low)")}</option>
-                      <option value="medium">{L("Medium", "Medio (Medium)")}</option>
-                      <option value="high">{L("High", "Alto (High)")}</option>
-                    </select>
-                  </label>
+                  <NodeEffortField
+                    value={String(cfg.reasoningEffort ?? "")}
+                    modelPath={String(connectedModel?.data.config.modelPath ?? "")}
+                    onChange={(next) => updateNodeConfig(node.id, { reasoningEffort: next })}
+                    L={L}
+                  />
 
                   <label className="field">
                     <span>{L("Git Worktree Isolation", "Aislamiento con Git Worktrees")}</span>

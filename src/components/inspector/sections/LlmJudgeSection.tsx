@@ -2,9 +2,10 @@
 
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
+import { NodeEffortField } from "../NodeEffortField";
 
 export function LlmJudgeSection({ ctx }: { ctx: InspectorCtx }) {
-  const { locale, L, updateNodeConfig, cfg, branches, node } = ctx;
+  const { L, updateNodeConfig, cfg, branches, node, connectedModel } = ctx;
   return (
     <>
           <>
@@ -32,20 +33,12 @@ export function LlmJudgeSection({ ctx }: { ctx: InspectorCtx }) {
                     }
                   />
                 </label>
-                <label className="field">
-                  <span>{locale === "es" ? "Thinking / Esfuerzo" : "Thinking / Reasoning Effort"}</span>
-                  <select
-                    value={String(cfg.reasoningEffort ?? "low")}
-                    onChange={(e) =>
-                      updateNodeConfig(node.id, { reasoningEffort: e.target.value })
-                    }
-                  >
-                    <option value="off">{locale === "es" ? "Off (sin thinking, rápido)" : "Off (no thinking, fast)"}</option>
-                    <option value="low">{locale === "es" ? "Bajo (Low · recomendado)" : "Low (recommended)"}</option>
-                    <option value="medium">{locale === "es" ? "Medio (Medium)" : "Medium"}</option>
-                    <option value="high">{locale === "es" ? "Alto (High)" : "High"}</option>
-                  </select>
-                </label>
+                <NodeEffortField
+                  value={String(cfg.reasoningEffort ?? "low")}
+                  modelPath={String(connectedModel?.data.config.modelPath ?? "")}
+                  onChange={(next) => updateNodeConfig(node.id, { reasoningEffort: next })}
+                  L={L}
+                />
                 <label className="field">
                   <span>Contexto enviado al Judge</span>
                   <textarea
