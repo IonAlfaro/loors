@@ -820,6 +820,25 @@ button.log-node-link {
   }
 }
 
+.agent-workspace-root .agent-prompt-progress { align-items: center; }
+
+.agent-workspace-root .agent-prompt-progress-bar {
+  flex: 0 1 140px;
+  min-width: 60px;
+  height: 4px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text-muted) 25%, transparent);
+}
+
+.agent-workspace-root .agent-prompt-progress-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--studio-accent);
+  transition: width 0.25s ease-out;
+}
+
 .agent-workspace-root .agent-turn-status-detail {
   min-width: 0;
   overflow: hidden;

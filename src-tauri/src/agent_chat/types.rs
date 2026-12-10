@@ -182,6 +182,13 @@ pub enum AgentChatEvent {
         inferences: usize,
         inference_limit: usize,
     },
+    /// Prompt evaluation (prefill) progress of a local model, before its first token.
+    PromptProgress {
+        session_id: String,
+        processed: u64,
+        total: u64,
+        cache: u64,
+    },
     TodoUpdated {
         session_id: String,
         items: Vec<AgentTodoItem>,

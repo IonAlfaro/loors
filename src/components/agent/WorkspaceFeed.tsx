@@ -15,6 +15,7 @@ import {
 import { useEffect, useState } from "react";
 import { canAlwaysAllow } from "./agentHelpers";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+import { promptProgressFraction, usePromptProgress, type PromptProgress } from "./promptProgressStore";
 
 // Same glyph cycle as the Claude CLI spinner.
 const SPINNER_FRAMES = ["·", "✢", "✳", "∗", "✻", "✽", "✻", "∗", "✳", "✢"];
@@ -42,8 +43,40 @@ function TurnElapsed() {
   return <span className="agent-turn-elapsed">({label})</span>;
 }
 
+const compactTokens = (n: number) => (n >= 10_000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : n.toLocaleString());
+
+/** Real prefill progress reported by the local server: percentage, tokens evaluated and a thin bar. */
+function PromptProgressStatus({ progress, locale }: { progress: PromptProgress; locale: string }) {
+  const fraction = promptProgressFraction(progress);
+  const percent = Math.floor(fraction * 100);
+  const work = Math.max(0, progress.total - progress.cache);
+  const done = Math.max(0, progress.processed - progress.cache);
+  return (
+    <div className="agent-turn-status is-running agent-prompt-progress" role="status">
+      <TurnSpinner />
+      <span className="agent-turn-status-label is-shimmer">{locale === "es" ? "Procesando prompt…" : "Processing prompt…"}</span>
+      <span className="agent-turn-elapsed">{percent}%</span>
+      <span
+        className="agent-prompt-progress-bar"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+      >
+        <span style={{ width: `${fraction * 100}%` }} />
+      </span>
+      <span className="agent-turn-status-detail">
+        {compactTokens(done)} / {compactTokens(work)} tokens
+        {progress.cache > 0 && ` · ${compactTokens(progress.cache)} ${locale === "es" ? "en caché" : "cached"}`}
+      </span>
+      <TurnElapsed />
+    </div>
+  );
+}
+
 export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const { locale, t, session, setInput, error, setError, gpuBusyPrompt, setGpuBusyPrompt, copiedId, expandedThinking, expandedTools, turnOutcomes, harnessProgress, savedShots, showJumpToLatest, setShowJumpToLatest, modelLoadProgress, composerInputRef, runningTurns, isCurrentRunning, refreshWorkspaceDiff, permissionReq, feedRef, stickToBottomRef, activeSessionIdRef, sendTurn, handlePermission, retryUserMessage, assistantCopy, assistantUndo, assistantToggleThinking, assistantToggleTool } = ctx;
+  const promptProgress = usePromptProgress(session.id);
   return (
     <>
           <div
@@ -177,7 +210,8 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
               {error && (
                 <Notice onDismiss={() => setError(null)} dismissLabel={locale === "es" ? "Descartar error" : "Dismiss error"}>{error}</Notice>
               )}
-              {isCurrentRunning && harnessProgress[session.id] && (
+              {isCurrentRunning && promptProgress && <PromptProgressStatus progress={promptProgress} locale={locale} />}
+              {isCurrentRunning && !promptProgress && harnessProgress[session.id] && (
                 <div className="agent-turn-status is-running" role="status">
                   <TurnSpinner />
                   <span className="agent-turn-status-label is-shimmer">{({
@@ -192,6 +226,15 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       {harnessProgress[session.id].task_title}
                     </span>
                   )}
+                </div>
+              )}
+              {/* Before the first harness phase / first token the backend is evaluating the prompt (prefill),
+                  which can take a long time on local models; without this the feed looks frozen. */}
+              {isCurrentRunning && !promptProgress && !harnessProgress[session.id] && !modelLoadProgress && session.messages[session.messages.length - 1]?.role === "user" && (
+                <div className="agent-turn-status is-running" role="status">
+                  <TurnSpinner />
+                  <span className="agent-turn-status-label is-shimmer">{locale === "es" ? "Procesando prompt…" : "Processing prompt…"}</span>
+                  <TurnElapsed />
                 </div>
               )}
               {!isCurrentRunning && turnOutcomes[session.id] && turnOutcomes[session.id].status !== "completed" && (

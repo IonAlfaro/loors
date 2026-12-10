@@ -124,6 +124,13 @@ export type AgentChatEvent = { turn_id?: string | null } & (
       inference_limit: number;
     }
   | {
+      type: "prompt_progress";
+      session_id: string;
+      processed: number;
+      total: number;
+      cache: number;
+    }
+  | {
       type: "todo_updated";
       session_id: string;
       items: AgentTodoItem[];
