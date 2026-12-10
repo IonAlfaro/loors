@@ -1,11 +1,16 @@
-import { useReasoningCaps } from "../chatActivity/ReasoningEffortSelect";
+import { EFFORT_ORDER, useReasoningCaps } from "../chatActivity/ReasoningEffortSelect";
 
-const LEVELS = ["low", "medium", "high"] as const;
+// Without a readable model we offer the common levels; with one, every level it declares (incl. xhigh/max).
+const DEFAULT_LEVELS = ["low", "medium", "high"];
+const LEVELS = EFFORT_ORDER.filter((id) => id !== "off");
 const LABELS: Record<string, [string, string]> = {
   off: ["Off (no thinking, fast)", "Off (sin thinking, rápido)"],
+  minimal: ["Minimal", "Mínimo (Minimal)"],
   low: ["Low", "Bajo (Low)"],
   medium: ["Medium", "Medio (Medium)"],
   high: ["High", "Alto (High)"],
+  xhigh: ["Extra high", "Muy alto (Extra high)"],
+  max: ["Max", "Máximo (Max)"],
 };
 
 /**
@@ -28,7 +33,7 @@ export function NodeEffortField({
   const noReasoning = fromModel && !caps.supported;
   const offered: string[] = [
     ...(!fromModel || caps.canDisable ? ["off"] : []),
-    ...LEVELS.filter((level) => !fromModel || caps.levels.includes(level)),
+    ...LEVELS.filter((level) => (fromModel ? caps.levels.includes(level) : DEFAULT_LEVELS.includes(level))),
   ];
   // A level saved earlier stays visible even if this model no longer offers it.
   const options = value && !offered.includes(value) ? [...offered, value] : offered;
