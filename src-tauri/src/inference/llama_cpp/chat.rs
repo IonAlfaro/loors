@@ -227,7 +227,9 @@ impl LlamaCppManager {
 
                 let parsed = serde_json::from_str::<Value>(data)
                     .map_err(|_| "Invalid JSON event in llama-server SSE stream")?;
-                if let Some(progress) = parsed.get("prompt_progress").and_then(parse_prompt_progress)
+                if let Some(progress) = parsed
+                    .get("prompt_progress")
+                    .and_then(parse_prompt_progress)
                 {
                     watchdog.progress(tokio::time::Instant::now());
                     if let Some(report) = on_progress.as_mut() {
