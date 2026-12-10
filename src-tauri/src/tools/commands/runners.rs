@@ -239,7 +239,15 @@ impl Drop for ContainerCleanup {
 
 // Docker --mount has a CSV-like grammar: reject ambiguous source paths.
 pub(in crate::tools) fn docker_workspace_mount(path: &std::path::Path) -> Result<String, String> {
-    let source = path.to_str().ok_or("Workspace path is not valid UTF-8")?;
+    let raw = path.to_str().ok_or("Workspace path is not valid UTF-8")?;
+    // On Windows, `Path::canonicalize` returns the `\\?\` extended-length (verbatim) prefix
+    // (`\\?\UNC\server\share\...` for a UNC path). Docker Desktop's bind-mount parser does not
+    // understand that prefix and rejects the whole mount as "not a valid Windows path"; strip it
+    // back to the ordinary form, which names the same place on disk.
+    let source = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .unwrap_or_else(|| raw.strip_prefix(r"\\?\").unwrap_or(raw).to_string());
     if !path.is_absolute()
         || path.parent().is_none()
         || source
@@ -372,5 +380,21 @@ mod docker_mount_tests {
         assert!(docker_workspace_mount(&root.join("project,readonly=false")).is_err());
         let valid = docker_workspace_mount(&root.join("project with spaces")).unwrap();
         assert!(valid.ends_with(",target=/workspace,readonly"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn strips_the_verbatim_prefix_docker_cannot_parse() {
+        let drive = docker_workspace_mount(Path::new(r"\\?\C:\work\project")).unwrap();
+        assert_eq!(
+            drive,
+            r"type=bind,source=C:\work\project,target=/workspace,readonly"
+        );
+        let unc = docker_workspace_mount(Path::new(r"\\?\UNC\server\share\project")).unwrap();
+        assert_eq!(
+            unc,
+            r"type=bind,source=\\server\share\project,target=/workspace,readonly"
+        );
+        assert!(docker_workspace_mount(Path::new(r"\\?\C:\a,b")).is_err());
     }
 }
