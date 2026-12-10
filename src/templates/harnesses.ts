@@ -201,50 +201,6 @@ const binaryInspection: HarnessTemplate = {
   ],
 };
 
-const repositoryReview: HarnessTemplate = {
-  id: "repository-review-swarm",
-  copy: {
-    en: {
-      title: "Review a repository with a swarm",
-      input: "Repository workspace and optionally an area to focus on.",
-      output: "Prioritized PDF with file references and a transcript of the swarm board.",
-    },
-    es: {
-      title: "Revisar un repositorio con un enjambre",
-      input: "Carpeta del repositorio y, si quieres, un área que priorizar.",
-      output: "Informe PDF priorizado con referencias a archivos y transcripción de la pizarra.",
-    },
-  },
-  nodes: [
-    node("input", "task_input", "Review scope", 0, {
-      prompt: "Review the repository's architecture, test coverage, and maintainability.",
-    }),
-    node("model", "local_model", "Model", 0, {}, 1),
-    node("swarm", "swarm", "Repository review swarm", 1, {
-      planningMode: "manual",
-      coordinatorPrompt: "Assign work to @architecture, @tests, and @maintainability on the swarm board. Ask them for concrete file evidence, compare reports, and call swarm_finish with a prioritized synthesis and any gaps. Keep the workspace read-only.",
-      workers: [
-        { id: "architecture", name: "Architecture", role: "Architecture", systemPrompt: "Trace entry points and dependencies. Report concrete architectural issues and cite files." },
-        { id: "tests", name: "Tests", role: "Test coverage", systemPrompt: "Read existing tests and report important behaviors that lack coverage. Cite the relevant files." },
-        { id: "maintainability", name: "Maintainability", role: "Maintainability", systemPrompt: "Find concrete sources of maintenance cost. Cite the relevant files and suggest improvements." },
-      ].map((worker) => ({
-        ...worker, modelPath: "", tools: ["list_files", "find_files", "grep_search", "read_file"], maxSteps: 8,
-      })),
-    }),
-    node("report", "agent", "Format the review", 2, {
-      tools: [],
-      maxSteps: 1,
-      systemPrompt: `Format the completed swarm review as a prioritized report in the language of the task. Preserve file references and gaps. Do not invent findings. ${reportFormat}\n\nSwarm review:\n{{swarm_output}}`,
-    }),
-    node("pdf", "create_pdf", "Repository review report", 3, { path: "repository-review-{{run_id}}.pdf" }),
-    node("done", "output", "Review complete", 4, { labelTemplate: "{{node:pdf}}" }),
-  ],
-  edges: [
-    edge("input", "swarm"), modelFor("swarm"), edge("swarm", "report"),
-    modelFor("report"), edge("report", "pdf"), edge("pdf", "done"),
-  ],
-};
-
 const researchLoop: HarnessTemplate = {
   id: "research-loop",
   copy: {
@@ -305,31 +261,112 @@ const researchLoop: HarnessTemplate = {
   ],
 };
 
-const pythonAnalysis: HarnessTemplate = {
-  id: "python-analysis",
+const softwareStudio: HarnessTemplate = {
+  id: "software-studio",
   copy: {
     en: {
-      title: "Analyse data with Python",
-      input: "A question about the data files in your project (CSV, JSON, spreadsheets) and the project folder.",
-      output: "The agent's findings, with its calculations kept in a Python session and its results saved as files in the project.",
+      title: "Software studio",
+      input: "A project folder, a model with tools, the requirements in plain language and the command that runs the project's tests.",
+      output: "docs/spec.md, docs/architecture.md and docs/backlog.md, tests written before the code, the implementation built by a team and checked by those tests, and a diff for you to approve. It pauses to ask you the analyst's questions and to approve the design.",
     },
     es: {
-      title: "Analizar datos con Python",
-      input: "Una pregunta sobre los archivos de datos de tu proyecto (CSV, JSON, hojas de cálculo) y la carpeta del proyecto.",
-      output: "Las conclusiones del agente, con sus cálculos en una sesión de Python y sus resultados guardados como archivos en el proyecto.",
+      title: "Estudio de software",
+      input: "Una carpeta de proyecto, un modelo con herramientas, los requisitos en lenguaje natural y el comando que ejecuta las pruebas del proyecto.",
+      output: "docs/spec.md, docs/architecture.md y docs/backlog.md, pruebas escritas antes del código, la implementación hecha por un equipo y comprobada con esas pruebas, y un diff para que lo apruebes. Se detiene para hacerte las preguntas del analista y para que apruebes el diseño.",
     },
   },
   nodes: [
-    node("input", "task_input", "Question about the data", 0, { prompt: "", requirePrompt: true }),
+    node("input", "task_input", "Requirements", 0, { prompt: "", requirePrompt: true }),
     node("model", "local_model", "Model", 0, {}, 1),
-    node("analyst", "agent", "Analyst", 1, {
-      tools: ["list_files", "find_files", "read_file", "write_file", "python_exec"],
-      maxSteps: 24,
-      systemPrompt: "You analyse data files in the project. Look at the files first, then use python_exec to compute: variables stay between calls, so load a file once and explore it step by step. Packages go in the `packages` argument (for example numpy, pandas). Check numbers you rely on with a second calculation. Save tables and charts you want to keep as files in the project, and finish with the answer and the names of the files you wrote.",
+    node("analyst", "agent", "Functional analyst", 1, {
+      tools: ["list_files", "find_files", "read_file", "write_file"],
+      maxSteps: 12,
+      systemPrompt: "You are the functional analyst of a software studio. Turn the requirements into docs/spec.md: goal, users, functional requirements as a numbered list, non-functional requirements, out of scope, and testable acceptance criteria. Read the project first if it already has code. Never invent a requirement: when something that changes the design is ambiguous, ask. Finish your answer with either the single line SPEC READY, or the line QUESTIONS: followed by at most five short numbered questions, most important first. Ask only what blocks the design; record minor gaps as explicit assumptions in the spec.",
     }),
-    node("done", "output", "Analysis complete", 2, { labelTemplate: "{{agent_output}}" }),
+    node("asks", "condition", "Questions for the user?", 2, { expression: 'agent_output contains "QUESTIONS:"' }),
+    node("answers", "human_gate", "Answer the analyst", 3, {
+      message: "The analyst needs a few answers before designing the system. Answer what you can; anything left blank will be recorded as an assumption.",
+      previewTemplate: "{{agent_output}}",
+      formSchema: JSON.stringify({
+        type: "object",
+        properties: { answers: { type: "string", title: "Your answers (number them like the questions)", format: "textarea" } },
+        required: ["answers"],
+      }),
+    }, 1),
+    node("rounds", "loop_guard", "Question rounds", 4, {
+      maxIterations: 3,
+      feedbackTemplate: "Requirements:\n{{prompt}}\n\nYour questions:\n{{agent_output}}\n\nThe user answered:\n{{gate_data}}\n\nUpdate docs/spec.md with the answers. End with QUESTIONS: only if something essential is still open, otherwise SPEC READY.",
+    }, 1),
+    node("architect", "agent", "Architect", 5, {
+      tools: ["list_files", "find_files", "grep_search", "read_file", "write_file"],
+      maxSteps: 14,
+      systemPrompt: "You are the software architect. Read docs/spec.md and the existing project. Write docs/architecture.md: the stack (keep the one the requirements or the project already use; otherwise the simplest that fits), the modules and their responsibilities, interfaces between them, the data model, the exact commands to install, run and test the project, and the decisions you took with the reason. Then write docs/backlog.md: small tasks with an id, a description, the files or module it touches, its dependencies and acceptance criteria, grouped so that two developers can work at once without editing the same files. Do not write implementation code. Finish with a five-line summary of the design.",
+    }),
+    node("design", "human_gate", "Approve the design", 6, {
+      message: "Read docs/spec.md, docs/architecture.md and docs/backlog.md. Approve to start building, or reject with what should change.",
+      previewTemplate: "{{agent_output}}",
+    }),
+    node("stopped", "output", "Design not approved", 7, { labelTemplate: "Stopped at the design review: {{gate_feedback}}" }, 1),
+    node("qa", "agent", "QA engineer: tests first", 7, {
+      tools: ["list_files", "find_files", "read_file", "write_file", "run_cmd"],
+      maxSteps: 16,
+      systemPrompt: "You are the QA engineer. From docs/spec.md acceptance criteria and docs/architecture.md, write automated tests in the tests/ folder using the test command described in docs/architecture.md. Cover every acceptance criterion, plus the main error cases. Write only tests and what they strictly need (fixtures); do not write the implementation. The tests may fail now because the code does not exist yet, but they must be runnable and must not be trivially true. The developers will not be allowed to change tests/, so make them clear and correct. Finish by listing the criteria each test file covers.",
+    }),
+    node("baseline", "verifier", "Lock the tests", 8, { phase: "baseline", runner: "none", protectedPaths: "tests" }),
+    node("team", "swarm", "Development team", 9, {
+      planningMode: "manual",
+      maxRounds: 10,
+      useWorktrees: false,
+      objectiveTemplate: "Build the project described in docs/spec.md, following docs/architecture.md and the tasks in docs/backlog.md. The acceptance tests in tests/ are fixed: make them pass without editing them.\n\nUser requirements:\n{{prompt}}",
+      coordinatorPrompt: "You are the project manager. Read docs/backlog.md and docs/architecture.md. Assign every backlog task to @developer_a or @developer_b so that they never edit the same files, say which task ids each one owns, and start with the tasks others depend on. Ask @reviewer to check each finished task against its acceptance criteria and the tests in tests/. Keep docs/backlog.md up to date (mark tasks done or blocked). If a task is blocked by an unclear requirement, say so in your final report instead of guessing. Call swarm_finish with what was built, what is missing and how to run the project.",
+      workers: [
+        {
+          id: "developer_a", name: "Developer A", role: "Implementation",
+          systemPrompt: "Implement the tasks the project manager assigns you, following docs/architecture.md. Edit only the files of your tasks. Never edit anything under tests/. Run the tests for your part before reporting. Report to @coordinator what you changed and what still fails.",
+        },
+        {
+          id: "developer_b", name: "Developer B", role: "Implementation",
+          systemPrompt: "Implement the tasks the project manager assigns you, following docs/architecture.md. Edit only the files of your tasks. Never edit anything under tests/. Run the tests for your part before reporting. Report to @coordinator what you changed and what still fails.",
+        },
+      ].map((worker) => ({
+        ...worker, modelPath: "", tools: ["list_files", "find_files", "grep_search", "read_file", "edit_file", "write_file", "run_cmd"], maxSteps: 20,
+      })).concat([{
+        id: "reviewer", name: "Reviewer", role: "Code review",
+        systemPrompt: "Review finished tasks read-only: compare the code with the task's acceptance criteria and docs/architecture.md, run the tests, and look for bugs, missing error handling and security problems. Report to @coordinator pass or fail per task with file references. Do not edit files.",
+        modelPath: "", tools: ["list_files", "grep_search", "read_file", "run_cmd", "git_diff"], maxSteps: 10,
+      }]),
+    }, 1),
+    node("check", "verifier", "Run the tests (set your command)", 10, {
+      runner: "command",
+      command: "",
+      protectedPaths: "tests",
+      timeoutSec: 300,
+    }),
+    node("repair", "loop_guard", "Repair limit", 10, {
+      maxIterations: 4,
+      feedbackTemplate: "Objective: {{prompt}}\nThe acceptance tests still fail (round {{iteration}}).\n{{judge_reason}}\n{{stderr}}\nFix the implementation. Never edit anything under tests/. Update docs/backlog.md as you go.",
+    }, 1),
+    node("review", "human_gate", "Approve the delivery", 11, {
+      message: "The acceptance tests pass. Review the diff and docs/ and decide whether to accept the delivery.",
+      includeDiffInMessage: true,
+    }),
+    node("delivered", "output", "Delivered", 12, { labelTemplate: "Delivered. Documents in docs/.\n\n{{swarm_output}}" }),
+    node("changes", "output", "Delivery not approved", 12, { labelTemplate: "The delivery was not approved: {{gate_feedback}}" }, 1),
+    node("failing", "output", "Tests still failing", 11, { labelTemplate: "The team could not make the tests pass within the repair limit.\n{{judge_reason}}" }, 1),
   ],
-  edges: [edge("input", "analyst"), modelFor("analyst"), edge("analyst", "done")],
+  edges: [
+    edge("input", "analyst"), modelFor("analyst"), edge("analyst", "asks"),
+    edge("asks", "answers", "true"), edge("asks", "architect", "false"),
+    edge("answers", "rounds", "approved"), edge("answers", "architect", "rejected"),
+    edge("rounds", "analyst", "retry", "feedback"), edge("rounds", "architect", "exhausted"),
+    modelFor("architect"), edge("architect", "design"),
+    edge("design", "qa", "approved"), edge("design", "stopped", "rejected"),
+    modelFor("qa"), edge("qa", "baseline"), edge("baseline", "team", "pass"),
+    modelFor("team"), edge("team", "check"),
+    edge("check", "review", "pass"), edge("check", "repair", "fail"),
+    edge("repair", "team", "retry", "feedback"), edge("repair", "failing", "exhausted"),
+    edge("review", "delivered", "approved"), edge("review", "changes", "rejected"),
+  ],
 };
 
-export const HARNESS_TEMPLATES = [invoices, fixTests, binaryInspection, repositoryReview, researchLoop, pythonAnalysis];
+export const HARNESS_TEMPLATES = [invoices, fixTests, softwareStudio, binaryInspection, researchLoop];

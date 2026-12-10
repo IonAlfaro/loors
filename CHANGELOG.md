@@ -24,7 +24,9 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Studio**: the loaded model shows as a memory module that fills while it loads; Swarm tab only when the workflow has a Swarm node; the Reports and Diff tabs are gone from the console.
 - **Model options**: the memory cost of the context window under its slider (with an upper bound for architectures Loors does not know yet) and a cache-precision comparison; "Save and reload" closes the sheet at once; PDF text no longer keeps ligatures.
 - **Knowledge Ingest** now saves PDFs (the file and its text, with OCR for scanned pages).
-- **Studio**: the research and computation nodes have their own palette section, search terms in both languages, and a "Analyse data with Python" template; the Research loop agent can use `python_exec`.
+- **Studio**: the research and computation nodes have their own palette section, search terms in both languages; the Research loop agent can use `python_exec`.
+- **Software studio template**: a built-in harness that runs a project as a development studio: analyst (asks you questions through a form gate), architect, design approval, tests written first and locked by a baseline verifier, a project-manager-led team of developers and a reviewer, a repair loop against the tests and a final delivery approval.
+- **Tray and splash**: closing the window keeps Loors running in the system tray (Open / Quit menu) so triggers and workflows continue; a loading screen replaces the white flash on start.
 - **Research loop template**: a built-in harness that wires the verifier, parallel attempts, selection, stagnation pause and notebook report together.
 
 ### Fixed
