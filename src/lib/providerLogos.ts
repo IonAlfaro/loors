@@ -29,6 +29,7 @@ export interface ProviderLogo {
 
 export const PROVIDER_LOGOS: Record<string, ProviderLogo> = {
   openai: { src: openai, mode: "mono" },
+  chatgpt: { src: openai, mode: "mono" },
   anthropic: { src: anthropic, mode: "mono" },
   gemini: { src: gemini, mode: "color" },
   github: { src: github, mode: "mono" },

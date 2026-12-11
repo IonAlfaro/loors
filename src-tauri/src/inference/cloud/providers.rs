@@ -30,12 +30,27 @@ impl std::fmt::Debug for CloudProviderConfig {
     }
 }
 
+/// Provider kind of the ChatGPT plan (Sign in with ChatGPT).
+pub const CHATGPT_PLAN_KIND: &str = "chatgpt_plan";
+
 pub fn default_providers() -> Vec<CloudProviderConfig> {
     vec![
         CloudProviderConfig {
             id: "openai".to_string(),
             name: "OpenAI / ChatGPT".to_string(),
             kind: "openai_compat".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            api_key: String::new(),
+            api_key_is_ref: false,
+            api_key_store: String::new(),
+            models: Vec::new(),
+            enabled: false,
+        },
+        // Paid with the user's ChatGPT plan through Sign in with ChatGPT: no API key.
+        CloudProviderConfig {
+            id: "chatgpt".to_string(),
+            name: "ChatGPT (your plan)".to_string(),
+            kind: CHATGPT_PLAN_KIND.to_string(),
             base_url: "https://api.openai.com/v1".to_string(),
             api_key: String::new(),
             api_key_is_ref: false,
