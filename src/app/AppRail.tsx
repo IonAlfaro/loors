@@ -7,11 +7,12 @@ import {
   Workflow,
 } from "lucide-react";
 import { LoorsMark } from "../components/LoorsMark";
-import { ModelStatusChip } from "./ModelStatusChip";
+import { CloudModelsChip, ModelStatusChip, useModelUses } from "./ModelStatusChip";
 import type { StudioCtx } from "./useStudioState";
 
 export function AppRail({ ctx }: { ctx: StudioCtx }) {
   const { locale, t, setSettingsOpen, setInboxOpen, setSettingsTab, updateInfo, appMode, setAppMode, agentRunning, anyHarnessRunning } = ctx;
+  const modelUses = useModelUses();
   return (
     <>
       <nav className="app-rail" aria-label={locale === "es" ? "Navegación principal" : "Main navigation"}>
@@ -47,7 +48,8 @@ export function AppRail({ ctx }: { ctx: StudioCtx }) {
           </button>
         </div>
         <div className="app-rail-spacer" />
-        <ModelStatusChip ctx={ctx} />
+        <ModelStatusChip ctx={ctx} uses={modelUses} />
+        <CloudModelsChip ctx={ctx} uses={modelUses} />
         <span className="app-rail-sep" aria-hidden="true" />
         {!isTauriDesktop() && (
         <button

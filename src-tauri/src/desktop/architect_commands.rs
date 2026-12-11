@@ -144,6 +144,7 @@ pub(super) async fn architect_chat(
 
     let turn = architect_state.start_guard();
     let cancel = &turn.cancel;
+    let _owner = inference::model_uses::name_owner(cancel, "designer", "");
     let (port, has_mmproj, cloud_model_opt, _runtime_lease) = if is_cloud {
         let model_short = inference::cloud::parse_cloud_model(&model_path)
             .map(|(p, m)| format!("{p}/{m}"))
@@ -267,6 +268,13 @@ pub(super) fn install_panic_hook() {
 
 pub(super) fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use crate::diagnostics::record;
+    // The rail lists the models in use (local and cloud) and who uses them.
+    {
+        let handle = app.handle().clone();
+        inference::model_uses::set_listener(move |uses| {
+            let _ = handle.emit("loors://model-uses", uses);
+        });
+    }
     // A runtime orphaned by a crash or forced close would keep the model in RAM and VRAM.
     std::thread::spawn(|| {
         let dir = crate::runtime::runtimes_base_dir();
@@ -470,6 +478,7 @@ pub(crate) fn run() {
             chatgpt_sign_in,
             chatgpt_cancel_sign_in,
             chatgpt_sign_out,
+            get_model_uses,
             get_mcp_servers,
             save_mcp_servers,
             architect_chat,

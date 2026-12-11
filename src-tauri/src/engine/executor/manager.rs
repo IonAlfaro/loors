@@ -186,6 +186,7 @@ impl EngineManager {
         let llama = self.llama.clone();
         let runs_map = self.runs.clone();
         let cancel_for_cleanup = cancel_flag.clone();
+        let workflow_name = graph.name.clone();
 
         // Prepare live log file in %LOCALAPPDATA%/loors/logs/latest.log
         let log_file = open_run_log_file(&run_id, checkpoint.is_some());
@@ -209,6 +210,9 @@ impl EngineManager {
                     }
                 }
             }
+            // Models this run uses are listed under its workflow's name.
+            let _owner =
+                crate::inference::model_uses::name_owner(&cancel_flag, "harness", &workflow_name);
             let _guard = CleanupRun {
                 runs: runs_map,
                 tab_key,
