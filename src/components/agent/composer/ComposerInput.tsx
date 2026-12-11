@@ -12,6 +12,11 @@ import { MessageQueueTray, ReasoningEffortSelect } from "../../ChatActivity";
 import { type RuntimeBackendKind } from "../../../types/graph";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
 
+
+/** Short name of a runtime backend for the chips. */
+function backendShortName(bk: RuntimeBackendKind): string {
+  return bk === "vulkan" ? "Vulkan" : bk === "metal" ? "Metal" : bk === "rocm" ? "ROCm" : bk === "auto" ? "Auto" : bk.toUpperCase();
+}
 export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const {
     locale,
@@ -50,6 +55,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     pinResults,
     cloudProviders,
     installedBackends,
+    autoBackend,
     selectedBackend,
     setSelectedBackend,
     openTuningModal,
@@ -238,14 +244,8 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                                   onClick={() => setSelectedBackend(bk)}
                                 >
                                   {bk === "auto"
-                                    ? "Auto"
-                                    : bk === "vulkan"
-                                      ? "Vulkan"
-                                      : bk === "metal"
-                                        ? "Metal"
-                                        : bk === "rocm"
-                                          ? "ROCm"
-                                          : bk.toUpperCase()}
+                                    ? autoBackend ? `Auto · ${backendShortName(autoBackend)}` : "Auto"
+                                    : backendShortName(bk)}
                                 </button>
                               ))}
                           </div>

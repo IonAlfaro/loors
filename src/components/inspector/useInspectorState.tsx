@@ -68,10 +68,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
         const picked =
           selectedBackend !== "auto"
             ? inst.find((r) => r.backend === selectedBackend) ?? inst[0]
-            : inst.find((r) => r.backend === "cuda") ??
-              inst.find((r) => r.backend === "vulkan") ??
-              inst.find((r) => r.backend === "metal") ??
-              inst[0];
+            : inst.find((r) => r.backend === snap.auto_backend) ?? inst[0];
         if (picked) {
           setRuntimeLabel(`llama.cpp ${picked.backend}`);
         } else {
