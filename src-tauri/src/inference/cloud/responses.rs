@@ -2,6 +2,7 @@
 //! Sign in with ChatGPT. The plan route takes the history in every request (`store: false`),
 //! always streams, and refuses sampling settings and system-role items.
 
+use super::chatgpt_auth::forget_access_token;
 use super::*;
 use crate::inference::ToolCall;
 
@@ -327,6 +328,10 @@ where
     .await?
     .map_err(|e| format!("Could not connect to the API ({RESPONSES_URL}): {e}"))?;
     if !response.status().is_success() {
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            // The next request refreshes the access token instead of sending it again.
+            forget_access_token();
+        }
         return Err(http_error(response).await);
     }
     let mut stream = response.bytes_stream();

@@ -19,6 +19,8 @@ pub(crate) const ISSUER: &str = "https://auth.openai.com";
 const AUTHORIZE_URL: &str = "https://auth.openai.com/api/accounts/authorize";
 const TOKEN_URL: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const DISCOVERY_URL: &str = "https://auth.openai.com/.well-known/openid-configuration";
+/// Endpoints read from the discovery document must stay on OpenAI's sign-in host.
+const ISSUER_PREFIX: &str = "https://auth.openai.com/";
 pub(crate) const RESOURCE: &str = "https://api.openai.com/v1";
 const REGISTRATION_CLIENT: &str = "dynamic_agent_client";
 const SCOPES: &str =
@@ -45,6 +47,10 @@ pub(crate) struct Account {
     pub subject: String,
     #[serde(default)]
     pub scopes: String,
+    /// The last validated ID token, sent back as `id_token_hint` to skip the account picker;
+    /// cleared on sign-out.
+    #[serde(default)]
+    pub id_token: String,
     /// Credential-store reference of the refresh token; empty when signed out.
     #[serde(default)]
     pub refresh_ref: String,
@@ -61,6 +67,19 @@ pub struct ChatGptStatus {
 struct CachedToken {
     access_token: String,
     expires_at: u64,
+    /// OpenAI's `earliest_refresh_at`: the token is kept until then.
+    earliest_refresh_at: u64,
+}
+
+impl CachedToken {
+    /// Still good to use without refreshing first.
+    fn usable(&self, now: u64) -> bool {
+        let refresh_at = self.expires_at.saturating_sub(REFRESH_MARGIN_SECS).max(
+            self.earliest_refresh_at
+                .min(self.expires_at.saturating_sub(30)),
+        );
+        now < refresh_at
+    }
 }
 
 static ACCESS: std::sync::Mutex<Option<CachedToken>> = std::sync::Mutex::new(None);
@@ -175,6 +194,7 @@ pub(crate) struct AuthorizeParams<'a> {
     pub challenge: &'a str,
     pub host_id: &'a str,
     pub login_hint: &'a str,
+    pub id_token_hint: &'a str,
 }
 
 pub(crate) fn authorize_url(p: &AuthorizeParams) -> String {
@@ -197,6 +217,9 @@ pub(crate) fn authorize_url(p: &AuthorizeParams) -> String {
         if !p.login_hint.is_empty() {
             q.append_pair("login_hint", p.login_hint);
         }
+        if !p.id_token_hint.is_empty() && p.client_id != REGISTRATION_CLIENT {
+            q.append_pair("id_token_hint", p.id_token_hint);
+        }
     }
     url.into()
 }
@@ -207,6 +230,9 @@ pub(crate) struct Callback {
     pub scope: String,
     pub client_id: Option<String>,
 }
+
+/// A request to the callback that is not the answer to this attempt (an old tab, another page).
+pub(crate) const STRAY_CALLBACK: &str = "The sign-in answer did not match this attempt; try again.";
 
 /// Reads the browser's request line (`GET /auth/callback?... HTTP/1.1`). `Ok(None)` means it
 /// was some other request (a favicon), to answer and keep waiting.
@@ -230,7 +256,7 @@ pub(crate) fn parse_callback(
     };
     // The state is checked first: anything else could come from another page.
     if get("state").as_deref() != Some(expected_state) {
-        return Err("The sign-in answer did not match this attempt; try again.".into());
+        return Err(STRAY_CALLBACK.into());
     }
     if let Some(error) = get("error") {
         return Err(if error == "access_denied" {
@@ -263,6 +289,8 @@ pub(crate) struct TokenResponse {
     pub expires_in: Option<u64>,
     #[serde(default)]
     pub scope: Option<String>,
+    #[serde(default)]
+    pub earliest_refresh_at: Option<Value>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -271,8 +299,7 @@ pub(crate) struct Identity {
     pub email: String,
 }
 
-/// Checks the ID token's claims. Its signature is not checked: it comes straight from the
-/// token endpoint over TLS, which OpenID Connect Core (3.1.3.7) accepts in place of it.
+/// Checks the ID token's claims (its signature is checked by `verify_id_token_signature`).
 pub(crate) fn check_id_token(
     id_token: &str,
     client_id: &str,
@@ -321,6 +348,109 @@ pub(crate) fn check_id_token(
         .unwrap_or_default()
         .to_string();
     Ok(Identity { subject, email })
+}
+
+/// Checks the ID token's RS256 signature against OpenAI's published keys (JWKS).
+pub(crate) fn verify_id_token_signature(id_token: &str, jwks: &Value) -> Result<(), String> {
+    let invalid = || "OpenAI sent an ID token whose signature could not be verified.".to_string();
+    let mut parts = id_token.split('.');
+    let (Some(header), Some(payload), Some(signature), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(invalid());
+    };
+    let header: Value = URL_SAFE_NO_PAD
+        .decode(header)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(invalid)?;
+    if header.get("alg").and_then(Value::as_str) != Some("RS256") {
+        return Err(invalid());
+    }
+    let kid = header.get("kid").and_then(Value::as_str);
+    let signature = URL_SAFE_NO_PAD.decode(signature).map_err(|_| invalid())?;
+    let signed = format!(
+        "{}.{payload}",
+        id_token.split('.').next().unwrap_or_default()
+    );
+    let keys = jwks
+        .get("keys")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?;
+    let verified = keys
+        .iter()
+        .filter(|k| k.get("kty").and_then(Value::as_str) == Some("RSA"))
+        .filter(|k| {
+            k.get("use")
+                .and_then(Value::as_str)
+                .is_none_or(|u| u == "sig")
+        })
+        .filter(|k| kid.is_none() || k.get("kid").and_then(Value::as_str) == kid)
+        .any(|k| {
+            let part = |name: &str| {
+                k.get(name)
+                    .and_then(Value::as_str)
+                    .and_then(|v| URL_SAFE_NO_PAD.decode(v).ok())
+            };
+            let (Some(n), Some(e)) = (part("n"), part("e")) else {
+                return false;
+            };
+            ring::signature::RsaPublicKeyComponents { n, e }
+                .verify(
+                    &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+                    signed.as_bytes(),
+                    &signature,
+                )
+                .is_ok()
+        });
+    if verified {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
+/// OpenAI's discovery document, read over TLS from the issuer.
+async fn discovery(client: &reqwest::Client) -> Result<Value, String> {
+    let response = client
+        .get(DISCOVERY_URL)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach OpenAI: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "OpenAI's sign-in configuration answered HTTP {}",
+            response.status()
+        ));
+    }
+    bounded_provider_json(response, 256 * 1024).await
+}
+
+/// An endpoint from the discovery document, only if it stays on OpenAI's sign-in host.
+fn issuer_endpoint(discovery: &Value, key: &str) -> Result<String, String> {
+    discovery
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|u| u.starts_with(ISSUER_PREFIX))
+        .map(str::to_string)
+        .ok_or_else(|| format!("OpenAI's sign-in configuration has no usable {key}."))
+}
+
+async fn fetch_jwks() -> Result<Value, String> {
+    let client = auth_client()?;
+    let jwks_uri = issuer_endpoint(&discovery(&client).await?, "jwks_uri")?;
+    let response = client
+        .get(&jwks_uri)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach OpenAI: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "OpenAI's signing keys answered HTTP {}",
+            response.status()
+        ));
+    }
+    bounded_provider_json(response, 256 * 1024).await
 }
 
 fn auth_client() -> Result<reqwest::Client, String> {
@@ -376,13 +506,34 @@ fn forget_refresh_token(reference: &str) {
     }
 }
 
+/// `earliest_refresh_at` as Unix seconds (OpenAI may send a number or an RFC 3339 time).
+pub(crate) fn earliest_refresh_secs(value: Option<&Value>) -> u64 {
+    match value {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .map(|v| if v > 100_000_000_000 { v / 1000 } else { v })
+            .unwrap_or(0),
+        Some(Value::String(text)) => chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .and_then(|t| u64::try_from(t.timestamp()).ok())
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
 fn cache_access(token: &TokenResponse) {
     if let Ok(mut cached) = ACCESS.lock() {
         *cached = Some(CachedToken {
             access_token: token.access_token.clone(),
             expires_at: now_secs() + token.expires_in.unwrap_or(3600),
+            earliest_refresh_at: earliest_refresh_secs(token.earliest_refresh_at.as_ref()),
         });
     }
+}
+
+/// Drops the access token in memory, so the next request refreshes it (after a 401).
+pub(crate) fn forget_access_token() {
+    clear_access();
 }
 
 fn clear_access() {
@@ -447,7 +598,8 @@ async fn wait_for_callback(
                 return Ok(callback);
             }
             Ok(None) => answer(&mut stream, "404 Not Found", "").await,
-            Err(err) if err.starts_with("The browser sent") => {
+            // Not this attempt's answer: refuse it and keep waiting for the real one.
+            Err(err) if err.starts_with("The browser sent") || err == STRAY_CALLBACK => {
                 answer(&mut stream, "400 Bad Request", "").await
             }
             Err(err) => {
@@ -470,6 +622,7 @@ where
         account.host_id = new_host_id()?;
         save_account(&account)?;
     }
+    // Start the listener before opening the browser.
     let listener = bind_callback().await?;
     let port = listener
         .local_addr()
@@ -493,6 +646,7 @@ where
         challenge: &pkce_challenge(&verifier),
         host_id: &account.host_id,
         login_hint: if registered { &account.email } else { "" },
+        id_token_hint: if registered { &account.id_token } else { "" },
     });
     open_url(&url)?;
     let callback = wait_for_callback(&listener, &state).await?;
@@ -528,14 +682,29 @@ where
         .id_token
         .as_deref()
         .ok_or("OpenAI sent no ID token.")?;
+    verify_id_token_signature(id_token, &fetch_jwks().await?)?;
     let identity = check_id_token(id_token, &client_id, &nonce, now_secs())?;
+
+    // From here the saved sign-in changes: no refresh may run with it at the same time.
+    let _serial = REFRESH_LOCK.lock().await;
+    let mut account = load_account().unwrap_or(account);
     if registered && !account.subject.is_empty() && account.subject != identity.subject {
-        // Another ChatGPT account on the same client: start its registration afresh.
+        // This client is registered to another ChatGPT account: never mix the two.
+        if !account.refresh_ref.is_empty() {
+            return Err(format!(
+                "You signed in as {}, but Loors is connected to {}. Sign out first to switch accounts.",
+                if identity.email.is_empty() { "another account" } else { &identity.email },
+                if account.email.is_empty() { "another ChatGPT account" } else { &account.email },
+            ));
+        }
+        // Signed out: forget that registration (it holds no tokens) and register this account.
         account.client_id.clear();
-        forget_refresh_token(&account.refresh_ref);
-        account.refresh_ref.clear();
+        account.subject.clear();
+        account.email.clear();
+        account.id_token.clear();
+        account.scopes.clear();
         save_account(&account)?;
-        return Err("That is a different ChatGPT account than the one Loors registered. Sign in again to register it.".into());
+        return Err("That ChatGPT account is not the one Loors was registered with. Sign in again to register it.".into());
     }
     let refresh = token
         .refresh_token
@@ -546,6 +715,7 @@ where
     account.client_id = client_id;
     account.subject = identity.subject;
     account.email = identity.email;
+    account.id_token = id_token.to_string();
     account.scopes = token.scope.clone().unwrap_or(callback.scope);
     save_account(&account)?;
     if old_ref != account.refresh_ref {
@@ -560,25 +730,32 @@ pub async fn chatgpt_access_token() -> Result<String, String> {
     let fresh = |cached: &Option<CachedToken>| {
         cached
             .as_ref()
-            .filter(|t| t.expires_at > now_secs() + REFRESH_MARGIN_SECS)
+            .filter(|t| t.usable(now_secs()))
             .map(|t| t.access_token.clone())
     };
+    let plan_allowed = || {
+        let account = load_account().unwrap_or_default();
+        if account.refresh_ref.is_empty() || account.client_id.is_empty() {
+            return Err(
+                "Not signed in to ChatGPT. Sign in under Models -> APIs / Cloud -> ChatGPT."
+                    .to_string(),
+            );
+        }
+        if !has_scope(&account.scopes, PLAN_SCOPE) {
+            return Err("Your ChatGPT sign-in does not allow Loors to use your plan. Sign in again and allow plan usage.".to_string());
+        }
+        Ok(account)
+    };
     if let Some(token) = ACCESS.lock().ok().and_then(|c| fresh(&c)) {
+        plan_allowed()?;
         return Ok(token);
     }
     let _serial = REFRESH_LOCK.lock().await;
     if let Some(token) = ACCESS.lock().ok().and_then(|c| fresh(&c)) {
+        plan_allowed()?;
         return Ok(token);
     }
-    let mut account = load_account().unwrap_or_default();
-    if account.refresh_ref.is_empty() || account.client_id.is_empty() {
-        return Err(
-            "Not signed in to ChatGPT. Sign in under Models -> APIs / Cloud -> ChatGPT.".into(),
-        );
-    }
-    if !has_scope(&account.scopes, PLAN_SCOPE) {
-        return Err("Your ChatGPT sign-in does not allow Loors to use your plan. Sign in again and allow plan usage.".into());
-    }
+    let mut account = plan_allowed()?;
     let binding = credential_binding(&account.client_id);
     let refresh = {
         let reference = account.refresh_ref.clone();
@@ -596,15 +773,16 @@ pub async fn chatgpt_access_token() -> Result<String, String> {
     {
         Ok(token) => token,
         Err((_, code)) if is_dead_refresh(&code) => {
-            // The user disconnected Loors in ChatGPT, or the sign-in expired.
+            // The user disconnected Loors in ChatGPT, or the sign-in expired. The registration
+            // (client id and host id) is kept for the next sign-in.
             forget_refresh_token(&account.refresh_ref);
             account.refresh_ref.clear();
+            account.id_token.clear();
             let _ = save_account(&account);
             clear_access();
             return Err("The ChatGPT sign-in is no longer valid (expired or disconnected in ChatGPT). Sign in again under Models -> APIs / Cloud -> ChatGPT.".into());
         }
-        Err((status, code)) if code.starts_with("Could not") || code.starts_with("OpenAI sent") => {
-            let _ = status;
+        Err((_, code)) if code.starts_with("Could not") || code.starts_with("OpenAI sent") => {
             return Err(code);
         }
         Err((status, code)) => {
@@ -613,16 +791,27 @@ pub async fn chatgpt_access_token() -> Result<String, String> {
             ))
         }
     };
+    // The access token, expiry, scopes and rotated refresh token are replaced together.
+    cache_access(&token);
+    let mut old_ref = String::new();
     if let Some(new_refresh) = token.refresh_token.as_deref().filter(|r| *r != refresh) {
         let new_ref = store_refresh_token(&account.client_id, new_refresh)?;
-        let old_ref = std::mem::replace(&mut account.refresh_ref, new_ref);
-        if let Some(scope) = &token.scope {
-            account.scopes = scope.clone();
-        }
-        save_account(&account)?;
-        forget_refresh_token(&old_ref);
+        old_ref = std::mem::replace(&mut account.refresh_ref, new_ref);
     }
-    cache_access(&token);
+    if let Some(scope) = &token.scope {
+        account.scopes = scope.clone();
+    }
+    if let Some(id_token) = &token.id_token {
+        account.id_token = id_token.clone();
+    }
+    match save_account(&account) {
+        Ok(()) => forget_refresh_token(&old_ref),
+        // The old token is kept in the store: it is the only one the file still names.
+        Err(err) => eprintln!("Loors: could not save the renewed ChatGPT sign-in: {err}"),
+    }
+    if !has_scope(&account.scopes, PLAN_SCOPE) {
+        return Err("Your ChatGPT sign-in no longer allows Loors to use your plan. Sign in again and allow plan usage.".into());
+    }
     Ok(token.access_token)
 }
 
@@ -659,6 +848,7 @@ pub async fn chatgpt_sign_out() -> Result<ChatGptStatus, String> {
     forget_refresh_token(&account.refresh_ref);
     account.refresh_ref.clear();
     account.scopes.clear();
+    account.id_token.clear();
     save_account(&account)?;
     if !revoked {
         return Err("Signed out of ChatGPT in Loors, but OpenAI did not confirm it. You can disconnect Loors in ChatGPT: Settings -> Security and login -> Login connections.".into());
@@ -666,34 +856,41 @@ pub async fn chatgpt_sign_out() -> Result<ChatGptStatus, String> {
     Ok(chatgpt_status())
 }
 
+/// Revokes the refresh token; network failures and 5xx are retried with backoff.
 async fn revoke(client_id: &str, refresh: &str) -> Result<(), String> {
     let client = auth_client()?;
-    let discovery: Value = client
-        .get(DISCOVERY_URL)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    let endpoint = discovery
-        .get("revocation_endpoint")
-        .and_then(Value::as_str)
-        .filter(|u| u.starts_with("https://auth.openai.com/"))
-        .ok_or("No revocation endpoint")?;
-    let response = client
-        .post(endpoint)
-        .form(&[
-            ("token", refresh),
-            ("token_type_hint", "refresh_token"),
-            ("client_id", client_id),
-        ])
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if response.status().is_success() {
-        Ok(())
-    } else {
-        Err(format!("HTTP {}", response.status()))
+    let mut last = String::new();
+    for attempt in 0..3u32 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+        }
+        let endpoint = match discovery(&client)
+            .await
+            .and_then(|d| issuer_endpoint(&d, "revocation_endpoint"))
+        {
+            Ok(endpoint) => endpoint,
+            Err(err) => {
+                last = err;
+                continue;
+            }
+        };
+        match client
+            .post(&endpoint)
+            .form(&[
+                ("token", refresh),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", client_id),
+            ])
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => return Ok(()),
+            Ok(response) if response.status().is_server_error() => {
+                last = format!("HTTP {}", response.status());
+            }
+            Ok(response) => return Err(format!("HTTP {}", response.status())),
+            Err(err) => last = err.to_string(),
+        }
     }
+    Err(last)
 }
