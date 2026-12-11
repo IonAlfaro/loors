@@ -565,11 +565,18 @@ fn html_escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// The app icon on the result page. Only the desktop app signs in, and the server image does not
+/// ship the icons folder.
+#[cfg(feature = "desktop")]
+const LOGO_PNG: &[u8] = include_bytes!("../../../icons/128x128.png");
+#[cfg(not(feature = "desktop"))]
+const LOGO_PNG: &[u8] = &[];
+
 /// The page the browser shows once the sign-in has finished: `Ok(email)` or `Err(message)`.
 /// In English and Spanish, following the browser's language; colours follow Loors' themes.
 pub(crate) fn result_page(outcome: Result<&str, &str>) -> String {
     use base64::engine::general_purpose::STANDARD;
-    let logo = STANDARD.encode(include_bytes!("../../../icons/128x128.png"));
+    let logo = STANDARD.encode(LOGO_PNG);
     let (state, icon, en_title, es_title, detail) = match outcome {
         Ok(email) => (
             "ok",
