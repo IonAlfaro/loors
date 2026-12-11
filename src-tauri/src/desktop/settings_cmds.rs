@@ -137,6 +137,12 @@ pub(super) async fn fetch_cloud_provider_models(
     inference::cloud::fetch_public_provider_models(provider).await
 }
 
+/// The models in use right now and who uses them (the rail's memory and cloud icons).
+#[tauri::command]
+pub(super) fn get_model_uses() -> Vec<inference::model_uses::ModelUse> {
+    inference::model_uses::snapshot()
+}
+
 #[tauri::command]
 pub(super) fn chatgpt_status() -> inference::cloud::ChatGptStatus {
     inference::cloud::chatgpt_status()

@@ -65,6 +65,8 @@ struct ActiveRuntime {
 pub struct RuntimeLease<'a> {
     pub port: u16,
     _guard: RwLockReadGuard<'a, ()>,
+    /// Lists the model as in use (by this lease's owner) while the lease lives.
+    _use: crate::inference::model_uses::UseGuard,
 }
 
 #[derive(Clone, Default)]
@@ -164,6 +166,12 @@ impl LlamaCppManager {
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<RuntimeLease<'_>, String> {
+        // Listed as waiting until the runtime serves this model.
+        let in_use = crate::inference::model_uses::begin(
+            &validation::short_model_name(&config.model_path),
+            false,
+            cancel,
+        );
         // Cancellation is safe while waiting for locks, but must not drop the
         // load future once it starts changing the child process.
         let _admission = wait_or_cancel(self.admission.lock(), cancel).await?;
@@ -176,17 +184,21 @@ impl LlamaCppManager {
         });
         check_load_cancel(cancel)?;
         if let Some(port) = compatible_port {
+            in_use.started();
             return Ok(RuntimeLease {
                 port,
                 _guard: shared,
+                _use: in_use,
             });
         }
         drop(shared);
         let exclusive = wait_or_cancel(self.leases.write(), cancel).await?;
         let port = self.replace_runtime(config, slots, cancel).await?;
+        in_use.started();
         Ok(RuntimeLease {
             port,
             _guard: RwLockWriteGuard::downgrade(exclusive),
+            _use: in_use,
         })
     }
 

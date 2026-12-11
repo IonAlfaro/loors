@@ -91,6 +91,10 @@ where
     );
     let mut models = vec![model_path.to_string()];
     models.extend(fallbacks);
+    let shown = parse_cloud_model(model_path)
+        .map(|(provider, model)| format!("{provider}/{model}"))
+        .unwrap_or_else(|| model_path.to_string());
+    let _in_use = crate::inference::model_uses::begin(&shown, true, cancel);
     let mut last_err = String::new();
     for (position, model) in models.iter().enumerate() {
         let mut rate_limit_retries = 0;

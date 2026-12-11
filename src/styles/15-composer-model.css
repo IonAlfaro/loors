@@ -99,8 +99,21 @@
   .model-chip-ram.is-filling .model-chip-ram-lit { animation: none; clip-path: inset(50% 0 0 0); }
 }
 .model-chip-cloud { color: var(--info-fg, var(--accent)); filter: drop-shadow(0 0 4px color-mix(in srgb, var(--info-fg, var(--accent)) 40%, transparent)); }
-.model-chip-pop-local { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-chip-pop-local strong { color: var(--text); font-weight: 600; }
+.model-chip-btn { position: relative; }
+.model-chip-ram.is-idle .model-chip-ram-lit { opacity: 0; }
+.model-chip-count {
+  position: absolute; right: 3px; bottom: 3px; min-width: 14px; height: 14px; padding: 0 3px;
+  border-radius: 7px; font-size: 9px; line-height: 14px; font-weight: 700; text-align: center;
+  background: var(--info-fg, var(--accent)); color: var(--bg);
+}
+.model-chip-count.is-waiting { background: var(--warning, #f59e0b); }
+.model-chip-pop-section { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+.model-chip-uses { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.model-chip-uses li { display: flex; flex-direction: column; min-width: 0; }
+.model-chip-use-main { font-size: var(--fs-sm, 12.5px); color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-chip-use-provider { color: var(--muted); font-weight: 400; }
+.model-chip-use-sub { font-size: var(--fs-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-chip-use-sub:empty { display: none; }
 .model-chip-pop {
   position: absolute; left: calc(100% + 10px); bottom: 0; z-index: 80;
   width: 260px; padding: 12px; display: flex; flex-direction: column; gap: 6px;

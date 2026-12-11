@@ -261,6 +261,7 @@ where
         &retry_message_id,
     )?;
     let cancel = turn.cancel.clone();
+    let _owner = crate::inference::model_uses::name_owner(&cancel, "chat", &session.title);
     let bounded_context = !is_cloud || local_api;
     #[cfg(test)]
     let benchmark = state.benchmark.as_ref();

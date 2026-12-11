@@ -4,6 +4,7 @@ pub mod cloud;
 pub mod embeddings;
 mod gguf_metadata;
 pub mod llama_cpp;
+pub mod model_uses;
 mod profiles;
 pub mod reasoning_caps;
 #[cfg(test)]
