@@ -2,7 +2,7 @@
 
 ## Desktop app
 
-1. Download the installer for your system from the GitHub Releases page (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.AppImage`/`.deb`). Verify the signature; unsigned builds can trigger SmartScreen on Windows.
+1. Download the installer for your system from the GitHub Releases page (Windows `.exe`, Linux `.AppImage`/`.deb`/`.rpm`; macOS builds are not published yet). Verify the signature; unsigned builds can trigger SmartScreen on Windows.
 2. On the welcome screen choose a model:
    - **Local**: install `llama.cpp` in one click (the GPU is detected), then download a GGUF model or reuse one you have.
    - **API**: **Settings → APIs / Cloud**, pick a provider, paste a key or server URL and load its models. A key can be `${ENV_VAR}`.

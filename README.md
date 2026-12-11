@@ -59,9 +59,10 @@ For the desktop app, follow the steps below. For CI/CD or server deployments, se
 
    | System | File |
    | :--- | :--- |
-   | Windows | `Loors_*_x64-setup.exe` or `.msi` |
-   | macOS (Apple silicon) | `Loors_*_aarch64.dmg` |
-   | Linux | `Loors_*.AppImage` or `.deb` |
+   | Windows | `Loors_*_x64-setup.exe` |
+   | Linux | `Loors_*.AppImage`, `.deb` or `.rpm` |
+
+   macOS builds are not published yet: they have not been tested and are not notarized. You can [build from source](#build-from-source) in the meantime.
 
 2. **Choose a model.** The welcome screen offers two paths:
    - **Local:** install `llama.cpp` in one click (your GPU is detected automatically), then download a GGUF model from the built-in Hugging Face browser or reuse one you already have.

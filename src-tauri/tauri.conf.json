@@ -30,7 +30,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis", "appimage", "deb", "rpm", "dmg"],
     "shortDescription": "Local-first AI agent and cyclic workflow studio powered by llama.cpp",
     "longDescription": "Loors is a local-first desktop studio for autonomous AI agents and visual cyclic workflows powered by an embedded llama.cpp runtime.",
     "category": "DeveloperTool",

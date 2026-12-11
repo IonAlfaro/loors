@@ -49,23 +49,29 @@ signed with the old key that embeds the new public key.
 
 - `validate-tag` fails the release if the variable or secret is missing, or if
   the secret does not match the public key.
-- Desktop installers are built with `LOORS_UPDATE_PUBKEY` embedded, and
+- Desktop installers (Windows `.exe`; Linux `.AppImage`, `.deb` and `.rpm`)
+  are built with `LOORS_UPDATE_PUBKEY` embedded, and
   standalone pure-headless `loors-cli` archives (`loors-cli-*.tar.gz` on
   Linux/macOS, `loors-cli-*.zip` on Windows) are built with
   `--no-default-features` and uploaded to the draft release.
 - `finalize-release` downloads every desktop installer and `loors-cli` archive
   from the draft release (after Authenticode signing on Windows, when SignPath
-  is configured), generates `SHA256SUMS.txt`, signs every release asset and
-  `SHA256SUMS.txt` with `openssl pkeyutl -sign -rawin`, uploads
+  is configured), generates `SHA256SUMS.txt` over all of them, signs
+  `SHA256SUMS.txt` and the installers the in-app updater downloads (`.exe`,
+  `.AppImage`, `.deb`) with `openssl pkeyutl -sign -rawin`, uploads
   `SHA256SUMS.txt` and the `.sig` files, and only then publishes the release.
+- macOS is built in CI so a break shows up, but is not published until it has
+  been tested and is signed and notarized.
 
 ## Verifying a standalone `loors-cli` archive
 
+Verify the signed checksum list, then the archive against it (this also
+works for the `.rpm`):
+
 ```bash
-sha256sum -c --ignore-missing SHA256SUMS.txt
 openssl pkeyutl -verify -pubin -inkey loors-update-pub.pem -rawin \
-  -in loors-cli-v0.1.15-x86_64-unknown-linux-gnu.tar.gz \
-  -sigfile loors-cli-v0.1.15-x86_64-unknown-linux-gnu.tar.gz.sig
+  -in SHA256SUMS.txt -sigfile SHA256SUMS.txt.sig
+sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
 
 ## Local and development builds
