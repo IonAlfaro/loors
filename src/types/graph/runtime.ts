@@ -44,6 +44,8 @@ export interface RuntimeStatusSnapshot {
   install_dir: string;
   installed: RuntimeInstallInfo[];
   custom_binary_path?: string | null;
+  /** The installed backend "Auto" runs on (the recommended one when installed). */
+  auto_backend?: RuntimeBackendKind | null;
 }
 
 export interface RuntimeDownloadEvent {

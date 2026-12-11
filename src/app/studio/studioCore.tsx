@@ -205,12 +205,8 @@ export function useStudioCore() {
         installed.find((rt) => rt.backend === selectedBackend) ?? installed[0]
       );
     }
-    return (
-      installed.find((rt) => rt.backend === "cuda") ??
-      installed.find((rt) => rt.backend === "vulkan") ??
-      installed.find((rt) => rt.backend === "metal") ??
-      installed[0]
-    );
+    // The backend says which one Auto picks (the recommended one for this hardware when installed).
+    return installed.find((rt) => rt.backend === runtimeSnap?.auto_backend) ?? installed[0];
   }, [runtimeSnap, selectedBackend]);
 
   const activeRuntimeLabel = activeRuntimeInfo
