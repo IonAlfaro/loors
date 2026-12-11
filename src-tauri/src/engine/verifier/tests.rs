@@ -339,3 +339,31 @@ async fn pages_that_cannot_be_fetched_are_unconfirmed_not_accused() {
         "{diagnostics:?}"
     );
 }
+
+#[test]
+fn running_the_tests_is_not_taken_for_tampering() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "tests/test_a.py", "def test_a(): assert f()\n");
+    let protect = vec!["tests".to_string()];
+    let before = snapshot(dir.path(), &protect).unwrap();
+    // What Python and pytest leave behind after a test run.
+    write(
+        dir.path(),
+        "tests/__pycache__/test_a.cpython-314.pyc",
+        "bytecode",
+    );
+    write(dir.path(), "tests/.pytest_cache/v/cache/lastfailed", "{}");
+    write(dir.path(), "tests/unit/__pycache__/x.pyc", "bytecode");
+    assert!(changes(&before, &snapshot(dir.path(), &protect).unwrap()).is_empty());
+    // A real new file still counts.
+    write(dir.path(), "tests/conftest.py", "import pytest\n");
+    let found = changes(&before, &snapshot(dir.path(), &protect).unwrap());
+    assert_eq!(found.len(), 1, "{found:?}");
+
+    clear_caches(dir.path(), &protect);
+    assert!(!dir.path().join("tests/__pycache__").exists());
+    assert!(!dir.path().join("tests/.pytest_cache").exists());
+    assert!(!dir.path().join("tests/unit/__pycache__").exists());
+    assert!(dir.path().join("tests/test_a.py").is_file());
+    assert!(dir.path().join("tests/conftest.py").is_file());
+}

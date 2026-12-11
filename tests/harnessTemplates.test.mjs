@@ -67,3 +67,14 @@ test("software studio: the design loop goes back before the tests are written an
   const reworkTarget = from("rework", "retry")[0].target;
   assert.ok(order.indexOf(reworkTarget) > order.indexOf("baseline"));
 });
+
+test("software studio: the tests run with the runner QA writes inside the locked folder", () => {
+  const config = (id) => studio.nodes.find((node) => node.id === id).data.config;
+  const command = config("check").command;
+  assert.ok(command.trim(), "the check needs no command typed in by hand");
+  const runner = command.match(/tests[\\/]run\.(sh|cmd)/)?.[0];
+  assert.ok(runner, command);
+  assert.ok(config("qa").systemPrompt.includes(runner.replace("\\", "/")));
+  assert.equal(config("check").protectedPaths, "tests");
+  assert.match(config("repair").feedbackTemplate, /\{\{stdout\}\}/);
+});
