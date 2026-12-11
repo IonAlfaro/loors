@@ -36,11 +36,13 @@ export interface ModelsModalProps {
 
 export const STORED_API_KEY = "__LOORS_SECRET_REDACTED__";
 export const BUILTIN_PROVIDER_IDS = [
-  "openai", "anthropic", "gemini", "github", "openrouter", "opencode",
+  "openai", "chatgpt", "anthropic", "gemini", "github", "openrouter", "opencode",
   "deepseek", "qwen", "mistral", "xai", "groq", "moonshot", "zai", "together", "fireworks", "cerebras",
   "lmstudio", "ollama",
 ];
 export const LOCAL_PROVIDER_IDS = ["lmstudio", "ollama"];
+/** Provider kind paid with the user's ChatGPT plan (Sign in with ChatGPT). */
+export const CHATGPT_PLAN_KIND = "chatgpt_plan";
 
 export const PROVIDER_BRAND: Record<
   string,
@@ -53,6 +55,13 @@ export const PROVIDER_BRAND: Record<
     descEn: "GPT-4o, o3, o4-mini & OpenAI API",
     descEs: "GPT-4o, o3, o4-mini y API de OpenAI",
     keyUrl: "https://platform.openai.com/api-keys",
+  },
+  chatgpt: {
+    badge: "GP",
+    color: "var(--success)",
+    bg: "color-mix(in srgb, var(--success) 14%, transparent)",
+    descEn: "Your ChatGPT Plus or Pro plan, no API key",
+    descEs: "Tu plan Plus o Pro de ChatGPT, sin clave de API",
   },
   anthropic: {
     badge: "AN",

@@ -136,3 +136,68 @@ pub(super) async fn fetch_cloud_provider_models(
 ) -> Result<Vec<String>, String> {
     inference::cloud::fetch_public_provider_models(provider).await
 }
+
+#[tauri::command]
+pub(super) fn chatgpt_status() -> inference::cloud::ChatGptStatus {
+    inference::cloud::chatgpt_status()
+}
+
+/// Signs in with ChatGPT in the system browser and waits for it to come back.
+#[tauri::command]
+pub(super) async fn chatgpt_sign_in() -> Result<inference::cloud::ChatGptStatus, String> {
+    inference::cloud::chatgpt_sign_in(open_openai_page).await
+}
+
+#[tauri::command]
+pub(super) fn chatgpt_cancel_sign_in() {
+    inference::cloud::cancel_chatgpt_sign_in();
+}
+
+#[tauri::command]
+pub(super) async fn chatgpt_sign_out() -> Result<inference::cloud::ChatGptStatus, String> {
+    inference::cloud::chatgpt_sign_out().await
+}
+
+/// Opens an OpenAI sign-in page in the system browser (and nothing else).
+fn open_openai_page(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://auth.openai.com/") {
+        return Err("Refusing to open an unexpected sign-in address.".into());
+    }
+    #[cfg(windows)]
+    {
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let wide: Vec<u16> = url.encode_utf16().chain([0]).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 buffer that outlives the call; the remaining arguments are constants or None.
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize <= 32 {
+            return Err("Windows could not open the browser for the ChatGPT sign-in.".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        crate::host_env::host(std::process::Command::new(opener))
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open the browser for the ChatGPT sign-in: {e}"))
+    }
+}

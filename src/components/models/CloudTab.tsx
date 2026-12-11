@@ -20,10 +20,12 @@ import { type CloudProviderConfig } from "../../types/graph";
 import {
   STORED_API_KEY,
   BUILTIN_PROVIDER_IDS,
+  CHATGPT_PLAN_KIND,
   LOCAL_PROVIDER_IDS,
   PROVIDER_BRAND,
 } from "./modelsHelpers";
 import type { ModelsModalState } from "./useModelsModalState";
+import { ChatGptAccount } from "./ChatGptAccount";
 
 export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
   const {
@@ -60,6 +62,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
               const idx = cloudProviders.findIndex((p) => p.id === prov.id);
               const isCustom = !BUILTIN_PROVIDER_IDS.includes(prov.id);
               const isLocalApi = LOCAL_PROVIDER_IDS.includes(prov.id);
+              const isPlan = prov.kind === CHATGPT_PLAN_KIND;
               const isFetching = fetchingProviderId === prov.id;
               const provErr = providerErrors[prov.id];
               const isExpanded = expandedProviderId === prov.id;
@@ -191,6 +194,9 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                           </label>
                         )}
 
+                        {isPlan ? (
+                          <ChatGptAccount es={es} onSignedIn={() => void handleFetchProviderModels(idx)} />
+                        ) : (
                         <label className="cloud-field-label">
                           <div className="cloud-label-head">
                             <span>
@@ -242,6 +248,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                             </button>
                           )}
                         </label>
+                        )}
                       </div>
 
                       <div className="cloud-drawer-actions">

@@ -501,6 +501,7 @@ pub fn estimate_cost_microusd(model_id: &str, prompt_tokens: u64, completion_tok
     let lower = model_id.trim().to_ascii_lowercase();
     if lower.is_empty()
         || lower == "local"
+        || lower.starts_with("chatgpt-plan/")
         || lower.contains("ollama")
         || lower.contains("lmstudio")
     {
