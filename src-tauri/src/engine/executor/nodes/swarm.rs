@@ -70,7 +70,7 @@ pub(in crate::engine::executor) async fn run_swarm_node(
             top_p: Some(config_f32(m, "topP", 0.95)),
             max_tokens: if max_tok > 0 { Some(max_tok) } else { None },
             repeat_penalty: Some(1.05),
-            reasoning_effort: opt_config_str(node, "reasoningEffort"),
+            reasoning_effort: node_reasoning_effort(node),
         }
     } else {
         let fallback_model = swarm_cfg
@@ -87,7 +87,7 @@ pub(in crate::engine::executor) async fn run_swarm_node(
             top_p: Some(0.95),
             max_tokens: None,
             repeat_penalty: Some(1.05),
-            reasoning_effort: opt_config_str(node, "reasoningEffort"),
+            reasoning_effort: node_reasoning_effort(node),
         }
     };
 

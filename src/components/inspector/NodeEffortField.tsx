@@ -29,6 +29,8 @@ export function NodeEffortField({
   L: (en: string, es: string) => string;
 }) {
   const caps = useReasoningCaps(modelPath);
+  // Unset means Medium (the engine sends it), the same default as the agent chat.
+  const current = value || "medium";
   const fromModel = caps?.fromModel === true;
   const noReasoning = fromModel && !caps.supported;
   const offered: string[] = [
@@ -36,12 +38,11 @@ export function NodeEffortField({
     ...LEVELS.filter((level) => (fromModel ? caps.levels.includes(level) : DEFAULT_LEVELS.includes(level))),
   ];
   // A level saved earlier stays visible even if this model no longer offers it.
-  const options = value && !offered.includes(value) ? [...offered, value] : offered;
+  const options = !offered.includes(current) ? [...offered, current] : offered;
   return (
     <label className="field">
       <span>{L("Thinking / Reasoning Effort", "Thinking / Esfuerzo")}</span>
-      <select value={value} disabled={noReasoning} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{L("Auto (model default)", "Auto (por defecto del modelo)")}</option>
+      <select value={current} disabled={noReasoning} onChange={(e) => onChange(e.target.value)}>
         {options.map((id) => (
           <option key={id} value={id}>{LABELS[id] ? L(...LABELS[id]) : id}</option>
         ))}
