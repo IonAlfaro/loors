@@ -8,9 +8,15 @@ type HarnessRunActions = Pick<GraphStoreState, "applyEngineEvent" | "prepareRun"
 export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], HarnessRunActions> = (set, get) => ({
   applyEngineEvent: (event) => {
     if (event.type === "model_state") {
+      if (event.cloud) {
+        // A cloud model takes no memory: what is loaded locally stays as it was.
+        set({ activeCloudModel: event.loaded ? event.model_name : null });
+        return;
+      }
       set({
         loadedModelName: event.loaded ? event.model_name : null,
         loadedContextSize: event.loaded ? event.context_size : null,
+        ...(event.loaded ? { activeCloudModel: null } : {}),
       });
       return;
     }

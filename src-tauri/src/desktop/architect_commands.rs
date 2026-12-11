@@ -154,6 +154,7 @@ pub(super) async fn architect_chat(
                 loaded: true,
                 model_name: Some(model_short),
                 context_size: Some(128_000),
+                cloud: true,
             },
         );
         (0u16, true, Some(model_path.as_str()), None)
@@ -190,6 +191,7 @@ pub(super) async fn architect_chat(
                 loaded: true,
                 model_name: Some(model_short),
                 context_size: Some(effective_ctx),
+                cloud: false,
             },
         );
         (port, has_mmproj, None, Some(lease))

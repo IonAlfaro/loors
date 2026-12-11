@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import { Boxes, MemoryStick, X } from "lucide-react";
-import { parseGgufMetadata } from "../types/graph";
+import { invoke } from "@tauri-apps/api/core";
+import { Boxes, Cloud, MemoryStick, X } from "lucide-react";
+import { parseGgufMetadata, type CloudProviderConfig } from "../types/graph";
 import type { StudioCtx } from "./useStudioState";
 
 /**
- * What is in memory right now. A dot at the bottom of the rail (green = loaded, spinner = loading);
- * the details and the destructive "unload" live in a popover, away from the top bar.
+ * The model in use. A memory module for a local model (it fills while loading, lit once loaded),
+ * a cloud for a cloud/API model, which takes no memory; the details and the destructive "unload"
+ * of a local model live in a popover, away from the top bar.
  */
 export function ModelStatusChip({ ctx }: { ctx: StudioCtx }) {
-  const { locale, loadedModelName, loadedContextSize, modelLoadProgress, activeRuntimeLabel, handleUnloadModel, setSettingsTab, setSettingsOpen } = ctx;
+  const { locale, loadedModelName, loadedContextSize, activeCloudModel, modelLoadProgress, activeRuntimeLabel, handleUnloadModel, setSettingsTab, setSettingsOpen } = ctx;
   const es = locale === "es";
   const [open, setOpen] = useState(false);
+  const [providerNames, setProviderNames] = useState<Record<string, string>>({});
   const rootRef = useRef<HTMLDivElement>(null);
 
   const loading = Boolean(
@@ -34,24 +37,43 @@ export function ModelStatusChip({ ctx }: { ctx: StudioCtx }) {
     };
   }, [open]);
 
-  if (!loading && !loadedModelName) return null;
+  const cloud = !loading && Boolean(activeCloudModel);
+  useEffect(() => {
+    if (!cloud) return;
+    invoke<CloudProviderConfig[]>("get_cloud_providers")
+      .then((list) => setProviderNames(Object.fromEntries(list.map((p) => [p.id, p.name]))))
+      .catch(() => undefined);
+  }, [cloud]);
 
-  const name = parseGgufMetadata(loading && modelLoadProgress ? modelLoadProgress.model_name : (loadedModelName ?? "")).baseName;
+  if (!loading && !loadedModelName && !activeCloudModel) return null;
+
+  const localName = parseGgufMetadata(loading && modelLoadProgress ? modelLoadProgress.model_name : (loadedModelName ?? "")).baseName;
+  // "provider/model": the model id may itself contain slashes.
+  const cut = (activeCloudModel ?? "").indexOf("/");
+  const cloudProvider = cut > 0 ? (activeCloudModel ?? "").slice(0, cut) : "";
+  const cloudName = cut > 0 ? (activeCloudModel ?? "").slice(cut + 1) : (activeCloudModel ?? "");
+  const providerName = providerNames[cloudProvider] ?? cloudProvider;
+  const name = cloud ? cloudName : localName;
   const title = loading
-    ? `${es ? "Cargando" : "Loading"} ${name}${modelLoadProgress?.percent != null ? ` · ${modelLoadProgress.percent}%` : ""}`
-    : `${es ? "Modelo local en memoria" : "Local model in memory"}: ${name}`;
+    ? `${es ? "Cargando" : "Loading"} ${localName}${modelLoadProgress?.percent != null ? ` · ${modelLoadProgress.percent}%` : ""}`
+    : cloud
+      ? `${es ? "Modelo en la nube" : "Cloud model"}: ${cloudName}${providerName ? ` · ${providerName}` : ""}`
+      : `${es ? "Modelo local en memoria" : "Local model in memory"}: ${localName}`;
 
   return (
     <div className="model-chip" ref={rootRef}>
       <button
         type="button"
-        className={`app-rail-btn model-chip-btn${loading ? " is-loading" : ""}`}
+        className={`app-rail-btn model-chip-btn${loading ? " is-loading" : ""}${cloud ? " is-cloud" : ""}`}
         aria-label={title}
         aria-expanded={open}
         title={title}
         onClick={() => setOpen((v) => !v)}
       >
-        {/* A memory module that fills up while the model is copied into RAM/VRAM, and stays lit once loaded. */}
+        {cloud ? (
+          <Cloud size={18} className="model-chip-cloud" aria-hidden="true" />
+        ) : (
+        /* A memory module that fills up while the model is copied into RAM/VRAM, and stays lit once loaded. */
         <span
           className={`model-chip-ram${loading ? " is-filling" : ""}${loading && modelLoadProgress?.percent != null ? " has-percent" : ""}`}
           style={loading && modelLoadProgress?.percent != null ? ({ "--fill": `${Math.min(100, Math.max(0, modelLoadProgress.percent))}%` } as React.CSSProperties) : undefined}
@@ -60,12 +82,26 @@ export function ModelStatusChip({ ctx }: { ctx: StudioCtx }) {
           <MemoryStick size={18} className="model-chip-ram-base" />
           <MemoryStick size={18} className="model-chip-ram-lit" />
         </span>
+        )}
       </button>
       {open && (
-        <div className="model-chip-pop" role="dialog" aria-label={es ? "Modelo local" : "Local model"}>
-          <div className="model-chip-pop-label">{loading ? (es ? "Cargando" : "Loading") : es ? "En memoria" : "In memory"}</div>
+        <div className="model-chip-pop" role="dialog" aria-label={cloud ? (es ? "Modelo en la nube" : "Cloud model") : es ? "Modelo local" : "Local model"}>
+          <div className="model-chip-pop-label">{loading ? (es ? "Cargando" : "Loading") : cloud ? (es ? "En la nube" : "Cloud") : es ? "En memoria" : "In memory"}</div>
           <div className="model-chip-pop-name" title={name}>{name}</div>
-          {loading ? (
+          {cloud ? (
+            <>
+              <div className="model-chip-pop-meta">
+                {providerName ? `${providerName} · ` : ""}
+                {es ? "no ocupa memoria en este equipo" : "takes no memory on this computer"}
+              </div>
+              {loadedModelName && (
+                <div className="model-chip-pop-meta model-chip-pop-local">
+                  {es ? "En memoria: " : "In memory: "}
+                  <strong title={loadedModelName}>{parseGgufMetadata(loadedModelName).baseName}</strong>
+                </div>
+              )}
+            </>
+          ) : loading ? (
             <>
               <div className="topbar-load-track">
                 <div className="topbar-load-fill" style={{ width: `${Math.max(4, modelLoadProgress?.percent ?? 10)}%` }} />
@@ -84,14 +120,14 @@ export function ModelStatusChip({ ctx }: { ctx: StudioCtx }) {
               className="btn-secondary"
               onClick={() => {
                 setOpen(false);
-                setSettingsTab("models");
+                setSettingsTab(cloud ? "cloud" : "models");
                 setSettingsOpen(true);
               }}
             >
-              <Boxes size={13} />
-              <span>{es ? "Gestionar modelos" : "Manage models"}</span>
+              {cloud ? <Cloud size={13} /> : <Boxes size={13} />}
+              <span>{cloud ? (es ? "APIs / Cloud" : "APIs / Cloud") : es ? "Gestionar modelos" : "Manage models"}</span>
             </button>
-            {!loading && (
+            {!loading && loadedModelName && (
               <button
                 type="button"
                 className="btn-secondary"
@@ -102,7 +138,7 @@ export function ModelStatusChip({ ctx }: { ctx: StudioCtx }) {
                 }}
               >
                 <X size={13} />
-                <span>{es ? "Descargar" : "Unload"}</span>
+                <span>{cloud ? (es ? "Descargar el local" : "Unload local") : es ? "Descargar" : "Unload"}</span>
               </button>
             )}
           </div>

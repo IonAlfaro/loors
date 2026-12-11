@@ -110,6 +110,7 @@ pub(super) async fn run_agent_turn(
                 loaded: true,
                 model_name: Some(model_short),
                 context_size: Some(128_000),
+                cloud: true,
             },
         );
         String::new()
@@ -135,6 +136,7 @@ pub(super) async fn run_agent_turn(
                 loaded: true,
                 model_name: Some(model_short),
                 context_size: Some(preview_cfg.context_size / profile.agent_parallelism.max(1)),
+                cloud: false,
             },
         );
         rt.binary_path
