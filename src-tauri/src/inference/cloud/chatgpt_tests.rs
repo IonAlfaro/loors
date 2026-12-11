@@ -376,3 +376,12 @@ fn a_callback_for_another_attempt_is_told_apart() {
     let err = parse_callback("GET /auth/callback?code=x&state=old HTTP/1.1", "new").unwrap_err();
     assert_eq!(err, STRAY_CALLBACK);
 }
+
+#[test]
+fn the_browser_page_shows_the_result_and_escapes_it() {
+    let ok = result_page(Ok("ion@example.com"));
+    assert!(ok.contains("Sesión iniciada") && ok.contains("ion@example.com"));
+    let err = result_page(Err("bad <script>alert(1)</script>"));
+    assert!(err.contains("No se pudo iniciar sesión"));
+    assert!(err.contains("&lt;script&gt;") && !err.contains("<script>alert"));
+}
