@@ -265,8 +265,8 @@ const researchLoop: HarnessTemplate = {
 // verifier needs no command typed in by hand.
 const onWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
 const testRunner = onWindows
-  ? { file: "tests/run.cmd", kind: "a Windows batch file", command: "cmd /c tests\\run.cmd" }
-  : { file: "tests/run.sh", kind: "a POSIX sh script", command: "sh tests/run.sh" };
+  ? { file: "tests/run.cmd", kind: "a Windows batch file", command: "cmd /c tests\\run.cmd", exists: "if (Test-Path tests\\run.cmd) { exit 0 } else { exit 1 }" }
+  : { file: "tests/run.sh", kind: "a POSIX sh script", command: "sh tests/run.sh", exists: "test -f tests/run.sh" };
 
 const softwareStudio: HarnessTemplate = {
   id: "software-studio",
@@ -307,7 +307,7 @@ const softwareStudio: HarnessTemplate = {
     node("architect", "agent", "Architect", 5, {
       tools: ["list_files", "find_files", "grep_search", "read_file", "write_file"],
       maxSteps: 14,
-      systemPrompt: "You are the software architect. Read docs/spec.md and the existing project. If you are given the user's comments on an earlier design, change what they ask and keep the rest. Write docs/architecture.md: the stack (keep the one the requirements or the project already use; otherwise the simplest that fits; if the requirements name a test command, the tests must run with exactly that command), the modules and their responsibilities, interfaces between them, the data model, the exact commands to install, run and test the project (the tests must run from one command, with no manual steps), and the decisions you took with the reason. Then write docs/backlog.md: small tasks with an id, a description, the files or module it touches, its dependencies and acceptance criteria, grouped so that two developers can work at once without editing the same files. Do not write implementation code. Finish with a five-line summary of the design.",
+      systemPrompt: `You are the software architect. Read docs/spec.md and the existing project. If you are given the user's comments on an earlier design, change what they ask and keep the rest. Write docs/architecture.md: the stack (keep the one the requirements or the project already use; otherwise the simplest that fits), the modules and their responsibilities, interfaces between them, the data model, the exact commands to install and run the project, and the decisions you took with the reason. The tests are always run with exactly \`${testRunner.command}\`, ${testRunner.kind} the QA engineer writes in tests/: name that as the test command, say which test tools it calls, and add no other test entry point. Then write docs/backlog.md: small tasks with an id, a description, the files or module it touches, its dependencies and acceptance criteria, grouped so that two developers can work at once without editing the same files. Do not write implementation code. Finish with a five-line summary of the design.`,
     }),
     node("design", "human_gate", "Approve the design", 6, {
       message: "Read docs/spec.md, docs/architecture.md and docs/backlog.md. Approve to start building, or reject with what should change.",
@@ -320,10 +320,21 @@ const softwareStudio: HarnessTemplate = {
     node("stopped", "output", "Design not approved", 7, { labelTemplate: "Stopped at the design review: {{gate_feedback}}" }, 2),
     node("qa", "agent", "QA engineer: tests first", 7, {
       tools: ["list_files", "find_files", "read_file", "write_file", "run_cmd"],
-      maxSteps: 16,
-      systemPrompt: `You are the QA engineer. From docs/spec.md acceptance criteria and docs/architecture.md, write automated tests in the tests/ folder using the test command described in docs/architecture.md. Cover every acceptance criterion, plus the main error cases. Write only tests and what they strictly need (fixtures); do not write the implementation. The tests may fail now because the code does not exist yet, but they must be runnable and must not be trivially true. The developers will not be allowed to change tests/, so make them clear and correct. Then write ${testRunner.file}, ${testRunner.kind} run from the project folder that runs the whole suite and exits with a non-zero code when any test fails or cannot run: the tests are checked with exactly this file. Use run_cmd to check that every tool it needs is installed and to run it once; if a tool is missing, use one that is installed and note it in docs/architecture.md. A test whose tool or file is missing must fail, never be skipped. Finish by listing the criteria each test file covers.`,
+      maxSteps: 30,
+      systemPrompt: `You are the QA engineer. Read docs/spec.md and docs/architecture.md, then write the acceptance tests in the tests/ folder. First write ${testRunner.file}, ${testRunner.kind} run from the project folder that runs the whole suite and exits with a non-zero code when any test fails or cannot run: the tests are checked with exactly \`${testRunner.command}\`, and without this file nothing can pass. Use run_cmd to check that every tool it needs is installed; if a tool is missing, use one that is installed and note it in docs/architecture.md. Then write the tests: cover every acceptance criterion, plus the main error cases. Write only tests and what they strictly need (fixtures); do not write the implementation. The tests may fail now because the code does not exist yet, but they must be runnable and must not be trivially true. A test whose tool or file is missing must fail, never be skipped. The developers will not be allowed to change tests/, so make them clear and correct. Run ${testRunner.file} once at the end. Finish by listing the criteria each test file covers.`,
     }),
-    node("baseline", "verifier", "Lock the tests", 8, { phase: "baseline", runner: "none", protectedPaths: "tests" }),
+    node("runner", "verifier", "Test runner written?", 8, {
+      runner: "command",
+      command: testRunner.exists,
+      protectedPaths: "",
+      timeoutSec: 30,
+    }),
+    node("qaRounds", "loop_guard", "QA rounds", 7, {
+      maxIterations: 2,
+      feedbackTemplate: `${testRunner.file} does not exist, so the tests cannot be run and nothing can pass. Write it now (${testRunner.kind} run from the project folder that runs the whole suite and exits non-zero when any test fails or cannot run), run it once with run_cmd, and finish any test that is still missing. Keep the tests already written in tests/.`,
+    }, 1),
+    node("noRunner", "output", "No test runner", 8, { labelTemplate: `The QA engineer did not write ${testRunner.file}, so the tests could not be locked and run.` }, 2),
+    node("baseline", "verifier", "Lock the tests", 8, { phase: "baseline", runner: "none", protectedPaths: "tests" }, 1),
     node("team", "swarm", "Development team", 9, {
       planningMode: "manual",
       maxRounds: 10,
@@ -377,7 +388,11 @@ const softwareStudio: HarnessTemplate = {
     modelFor("architect"), edge("architect", "design"),
     edge("design", "qa", "approved"), edge("design", "redesign", "rejected"),
     edge("redesign", "architect", "retry", "feedback"), edge("redesign", "stopped", "exhausted"),
-    modelFor("qa"), edge("qa", "baseline"), edge("baseline", "team", "pass"),
+    modelFor("qa"), edge("qa", "runner"),
+    // The tests are locked only once the runner that checks them exists.
+    edge("runner", "baseline", "pass"), edge("runner", "qaRounds", "fail"),
+    edge("qaRounds", "qa", "retry", "feedback"), edge("qaRounds", "noRunner", "exhausted"),
+    edge("baseline", "team", "pass"),
     modelFor("team"), edge("team", "check"),
     // A team that runs out of rounds or fails still has its work checked by the tests.
     edge("team", "check", "error"),

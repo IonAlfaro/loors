@@ -77,4 +77,17 @@ test("software studio: the tests run with the runner QA writes inside the locked
   assert.ok(config("qa").systemPrompt.includes(runner.replace("\\", "/")));
   assert.equal(config("check").protectedPaths, "tests");
   assert.match(config("repair").feedbackTemplate, /\{\{stdout\}\}/);
+  assert.ok(config("architect").systemPrompt.includes(command), "the architect names the same test command");
+});
+
+test("software studio: the tests are locked only once QA has written the runner", () => {
+  const config = (id) => studio.nodes.find((node) => node.id === id).data.config;
+  assert.deepEqual(from("qa", "exec").map((e) => e.target), ["runner"]);
+  assert.match(config("runner").command, /run\.(sh|cmd)/);
+  assert.equal(from("runner", "pass")[0].target, "baseline");
+  assert.equal(from("runner", "fail")[0].target, "qaRounds");
+  const retry = from("qaRounds", "retry")[0];
+  assert.equal(retry.target, "qa");
+  assert.equal(retry.targetHandle, "feedback");
+  assert.ok(from("qaRounds", "exhausted")[0].target);
 });
