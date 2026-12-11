@@ -7,7 +7,7 @@ use tauri::{AppHandle, Manager};
 const SHOW_ID: &str = "tray_show";
 const QUIT_ID: &str = "tray_quit";
 
-fn show_main(app: &AppHandle) {
+pub(super) fn show_main(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();

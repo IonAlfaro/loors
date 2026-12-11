@@ -378,6 +378,12 @@ pub(crate) fn run() {
     let _ = record("INFO", "desktop", "Loors starting");
     install_panic_hook();
     let app = tauri::Builder::default()
+        // Must be the first plugin: launching Loors again while it runs (often
+        // hidden in the tray) brings the existing window forward and exits,
+        // instead of starting a second app with a second tray icon.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            super::tray::show_main(app);
+        }))
         .manage(EngineManager::default())
         .manage(AgentChatState::desktop())
         .manage(ArchitectState::default())
