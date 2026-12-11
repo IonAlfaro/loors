@@ -220,7 +220,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
             }
         }
         if let Some(parent) = installer_path.parent() {
-            std::process::Command::new("xdg-open")
+            crate::host_env::host_std(&mut std::process::Command::new("xdg-open"))
                 .arg(parent)
                 .spawn()
                 .map_err(|e| format!("Could not open the installer folder: {e}"))?;

@@ -13,6 +13,7 @@ mod email;
 mod engine;
 mod gateway;
 mod hardware;
+mod host_env;
 pub mod headless;
 mod ignored;
 mod inference;

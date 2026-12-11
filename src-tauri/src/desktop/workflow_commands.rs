@@ -53,7 +53,7 @@ pub(super) async fn open_workflow_document(
             } else {
                 "xdg-open"
             };
-            let status = std::process::Command::new(opener)
+            let status = crate::host_env::host_std(&mut std::process::Command::new(opener))
                 .arg(&path)
                 .status()
                 .map_err(|error| error.to_string())?;
@@ -238,6 +238,7 @@ pub(super) async fn pick_json_file(
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             let mut cmd = tokio::process::Command::new("zenity");
+            crate::host_env::host_tokio(&mut cmd);
             cmd.args(["--file-selection", "--file-filter=*.json"]);
             cmd.arg(format!("--title={title}"));
             if save {
@@ -248,6 +249,12 @@ pub(super) async fn pick_json_file(
         }
     }
     .map_err(|e| format!("Could not open the file picker: {e}"))?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(err) = crate::host_env::zenity_failure(&output) {
+            return Err(err);
+        }
+    }
     let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
     Ok((!selected.is_empty()).then(|| std::path::PathBuf::from(selected)))
 }
@@ -426,7 +433,7 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = initial_dir;
-        let output = tokio::process::Command::new("zenity")
+        let output = crate::host_env::host_tokio(&mut tokio::process::Command::new("zenity"))
             .args([
                 "--file-selection",
                 "--directory",
@@ -435,6 +442,9 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
             .output()
             .await
             .map_err(|e| format!("No se pudo abrir el selector de carpetas (zenity): {e}"))?;
+        if let Some(err) = crate::host_env::zenity_failure(&output) {
+            return Err(err);
+        }
         let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
         Ok(if selected.is_empty() {
             None

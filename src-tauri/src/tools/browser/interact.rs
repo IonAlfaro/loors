@@ -33,7 +33,9 @@ fn open_in_system_browser(url: &str) {
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        let _ = crate::host_env::host_std(&mut std::process::Command::new("xdg-open"))
+            .arg(url)
+            .spawn();
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     let _ = url;
