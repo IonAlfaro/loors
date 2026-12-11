@@ -119,7 +119,6 @@ pub(super) fn get_architect_skill_info_blocking(workspace: Option<String>) -> Ar
 pub(super) async fn architect_chat(
     app: AppHandle,
     engine: State<'_, EngineManager>,
-    agent_state: State<'_, AgentChatState>,
     architect_state: State<'_, ArchitectState>,
     backend: Option<RuntimeBackendKind>,
     model_path: String,
@@ -128,13 +127,8 @@ pub(super) async fn architect_chat(
     messages: Vec<ArchitectMessageInput>,
     current_graph_json: String,
 ) -> Result<String, String> {
-    if engine.is_running() {
-        return Err("__GPU_BUSY_HARNESS__".to_string());
-    }
-    if agent_state.is_running() {
-        return Err("__GPU_BUSY_AGENT__".to_string());
-    }
     let is_cloud = inference::cloud::is_cloud_model(&model_path);
+    // Like the chat: the local runtime is shared, or the request waits for its turn.
     if !is_cloud && (model_path.trim().is_empty() || !Path::new(&model_path).exists()) {
         return Err(
             "Select a valid GGUF model or a Cloud/API model to use the Workflow Designer chat."

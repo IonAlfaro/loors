@@ -7,6 +7,12 @@
 - **Tuning**: context size (0 = auto from RAM), KV cache, GPU layers, temperature, compaction per model; load and unload progress is shown in VRAM.
 - Runtimes already loaded are reused when the slot layout fits, instead of reloading the model.
 
+## Several models at once
+
+Loors runs one local model at a time. The agent chat, the workflow designer and any number of harnesses share it: requests for the same model with the same load settings run on the one runtime together (it is always started with automatic slots and a shared context window, so concurrent requests are admitted only while the context has room). A request for another local model, or for the same one with different load settings, waits until the requests in progress finish, and the model is then swapped; nothing is refused. Cloud models never wait for the local runtime, so the chat on a cloud model and a harness on a local one (or the other way round) run side by side.
+
+The rail shows what is in use. The memory icon is the local model: its popover lists who uses it (chat, harness or designer, by name) and who is waiting for its turn with another model, with a count on the icon. The cloud icon appears while cloud models are in use and lists each one with its provider and who uses it; a cloud model stays listed for 20 seconds after its last request.
+
 ## Cloud and local APIs
 
 Streaming support for OpenAI, Anthropic (extended thinking, tool use), Google Gemini, GitHub Models / Copilot, OpenRouter, OpenCode, LM Studio (`:1234`), Ollama (`:11434`), DeepSeek, Qwen, Mistral, xAI, Groq, Moonshot, Z.ai, Together, Fireworks, Cerebras and any OpenAI- or Anthropic-compatible endpoint. Configure in **Settings → APIs / Cloud**; keys may be `${ENV_VAR}`. Provider environment variables (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`…) are detected when no key is saved.

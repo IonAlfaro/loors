@@ -315,9 +315,6 @@ pub(in super::super) async fn rpc_group_2(
             let graph: WorkflowGraph =
                 serde_json::from_value(args.get("graph").cloned().unwrap_or(Value::Null))
                     .map_err(|e| format!("Invalid workflow graph: {e}"))?;
-            if graph_uses_local_model(&graph) && state.agent.is_running() {
-                return Err("__GPU_BUSY_AGENT__".to_string());
-            }
             let backend = parse_backend(args);
             let start_node_id = get_opt_str(args, &["startNodeId", "start_node_id"]);
             let tab_id =
@@ -497,9 +494,6 @@ pub(in super::super) async fn rpc_group_3(
                 }
                 _ => override_ctx,
             };
-            if !is_cloud && state.engine.is_running() {
-                return Err("__GPU_BUSY_HARNESS__".to_string());
-            }
             let binary_path = if is_cloud {
                 let model_short = inference::cloud::parse_cloud_model(&session.model_path)
                     .map(|(p, m)| format!("{p}/{m}"))
