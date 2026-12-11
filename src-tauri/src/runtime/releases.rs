@@ -371,7 +371,7 @@ pub(super) fn extract_tar_gz(
     dest_dir: &Path,
     spanish: bool,
 ) -> Result<(), String> {
-    let mut cmd = std::process::Command::new("tar");
+    let mut cmd = crate::host_env::host(std::process::Command::new("tar"));
     cmd.arg("-xzf").arg(archive_path).arg("-C").arg(dest_dir);
     #[cfg(target_os = "windows")]
     {

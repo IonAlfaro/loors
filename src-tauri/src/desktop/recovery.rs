@@ -92,7 +92,7 @@ try {
     } else {
         script.to_owned()
     };
-    let mut cmd = tokio::process::Command::new(executable);
+    let mut cmd = crate::host_env::host(tokio::process::Command::new(executable));
     cmd.args(["-NoProfile", "-STA", "-Command", &script])
         .current_dir(&system)
         .env_clear()
@@ -103,7 +103,7 @@ try {
         .kill_on_drop(true)
         .creation_flags(0x0800_0000);
     for key in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(key) {
+        if let Some(value) = crate::host_env::var_os(key) {
             cmd.env(key, value);
         }
     }

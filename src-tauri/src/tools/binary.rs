@@ -377,7 +377,7 @@ pub(super) async fn run_binary_inspect(
                 ("objdump", vec!["-d", "-C", &target_str]),
                 ("dumpbin", vec!["/DISASM", "/NOBYTES", &target_str]),
             ] {
-                let mut cmd = Command::new(bin);
+                let mut cmd = crate::host_env::host(Command::new(bin));
                 cmd.args(&args_vec).kill_on_drop(true);
                 if let Ok(out) = commands::bounded_output(&mut cmd, 60).await {
                     if out.status.success() {
@@ -430,7 +430,7 @@ pub(super) async fn run_binary_inspect(
 
             let proj_dir = std::env::temp_dir().join("loors_ghidra_proj");
             let _ = fs::create_dir_all(&proj_dir);
-            let mut cmd = Command::new(&ghidra_headless);
+            let mut cmd = crate::host_env::host(Command::new(&ghidra_headless));
             cmd.arg(proj_dir.to_string_lossy().to_string())
                 .arg("LoorsProject")
                 .arg("-import")

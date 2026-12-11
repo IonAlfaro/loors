@@ -74,7 +74,7 @@ impl Drop for McpProcessGroup {
                 }
             }
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            let _ = std::process::Command::new("/bin/kill")
+            let _ = crate::host_env::host(std::process::Command::new("/bin/kill"))
                 .args(["-KILL", "--", &format!("-{pid}")])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

@@ -197,7 +197,7 @@ pub(super) fn build_server_command(
         shared_context,
         target_name,
     } = launch;
-    let mut cmd = Command::new(&config.binary_path);
+    let mut cmd = crate::host_env::host(Command::new(&config.binary_path));
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x0800_0000);
     cmd.args([

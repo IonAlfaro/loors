@@ -12,8 +12,8 @@ pub(super) async fn git_diff(workspace: &str, args: &Value) -> ToolResult {
             return ToolResult::failed(format!("Error: {e}"));
         }
     }
-    let mut status_cmd = Command::new("git");
-    let mut diff_cmd = Command::new("git");
+    let mut status_cmd = crate::host_env::host(Command::new("git"));
+    let mut diff_cmd = crate::host_env::host(Command::new("git"));
     for cmd in [&mut status_cmd, &mut diff_cmd] {
         cmd.current_dir(&root)
             .env_remove("GIT_DIR")
@@ -75,7 +75,7 @@ pub(super) async fn git_log(workspace: &str, args: &Value) -> ToolResult {
     let count = args.get("count").and_then(|v| v.as_u64()).unwrap_or(15);
     let rel_path = args.get("path").and_then(|v| v.as_str());
 
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::host_env::host(Command::new("git"));
     cmd.kill_on_drop(true);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x0800_0000);

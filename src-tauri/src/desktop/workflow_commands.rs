@@ -53,7 +53,7 @@ pub(super) async fn open_workflow_document(
             } else {
                 "xdg-open"
             };
-            let status = crate::host_env::host_std(&mut std::process::Command::new(opener))
+            let status = crate::host_env::host(std::process::Command::new(opener))
                 .arg(&path)
                 .status()
                 .map_err(|error| error.to_string())?;
@@ -217,7 +217,7 @@ pub(super) async fn pick_json_file(
                  $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
                  if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}"
             );
-            let mut cmd = tokio::process::Command::new("powershell");
+            let mut cmd = crate::host_env::host(tokio::process::Command::new("powershell"));
             cmd.args(["-NoProfile", "-STA", "-Command", &script]);
             cmd.creation_flags(0x0800_0000);
             cmd.output().await
@@ -230,15 +230,14 @@ pub(super) async fn pick_json_file(
             } else {
                 format!("POSIX path of (choose file with prompt \"{title}\")")
             };
-            tokio::process::Command::new("osascript")
+            crate::host_env::host(tokio::process::Command::new("osascript"))
                 .args(["-e", &script])
                 .output()
                 .await
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let mut cmd = tokio::process::Command::new("zenity");
-            crate::host_env::host_tokio(&mut cmd);
+            let mut cmd = crate::host_env::host(tokio::process::Command::new("zenity"));
             cmd.args(["--file-selection", "--file-filter=*.json"]);
             cmd.arg(format!("--title={title}"));
             if save {
@@ -396,7 +395,7 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
              $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
              if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.SelectedPath }}"
         );
-        let mut cmd = tokio::process::Command::new("powershell");
+        let mut cmd = crate::host_env::host(tokio::process::Command::new("powershell"));
         cmd.args(["-NoProfile", "-STA", "-Command", &script]);
         cmd.creation_flags(0x0800_0000);
         let output = cmd
@@ -414,7 +413,7 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
     #[cfg(target_os = "macos")]
     {
         let _ = initial_dir;
-        let output = tokio::process::Command::new("osascript")
+        let output = crate::host_env::host(tokio::process::Command::new("osascript"))
             .args([
                 "-e",
                 "POSIX path of (choose folder with prompt \"Selecciona la carpeta del proyecto (Workspace)\")",
@@ -433,7 +432,7 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = initial_dir;
-        let output = crate::host_env::host_tokio(&mut tokio::process::Command::new("zenity"))
+        let output = crate::host_env::host(tokio::process::Command::new("zenity"))
             .args([
                 "--file-selection",
                 "--directory",

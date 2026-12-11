@@ -21,7 +21,7 @@ fn inactive_response(width: u32, height: u32) -> BrowserInteractResponse {
 fn open_in_system_browser(url: &str) {
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = std::process::Command::new("cmd");
+        let mut cmd = crate::host_env::host(std::process::Command::new("cmd"));
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000)
             .args(["/C", "start", "", url]);
@@ -29,11 +29,13 @@ fn open_in_system_browser(url: &str) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(url).spawn();
+        let _ = crate::host_env::host(std::process::Command::new("open"))
+            .arg(url)
+            .spawn();
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = crate::host_env::host_std(&mut std::process::Command::new("xdg-open"))
+        let _ = crate::host_env::host(std::process::Command::new("xdg-open"))
             .arg(url)
             .spawn();
     }
