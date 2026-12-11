@@ -556,7 +556,87 @@ async fn bind_callback() -> Result<tokio::net::TcpListener, String> {
     }
 }
 
-const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Loors</title><body style=\"font-family:sans-serif;padding:3em\"><h2>Loors</h2><p>You can close this tab and go back to Loors.</p><p>Puedes cerrar esta pestaña y volver a Loors.</p>";
+/// Escapes text for HTML.
+fn html_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// The page the browser shows once the sign-in has finished: `Ok(email)` or `Err(message)`.
+/// In English and Spanish, following the browser's language; colours follow Loors' themes.
+pub(crate) fn result_page(outcome: Result<&str, &str>) -> String {
+    use base64::engine::general_purpose::STANDARD;
+    let logo = STANDARD.encode(include_bytes!("../../../icons/128x128.png"));
+    let (state, icon, en_title, es_title, detail) = match outcome {
+        Ok(email) => (
+            "ok",
+            r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#,
+            "You're signed in",
+            "Sesión iniciada",
+            if email.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<p class="who">{}</p>"#, html_escape(email))
+            },
+        ),
+        Err(message) => (
+            "err",
+            r#"<path d="M7 7l10 10M17 7L7 17"/>"#,
+            "Sign-in failed",
+            "No se pudo iniciar sesión",
+            format!(r#"<p class="msg">{}</p>"#, html_escape(message)),
+        ),
+    };
+    let (en_hint, es_hint) = if state == "ok" {
+        (
+            "Loors can now use your ChatGPT plan. You can close this tab and go back to Loors.",
+            "Loors ya puede usar tu plan de ChatGPT. Puedes cerrar esta pestaña y volver a Loors.",
+        )
+    } else {
+        (
+            "Close this tab and try again from Loors.",
+            "Cierra esta pestaña y vuelve a intentarlo desde Loors.",
+        )
+    };
+    format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Loors · ChatGPT</title>
+<link rel="icon" href="data:image/png;base64,{logo}">
+<style>
+:root{{--bg:#070b09;--card:#0e1512;--border:rgba(216,228,220,.11);--text:#d8e4dc;--muted:#8fa197;--ok:#62f2a8;--err:#ff5d73;color-scheme:dark}}
+@media (prefers-color-scheme:light){{:root{{--bg:#e4e6e1;--card:#f4f5f2;--border:rgba(22,32,26,.12);--text:#16201a;--muted:#5b6a61;--ok:#16a34a;--err:#dc2626;color-scheme:light}}}}
+*{{box-sizing:border-box}}
+body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(60rem 30rem at 50% -10%,color-mix(in srgb,var(--ok) 10%,transparent),transparent 70%),var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}}
+main{{width:min(440px,100%);background:var(--card);border:1px solid var(--border);border-radius:18px;padding:36px 32px 28px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.25);animation:in .35s ease-out}}
+@keyframes in{{from{{transform:translateY(6px)}}}}
+.brand{{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:28px;color:var(--muted);font-size:13px;letter-spacing:.02em}}
+.brand img{{width:28px;height:28px;border-radius:7px}}
+.brand b{{color:var(--text);font-weight:600}}
+.badge{{width:64px;height:64px;margin:0 auto 18px;border-radius:50%;display:grid;place-items:center;background:color-mix(in srgb,var(--c) 14%,transparent);box-shadow:0 0 0 6px color-mix(in srgb,var(--c) 6%,transparent)}}
+.badge svg{{width:30px;height:30px;fill:none;stroke:var(--c);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}}
+.ok{{--c:var(--ok)}}.err{{--c:var(--err)}}
+h1{{margin:0 0 6px;font-size:22px;font-weight:650;letter-spacing:-.01em}}
+.who{{margin:0 0 14px;font-weight:600;color:var(--c)}}
+.msg{{margin:12px 0 14px;padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--err) 9%,transparent);border:1px solid color-mix(in srgb,var(--err) 25%,transparent);font-size:13.5px;text-align:left;overflow-wrap:anywhere}}
+.hint{{margin:0;color:var(--muted);font-size:14px}}
+html.es .en,html:not(.es) .es{{display:none}}
+</style>
+<script>if((navigator.language||"").toLowerCase().startsWith("es"))document.documentElement.className="es",document.documentElement.lang="es";</script>
+</head><body>
+<main class="{state}">
+<div class="brand"><img src="data:image/png;base64,{logo}" alt=""><span><b>Loors</b> · ChatGPT</span></div>
+<div class="badge"><svg viewBox="0 0 24 24">{icon}</svg></div>
+<h1><span class="en">{en_title}</span><span class="es">{es_title}</span></h1>
+{detail}
+<p class="hint"><span class="en">{en_hint}</span><span class="es">{es_hint}</span></p>
+</main>
+</body></html>"#
+    )
+}
 
 async fn answer(stream: &mut tokio::net::TcpStream, status: &str, body: &str) {
     let reply = format!(
@@ -568,10 +648,11 @@ async fn answer(stream: &mut tokio::net::TcpStream, status: &str, body: &str) {
 }
 
 /// Waits for the browser to come back to the loopback address with the answer.
+/// The browser's connection stays open, to show the result once the sign-in has finished.
 async fn wait_for_callback(
     listener: &tokio::net::TcpListener,
     state: &str,
-) -> Result<Callback, String> {
+) -> Result<(tokio::net::TcpStream, Callback), String> {
     let deadline = tokio::time::Instant::now() + SIGN_IN_TIMEOUT;
     loop {
         if SIGN_IN_CANCEL.load(Ordering::SeqCst) {
@@ -593,17 +674,14 @@ async fn wait_for_callback(
         let text = String::from_utf8_lossy(&buf[..read]);
         let line = text.lines().next().unwrap_or_default();
         match parse_callback(line, state) {
-            Ok(Some(callback)) => {
-                answer(&mut stream, "200 OK", DONE_PAGE).await;
-                return Ok(callback);
-            }
+            Ok(Some(callback)) => return Ok((stream, callback)),
             Ok(None) => answer(&mut stream, "404 Not Found", "").await,
             // Not this attempt's answer: refuse it and keep waiting for the real one.
             Err(err) if err.starts_with("The browser sent") || err == STRAY_CALLBACK => {
                 answer(&mut stream, "400 Bad Request", "").await
             }
             Err(err) => {
-                answer(&mut stream, "200 OK", DONE_PAGE).await;
+                answer(&mut stream, "200 OK", &result_page(Err(&err))).await;
                 return Err(err);
             }
         }
@@ -649,9 +727,46 @@ where
         id_token_hint: if registered { &account.id_token } else { "" },
     });
     open_url(&url)?;
-    let callback = wait_for_callback(&listener, &state).await?;
+    let (mut browser, callback) = wait_for_callback(&listener, &state).await?;
     drop(listener);
+    let result = finish_sign_in(
+        account,
+        registered,
+        callback,
+        Pkce {
+            verifier: &verifier,
+            nonce: &nonce,
+            redirect_uri: &redirect_uri,
+        },
+    )
+    .await;
+    let page = match &result {
+        Ok(status) => result_page(Ok(&status.email)),
+        Err(err) => result_page(Err(err)),
+    };
+    answer(&mut browser, "200 OK", &page).await;
+    result
+}
 
+/// What this attempt must send back to OpenAI with the code.
+struct Pkce<'a> {
+    verifier: &'a str,
+    nonce: &'a str,
+    redirect_uri: &'a str,
+}
+
+/// Exchanges the code and keeps the account.
+async fn finish_sign_in(
+    account: Account,
+    registered: bool,
+    callback: Callback,
+    attempt: Pkce<'_>,
+) -> Result<ChatGptStatus, String> {
+    let Pkce {
+        verifier,
+        nonce,
+        redirect_uri,
+    } = attempt;
     let client_id = match (registered, callback.client_id) {
         (true, Some(issued)) if issued != account.client_id => {
             return Err("OpenAI answered for a different client; try again.".into())
@@ -666,8 +781,8 @@ where
         ("grant_type", "authorization_code"),
         ("client_id", &client_id),
         ("code", &callback.code),
-        ("code_verifier", &verifier),
-        ("redirect_uri", &redirect_uri),
+        ("code_verifier", verifier),
+        ("redirect_uri", redirect_uri),
         ("resource", RESOURCE),
     ])
     .await
@@ -683,7 +798,7 @@ where
         .as_deref()
         .ok_or("OpenAI sent no ID token.")?;
     verify_id_token_signature(id_token, &fetch_jwks().await?)?;
-    let identity = check_id_token(id_token, &client_id, &nonce, now_secs())?;
+    let identity = check_id_token(id_token, &client_id, nonce, now_secs())?;
 
     // From here the saved sign-in changes: no refresh may run with it at the same time.
     let _serial = REFRESH_LOCK.lock().await;
