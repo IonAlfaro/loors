@@ -88,9 +88,8 @@ pub(super) async fn run_agent_turn(
     locale: Option<String>,
 ) -> Result<AgentSession, String> {
     let is_cloud = inference::cloud::is_cloud_model(&session.model_path);
-    if !is_cloud && engine.is_running() {
-        return Err("__GPU_BUSY_HARNESS__".to_string());
-    }
+    // No refusal while a harness runs: on the same model they share the runtime, and a turn
+    // that needs another local model waits for its turn (shown under the memory icon).
     if !is_cloud
         && (session.model_path.trim().is_empty() || !Path::new(&session.model_path).exists())
     {
