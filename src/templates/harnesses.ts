@@ -261,17 +261,24 @@ const researchLoop: HarnessTemplate = {
   ],
 };
 
+// The QA engineer writes this runner inside tests/, so it is locked with the tests and the
+// verifier needs no command typed in by hand.
+const onWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+const testRunner = onWindows
+  ? { file: "tests/run.cmd", kind: "a Windows batch file", command: "cmd /c tests\\run.cmd" }
+  : { file: "tests/run.sh", kind: "a POSIX sh script", command: "sh tests/run.sh" };
+
 const softwareStudio: HarnessTemplate = {
   id: "software-studio",
   copy: {
     en: {
       title: "Software studio",
-      input: "A project folder, a model with tools, the requirements in plain language and the command that runs the project's tests.",
+      input: "A project folder, a model with tools and the requirements in plain language. The tests are run with the runner the QA engineer writes in tests/.",
       output: "docs/spec.md, docs/architecture.md and docs/backlog.md, tests written before the code, the implementation built by a team and checked by those tests, and a diff for you to approve. It pauses to ask you the analyst's questions and to approve the design; rejecting the design or the delivery sends your notes back for another round.",
     },
     es: {
       title: "Estudio de software",
-      input: "Una carpeta de proyecto, un modelo con herramientas, los requisitos en lenguaje natural y el comando que ejecuta las pruebas del proyecto.",
+      input: "Una carpeta de proyecto, un modelo con herramientas y los requisitos en lenguaje natural. Las pruebas se ejecutan con el script que el ingeniero de QA escribe en tests/.",
       output: "docs/spec.md, docs/architecture.md y docs/backlog.md, pruebas escritas antes del código, la implementación hecha por un equipo y comprobada con esas pruebas, y un diff para que lo apruebes. Se detiene para hacerte las preguntas del analista y para que apruebes el diseño; si rechazas el diseño o la entrega, tus comentarios vuelven para otra ronda.",
     },
   },
@@ -300,7 +307,7 @@ const softwareStudio: HarnessTemplate = {
     node("architect", "agent", "Architect", 5, {
       tools: ["list_files", "find_files", "grep_search", "read_file", "write_file"],
       maxSteps: 14,
-      systemPrompt: "You are the software architect. Read docs/spec.md and the existing project. If you are given the user's comments on an earlier design, change what they ask and keep the rest. Write docs/architecture.md: the stack (keep the one the requirements or the project already use; otherwise the simplest that fits; if the requirements name a test command, the tests must run with exactly that command), the modules and their responsibilities, interfaces between them, the data model, the exact commands to install, run and test the project, and the decisions you took with the reason. Then write docs/backlog.md: small tasks with an id, a description, the files or module it touches, its dependencies and acceptance criteria, grouped so that two developers can work at once without editing the same files. Do not write implementation code. Finish with a five-line summary of the design.",
+      systemPrompt: "You are the software architect. Read docs/spec.md and the existing project. If you are given the user's comments on an earlier design, change what they ask and keep the rest. Write docs/architecture.md: the stack (keep the one the requirements or the project already use; otherwise the simplest that fits; if the requirements name a test command, the tests must run with exactly that command), the modules and their responsibilities, interfaces between them, the data model, the exact commands to install, run and test the project (the tests must run from one command, with no manual steps), and the decisions you took with the reason. Then write docs/backlog.md: small tasks with an id, a description, the files or module it touches, its dependencies and acceptance criteria, grouped so that two developers can work at once without editing the same files. Do not write implementation code. Finish with a five-line summary of the design.",
     }),
     node("design", "human_gate", "Approve the design", 6, {
       message: "Read docs/spec.md, docs/architecture.md and docs/backlog.md. Approve to start building, or reject with what should change.",
@@ -314,7 +321,7 @@ const softwareStudio: HarnessTemplate = {
     node("qa", "agent", "QA engineer: tests first", 7, {
       tools: ["list_files", "find_files", "read_file", "write_file", "run_cmd"],
       maxSteps: 16,
-      systemPrompt: "You are the QA engineer. From docs/spec.md acceptance criteria and docs/architecture.md, write automated tests in the tests/ folder using the test command described in docs/architecture.md. Cover every acceptance criterion, plus the main error cases. Write only tests and what they strictly need (fixtures); do not write the implementation. The tests may fail now because the code does not exist yet, but they must be runnable and must not be trivially true. The developers will not be allowed to change tests/, so make them clear and correct. Finish by listing the criteria each test file covers.",
+      systemPrompt: `You are the QA engineer. From docs/spec.md acceptance criteria and docs/architecture.md, write automated tests in the tests/ folder using the test command described in docs/architecture.md. Cover every acceptance criterion, plus the main error cases. Write only tests and what they strictly need (fixtures); do not write the implementation. The tests may fail now because the code does not exist yet, but they must be runnable and must not be trivially true. The developers will not be allowed to change tests/, so make them clear and correct. Then write ${testRunner.file}, ${testRunner.kind} run from the project folder that runs the whole suite and exits with a non-zero code when any test fails or cannot run: the tests are checked with exactly this file. Use run_cmd to check that every tool it needs is installed and to run it once; if a tool is missing, use one that is installed and note it in docs/architecture.md. A test whose tool or file is missing must fail, never be skipped. Finish by listing the criteria each test file covers.`,
     }),
     node("baseline", "verifier", "Lock the tests", 8, { phase: "baseline", runner: "none", protectedPaths: "tests" }),
     node("team", "swarm", "Development team", 9, {
@@ -340,15 +347,15 @@ const softwareStudio: HarnessTemplate = {
         modelPath: "", tools: ["list_files", "grep_search", "read_file", "run_cmd", "git_diff"], maxSteps: 10,
       }]),
     }, 1),
-    node("check", "verifier", "Run the tests (set your command)", 10, {
+    node("check", "verifier", "Run the tests", 10, {
       runner: "command",
-      command: "",
+      command: testRunner.command,
       protectedPaths: "tests",
       timeoutSec: 300,
     }),
     node("repair", "loop_guard", "Repair limit", 10, {
       maxIterations: 4,
-      feedbackTemplate: "Objective: {{prompt}}\nThe acceptance tests still fail (round {{iteration}}).\n{{judge_reason}}\n{{stderr}}\nFix the implementation. Never edit anything under tests/ (changes there are detected and put back). Update docs/backlog.md as you go.",
+      feedbackTemplate: "Objective: {{prompt}}\nThe acceptance tests still fail (round {{iteration}}).\n{{judge_reason}}\n\nTest output:\n{{stdout}}\n{{stderr}}\n\nFix the implementation. If the tests cannot even start because a tool is missing (exit code 127), say which one in your report. Never edit anything under tests/ (changes there are detected and put back). Update docs/backlog.md as you go.",
     }, 1),
     node("review", "human_gate", "Approve the delivery", 11, {
       message: "The acceptance tests pass. Review the diff and docs/ and decide whether to accept the delivery.",

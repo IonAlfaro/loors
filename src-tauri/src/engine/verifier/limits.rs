@@ -15,6 +15,15 @@ pub(super) const MAX_CITATIONS: usize = 50;
 pub(super) const MIN_QUOTE_CHARS: usize = 12;
 pub(super) const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_REDIRECTS: usize = 5;
+/// Folders that tools fill on their own when the tests run (bytecode and test-runner caches).
+/// They are neither protected nor scanned, so running the tests is not taken for tampering.
+pub const CACHE_DIRS: &[&str] = &[
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".hypothesis",
+];
 
 /// Relative path (with `/`) to the SHA-256 of its content, or `missing`.
 pub type Hashes = BTreeMap<String, String>;
@@ -138,7 +147,8 @@ pub(super) fn files_under(path: &Path) -> Result<Vec<PathBuf>, String> {
                 continue;
             }
             if kind.is_dir() {
-                if name != ".git" && name != ".loors" {
+                let cache = name.to_str().is_some_and(|n| CACHE_DIRS.contains(&n));
+                if name != ".git" && name != ".loors" && !cache {
                     pending.push(entry.path());
                 }
             } else if kind.is_file() {
@@ -198,6 +208,38 @@ pub fn snapshot(root: &Path, paths: &[String]) -> Result<Hashes, String> {
         }
     }
     Ok(hashes)
+}
+
+/// Removes the cache folders (see [`CACHE_DIRS`]) under the protected paths. Since they are not
+/// protected, a stale or planted cache could otherwise stand in for a protected file: compiled
+/// bytecode, for one, is loaded instead of its source when it looks current.
+pub fn clear_caches(root: &Path, paths: &[String]) {
+    let Ok(root) = root.canonicalize() else {
+        return;
+    };
+    for rel in paths {
+        let Ok(resolved) = resolve_inside(&root, rel) else {
+            continue;
+        };
+        let mut pending = vec![resolved];
+        while let Some(dir) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let is_dir = entry.file_type().is_ok_and(|k| k.is_dir());
+                if !is_dir {
+                    continue;
+                }
+                let name = entry.file_name();
+                if name.to_str().is_some_and(|n| CACHE_DIRS.contains(&n)) {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                } else if name != ".git" && name != ".loors" {
+                    pending.push(entry.path());
+                }
+            }
+        }
+    }
 }
 
 /// What changed between two snapshots, one line each.
