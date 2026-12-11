@@ -131,6 +131,7 @@ fn long_fields_are_truncated_and_events_without_a_run_are_ignored() {
         loaded: true,
         model_name: None,
         context_size: None,
+        cloud: false,
     });
     store.flush();
     let events = store.run_events("run-t", 0, 10).unwrap();

@@ -460,6 +460,7 @@ pub(super) async fn e2e_audit_qwen38_27b_full() {
                 loaded,
                 model_name,
                 context_size,
+                ..
             } => {
                 println!("[MODEL_STATE] loaded={loaded} name={model_name:?} ctx={context_size:?}");
             }

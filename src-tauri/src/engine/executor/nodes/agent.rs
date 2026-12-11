@@ -144,6 +144,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
                             loaded: true,
                             model_name: Some(model_short.clone()),
                             context_size: Some(context_size),
+                            cloud: false,
                         });
                         Some(lease)
                     }
@@ -163,6 +164,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     loaded: true,
                     model_name: Some(model_short.clone()),
                     context_size: Some(context_size),
+                    cloud: true,
                 });
                 log(
                     iter,

@@ -98,6 +98,9 @@
 @media (prefers-reduced-motion: reduce) {
   .model-chip-ram.is-filling .model-chip-ram-lit { animation: none; clip-path: inset(50% 0 0 0); }
 }
+.model-chip-cloud { color: var(--info-fg, var(--accent)); filter: drop-shadow(0 0 4px color-mix(in srgb, var(--info-fg, var(--accent)) 40%, transparent)); }
+.model-chip-pop-local { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-chip-pop-local strong { color: var(--text); font-weight: 600; }
 .model-chip-pop {
   position: absolute; left: calc(100% + 10px); bottom: 0; z-index: 80;
   width: 260px; padding: 12px; display: flex; flex-direction: column; gap: 6px;

@@ -111,6 +111,7 @@ pub(super) fn write_event_to_log(
             loaded,
             model_name,
             context_size,
+            ..
         } => {
             format!("[MODEL] loaded={loaded} name={model_name:?} ctx={context_size:?}\n")
         }

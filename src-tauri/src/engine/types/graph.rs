@@ -201,6 +201,9 @@ pub enum EngineEvent {
         loaded: bool,
         model_name: Option<String>,
         context_size: Option<u32>,
+        /// A cloud/API model: nothing is in memory, and a local model may still be loaded.
+        #[serde(default)]
+        cloud: bool,
     },
     /// A gate waited past its service level: a reminder went out, or it was escalated.
     HumanGateSla {

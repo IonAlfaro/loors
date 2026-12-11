@@ -79,6 +79,7 @@ export function useStudioCore() {
   const runStatus = useGraphStore((s) => s.runStatus);
   const loadedModelName = useGraphStore((s) => s.loadedModelName);
   const loadedContextSize = useGraphStore((s) => s.loadedContextSize);
+  const activeCloudModel = useGraphStore((s) => s.activeCloudModel);
   const modelLoadProgress = useGraphStore((s) => s.modelLoadProgress);
   const setModelLoadProgress = useGraphStore((s) => s.setModelLoadProgress);
   const upsertModelDownload = useGraphStore((s) => s.upsertModelDownload);
@@ -455,6 +456,7 @@ export function useStudioCore() {
     runStatus,
     loadedModelName,
     loadedContextSize,
+    activeCloudModel,
     modelLoadProgress,
     setModelLoadProgress,
     upsertModelDownload,
