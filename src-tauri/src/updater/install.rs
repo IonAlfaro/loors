@@ -206,12 +206,10 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
                     staged.persist(&current_path)?;
                     Ok(())
                 };
+                // The new AppImage must start from a clean environment, not
+                // with this one's bundled library paths.
                 if replace().is_ok()
-                    && std::process::Command::new(&current_path)
-                        .env_remove("APPIMAGE")
-                        .env_remove("APPDIR")
-                        .env_remove("ARGV0")
-                        .env_remove("OWD")
+                    && crate::host_env::host_std(&mut std::process::Command::new(&current_path))
                         .spawn()
                         .is_ok()
                 {
