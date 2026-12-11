@@ -103,6 +103,7 @@ pub(super) async fn release_running_runtime(
             loaded: false,
             model_name: None,
             context_size: None,
+            cloud: false,
         },
     );
     Some(previous)
@@ -152,6 +153,7 @@ pub(super) async fn restore_runtime_model(
             loaded: active.is_some(),
             model_name: active.as_ref().map(|(name, _)| name.clone()),
             context_size: active.as_ref().map(|(_, ctx)| *ctx),
+            cloud: false,
         },
     );
     match result {
@@ -403,6 +405,7 @@ pub(super) async fn reload_model_with_profile(
             loaded: active.is_some(),
             model_name: active.as_ref().map(|(name, _)| name.clone()),
             context_size: active.as_ref().map(|(_, ctx)| *ctx),
+            cloud: false,
         },
     );
     result?;
@@ -436,6 +439,7 @@ pub(super) async fn unload_model(
             loaded: false,
             model_name: None,
             context_size: None,
+            cloud: false,
         },
     );
     Ok(())

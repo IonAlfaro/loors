@@ -221,6 +221,8 @@ export interface GraphStoreState {
   activeActivity: string | null;
   loadedModelName: string | null;
   loadedContextSize: number | null;
+  /** The cloud/API model in use ("provider/model"), when the last model used was one. */
+  activeCloudModel: string | null;
   modelLoadProgress: ModelLoadProgressEvent | null;
   modelDownloads: Record<string, ModelDownloadItem>;
   downloadsDockOpen: boolean;
@@ -380,6 +382,7 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   activeActivity: null,
   loadedModelName: null,
   loadedContextSize: null,
+  activeCloudModel: null,
   modelLoadProgress: null,
   modelDownloads: {},
   downloadsDockOpen: false,

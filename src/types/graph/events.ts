@@ -60,6 +60,8 @@ export type EngineEvent =
       loaded: boolean;
       model_name: string | null;
       context_size: number | null;
+      /** A cloud/API model: nothing is in memory, and a local model may still be loaded. */
+      cloud?: boolean;
     }
   | {
       type: "human_gate_waiting";

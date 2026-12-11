@@ -120,6 +120,7 @@ pub(in super::super) async fn rpc_group_1(
                     loaded: false,
                     model_name: None,
                     context_size: None,
+                    cloud: false,
                 },
             );
             Ok(json!(null))
@@ -183,6 +184,7 @@ pub(in super::super) async fn rpc_group_1(
                     loaded: active.is_some(),
                     model_name: active.as_ref().map(|(name, _)| name.clone()),
                     context_size: active.as_ref().map(|(_, ctx)| *ctx),
+                    cloud: false,
                 },
             );
             result?;
@@ -508,6 +510,7 @@ pub(in super::super) async fn rpc_group_3(
                         loaded: true,
                         model_name: Some(model_short),
                         context_size: Some(128_000),
+                        cloud: true,
                     },
                 );
                 String::new()
