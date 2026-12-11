@@ -242,7 +242,9 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
 
   const L = (en: string, es: string) => locale === "es" ? es : en;
   const backendLabel = (backend: RuntimeBackendKind) => backend === "auto"
-    ? L("Automatic", "Automático")
+    ? status?.auto_backend
+      ? `${L("Automatic", "Automático")} · ${BACKEND_LABELS[status.auto_backend].split(" (")[0]}`
+      : L("Automatic", "Automático")
     : BACKEND_LABELS[backend];
   const installed = status?.installed ?? [];
   const installable = backends.filter((b) => b !== "auto" && !installed.some((r) => r.backend === b));

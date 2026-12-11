@@ -23,6 +23,10 @@ pub struct RuntimeStatusSnapshot {
     pub installed: Vec<RuntimeInstallInfo>,
     #[serde(default)]
     pub custom_binary_path: Option<String>,
+    /// The installed backend "Auto" runs on: the one recommended for this hardware when it is
+    /// installed, otherwise the first installed one.
+    #[serde(default)]
+    pub auto_backend: Option<RuntimeBackendKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -149,10 +153,17 @@ pub fn get_runtime_status() -> RuntimeStatusSnapshot {
         }
     }
 
+    let recommended = resolve_backend(RuntimeBackendKind::Auto);
+    let auto_backend = installed
+        .iter()
+        .find(|i| i.backend == recommended)
+        .or_else(|| installed.first())
+        .map(|i| i.backend.clone());
     RuntimeStatusSnapshot {
         install_dir: base.to_string_lossy().to_string(),
         installed,
         custom_binary_path: load_custom_runtime_path(),
+        auto_backend,
     }
 }
 

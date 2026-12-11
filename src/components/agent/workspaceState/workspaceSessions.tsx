@@ -175,6 +175,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
       await invoke("install_runtime", { backend: targetBackend, locale });
       const snap = await invoke<RuntimeStatusSnapshot>("get_runtime_status");
       setInstalledBackends((snap.installed ?? []).map((r) => r.backend));
+      setAutoBackend(snap.auto_backend ?? null);
       setSelectedBackend(targetBackend);
     } catch (err) {
       setError(
@@ -189,6 +190,8 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
   }, [autoInstallingRt, setSelectedBackend, locale, setAutoInstallingRt, setError, setRtInstallProgress]);
 
   const [installedBackends, setInstalledBackends] = useState<RuntimeBackendKind[]>([]);
+  /** What "Auto" runs on, as the backend picks it. */
+  const [autoBackend, setAutoBackend] = useState<RuntimeBackendKind | null>(null);
   const [setupChecked, setSetupChecked] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
     try {
@@ -210,6 +213,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
       .then((snap) => {
         const inst = snap.installed ?? [];
         setInstalledBackends(inst.map((r) => r.backend));
+        setAutoBackend(snap.auto_backend ?? null);
         setSetupChecked(true);
       })
       .catch(() => {
@@ -744,6 +748,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     handleAutoInstallRuntime,
     installedBackends,
     setInstalledBackends,
+    autoBackend,
     setupChecked,
     setSetupChecked,
     onboardingDismissed,
