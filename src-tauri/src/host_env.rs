@@ -5,7 +5,9 @@
 //! friends at the libraries bundled inside its mount. A host program that
 //! inherits them loads those older libraries next to its own and crashes
 //! (zenity: "undefined symbol: g_once_init_leave_pointer"). Before spawning
-//! one, every entry under the AppImage mount is taken back out.
+//! one, every entry under an AppImage mount is taken back out: the current
+//! one, and any `.mount_*` left over from the AppImage that launched this one
+//! (an older Loors relaunching itself after an update passes its own on).
 
 /// The changes to make to a child's environment: `Some(value)` sets the
 /// variable, `None` removes it. Empty outside an AppImage.
@@ -19,19 +21,23 @@ fn overrides_for(
     else {
         return Vec::new();
     };
-    let inside = |entry: &str| entry == appdir || entry.starts_with(&format!("{appdir}/"));
+    let bundled = |entry: &str| {
+        entry == appdir
+            || entry.starts_with(&format!("{appdir}/"))
+            || entry.split('/').any(|part| part.starts_with(".mount_"))
+    };
     let mut out = Vec::new();
     for (key, value) in vars {
         if key == "APPDIR" || key == "APPIMAGE" || key == "ARGV0" || key == "OWD" {
             out.push((key, None));
             continue;
         }
-        if !value.contains(appdir) {
+        if !value.split(':').any(bundled) {
             continue;
         }
         let kept: Vec<&str> = value
             .split(':')
-            .filter(|entry| !entry.is_empty() && !inside(entry))
+            .filter(|entry| !entry.is_empty() && !bundled(entry))
             .collect();
         out.push((key, (!kept.is_empty()).then(|| kept.join(":"))));
     }
@@ -120,17 +126,27 @@ mod tests {
     }
 
     #[test]
+    fn entries_of_an_older_mount_are_dropped_too() {
+        let got = overrides_for(
+            v(&[
+                (
+                    "LD_LIBRARY_PATH",
+                    "/tmp/.mount_New/usr/lib/:/tmp/.mount_Old/usr/lib/:/opt/lib",
+                ),
+                ("XDG_DATA_DIRS", "/usr/share:/tmp/.mount_Old/usr/share"),
+            ]),
+            Some("/tmp/.mount_New"),
+        );
+        assert!(got.contains(&("LD_LIBRARY_PATH".into(), Some("/opt/lib".into()))));
+        assert!(got.contains(&("XDG_DATA_DIRS".into(), Some("/usr/share".into()))));
+    }
+
+    #[test]
     fn a_sibling_directory_with_the_same_prefix_is_kept() {
         let got = overrides_for(
-            v(&[(
-                "PATH",
-                "/tmp/.mount_X/usr/bin:/tmp/.mount_Xother/bin:/usr/bin",
-            )]),
-            Some("/tmp/.mount_X"),
+            v(&[("PATH", "/opt/loors/usr/bin:/opt/loors-other/bin:/usr/bin")]),
+            Some("/opt/loors"),
         );
-        assert!(got.contains(&(
-            "PATH".into(),
-            Some("/tmp/.mount_Xother/bin:/usr/bin".into())
-        )));
+        assert!(got.contains(&("PATH".into(), Some("/opt/loors-other/bin:/usr/bin".into()))));
     }
 }
