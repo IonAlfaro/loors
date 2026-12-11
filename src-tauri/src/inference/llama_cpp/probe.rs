@@ -42,7 +42,7 @@ pub(super) async fn runtime_capabilities(binary: &str) -> RuntimeCapabilities {
 }
 
 pub(super) async fn probe_runtime_capabilities(binary: &str) -> Option<RuntimeCapabilities> {
-    let mut command = Command::new(binary);
+    let mut command = crate::host_env::host(Command::new(binary));
     #[cfg(target_os = "windows")]
     command.creation_flags(0x0800_0000);
     use tokio::io::AsyncReadExt;

@@ -238,7 +238,7 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
         }
         #[cfg(unix)]
         if child.id().is_some() && pid != 0 {
-            let _ = tokio::process::Command::new("/bin/kill")
+            let _ = crate::host_env::host(tokio::process::Command::new("/bin/kill"))
                 .args(["-KILL", "--", &format!("-{pid}")])
                 .status()
                 .await;

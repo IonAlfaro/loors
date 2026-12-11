@@ -111,7 +111,7 @@ async fn embed_texts_local_gguf(
         .port();
     drop(listener);
 
-    let mut cmd = Command::new(binary_path);
+    let mut cmd = crate::host_env::host(Command::new(binary_path));
     cmd.arg("-m")
         .arg(model_path)
         .args([

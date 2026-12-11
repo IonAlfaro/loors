@@ -99,7 +99,7 @@ pub(super) async fn publish(delivery: &DeliveryBranch) -> Result<String, String>
 
 async fn git(workspace: &Path, args: &[&str]) -> Result<String, String> {
     let action = args[0];
-    let mut command = Command::new("git");
+    let mut command = crate::host_env::host(Command::new("git"));
     command
         .args(args)
         .current_dir(workspace)

@@ -18,7 +18,7 @@ pub async fn capture_git_diff(workspace: &str) -> String {
 }
 
 pub(super) async fn run_git(workspace: &str, args: &[&str]) -> String {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::host_env::host(Command::new("git"));
     cmd.args(args);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x0800_0000);
