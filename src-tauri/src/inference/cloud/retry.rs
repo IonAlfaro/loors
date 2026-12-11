@@ -163,7 +163,12 @@ where
     }
 
     let parsed_base = parsed_provider_url(&base_url)?;
-    let api_key = provider_api_key(&provider).await?;
+    let plan = provider.kind == CHATGPT_PLAN_KIND;
+    let api_key = if plan {
+        chatgpt_access_token().await?
+    } else {
+        provider_api_key(&provider).await?
+    };
     let is_local_url = is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
@@ -197,7 +202,9 @@ where
                 }
             }
         };
-        if provider.kind == "anthropic" {
+        if plan {
+            stream_chatgpt_plan(&api_key, &model_id, request, cancel, &mut restoring).await?
+        } else if provider.kind == "anthropic" {
             stream_anthropic(
                 &base_url,
                 &api_key,

@@ -243,6 +243,9 @@ pub(super) async fn bounded_provider_json(
 }
 
 pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec<String>, String> {
+    if provider.kind == CHATGPT_PLAN_KIND {
+        return fetch_plan_models().await;
+    }
     let base_url = provider.base_url.trim().trim_end_matches('/');
     if base_url.is_empty() {
         return Err(format!(
@@ -374,6 +377,9 @@ pub async fn embed_texts_cloud(
             format!("Provider '{provider_id}' not found. Configure it in Models -> APIs / Cloud.")
         })?;
 
+    if provider.kind == CHATGPT_PLAN_KIND {
+        return Err("The ChatGPT plan cannot be used for embeddings; choose an embeddings model from another provider.".into());
+    }
     if provider.kind == "anthropic" {
         return Err("Anthropic no expone un endpoint /embeddings; usa OpenAI, Gemini, Mistral, Ollama, LM Studio u otro proveedor compatible.".into());
     }

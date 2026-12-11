@@ -16,6 +16,7 @@ All paths are inside the data directory (`--data-dir`, `LOORS_DATA_DIR`, or the 
 | `rule-packs.json` | Country-specific identifier formats for `json_validator` ([chapter 10](10-documents-and-data.md#rule-packs-any-country)) | Administrator |
 | `mcp_servers.json` | Global MCP servers | Settings → MCP |
 | `providers.json` | Cloud provider settings | Settings → APIs / Cloud |
+| `chatgpt_account.json` | ChatGPT sign-in: account email, the client id OpenAI issued and this computer's id (the tokens are in the system credential store) | Settings → APIs / Cloud → ChatGPT (your plan) |
 | `agent_sessions/` | Agent Mode sessions | Agent |
 | tokens file (anywhere, mode `600`) | RBAC tokens | Administrator |
 | `<project>/.loors/pages/<run id>/` | PDF pages rendered as images | `read_document` |

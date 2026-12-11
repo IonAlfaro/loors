@@ -16,6 +16,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod anthropic;
+mod chatgpt_auth;
+#[cfg(test)]
+mod chatgpt_tests;
 #[cfg(test)]
 mod credential_persistence_tests;
 mod credentials;
@@ -24,9 +27,16 @@ mod openai;
 #[cfg(all(test, unix))]
 mod provider_file_security_tests;
 mod providers;
+mod responses;
 mod retry;
 mod stream;
 #[cfg(test)]
 mod tests;
+#[cfg_attr(not(feature = "desktop"), allow(unused_imports))]
+pub use self::chatgpt_auth::{
+    cancel_chatgpt_sign_in, chatgpt_access_token, chatgpt_sign_in, chatgpt_sign_out,
+    chatgpt_status, ChatGptStatus,
+};
+use self::responses::*;
 pub use self::retry::*;
 pub use self::stream::*;
