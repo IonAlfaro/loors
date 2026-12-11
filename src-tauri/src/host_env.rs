@@ -86,7 +86,10 @@ mod tests {
     use super::*;
 
     fn v(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -98,7 +101,10 @@ mod tests {
     fn bundled_entries_are_dropped_and_host_entries_kept() {
         let got = overrides_for(
             v(&[
-                ("LD_LIBRARY_PATH", "/tmp/.mount_X/usr/lib/:/tmp/.mount_X/lib/:"),
+                (
+                    "LD_LIBRARY_PATH",
+                    "/tmp/.mount_X/usr/lib/:/tmp/.mount_X/lib/:",
+                ),
                 ("XDG_DATA_DIRS", "/tmp/.mount_X/usr/share/:/usr/share:"),
                 ("GTK_PATH", "/tmp/.mount_X//usr/lib/gtk-3.0"),
                 ("HOME", "/home/me"),
@@ -116,9 +122,15 @@ mod tests {
     #[test]
     fn a_sibling_directory_with_the_same_prefix_is_kept() {
         let got = overrides_for(
-            v(&[("PATH", "/tmp/.mount_X/usr/bin:/tmp/.mount_Xother/bin:/usr/bin")]),
+            v(&[(
+                "PATH",
+                "/tmp/.mount_X/usr/bin:/tmp/.mount_Xother/bin:/usr/bin",
+            )]),
             Some("/tmp/.mount_X"),
         );
-        assert!(got.contains(&("PATH".into(), Some("/tmp/.mount_Xother/bin:/usr/bin".into()))));
+        assert!(got.contains(&(
+            "PATH".into(),
+            Some("/tmp/.mount_Xother/bin:/usr/bin".into())
+        )));
     }
 }
