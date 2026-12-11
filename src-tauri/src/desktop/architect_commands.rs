@@ -71,7 +71,7 @@ pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = initial_dir;
-        let output = tokio::process::Command::new("zenity")
+        let output = crate::host_env::host_tokio(&mut tokio::process::Command::new("zenity"))
             .args([
                 "--file-selection",
                 "--multiple",
@@ -81,6 +81,9 @@ pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String
             .output()
             .await
             .map_err(|e| format!("Could not open the file picker (zenity): {e}"))?;
+        if let Some(err) = crate::host_env::zenity_failure(&output) {
+            return Err(err);
+        }
         Ok(String::from_utf8_lossy(&output.stdout)
             .lines()
             .map(|l| l.trim().to_string())
