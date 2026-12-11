@@ -153,7 +153,7 @@ impl Drop for Session {
 /// Removes a container without waiting for it. The `docker` process is started before this
 /// returns, so the removal happens even if the program exits right after.
 pub(crate) fn remove_container(name: &str) {
-    let child = std::process::Command::new("docker")
+    let child = crate::host_env::host(std::process::Command::new("docker"))
         .args(["rm", "-f", name])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -321,7 +321,7 @@ async fn ensure_packages(launch: &Launch, cancel: &Arc<AtomicBool>) -> Result<()
             .to_string_lossy()
             .trim_start_matches(r"\\?\")
             .to_string();
-        cmd = Command::new("docker");
+        cmd = crate::host_env::host(Command::new("docker"));
         cmd.arg("run")
             .arg("--rm")
             .arg("-v")
@@ -331,7 +331,7 @@ async fn ensure_packages(launch: &Launch, cancel: &Arc<AtomicBool>) -> Result<()
             .arg(launch.docker_image.trim())
             .arg(interpreter_for(launch, true));
     } else {
-        cmd = Command::new(interpreter_for(launch, false));
+        cmd = crate::host_env::host(Command::new(interpreter_for(launch, false)));
         cmd.current_dir(&root);
     }
     cmd.args([
@@ -414,7 +414,7 @@ fn command_for(launch: &Launch, marker: &str, session: &str) -> Result<Command, 
     };
     let mut cmd;
     if launch.docker_image.trim().is_empty() {
-        cmd = Command::new(&interpreter);
+        cmd = crate::host_env::host(Command::new(&interpreter));
         cmd.current_dir(&root);
     } else {
         // `canonicalize` gives `\\?\C:\...` on Windows, which Docker does not understand.
@@ -422,7 +422,7 @@ fn command_for(launch: &Launch, marker: &str, session: &str) -> Result<Command, 
             .to_string_lossy()
             .trim_start_matches(r"\\?\")
             .to_string();
-        cmd = Command::new("docker");
+        cmd = crate::host_env::host(Command::new("docker"));
         // A name, so the container can be removed when the session ends: killing the `docker`
         // client does not stop what runs inside.
         cmd.arg("run")
@@ -471,7 +471,7 @@ fn command_for(launch: &Launch, marker: &str, session: &str) -> Result<Command, 
         if !extra.is_empty() {
             let mut paths = extra;
             paths.extend(std::env::split_paths(
-                &std::env::var_os("PATH").unwrap_or_default(),
+                &crate::host_env::var_os("PATH").unwrap_or_default(),
             ));
             if let Ok(joined) = std::env::join_paths(paths) {
                 cmd.env("PATH", joined);
@@ -672,7 +672,7 @@ mod tests {
 
     fn python_available() -> bool {
         let program = if cfg!(windows) { "python" } else { "python3" };
-        std::process::Command::new(program)
+        crate::host_env::host(std::process::Command::new(program))
             .arg("--version")
             .output()
             .map(|o| o.status.success())

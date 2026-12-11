@@ -35,7 +35,7 @@ pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String
              $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
              if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ $d.FileNames }}"
         );
-        let mut cmd = tokio::process::Command::new("powershell");
+        let mut cmd = crate::host_env::host(tokio::process::Command::new("powershell"));
         cmd.args(["-NoProfile", "-STA", "-Command", &script]);
         cmd.creation_flags(0x0800_0000);
         let output = cmd
@@ -53,7 +53,7 @@ pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String
     #[cfg(target_os = "macos")]
     {
         let _ = initial_dir;
-        let output = tokio::process::Command::new("osascript")
+        let output = crate::host_env::host(tokio::process::Command::new("osascript"))
             .args([
                 "-e",
                 "set chosen to choose file with multiple selections allowed\nset out to \"\"\nrepeat with f in chosen\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out",
@@ -71,7 +71,7 @@ pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = initial_dir;
-        let output = crate::host_env::host_tokio(&mut tokio::process::Command::new("zenity"))
+        let output = crate::host_env::host(tokio::process::Command::new("zenity"))
             .args([
                 "--file-selection",
                 "--multiple",

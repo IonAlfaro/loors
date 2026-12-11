@@ -72,13 +72,13 @@ if ! [ "$mem" -gt 0 ] || ! [ "$mem" -le "$limit" ] ||
 fi
 exec "$@"
 "#;
-    let mut cmd = Command::new(binary);
+    let mut cmd = crate::host_env::host(Command::new(binary));
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("LANG", "C");
     // These are only for contacting the user systemd manager, not the sandbox.
     for key in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
-        if let Some(value) = std::env::var_os(key) {
+        if let Some(value) = crate::host_env::var_os(key) {
             cmd.env(key, value);
         }
     }
@@ -165,12 +165,12 @@ impl Drop for LinuxScopeGuard {
                 else {
                     return;
                 };
-                let mut cmd = std::process::Command::new(binary);
+                let mut cmd = crate::host_env::host(std::process::Command::new(binary));
                 cmd.env_clear()
                     .env("PATH", "/usr/bin:/bin")
                     .env("LANG", "C");
                 for key in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
-                    if let Some(value) = std::env::var_os(key) {
+                    if let Some(value) = crate::host_env::var_os(key) {
                         cmd.env(key, value);
                     }
                 }

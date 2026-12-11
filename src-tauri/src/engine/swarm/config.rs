@@ -362,7 +362,7 @@ pub(super) async fn run_git_with_index(
     args: &[&str],
     index: Option<&Path>,
 ) -> Result<Vec<u8>, String> {
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = crate::host_env::host(tokio::process::Command::new("git"));
     cmd.args(args).current_dir(workspace).kill_on_drop(true);
     if let Some(index) = index {
         cmd.env("GIT_INDEX_FILE", index);

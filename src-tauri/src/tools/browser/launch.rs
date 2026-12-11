@@ -63,7 +63,7 @@ pub(super) async fn spawn_browser_with_profile(
         .map(|s| s.to_ascii_lowercase().contains("headless-shell"))
         .unwrap_or(false);
 
-    let mut cmd = Command::new(browser_bin);
+    let mut cmd = crate::host_env::host(Command::new(browser_bin));
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x0800_0000);
     if !is_headless_shell {

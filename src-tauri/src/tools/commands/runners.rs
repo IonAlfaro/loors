@@ -153,7 +153,7 @@ pub async fn run_sql_query(
             if query.trim_start().starts_with('\\') {
                 return ToolResult::failed("Error: psql meta-commands are not permitted");
             }
-            let mut cmd = Command::new("psql");
+            let mut cmd = crate::host_env::host(Command::new("psql"));
             cmd.args([
                 "-X",
                 "-w",
@@ -196,7 +196,7 @@ cols = [d[0] for d in cur.description] if cur.description else []
 c.commit()
 print(json.dumps({'columns':cols,'rows':rows[:200],'truncated':len(rows)>200},default=str))
 "#;
-            let mut cmd = Command::new("python");
+            let mut cmd = crate::host_env::host(Command::new("python"));
             cmd.arg("-I").arg("-c").arg(script).arg(db).arg(query);
             cmd
         }
@@ -226,7 +226,7 @@ impl Drop for ContainerCleanup {
             let _ = std::thread::Builder::new()
                 .name("loors-docker-cleanup".into())
                 .spawn(move || {
-                    let _ = std::process::Command::new("docker")
+                    let _ = crate::host_env::host(std::process::Command::new("docker"))
                         .args(["rm", "-f", "-v", &name])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
@@ -302,7 +302,7 @@ pub async fn run_docker_exec(
     };
     #[cfg(not(unix))]
     let user = "65534:65534".to_string();
-    let mut cmd = Command::new("docker");
+    let mut cmd = crate::host_env::host(Command::new("docker"));
     cmd.args([
         "run",
         "--rm",
@@ -340,7 +340,7 @@ pub async fn run_docker_exec(
     let mut cleanup_guard = ContainerCleanup(Some(name.clone()));
     let result = bounded_known_tool_output(&mut cmd, 120).await;
     if result.is_err() {
-        let mut cleanup = Command::new("docker");
+        let mut cleanup = crate::host_env::host(Command::new("docker"));
         cleanup.args(["rm", "-f", "-v", &name]);
         if matches!(bounded_known_tool_output(&mut cleanup, 15).await, Ok(out) if out.status.success())
         {

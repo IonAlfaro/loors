@@ -230,7 +230,7 @@ pub(crate) fn nvidia_process_memory(pid: u32) -> Vec<NvidiaProcessMemory> {
     }) {
         return Vec::new();
     }
-    let mut command = Command::new("nvidia-smi");
+    let mut command = crate::host_env::host(Command::new("nvidia-smi"));
     command.args([
         "--query-compute-apps=gpu_uuid,pid,used_memory",
         "--format=csv,noheader,nounits",
@@ -313,7 +313,7 @@ foreach ($row in $rows) {{
 }}
 "#
         );
-        let mut command = Command::new("powershell.exe");
+        let mut command = crate::host_env::host(Command::new("powershell.exe"));
         command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
         command.creation_flags(CREATE_NO_WINDOW);
         probe_output(&mut command, Duration::from_secs(3)).map_or_else(Vec::new, |stdout| {
@@ -328,7 +328,7 @@ foreach ($row in $rows) {{
 }
 
 pub(super) fn largest_nvidia_free_vram() -> Option<u64> {
-    let mut command = Command::new("nvidia-smi");
+    let mut command = crate::host_env::host(Command::new("nvidia-smi"));
     command.args([
         "--query-gpu=memory.total,memory.free",
         "--format=csv,noheader,nounits",
@@ -342,7 +342,7 @@ pub(super) fn detect_gpus() -> Vec<GpuInfo> {
     let mut gpus = Vec::new();
 
     // 1. Try nvidia-smi for exact NVIDIA GPU name and VRAM
-    let mut nv_cmd = Command::new("nvidia-smi");
+    let mut nv_cmd = crate::host_env::host(Command::new("nvidia-smi"));
     nv_cmd.args([
         "--query-gpu=name,memory.total",
         "--format=csv,noheader,nounits",
@@ -385,7 +385,7 @@ pub(super) fn detect_gpus() -> Vec<GpuInfo> {
     #[cfg(target_os = "windows")]
     {
         let nvidia_detected = gpus.iter().any(|g| g.vendor.eq_ignore_ascii_case("nvidia"));
-        let mut ps_cmd = Command::new("powershell");
+        let mut ps_cmd = crate::host_env::host(Command::new("powershell"));
         ps_cmd
             .args([
                 "-NoProfile",

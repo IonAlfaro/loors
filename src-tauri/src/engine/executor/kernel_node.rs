@@ -242,7 +242,7 @@ mod kernel_node_tests {
 
     fn python_available() -> bool {
         let program = if cfg!(windows) { "python" } else { "python3" };
-        std::process::Command::new(program)
+        crate::host_env::host(std::process::Command::new(program))
             .arg("--version")
             .output()
             .map(|o| o.status.success())

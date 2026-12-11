@@ -13,20 +13,24 @@ pub(super) fn linux_standard_shell_command(
     let root_text = root.to_str().ok_or("Project path is not valid UTF-8")?;
     let home = dirs::home_dir().ok_or("Home directory unavailable")?;
     let home_text = home.to_str().ok_or("Home directory is not valid UTF-8")?;
-    let mut cmd = Command::new(binary);
+    let mut cmd = crate::host_env::host(Command::new(binary));
     cmd.env_clear()
         .env(
             "PATH",
-            sandbox_path(home_text, std::env::var("PATH").ok().as_deref(), false),
+            sandbox_path(
+                home_text,
+                crate::host_env::var("PATH").ok().as_deref(),
+                false,
+            ),
         )
         .env("HOME", &home)
         .env("TMPDIR", "/tmp")
         .env(
             "LANG",
-            std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into()),
+            crate::host_env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into()),
         );
     for key in SANDBOX_TOOLCHAIN_ENV {
-        if let Some(value) = std::env::var_os(key) {
+        if let Some(value) = crate::host_env::var_os(key) {
             cmd.env(key, value);
         }
     }
@@ -152,7 +156,7 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
                 .into_iter()
                 .find(|path| std::path::Path::new(path).is_file())
                 .ok_or("Linux shell isolation requires bubblewrap")?;
-            let mut cmd = Command::new(binary);
+            let mut cmd = crate::host_env::host(Command::new(binary));
             cmd.env_clear()
                 .env("PATH", "/usr/bin:/bin")
                 .env("HOME", "/tmp")
@@ -238,7 +242,7 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
         );
     }
     let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("powershell");
+        let mut c = crate::host_env::host(Command::new("powershell"));
         c.args([
             "-NoProfile",
             "-NonInteractive",
@@ -249,7 +253,7 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
         c.creation_flags(0x0800_0000);
         c
     } else {
-        let mut c = Command::new("sh");
+        let mut c = crate::host_env::host(Command::new("sh"));
         c.args(["-c", script]);
         c
     };
@@ -293,7 +297,7 @@ impl Drop for ProcessGroupGuard {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
             // Negative PID addresses the dedicated process group.
-            let _ = std::process::Command::new("/bin/kill")
+            let _ = crate::host_env::host(std::process::Command::new("/bin/kill"))
                 .args(["-KILL", "--", &format!("-{pid}")])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())

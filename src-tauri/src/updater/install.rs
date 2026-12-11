@@ -156,7 +156,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
             }
         "#;
 
-        std::process::Command::new("powershell.exe")
+        crate::host_env::host(std::process::Command::new("powershell.exe"))
             .args([
                 "-NoProfile",
                 "-WindowStyle",
@@ -175,7 +175,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
 
     #[cfg(target_os = "macos")]
     {
-        let status = std::process::Command::new("open")
+        let status = crate::host_env::host(std::process::Command::new("open"))
             .arg(installer_path)
             .status()
             .map_err(|e| format!("Could not open the DMG: {e}"))?;
@@ -209,7 +209,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
                 // The new AppImage must start from a clean environment, not
                 // with this one's bundled library paths.
                 if replace().is_ok()
-                    && crate::host_env::host_std(&mut std::process::Command::new(&current_path))
+                    && crate::host_env::host(std::process::Command::new(&current_path))
                         .spawn()
                         .is_ok()
                 {
@@ -218,7 +218,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
             }
         }
         if let Some(parent) = installer_path.parent() {
-            crate::host_env::host_std(&mut std::process::Command::new("xdg-open"))
+            crate::host_env::host(std::process::Command::new("xdg-open"))
                 .arg(parent)
                 .spawn()
                 .map_err(|e| format!("Could not open the installer folder: {e}"))?;

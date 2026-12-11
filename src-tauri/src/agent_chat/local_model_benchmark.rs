@@ -36,7 +36,7 @@ async fn run_history_acceptance(
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let output = tokio::time::timeout(
         Duration::from_secs(60),
-        tokio::process::Command::new("node")
+        crate::host_env::host(tokio::process::Command::new("node"))
             .current_dir(workspace)
             .args(args)
             .kill_on_drop(true)

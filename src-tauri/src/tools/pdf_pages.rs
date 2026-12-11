@@ -88,7 +88,7 @@ async fn render_with(
         .tempdir_in(&target)
         .map_err(|e| format!("Cannot prepare a pages folder: {e}"))?;
     let args = build_args(dpi, first, last, &source, &staging.path().join("page"));
-    let mut command = tokio::process::Command::new(program);
+    let mut command = crate::host_env::host(tokio::process::Command::new(program));
     command
         .args(&args)
         .kill_on_drop(true)

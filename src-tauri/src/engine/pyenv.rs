@@ -95,7 +95,7 @@ fn old_or_unreadable(version: &str) -> bool {
 /// Asks an interpreter for its version and real path. `None` when it does not run, is not
 /// Python (the Microsoft Store alias, for one) or takes too long.
 async fn probe(program: &str, args: &[&str]) -> Option<(String, String)> {
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::host_env::host(Command::new(program));
     cmd.args(args)
         .args([
             "-c",
@@ -243,7 +243,7 @@ async fn launcher_pythons() -> Vec<PathBuf> {
     if !cfg!(windows) {
         return Vec::new();
     }
-    let mut cmd = Command::new("py");
+    let mut cmd = crate::host_env::host(Command::new("py"));
     cmd.arg("-0p")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -276,7 +276,7 @@ pub fn parse_launcher_list(text: &str) -> Vec<PathBuf> {
 }
 
 async fn conda_envs() -> Option<Vec<PathBuf>> {
-    let mut cmd = Command::new("conda");
+    let mut cmd = crate::host_env::host(Command::new("conda"));
     cmd.args(["env", "list", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -348,7 +348,7 @@ pub(crate) async fn create_env_in(
         ));
     }
     std::fs::create_dir_all(managed).map_err(|e| format!("Could not create the folder: {e}"))?;
-    let mut cmd = Command::new(base);
+    let mut cmd = crate::host_env::host(Command::new(base));
     cmd.args(["-m", "venv"])
         .arg(&target)
         .stdin(Stdio::null())

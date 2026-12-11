@@ -19,7 +19,7 @@ pub(super) async fn write_pdf(staged: &mut NamedTempFile, html: &str) -> Result<
     let html_url =
         reqwest::Url::from_file_path(&html_path).map_err(|_| "Invalid temporary HTML path.")?;
 
-    let mut command = tokio::process::Command::new(&browser);
+    let mut command = crate::host_env::host(tokio::process::Command::new(&browser));
     command
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())

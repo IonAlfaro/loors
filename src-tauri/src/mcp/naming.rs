@@ -65,7 +65,7 @@ impl McpSession {
             return Err(format!("MCP '{}' has no command configured.", config.name));
         }
 
-        let mut cmd = Command::new(&config.command);
+        let mut cmd = crate::host_env::host(Command::new(&config.command));
         // Do not expose application credentials to every configured server.
         cmd.env_clear();
         for key in [
@@ -86,7 +86,7 @@ impl McpSession {
             "PATHEXT",
             "COMSPEC",
         ] {
-            if let Some(value) = std::env::var_os(key) {
+            if let Some(value) = crate::host_env::var_os(key) {
                 cmd.env(key, value);
             }
         }

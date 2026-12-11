@@ -1,5 +1,6 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
-//! Environment for programs of the host system (zenity, xdg-open…).
+//! Environment for programs of the host system (shells, git, python, browsers,
+//! zenity, xdg-open…) when Loors runs as an AppImage.
 //!
 //! An AppImage points `LD_LIBRARY_PATH`, `GTK_PATH`, `XDG_DATA_DIRS` and
 //! friends at the libraries bundled inside its mount. A host program that
@@ -46,31 +47,88 @@ fn overrides_for(
     out
 }
 
-fn overrides() -> Vec<(String, Option<String>)> {
-    let appdir = std::env::var("APPDIR").ok();
-    overrides_for(std::env::vars(), appdir.as_deref())
+/// Computed once: the AppImage variables do not change while Loors runs.
+fn overrides() -> &'static [(String, Option<String>)] {
+    static OVERRIDES: std::sync::OnceLock<Vec<(String, Option<String>)>> =
+        std::sync::OnceLock::new();
+    OVERRIDES.get_or_init(|| {
+        // `std::env::vars` panics on a variable that is not UTF-8; such a
+        // variable is left alone.
+        let vars = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+        let appdir = std::env::var("APPDIR").ok();
+        overrides_for(vars, appdir.as_deref())
+    })
 }
 
-/// Prepares a `std` command that runs a program of the host system.
-pub(crate) fn host_std(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    for (key, value) in overrides() {
+fn appdir() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDIR")
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+/// A command of either kind (`std` or `tokio`).
+pub(crate) trait HostCommand {
+    fn program(&self) -> &std::ffi::OsStr;
+    fn set_env(&mut self, key: &str, value: Option<&str>);
+}
+
+impl HostCommand for std::process::Command {
+    fn program(&self) -> &std::ffi::OsStr {
+        self.get_program()
+    }
+    fn set_env(&mut self, key: &str, value: Option<&str>) {
         match value {
-            Some(v) => cmd.env(key, v),
-            None => cmd.env_remove(key),
+            Some(v) => self.env(key, v),
+            None => self.env_remove(key),
         };
+    }
+}
+
+impl HostCommand for tokio::process::Command {
+    fn program(&self) -> &std::ffi::OsStr {
+        self.as_std().get_program()
+    }
+    fn set_env(&mut self, key: &str, value: Option<&str>) {
+        match value {
+            Some(v) => self.env(key, v),
+            None => self.env_remove(key),
+        };
+    }
+}
+
+/// Every command Loors spawns goes through here. A program of the host system
+/// (shell, git, python, docker, a browser, llama.cpp, zenity…) gets an
+/// environment without the AppImage's bundled paths; a program inside the
+/// AppImage keeps them, as it needs its bundled libraries. Outside an AppImage
+/// nothing changes. Variables the caller sets afterwards still win.
+pub(crate) fn host<C: HostCommand>(mut cmd: C) -> C {
+    if let Some(appdir) = appdir() {
+        if std::path::Path::new(cmd.program()).starts_with(&appdir) {
+            return cmd;
+        }
+    }
+    for (key, value) in overrides() {
+        cmd.set_env(key, value.as_deref());
     }
     cmd
 }
 
-/// Prepares a `tokio` command that runs a program of the host system.
-pub(crate) fn host_tokio(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
-    for (key, value) in overrides() {
-        match value {
-            Some(v) => cmd.env(key, v),
-            None => cmd.env_remove(key),
-        };
+/// `std::env::var_os` as a host program should see it, for code that copies
+/// variables into a cleared environment.
+pub(crate) fn var_os(key: &str) -> Option<std::ffi::OsString> {
+    match overrides().iter().find(|(k, _)| k == key) {
+        Some((_, value)) => value.as_ref().map(std::ffi::OsString::from),
+        None => std::env::var_os(key),
     }
-    cmd
+}
+
+/// `std::env::var` as a host program should see it.
+pub(crate) fn var(key: &str) -> Result<String, std::env::VarError> {
+    var_os(key)
+        .ok_or(std::env::VarError::NotPresent)?
+        .into_string()
+        .map_err(std::env::VarError::NotUnicode)
 }
 
 /// A zenity run that ended with neither a choice nor a cancel (exit 1) failed:
@@ -123,6 +181,29 @@ mod tests {
         assert!(got.contains(&("GTK_PATH".into(), None)));
         assert!(got.contains(&("APPDIR".into(), None)));
         assert!(!got.iter().any(|(k, _)| k == "HOME"));
+    }
+
+    /// Run with a fake AppImage environment, e.g.
+    /// `APPDIR=/tmp/.mount_Fake LD_LIBRARY_PATH=/tmp/.mount_Fake/usr/lib:/tmp/.mount_Old/lib
+    /// PATH=/tmp/.mount_Fake/usr/bin:$PATH cargo test host_env -- --ignored`.
+    #[test]
+    #[ignore = "needs a fake AppImage environment"]
+    #[cfg(unix)]
+    fn a_host_program_sees_no_appimage_paths() {
+        assert!(
+            std::env::var_os("APPDIR").is_some(),
+            "set APPDIR to run this"
+        );
+        let out = host(std::process::Command::new("sh"))
+            .args([
+                "-c",
+                "printf '%s|%s|%s' \"$LD_LIBRARY_PATH\" \"$PATH\" \"$APPDIR\"",
+            ])
+            .output()
+            .unwrap();
+        let seen = String::from_utf8_lossy(&out.stdout);
+        assert!(!seen.contains(".mount_"), "{seen}");
+        assert!(!var("PATH").unwrap().contains(".mount_"));
     }
 
     #[test]

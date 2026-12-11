@@ -220,7 +220,7 @@ pub(super) fn ocr_pdf_page(
     // Fallback: render page via `pdftoppm` if installed on PATH
     if let Ok(temp_dir) = tempfile::tempdir() {
         let prefix = temp_dir.path().join("page");
-        let mut cmd = std::process::Command::new("pdftoppm");
+        let mut cmd = crate::host_env::host(std::process::Command::new("pdftoppm"));
         cmd.args([
             "-png",
             "-r",
@@ -284,7 +284,7 @@ pub fn ocr_image_file(image_path: &Path) -> Result<String, String> {
         &["stdout", "--oem", "1", "-l", "spa+eng"][..],
         &["stdout", "--oem", "1"][..],
     ] {
-        let mut cmd = std::process::Command::new("tesseract");
+        let mut cmd = crate::host_env::host(std::process::Command::new("tesseract"));
         cmd.arg(&canon).args(lang_args);
         #[cfg(target_os = "windows")]
         {
@@ -328,7 +328,7 @@ if ($null -eq $engine) { exit 2 }
 $res = Await-WinRt ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 foreach ($line in $res.Lines) { Write-Output $line.Text }
 "#;
-        let mut cmd = std::process::Command::new("powershell.exe");
+        let mut cmd = crate::host_env::host(std::process::Command::new("powershell.exe"));
         cmd.args([
             "-NoProfile",
             "-NonInteractive",
@@ -365,7 +365,7 @@ for obs in req.results ?? [] {
     if let top = obs.topCandidates(1).first { print(top.string) }
 }
 "#;
-        if let Ok(out) = std::process::Command::new("/usr/bin/swift")
+        if let Ok(out) = crate::host_env::host(std::process::Command::new("/usr/bin/swift"))
             .args(["-e", MAC_VISION_SCRIPT])
             .env("LOORS_OCR_IMAGE_PATH", &canon)
             .output()

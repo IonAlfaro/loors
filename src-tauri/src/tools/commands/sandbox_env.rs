@@ -22,7 +22,7 @@ pub(in super::super) fn restrict_shell_environment(cmd: &mut Command) {
         "XDG_CONFIG_HOME",
         "XDG_CACHE_HOME",
     ] {
-        if let Some(value) = std::env::var_os(key) {
+        if let Some(value) = crate::host_env::var_os(key) {
             cmd.env(key, value);
         }
     }
@@ -85,7 +85,7 @@ pub(super) fn macos_shell_command(root: &std::path::Path, script: &str) -> Resul
 "#;
     let mut parameter = std::ffi::OsString::from("WORKSPACE=");
     parameter.push(&root);
-    let mut cmd = Command::new(binary);
+    let mut cmd = crate::host_env::host(Command::new(binary));
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", &root)
@@ -388,20 +388,24 @@ pub(super) fn macos_standard_shell_command(
         parameter.push(value);
         parameter
     };
-    let mut cmd = Command::new(binary);
+    let mut cmd = crate::host_env::host(Command::new(binary));
     cmd.env_clear()
         .env(
             "PATH",
-            sandbox_path(home_text, std::env::var("PATH").ok().as_deref(), true),
+            sandbox_path(
+                home_text,
+                crate::host_env::var("PATH").ok().as_deref(),
+                true,
+            ),
         )
         .env("HOME", &home)
         .env("TMPDIR", &tmp)
         .env(
             "LANG",
-            std::env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into()),
+            crate::host_env::var("LANG").unwrap_or_else(|_| "en_US.UTF-8".into()),
         );
     for key in SANDBOX_TOOLCHAIN_ENV {
-        if let Some(value) = std::env::var_os(key) {
+        if let Some(value) = crate::host_env::var_os(key) {
             cmd.env(key, value);
         }
     }

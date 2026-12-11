@@ -75,7 +75,7 @@ if ($wav -and (Test-Path $wav)) { try { (New-Object System.Media.SoundPlayer $wa
     // window's, which had already been cached without one.
     let app_id = format!("{}.notify", app.config().identifier);
     let icon = toast_icon_path();
-    let spawned = std::process::Command::new("powershell.exe")
+    let spawned = crate::host_env::host(std::process::Command::new("powershell.exe"))
         .args([
             "-NoProfile",
             "-NonInteractive",
