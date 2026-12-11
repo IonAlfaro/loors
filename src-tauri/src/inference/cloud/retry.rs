@@ -169,7 +169,8 @@ where
     } else {
         provider_api_key(&provider).await?
     };
-    let is_local_url = is_loopback_provider(&parsed_base);
+    // The plan always goes to OpenAI, whatever base URL the entry holds.
+    let is_local_url = !plan && is_loopback_provider(&parsed_base);
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
             "Missing API key for '{}'. Configure it in Models -> APIs / Cloud.",
