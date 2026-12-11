@@ -282,6 +282,8 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         };
         let seed = config_u64(node, "seed", 1);
         let image = config_str(node, "dockerImage", "");
+        // Running the tests refills these, and a planted one must not stand in for a test.
+        v::clear_caches(&self.root, &self.protected);
         for n in 0..times {
             let concrete = command
                 .replace("{{verify_run}}", &(n + 1).to_string())
