@@ -62,7 +62,9 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   const [customPath, setCustomPath] = useState("");
   const [savingCustom, setSavingCustom] = useState(false);
   const [customNotice, setCustomNotice] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
+  // The backend being installed, so only its button says it is downloading.
+  const [installing, setInstalling] = useState<RuntimeBackendKind | null>(null);
+  const downloading = installing !== null;
   const [progress, setProgress] = useState<RuntimeDownloadEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [previewNote, setPreviewNote] = useState(false);
@@ -192,7 +194,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   ];
 
   const handleInstall = async (backend: RuntimeBackendKind) => {
-    setDownloading(true);
+    setInstalling(backend);
     setError(null);
     setProgress(null);
     setReloadNote(null);
@@ -202,7 +204,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     } catch (err) {
       setError(typeof err === "string" ? err : (locale === "es" ? "Error instalando llama.cpp" : "Error installing llama.cpp"));
     } finally {
-      setDownloading(false);
+      setInstalling(null);
     }
   };
 
@@ -392,7 +394,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                 </span>
                 <button type="button" className={hardware?.recommended_backend === backend ? "btn-primary" : "btn-secondary"}
                   disabled={downloading || !hardware} onClick={() => void handleInstall(backend)}>
-                  <Download size={13} /> {downloading ? L("Downloading…", "Descargando…") : L("Install", "Instalar")}
+                  <Download size={13} /> {installing === backend ? L("Downloading…", "Descargando…") : L("Install", "Instalar")}
                 </button>
               </div>
             ))}
