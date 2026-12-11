@@ -28,6 +28,7 @@ fn the_first_sign_in_registers_loors_and_later_ones_reuse_the_client() {
         challenge: "ch",
         host_id: "urn:uuid:1",
         login_hint: "",
+        id_token_hint: "old.id.token",
     };
     let url = reqwest::Url::parse(&authorize_url(&params("dynamic_agent_client"))).unwrap();
     let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
@@ -44,8 +45,19 @@ fn the_first_sign_in_registers_loors_and_later_ones_reuse_the_client() {
     assert!(q["scope"].split(' ').any(|s| s == "offline_access"));
     assert_eq!(q["ext_agent_host_id"], "urn:uuid:1");
 
+    assert!(
+        !q.contains_key("id_token_hint"),
+        "no hint while registering"
+    );
+
     let again = authorize_url(&params("oaiapp_123"));
     assert!(!again.contains("agent_name_hint"), "only on registration");
+    let q: std::collections::HashMap<_, _> = reqwest::Url::parse(&again)
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
+    assert_eq!(q["id_token_hint"], "old.id.token");
 }
 
 #[test]
@@ -116,6 +128,7 @@ fn the_account_file_keeps_no_token_and_round_trips() {
         email: "a@b.c".into(),
         subject: "user-1".into(),
         scopes: "openid chatgpt.tokens.use.direct".into(),
+        id_token: "h.p.s".into(),
         refresh_ref: "keyring:loors-v1:ab:cd".into(),
     };
     save_account_to(&path, &account).unwrap();
@@ -285,4 +298,81 @@ fn the_plan_provider_is_built_in_and_needs_no_key() {
         .unwrap();
     assert_eq!(provider.kind, CHATGPT_PLAN_KIND);
     assert!(provider.api_key.is_empty());
+}
+
+/// RFC 7515, appendix A.2: an RS256 JWS and the public key that signed it.
+const RFC7515_JWS: &str = concat!(
+    "eyJhbGciOiJSUzI1NiJ9",
+    ".",
+    "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFt",
+    "cGxlLmNvbS9pc19yb290Ijp0cnVlfQ",
+    ".",
+    "cC4hiUPoj9Eetdgtv3hF80EGrhuB__dzERat0XF9g2VtQgr9PJbu3XOiZj5RZmh7",
+    "AAuHIm4Bh-0Qc_lF5YKt_O8W2Fp5jujGbds9uJdbF9CUAr7t1dnZcAcQjbKBYNX4",
+    "BAynRFdiuB--f_nZLgrnbyTyWzO75vRK5h6xBArLIARNPvkSjtQBMHlb1L07Qe7K",
+    "0GarZRmB_eSN9383LcOLn6_dO--xi12jzDwusC-eOkHWEsqtFZESc6BfI7noOPqv",
+    "hJ1phCnvWh6IeYI2w9QOYEUipUTI8np6LbgGY9Fs98rqVt5AXLIhWkWywlVmtVrB",
+    "p0igcN_IoypGlUPQGe77Rw",
+);
+const RFC7515_N: &str = concat!(
+    "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddx",
+    "HmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMs",
+    "D1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSH",
+    "SXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdV",
+    "MTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8",
+    "NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ",
+);
+
+#[test]
+fn the_id_token_signature_is_checked_against_the_published_keys() {
+    let jwks = |n: &str| json!({ "keys": [{ "kty": "RSA", "use": "sig", "alg": "RS256", "n": n, "e": "AQAB" }] });
+    verify_id_token_signature(RFC7515_JWS, &jwks(RFC7515_N)).unwrap();
+
+    // Another key, a changed payload or an unsigned token are refused.
+    let other_key = RFC7515_N.replacen('o', "p", 1);
+    assert!(verify_id_token_signature(RFC7515_JWS, &jwks(&other_key)).is_err());
+    let tampered = RFC7515_JWS.replacen("eyJpc3MiOiJqb2Ui", "eyJpc3MiOiJqb2Ug", 1);
+    assert!(verify_id_token_signature(&tampered, &jwks(RFC7515_N)).is_err());
+    let parts: Vec<&str> = RFC7515_JWS.split('.').collect();
+    let none_alg = format!(
+        "{}.{}.",
+        URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#),
+        parts[1]
+    );
+    assert!(verify_id_token_signature(&none_alg, &jwks(RFC7515_N)).is_err());
+    assert!(verify_id_token_signature(RFC7515_JWS, &json!({ "keys": [] })).is_err());
+
+    // With a key id, only that key is used.
+    let with_kid = format!(
+        "{}.{}.{}",
+        URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","kid":"k2"}"#),
+        parts[1],
+        parts[2]
+    );
+    let keyed = json!({ "keys": [{ "kty": "RSA", "kid": "k1", "n": RFC7515_N, "e": "AQAB" }] });
+    assert!(verify_id_token_signature(&with_kid, &keyed).is_err());
+}
+
+#[test]
+fn earliest_refresh_at_is_read_as_seconds() {
+    assert_eq!(
+        earliest_refresh_secs(Some(&json!(1_800_000_000u64))),
+        1_800_000_000
+    );
+    assert_eq!(
+        earliest_refresh_secs(Some(&json!(1_800_000_000_000u64))),
+        1_800_000_000
+    );
+    assert_eq!(
+        earliest_refresh_secs(Some(&json!("2027-01-15T08:00:00Z"))),
+        1_800_000_000
+    );
+    assert_eq!(earliest_refresh_secs(Some(&json!("soon"))), 0);
+    assert_eq!(earliest_refresh_secs(None), 0);
+}
+
+#[test]
+fn a_callback_for_another_attempt_is_told_apart() {
+    let err = parse_callback("GET /auth/callback?code=x&state=old HTTP/1.1", "new").unwrap_err();
+    assert_eq!(err, STRAY_CALLBACK);
 }
