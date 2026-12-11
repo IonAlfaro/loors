@@ -267,12 +267,12 @@ const softwareStudio: HarnessTemplate = {
     en: {
       title: "Software studio",
       input: "A project folder, a model with tools, the requirements in plain language and the command that runs the project's tests.",
-      output: "docs/spec.md, docs/architecture.md and docs/backlog.md, tests written before the code, the implementation built by a team and checked by those tests, and a diff for you to approve. It pauses to ask you the analyst's questions and to approve the design.",
+      output: "docs/spec.md, docs/architecture.md and docs/backlog.md, tests written before the code, the implementation built by a team and checked by those tests, and a diff for you to approve. It pauses to ask you the analyst's questions and to approve the design; rejecting the design or the delivery sends your notes back for another round.",
     },
     es: {
       title: "Estudio de software",
       input: "Una carpeta de proyecto, un modelo con herramientas, los requisitos en lenguaje natural y el comando que ejecuta las pruebas del proyecto.",
-      output: "docs/spec.md, docs/architecture.md y docs/backlog.md, pruebas escritas antes del código, la implementación hecha por un equipo y comprobada con esas pruebas, y un diff para que lo apruebes. Se detiene para hacerte las preguntas del analista y para que apruebes el diseño.",
+      output: "docs/spec.md, docs/architecture.md y docs/backlog.md, pruebas escritas antes del código, la implementación hecha por un equipo y comprobada con esas pruebas, y un diff para que lo apruebes. Se detiene para hacerte las preguntas del analista y para que apruebes el diseño; si rechazas el diseño o la entrega, tus comentarios vuelven para otra ronda.",
     },
   },
   nodes: [
@@ -300,13 +300,17 @@ const softwareStudio: HarnessTemplate = {
     node("architect", "agent", "Architect", 5, {
       tools: ["list_files", "find_files", "grep_search", "read_file", "write_file"],
       maxSteps: 14,
-      systemPrompt: "You are the software architect. Read docs/spec.md and the existing project. Write docs/architecture.md: the stack (keep the one the requirements or the project already use; otherwise the simplest that fits), the modules and their responsibilities, interfaces between them, the data model, the exact commands to install, run and test the project, and the decisions you took with the reason. Then write docs/backlog.md: small tasks with an id, a description, the files or module it touches, its dependencies and acceptance criteria, grouped so that two developers can work at once without editing the same files. Do not write implementation code. Finish with a five-line summary of the design.",
+      systemPrompt: "You are the software architect. Read docs/spec.md and the existing project. If you are given the user's comments on an earlier design, change what they ask and keep the rest. Write docs/architecture.md: the stack (keep the one the requirements or the project already use; otherwise the simplest that fits; if the requirements name a test command, the tests must run with exactly that command), the modules and their responsibilities, interfaces between them, the data model, the exact commands to install, run and test the project, and the decisions you took with the reason. Then write docs/backlog.md: small tasks with an id, a description, the files or module it touches, its dependencies and acceptance criteria, grouped so that two developers can work at once without editing the same files. Do not write implementation code. Finish with a five-line summary of the design.",
     }),
     node("design", "human_gate", "Approve the design", 6, {
       message: "Read docs/spec.md, docs/architecture.md and docs/backlog.md. Approve to start building, or reject with what should change.",
       previewTemplate: "{{agent_output}}",
     }),
-    node("stopped", "output", "Design not approved", 7, { labelTemplate: "Stopped at the design review: {{gate_feedback}}" }, 1),
+    node("redesign", "loop_guard", "Design rounds", 6, {
+      maxIterations: 3,
+      feedbackTemplate: "Requirements:\n{{prompt}}\n\nThe user did not approve the design and asked for these changes:\n{{gate_feedback}}\n\nUpdate docs/architecture.md and docs/backlog.md (and docs/spec.md if a requirement changed). Finish with a five-line summary of what changed.",
+    }, 1),
+    node("stopped", "output", "Design not approved", 7, { labelTemplate: "Stopped at the design review: {{gate_feedback}}" }, 2),
     node("qa", "agent", "QA engineer: tests first", 7, {
       tools: ["list_files", "find_files", "read_file", "write_file", "run_cmd"],
       maxSteps: 16,
@@ -344,15 +348,19 @@ const softwareStudio: HarnessTemplate = {
     }),
     node("repair", "loop_guard", "Repair limit", 10, {
       maxIterations: 4,
-      feedbackTemplate: "Objective: {{prompt}}\nThe acceptance tests still fail (round {{iteration}}).\n{{judge_reason}}\n{{stderr}}\nFix the implementation. Never edit anything under tests/. Update docs/backlog.md as you go.",
+      feedbackTemplate: "Objective: {{prompt}}\nThe acceptance tests still fail (round {{iteration}}).\n{{judge_reason}}\n{{stderr}}\nFix the implementation. Never edit anything under tests/ (changes there are detected and put back). Update docs/backlog.md as you go.",
     }, 1),
     node("review", "human_gate", "Approve the delivery", 11, {
       message: "The acceptance tests pass. Review the diff and docs/ and decide whether to accept the delivery.",
       includeDiffInMessage: true,
     }),
     node("delivered", "output", "Delivered", 12, { labelTemplate: "Delivered. Documents in docs/.\n\n{{swarm_output}}" }),
-    node("changes", "output", "Delivery not approved", 12, { labelTemplate: "The delivery was not approved: {{gate_feedback}}" }, 1),
-    node("failing", "output", "Tests still failing", 11, { labelTemplate: "The team could not make the tests pass within the repair limit.\n{{judge_reason}}" }, 1),
+    node("rework", "loop_guard", "Delivery rounds", 12, {
+      maxIterations: 3,
+      feedbackTemplate: "Objective: {{prompt}}\n\nThe user reviewed the delivery and did not accept it:\n{{gate_feedback}}\n\nMake those changes. The acceptance tests in tests/ stay fixed and must keep passing: never edit anything under tests/. Update docs/backlog.md.",
+    }, 1),
+    node("changes", "output", "Delivery not approved", 13, { labelTemplate: "The delivery was not approved: {{gate_feedback}}" }, 1),
+    node("failing", "output", "Tests still failing", 11, { labelTemplate: "The team could not make the tests pass within the repair limit.\n{{judge_reason}}\n\nTeam report:\n{{swarm_output}}" }, 2),
   ],
   edges: [
     edge("input", "analyst"), modelFor("analyst"), edge("analyst", "asks"),
@@ -360,12 +368,16 @@ const softwareStudio: HarnessTemplate = {
     edge("answers", "rounds", "approved"), edge("answers", "architect", "rejected"),
     edge("rounds", "analyst", "retry", "feedback"), edge("rounds", "architect", "exhausted"),
     modelFor("architect"), edge("architect", "design"),
-    edge("design", "qa", "approved"), edge("design", "stopped", "rejected"),
+    edge("design", "qa", "approved"), edge("design", "redesign", "rejected"),
+    edge("redesign", "architect", "retry", "feedback"), edge("redesign", "stopped", "exhausted"),
     modelFor("qa"), edge("qa", "baseline"), edge("baseline", "team", "pass"),
     modelFor("team"), edge("team", "check"),
+    // A team that runs out of rounds or fails still has its work checked by the tests.
+    edge("team", "check", "error"),
     edge("check", "review", "pass"), edge("check", "repair", "fail"),
     edge("repair", "team", "retry", "feedback"), edge("repair", "failing", "exhausted"),
-    edge("review", "delivered", "approved"), edge("review", "changes", "rejected"),
+    edge("review", "delivered", "approved"), edge("review", "rework", "rejected"),
+    edge("rework", "team", "retry", "feedback"), edge("rework", "changes", "exhausted"),
   ],
 };
 
