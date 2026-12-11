@@ -68,7 +68,7 @@ pub(super) async fn install_runtime(
 ) -> Result<RuntimeInstallInfo, String> {
     // A running llama-server keeps its files open and Windows refuses to replace them
     // (os error 32), so stop it first and load the same model again afterwards.
-    let previous = release_running_runtime(&app, &engine).await;
+    let previous = release_running_runtime(&app, &engine, &backend).await;
     let progress_app = app.clone();
     let result = do_install_runtime(backend, locale.as_deref() == Some("es"), move |progress| {
         let _ = progress_app.emit("loors://runtime-download", progress);
@@ -80,12 +80,22 @@ pub(super) async fn install_runtime(
     result
 }
 
-/// Stops the running model so runtime files can be replaced, and returns what was loaded.
+/// Stops the running model when it runs on `backend`'s files, so they can be replaced, and
+/// returns what was loaded. A model on another backend is left alone: stopping it would wait
+/// for its requests to end (a running workflow) and then cut it off for nothing.
 pub(super) async fn release_running_runtime(
     app: &AppHandle,
     engine: &EngineManager,
+    backend: &RuntimeBackendKind,
 ) -> Option<inference::ModelLoadConfig> {
-    let previous = engine.llama.active_config().await;
+    let previous = engine.llama.active_config().await?;
+    if !runs_on_backend(
+        &previous.binary_path,
+        &runtime::runtimes_base_dir(),
+        backend,
+    ) {
+        return None;
+    }
     engine.llama.shutdown().await;
     let _ = app.emit(
         "loors://engine-event",
@@ -95,7 +105,13 @@ pub(super) async fn release_running_runtime(
             context_size: None,
         },
     );
-    previous
+    Some(previous)
+}
+
+/// Whether a llama-server binary belongs to the runtime Loors manages for `backend`.
+pub(super) fn runs_on_backend(binary: &str, base: &Path, backend: &RuntimeBackendKind) -> bool {
+    let backend = runtime::resolve_backend(backend.clone());
+    Path::new(binary).starts_with(base.join(runtime::backend_key(&backend)))
 }
 
 /// Loads the model that was running before a runtime change, now on `binary` (or on the
@@ -158,7 +174,7 @@ pub(super) async fn activate_runtime_version(
     locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
     // The running llama-server holds the files of the version being replaced.
-    let previous = release_running_runtime(&app, &engine).await;
+    let previous = release_running_runtime(&app, &engine, &backend).await;
     let result = tokio::task::spawn_blocking(move || {
         runtime::activate_runtime_version(backend, &version, locale.as_deref() == Some("es"))
     })
@@ -189,7 +205,7 @@ pub(super) async fn uninstall_runtime(
     backend: RuntimeBackendKind,
     locale: Option<String>,
 ) -> Result<(), String> {
-    release_running_runtime(&app, &engine).await;
+    release_running_runtime(&app, &engine, &backend).await;
     tokio::task::spawn_blocking(move || uninstall_runtime_blocking(backend, locale))
         .await
         .map_err(|e| format!("uninstall_runtime worker failed: {e}"))?
@@ -447,4 +463,27 @@ pub(super) async fn delete_local_model(path: String) -> Result<(), String> {
             .map_err(|e| format!("No se pudo eliminar {}: {e}", shard.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod runtime_release_tests {
+    use super::runs_on_backend;
+    use crate::hardware::RuntimeBackendKind;
+    use std::path::Path;
+
+    #[test]
+    fn only_a_model_on_the_backend_being_changed_is_stopped() {
+        let base = Path::new("/data/loors/runtimes");
+        let vulkan = "/data/loors/runtimes/vulkan/llama-b13171/llama-server";
+        assert!(runs_on_backend(vulkan, base, &RuntimeBackendKind::Vulkan));
+        // Installing ROCm next to a model running on Vulkan leaves the model alone.
+        assert!(!runs_on_backend(vulkan, base, &RuntimeBackendKind::Rocm));
+        assert!(!runs_on_backend(vulkan, base, &RuntimeBackendKind::Cpu));
+        // A llama-server Loors does not manage is never stopped for a runtime change.
+        assert!(!runs_on_backend(
+            "/usr/bin/llama-server",
+            base,
+            &RuntimeBackendKind::Vulkan
+        ));
+    }
 }
