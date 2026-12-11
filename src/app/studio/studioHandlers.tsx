@@ -11,7 +11,6 @@ export function useStudioHandlers(prev: StudioCore) {
     screenToFlowPosition,
     harnessViewports,
     setRightPanelTab,
-    agentRunning,
     setWorkflowName,
     nodes,
     edges,
@@ -89,19 +88,8 @@ export function useStudioHandlers(prev: StudioCore) {
     if (!useGraphStore.getState().activeHarnessTabId) return;
     setBanner(null);
 
-    if (agentRunning) {
-      const stopFirst = window.confirm(
-        locale === "es"
-          ? "El Modo Agente está respondiendo ahora mismo usando la GPU local.\n¿Detener al Agente para liberar la GPU y ejecutar este Flujo de trabajo?"
-          : "Agent Mode is responding right now on the local GPU.\nStop the agent to free the GPU and run this workflow?"
-      );
-      if (!stopFirst) return;
-      try {
-        await invoke("stop_agent_turn");
-      } catch {
-        // ignore
-      }
-    }
+    // No need to stop the agent: on the same model they share the local runtime, and a harness
+    // that needs another local model waits for its turn (shown under the memory icon).
 
     let graph = exportWorkflow();
 

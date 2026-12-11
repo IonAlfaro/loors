@@ -54,12 +54,6 @@ pub(in super::super) async fn rpc_group_4(
         "architect_chat" => {
             let model_path = get_str(args, &["modelPath", "model_path"]);
             let is_cloud = inference::cloud::is_cloud_model(&model_path);
-            if !is_cloud && state.engine.is_running() {
-                return Err("__GPU_BUSY_HARNESS__".to_string());
-            }
-            if !is_cloud && state.agent.is_running() {
-                return Err("__GPU_BUSY_AGENT__".to_string());
-            }
             let backend = parse_backend(args);
             let context_size = args
                 .get("contextSize")

@@ -86,7 +86,8 @@ impl LlamaCppManager {
     pub async fn reload(&self, config: ModelLoadConfig) -> Result<u16, String> {
         let _admission = self.admission.lock().await;
         let _exclusive = self.leases.write().await;
-        self.replace_runtime(config, None, None).await
+        // Shared like every other load, so the chat and harnesses can use it at once.
+        self.replace_runtime(config, Some(0), None).await
     }
 
     /// Return the most recent periodic measurement, without starting another
@@ -193,7 +194,12 @@ impl LlamaCppManager {
         }
         drop(shared);
         let exclusive = wait_or_cancel(self.leases.write(), cancel).await?;
-        let port = self.replace_runtime(config, slots, cancel).await?;
+        // A plain request (a workflow node) loads the model the way the agent chat does, with
+        // automatic slots and a shared context: whoever loads it first, the chat and the
+        // harnesses on the same model then share one runtime instead of reloading it in turn.
+        let port = self
+            .replace_runtime(config, slots.or(Some(0)), cancel)
+            .await?;
         in_use.started();
         Ok(RuntimeLease {
             port,
