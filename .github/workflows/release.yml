@@ -319,6 +319,7 @@ jobs:
       # `loors-cli update`) downloads get their own .sig: it checks
       # `<installer>.sig` after any Authenticode signing on Windows.
       - name: Sign installers for the in-app updater
+        id: sign
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -332,10 +333,23 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           printf '%s\n' "$UPDATE_SIGNING_KEY" > "$work/key.pem"
           mkdir "$work/assets"
-          gh release download "$TAG" --dir "$work/assets" \
-            --pattern '*.exe' --pattern '*.dmg' \
-            --pattern '*.AppImage' --pattern '*.deb' --pattern '*.rpm' \
-            --pattern 'loors-cli-*.tar.gz' --pattern 'loors-cli-*.zip'
+          # gh 2.107 no longer finds a draft release by its tag (`gh release
+          # download/upload` answer "release not found"), so go by its id.
+          release_id=$(gh api "repos/$GH_REPO/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name == \"$TAG\")][0].id // empty")
+          test -n "$release_id" || { echo "No release for $TAG"; exit 1; }
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+          assets() {
+            gh api "repos/$GH_REPO/releases/$release_id/assets?per_page=100" \
+              --jq '.[] | "\(.id)\t\(.name)"'
+          }
+          while IFS=$'\t' read -r id name; do
+            case "$name" in
+              *.exe|*.dmg|*.AppImage|*.deb|*.rpm|loors-cli-*.tar.gz|loors-cli-*.zip)
+                gh api -H "Accept: application/octet-stream" \
+                  "repos/$GH_REPO/releases/assets/$id" > "$work/assets/$name" ;;
+            esac
+          done < <(assets)
           shopt -s nullglob
           (cd "$work/assets" && sha256sum * > SHA256SUMS.txt)
           installers=("$work"/assets/*.exe "$work"/assets/*.AppImage "$work"/assets/*.deb "$work"/assets/*.dmg)
@@ -343,10 +357,20 @@ jobs:
           for file in "${installers[@]}" "$work/assets/SHA256SUMS.txt"; do
             openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$file" -out "$file.sig"
           done
-          gh release upload "$TAG" "$work/assets/SHA256SUMS.txt" "$work"/assets/*.sig --clobber
+          existing=$(assets)
+          for file in "$work/assets/SHA256SUMS.txt" "$work"/assets/*.sig; do
+            name=$(basename "$file")
+            old_id=$(awk -F'\t' -v n="$name" '$2 == n { print $1 }' <<<"$existing")
+            if [ -n "$old_id" ]; then
+              gh api -X DELETE "repos/$GH_REPO/releases/assets/$old_id"
+            fi
+            gh api -X POST -H "Content-Type: application/octet-stream" --input "$file" \
+              "https://uploads.github.com/repos/$GH_REPO/releases/$release_id/assets?name=$name" > /dev/null
+          done
 
       - name: Publish completed release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "${{ needs.validate-tag.outputs.tag }}" --draft=false --latest
+          RELEASE_ID: ${{ steps.sign.outputs.release_id }}
+        run: gh api -X PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false -f make_latest=true > /dev/null
