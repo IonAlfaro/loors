@@ -307,7 +307,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     min_p,
                     repeat_penalty,
                     seed,
-                    reasoning_effort: opt_config_str(node, "reasoningEffort"),
+                    reasoning_effort: node_reasoning_effort(node),
                 };
                 let mut handle_tok = |is_thinking: bool, tok: &str| sink.push(is_thinking, tok);
                 let chat_res = if let Some(p) = port {
@@ -604,7 +604,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     min_p,
                     repeat_penalty,
                     seed,
-                    reasoning_effort: opt_config_str(node, "reasoningEffort"),
+                    reasoning_effort: node_reasoning_effort(node),
                 };
                 match final_synthesis(synth_req, port, &model_path, llama, cancel, ctx, log).await {
                     Ok(text) => final_output = text,

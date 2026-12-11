@@ -64,7 +64,7 @@ use self::run_log::{open_run_log_file, write_checkpoint, write_event_to_log};
 mod node_config;
 use self::node_config::{
     config_bool, config_f32, config_str, config_str_list, config_u64, effective_workspace,
-    mcp_config_from_node, opt_config_str,
+    mcp_config_from_node, node_reasoning_effort, opt_config_str,
 };
 mod graph_helpers;
 pub(crate) use self::graph_helpers::validate_workflow_graph;

@@ -47,6 +47,17 @@ pub(super) fn opt_config_str(node: &GraphNode, key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Reasoning effort used when a node leaves it unset: the same as the agent chat's default.
+const DEFAULT_REASONING_EFFORT: &str = "medium";
+
+/// The node's reasoning effort; an unset one is Medium, so what a run uses is always visible.
+pub(super) fn node_reasoning_effort(node: &GraphNode) -> Option<String> {
+    Some(
+        opt_config_str(node, "reasoningEffort")
+            .unwrap_or_else(|| DEFAULT_REASONING_EFFORT.to_string()),
+    )
+}
+
 pub(super) fn config_str(node: &GraphNode, key: &str, default: &str) -> String {
     node.data
         .config
