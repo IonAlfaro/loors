@@ -104,7 +104,7 @@ pub(in crate::engine::executor) async fn run_custom_node(
                                     min_p: Some(model_profile.min_p),
                                     repeat_penalty: Some(model_profile.repeat_penalty),
                                     seed: Some(model_profile.seed),
-                                    reasoning_effort: opt_config_str(node, "reasoningEffort"),
+                                    reasoning_effort: node_reasoning_effort(node),
                                 };
                                 if let Err(outcome) = reserve_llm_call(ctx) {
                                     return outcome;
