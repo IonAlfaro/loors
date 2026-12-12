@@ -112,8 +112,8 @@ async fn e2e_browser_goto_type_click_and_screenshot() {
     let goto_val: Value = serde_json::from_str(&goto_raw)
         .unwrap_or_else(|e| panic!("goto returned non-JSON ({e}): {goto_raw}"));
     assert_eq!(goto_val["ok"], true, "goto failed: {goto_raw}");
-    assert_eq!(goto_val["interactive"].as_array().unwrap().len(), 2);
-    let initial_text = goto_val["text"].as_str().unwrap_or("");
+    assert_eq!(goto_val["interactive_count"], 2, "{goto_val}");
+    let initial_text = goto_val["snapshot"].as_str().unwrap_or("");
     assert!(
         initial_text.contains("Loors Browser E2E") && initial_text.contains("Idle"),
         "Unexpected initial text: {initial_text}"
@@ -140,7 +140,7 @@ async fn e2e_browser_goto_type_click_and_screenshot() {
     let click_val: Value = serde_json::from_str(&click_raw)
         .unwrap_or_else(|e| panic!("click returned non-JSON ({e}): {click_raw}"));
     assert_eq!(click_val["ok"], true, "click failed: {click_raw}");
-    let after_text = click_val["text"].as_str().unwrap_or("");
+    let after_text = click_val["snapshot"].as_str().unwrap_or("");
     assert!(
         after_text.contains("Clicked: Loors Agent"),
         "Expected click to update DOM to 'Clicked: Loors Agent', got: {after_text}"
@@ -200,7 +200,7 @@ async fn e2e_browser_goto_type_click_and_screenshot() {
     let searched: Value = serde_json::from_str(&searched).unwrap();
     assert_eq!(searched["ok"], true, "{searched}");
     assert!(
-        searched["text"]
+        searched["snapshot"]
             .as_str()
             .unwrap()
             .contains("Submitted: toaster"),
@@ -221,7 +221,7 @@ async fn e2e_browser_goto_type_click_and_screenshot() {
     let by_point: Value = serde_json::from_str(&by_point).unwrap();
     assert_eq!(by_point["ok"], true, "{by_point}");
     assert!(
-        by_point["text"].as_str().unwrap().contains("Clicked:"),
+        by_point["snapshot"].as_str().unwrap().contains("Clicked:"),
         "{by_point}"
     );
     let off = run_browser_action(&ws_str, &json!({ "action": "click", "x": 99999, "y": 5 })).await;

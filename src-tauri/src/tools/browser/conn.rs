@@ -110,6 +110,28 @@ impl Cdp {
         }
     }
 
+    /// Reads incoming events for a little while, so that ones sent just after a reply are not missed.
+    pub(super) async fn pump(&mut self, duration: Duration) {
+        let deadline = tokio::time::Instant::now() + duration;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return;
+            }
+            match tokio::time::timeout(deadline - now, self.ws.next()).await {
+                Ok(Some(Ok(Message::Text(text)))) => {
+                    if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                        if value.get("method").is_some() {
+                            self.push_event(value);
+                        }
+                    }
+                }
+                Ok(Some(Ok(_))) => {}
+                _ => return,
+            }
+        }
+    }
+
     fn push_event(&mut self, value: Value) {
         self.events.push_back(value);
         while self.events.len() > MAX_EVENTS {
@@ -128,7 +150,11 @@ impl Cdp {
         Ok(res
             .get("result")
             .and_then(|r| r.get("value"))
-            .and_then(|v| v.as_str().map(str::to_string).or_else(|| Some(v.to_string())))
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .or_else(|| Some(v.to_string()))
+            })
             .unwrap_or_default())
     }
 }

@@ -18,8 +18,12 @@ mod capture;
 mod cdp;
 mod conn;
 mod events;
+mod frames;
 mod launch;
 mod portable;
+mod refs;
+mod resolve;
+mod snapshot;
 mod tabs;
 mod watcher;
 use self::capture::*;
@@ -28,6 +32,9 @@ use self::conn::*;
 pub use self::events::*;
 use self::launch::*;
 pub(in crate::tools) use self::portable::*;
+use self::refs::TabRefs;
+use self::resolve::*;
+use self::snapshot::*;
 use self::tabs::*;
 use self::watcher::*;
 
@@ -194,7 +201,11 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
     // Tab management never touches the page itself; `new_tab` with a url and `switch_tab` go on to
     // navigate or to show the page they landed on.
     let mut action = action;
-    let tab_name = args.get("tab").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+    let tab_name = args
+        .get("tab")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
     match action {
         "tabs" => {
             let tabs = agent_tabs(session, agent_session_key).await;

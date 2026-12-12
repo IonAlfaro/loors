@@ -328,6 +328,7 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                         "x": { "type": "number", "description": "With click/hover and no selector: horizontal position in CSS pixels from the left of the page (see 'viewport' in the result), for controls the element list cannot name" },
                         "y": { "type": "number", "description": "With click/hover and no selector: vertical position in CSS pixels from the top of the page" },
                         "direction": { "type": "string", "enum": ["down", "up", "left", "right"], "description": "Scroll direction" },
+                        "scope": { "type": "string", "enum": ["viewport", "full"], "description": "With snapshot: what to list. viewport (default) is what is on screen; full is the whole page. A ref in selector lists just that element and what is inside it (for example an iframe)" },
                         "tab": { "type": "string", "description": "Tab name from the result's tabs list (for example t2), for switch_tab and close_tab" },
                         "dialog": { "type": "string", "enum": ["accept", "dismiss"], "description": "Answer to a JavaScript dialog (alert/confirm/prompt) that blocks the page; for a prompt pass the answer in text" },
                         "amount": { "type": "number", "description": "With scroll: pixels to scroll (default 600). Use x and y to scroll a panel instead of the page" },
