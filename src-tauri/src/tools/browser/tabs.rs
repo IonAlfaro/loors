@@ -466,17 +466,18 @@ pub(super) async fn agent_close_tab(
 }
 
 /// Adds the tabs a page of this conversation opened to its tabs. Returns `(label, url)` for each one
-/// that is still open.
+/// kept, and the addresses of the ones closed because the conversation was at its tab limit.
 pub(super) async fn adopt_popups(
     session: &mut PersistentBrowser,
     session_key: &str,
     popups: &[PopupInfo],
-) -> Vec<(String, String)> {
+) -> (Vec<(String, String)>, Vec<String>) {
     if popups.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let live = list_cdp_tabs(session.port, &session.active_target_id).await;
     let mut adopted = Vec::new();
+    let mut closed = Vec::new();
     for popup in popups {
         let owned = session
             .session_tabs
@@ -489,6 +490,18 @@ pub(super) async fn adopt_popups(
         let Some(tab) = live.iter().find(|t| t.id == popup.target_id) else {
             continue;
         };
+        // Past the limit a popup is closed instead of kept: nobody asked for it and it would pile up.
+        if !owned.contains(&popup.target_id) && owned.len() >= MAX_TABS {
+            let _ = http_client()
+                .get(format!(
+                    "http://127.0.0.1:{}/json/close/{}",
+                    session.port, popup.target_id
+                ))
+                .send()
+                .await;
+            closed.push(tab.url.clone());
+            continue;
+        }
         if !owned.contains(&popup.target_id) {
             session
                 .session_tabs
@@ -498,7 +511,7 @@ pub(super) async fn adopt_popups(
         }
         adopted.push((tab_label(session, &popup.target_id), tab.url.clone()));
     }
-    adopted
+    (adopted, closed)
 }
 
 /// Adopts every popup that the conversation's tabs opened and that no result has reported yet.

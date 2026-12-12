@@ -39,7 +39,10 @@ impl Cdp {
                 .chars()
                 .take(300)
                 .collect();
-            return Err(format!("JavaScript error: {first_line}"));
+            return Err(format!(
+                "JavaScript error: {first_line}{}",
+                script_error_hint(&first_line)
+            ));
         }
         Ok(match res.pointer("/result/value") {
             Some(Value::String(s)) => s.clone(),
@@ -444,13 +447,13 @@ pub(super) async fn drive_cdp_action(
     );
 
     // What the action caused beside its own effect: tabs it opened and files it downloaded.
-    let (new_tabs, downloads) = match &watch {
+    let (new_tabs, closed_popups, downloads) = match &watch {
         Some(w) => {
             let popups = w.popups_since(mark, &target_id);
-            let tabs = adopt_popups(session, session_id, &popups).await;
-            (tabs, collect_downloads(w, mark, req.state_path).await)
+            let (tabs, closed) = adopt_popups(session, session_id, &popups).await;
+            (tabs, closed, collect_downloads(w, mark, req.state_path).await)
         }
-        None => (Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
     let mut result = json!({
         "ok": outcome.action_error.is_none(),
@@ -477,6 +480,10 @@ pub(super) async fn drive_cdp_action(
             .map(|(tab, url)| json!({ "tab": tab, "url": url }))
             .collect::<Vec<_>>());
         result["new_tabs_note"] = json!("These tabs were opened by the action; you are still in the previous tab. Use switch_tab to work in one.");
+    }
+    if !closed_popups.is_empty() {
+        result["popups_closed"] = json!(closed_popups);
+        result["popups_closed_note"] = json!("The tab limit was reached, so these popups were closed. Close tabs you are done with if you need them.");
     }
     if !downloads.is_empty() {
         result["downloads"] = json!(downloads);
@@ -1115,6 +1122,25 @@ const SET_JS: &str = r##"function(text) {
     return true;
 }"##;
 
+/// A next step for the usual reasons a script fails.
+fn script_error_hint(first_line: &str) -> &'static str {
+    let line = first_line.to_ascii_lowercase();
+    if line.contains("is not defined") {
+        " Hint: each evaluate runs on its own, so variables from earlier calls are gone; define what you need inside the script."
+    } else if line.contains("cannot read properties of null")
+        || line.contains("cannot read properties of undefined")
+        || line.contains("is not a function") && line.contains("null")
+    {
+        " Hint: the element or value is missing. Take a snapshot to check the page, and wait if it is still loading."
+    } else if line.contains("illegal return") || line.contains("unexpected token") {
+        " Hint: write the script as an expression, or as statements ending in `return value;`; `await` works."
+    } else if line.contains("content security policy") || line.contains("trusted type") {
+        " Hint: the page blocks this kind of script. Use click, type and snapshot instead."
+    } else {
+        ""
+    }
+}
+
 /// What a field holds after text was entered, compared with what was asked for.
 #[derive(Debug, PartialEq)]
 enum FillOutcome {
@@ -1309,11 +1335,20 @@ async fn type_into(
             out.action_error = Some(format!("{} did not accept the text: the field ignored it. Click it first, or check whether it is read-only or a custom editor; press keys instead of type if it listens to key events.", target.label));
         }
         FillOutcome::Transformed => {
-            let shown: String = actual.chars().take(80).collect();
-            out.action_note = format!(
-                "Typed into {}; the page changed it, the field now holds {shown:?}",
-                target.label
-            );
+            // A password must not travel back into the conversation.
+            out.action_note = if input_type == "password" {
+                format!(
+                    "Typed into {}; the page changed it ({} characters now; value hidden). Check its rules (length, allowed characters).",
+                    target.label,
+                    actual.chars().count()
+                )
+            } else {
+                let shown: String = actual.chars().take(80).collect();
+                format!(
+                    "Typed into {}; the page changed it, the field now holds {shown:?}. If that is a mask or format, it may be fine; otherwise retype it.",
+                    target.label
+                )
+            };
         }
         _ => {
             out.action_note = format!(
@@ -1563,5 +1598,26 @@ async fn wait_for(
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::*;
+
+    #[test]
+    fn script_errors_get_a_next_step() {
+        assert!(script_error_hint("ReferenceError: x is not defined").contains("own"));
+        assert!(script_error_hint("TypeError: Cannot read properties of null (reading 'click')")
+            .contains("snapshot"));
+        assert_eq!(script_error_hint("Error: boom"), "");
+    }
+
+    #[test]
+    fn a_masked_password_counts_as_changed() {
+        assert_eq!(
+            classify_fill("", "hunter2", "*******", "password"),
+            FillOutcome::Transformed
+        );
     }
 }
