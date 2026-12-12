@@ -189,6 +189,7 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
     let extras = drive::ActionExtras {
         point: coordinate("x").zip(coordinate("y")),
         submit: args.get("submit").and_then(Value::as_bool).unwrap_or(false),
+        amount: args.get("amount").and_then(Value::as_f64),
     };
     let res = drive_cdp_action(
         session,
@@ -266,6 +267,8 @@ async fn wait_for_page_target_checked(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_v2;
 
 #[cfg(test)]
 mod cdp_endpoint_security_tests {
