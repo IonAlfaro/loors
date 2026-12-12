@@ -699,3 +699,68 @@ async fn a_batch_of_steps_runs_in_order_and_stops_at_the_first_failure() {
     ws.run(json!({ "action": "close" })).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn handoff_waits_for_the_user_and_leaves_the_browser_free() {
+    if skip_without_browser() {
+        return;
+    }
+    let _lock = V2_LOCK.lock().await;
+    let _loop = Loopback::on();
+    let page = r##"<!doctype html><title>Login</title><body><h1>Sign in to continue</h1>
+        <button onclick="document.title='signed-in'">Pretend sign in</button></body>"##;
+    let (port, server) = serve(vec![html(page)]).await;
+    let ws = Workspace::new("pr6");
+    let url = format!("http://127.0.0.1:{port}/");
+    assert_eq!(ws.run(json!({ "action": "goto", "url": url, "__session_id": "s-handoff" })).await["ok"], true);
+
+    type Seen = Vec<(String, Option<String>)>;
+    let events: Arc<Mutex<Seen>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    set_browser_frame_listener(move |ev| {
+        if ev.action == "handoff" {
+            sink.lock().unwrap().push((ev.session_id.clone(), ev.target_label.clone()));
+        }
+    });
+
+    let workspace = ws.as_str.clone();
+    let waiting = tokio::spawn(async move {
+        run_browser_action(
+            &workspace,
+            &json!({ "action": "handoff", "text": "Please sign in", "timeout": 60000, "__session_id": "s-handoff" }),
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(!waiting.is_finished(), "the call must wait for the user");
+    assert_eq!(events.lock().unwrap().as_slice(), &[("s-handoff".to_string(), Some("Please sign in".to_string()))]);
+
+    // The user works in the panel meanwhile: the panel's own commands are not blocked.
+    let ui = browser_interact(BrowserInteractRequest {
+        action: "status".into(),
+        url: None, x: None, y: None, button: None, click_count: None, delta_x: None, delta_y: None,
+        text: None, key: None, code: None, modifiers: None, width: None, height: None,
+        device_scale_factor: None, tab_id: None, session_id: Some("s-handoff".into()),
+    })
+    .await;
+    assert!(ui.is_ok(), "the panel must stay usable during a handoff: {ui:?}");
+
+    // A second handoff cannot be opened on top of the first.
+    let second = ws.run(json!({ "action": "handoff", "__session_id": "s-handoff" })).await;
+    assert_eq!(second["ok"], false, "{second}");
+
+    let done = browser_interact(BrowserInteractRequest {
+        action: "resume".into(),
+        url: None, x: None, y: None, button: None, click_count: None, delta_x: None, delta_y: None,
+        text: None, key: None, code: None, modifiers: None, width: None, height: None,
+        device_scale_factor: None, tab_id: None, session_id: Some("s-handoff".into()),
+    })
+    .await;
+    assert!(done.is_ok());
+    let result: Value = serde_json::from_str(&tokio::time::timeout(Duration::from_secs(20), waiting).await.unwrap().unwrap()).unwrap();
+    assert_eq!(result["handoff"], "resumed", "{result}");
+    assert!(result["snapshot"].as_str().unwrap().contains("Pretend sign in"), "{result}");
+
+    ws.run(json!({ "action": "close" })).await;
+    server.abort();
+}

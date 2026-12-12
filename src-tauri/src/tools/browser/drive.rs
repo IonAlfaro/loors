@@ -1354,7 +1354,7 @@ fn assess_page(
         Some("The browser tab is blank (no page is open). Use goto with the URL you want; do not search this page.".to_string())
     } else if needs_human_takeover {
         Some(format!(
-            "HUMAN INTERVENTION REQUIRED: The page '{}' is showing a human verification, CAPTCHA, or login gate. Do NOT attempt to click through or bypass it. Pause and ask the user to sign in or complete the verification directly in Loors's right-side Browser panel, then continue once the user confirms.",
+            "HUMAN INTERVENTION REQUIRED: The page '{}' is showing a human verification, CAPTCHA, or login gate. Do NOT attempt to click through or bypass it. Use action \"handoff\" (text: what the user should do): the user then does it in Loors's Browser panel and the call returns when they press Done.",
             final_url
         ))
     } else if looks_parked_or_blank {

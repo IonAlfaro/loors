@@ -311,18 +311,18 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "browser_action",
-                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, double-click, hover, drag and drop, attach files to uploads, type into inputs, press keys (also chords like Control+A), scroll (also inside panels), wait for an element/text/address instead of guessing delays, evaluate JS (async allowed), manage tabs, answer JavaScript dialogs, report downloads and new tabs, audit console/network errors and take screenshots.",
+                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, double-click, hover, drag and drop, attach files to uploads, type into inputs, press keys (also chords like Control+A), scroll (also inside panels), wait for an element/text/address instead of guessing delays, hand the browser to the user for a login or CAPTCHA (handoff), evaluate JS (async allowed), manage tabs, answer JavaScript dialogs, report downloads and new tabs, audit console/network errors and take screenshots.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["goto", "snapshot", "click", "dblclick", "hover", "drag", "set_files", "wait", "type", "select", "press", "scroll", "evaluate", "screenshot", "tabs", "new_tab", "switch_tab", "close_tab", "close"],
+                            "enum": ["goto", "snapshot", "click", "dblclick", "hover", "drag", "set_files", "wait", "handoff", "type", "select", "press", "scroll", "evaluate", "screenshot", "tabs", "new_tab", "switch_tab", "close_tab", "close"],
                             "description": "Action to run in the browser"
                         },
                         "url": { "type": "string", "description": "URL to open (required for goto or the first action)" },
                         "selector": { "type": "string", "description": "What to act on. Best: a ref from the snapshot, like [3]. Also role=button[name=\"Save\"] (add >> nth=1 to pick one of several), text=Next, a CSS selector, or the visible text of a control" },
-                        "text": { "type": "string", "description": "Text to type (for type; the field is clicked, cleared and typed into like a person would), or the option to choose in a dropdown (for select: click cannot operate a native <select>)" },
+                        "text": { "type": "string", "description": "With handoff: what the user should do, in one sentence. Text to type (for type; the field is clicked, cleared and typed into like a person would), or the option to choose in a dropdown (for select: click cannot operate a native <select>)" },
                         "key": { "type": "string", "description": "Key or chord to press (Enter, Tab, Escape, ArrowDown, Control+A, Shift+Tab...)" },
                         "submit": { "type": "boolean", "description": "With type: press Enter after typing (to run a search)" },
                         "x": { "type": "number", "description": "With click/hover and no selector: horizontal position in CSS pixels from the left of the page (see 'viewport' in the result), for controls the element list cannot name" },

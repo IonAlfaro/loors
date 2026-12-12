@@ -1,10 +1,20 @@
 ﻿
 import { ArrowLeft, ArrowRight, Check, Copy, ExternalLink, Globe, Lock, Maximize2, Minimize2, Plus, RotateCw, X } from "lucide-react";
+import { useState } from "react";
+import { invoke } from "../lib/bridge";
 import { useInteractiveBrowser, type InteractiveBrowserPaneProps } from "./interactiveBrowser/useInteractiveBrowser";
 
 export type { BrowserTabInfo } from "./interactiveBrowser/useInteractiveBrowser";
 
-export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy = false, expanded, onToggleExpand, onClosePane }: InteractiveBrowserPaneProps) {
+export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agentRunning = false, expanded, onToggleExpand, onClosePane }: InteractiveBrowserPaneProps) {
+  // While the agent waits for the person (a login, a CAPTCHA), the panel is theirs.
+  const [resumedFrame, setResumedFrame] = useState<typeof agentFrame>(null);
+  const handoff = agentRunning && agentFrame?.action === "handoff" && agentFrame !== resumedFrame;
+  const agentBusy = agentRunning && !handoff;
+  const resume = () => {
+    setResumedFrame(agentFrame);
+    void invoke("browser_interact", { request: { action: "resume", sessionId } }).catch(() => {});
+  };
   const {
     L,
     active,
@@ -229,6 +239,16 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy = fals
             <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
               {L("Enter a URL above to browse", "Escribe una URL arriba para navegar")}
             </span>
+          </div>
+        )}
+
+        {handoff && (
+          <div className="embedded-browser-handoff">
+            <span>{agentFrame?.target_label || L("The agent needs you to continue in the browser.", "El agente necesita que continúes en el navegador.")}</span>
+            <button type="button" onClick={resume}>
+              <Check size={13} />
+              {L("Done", "Listo")}
+            </button>
           </div>
         )}
 
