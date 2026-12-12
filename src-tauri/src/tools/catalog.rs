@@ -333,6 +333,7 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                         "until_url": { "type": "string", "description": "With wait: part of the page address to wait for (after a redirect or login)" },
                         "state": { "type": "string", "enum": ["visible", "hidden"], "description": "With wait: wait for the selector or text to appear (visible, default) or to go away (hidden)" },
                         "timeout": { "type": "number", "description": "With wait: milliseconds to wait at most (default 10000, max 60000)" },
+                        "steps": { "type": "array", "items": { "type": "object" }, "description": "Several actions in one call (at most 12), each an object with the same fields as a single call, for example [{\"action\":\"type\",\"selector\":\"[3]\",\"text\":\"ana\"},{\"action\":\"click\",\"selector\":\"[4]\"}]. They run in order and stop at the first one that fails; you get the page as the last step left it. Refs stay valid for as long as their page does not reload, so use them from your latest snapshot. Do not batch steps that depend on seeing what the previous one changed. action may be left out of the outer call" },
                         "scope": { "type": "string", "enum": ["viewport", "full"], "description": "With snapshot: what to list. viewport (default) is what is on screen; full is the whole page. A ref in selector lists just that element and what is inside it (for example an iframe)" },
                         "tab": { "type": "string", "description": "Tab name from the result's tabs list (for example t2), for switch_tab and close_tab" },
                         "dialog": { "type": "string", "enum": ["accept", "dismiss"], "description": "Answer to a JavaScript dialog (alert/confirm/prompt) that blocks the page; for a prompt pass the answer in text" },
@@ -340,7 +341,7 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                         "script": { "type": "string", "description": "JS code to run (for evaluate)" },
                         "screenshotPath": { "type": "string", "description": "Relative path where the PNG screenshot is saved" }
                     },
-                    "required": ["action"]
+                    "required": []
                 }
             }
         }));
