@@ -64,6 +64,13 @@ pub async fn browser_interact(
         set_preferred_viewport(w, h, dpr);
     }
 
+    // The person is done with a task the agent handed over: wake the agent. This must not wait for
+    // the browser lock, which the panel's own clicks use.
+    if action == "resume" {
+        handoff::resume();
+        return Ok(inactive_response(req.width.unwrap_or(0), req.height.unwrap_or(0)));
+    }
+
     if action == "open_external" {
         if let Some(url) = req.url.as_deref().map(normalize_browser_url) {
             open_in_system_browser(&url);

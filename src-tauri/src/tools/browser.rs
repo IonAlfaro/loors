@@ -19,6 +19,7 @@ mod cdp;
 mod conn;
 mod events;
 mod frames;
+mod handoff;
 mod launch;
 mod portable;
 mod refs;
@@ -141,6 +142,58 @@ async fn run_browser_batch(workspace: &str, args: &Value, steps: &[Value]) -> St
     json!({ "ok": true }).to_string()
 }
 
+/// Gives the browser to the user until they say they are done (or the time runs out), then reports
+/// the page as they left it. The browser is not locked meanwhile: the panel drives it.
+async fn run_handoff(workspace: &str, args: &Value) -> String {
+    let message = args
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("The agent needs you to continue in the browser.");
+    let session_key = args
+        .get("__session_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("default");
+    let timeout_ms = args
+        .get("timeout")
+        .and_then(Value::as_u64)
+        .unwrap_or(600_000)
+        .clamp(10_000, 1_800_000);
+    // Show the page first, so the person sees what they are being asked about.
+    let mut look = json!({ "action": "snapshot", "__session_id": session_key });
+    if let Some(tab) = args.get("tab") {
+        look["tab"] = tab.clone();
+    }
+    let before: Value = serde_json::from_str(&Box::pin(run_browser_action(workspace, &look)).await)
+        .unwrap_or(Value::Null);
+    if before["ok"] != true {
+        return before.to_string();
+    }
+    let url = before["url"].as_str().unwrap_or("").to_string();
+    let ended = match handoff::wait_for_person(session_key, message, &url, Duration::from_millis(timeout_ms)).await {
+        Ok(ended) => ended,
+        Err(err) => return json!({ "ok": false, "error": err }).to_string(),
+    };
+    let mut after: Value = serde_json::from_str(&Box::pin(run_browser_action(workspace, &look)).await)
+        .unwrap_or(Value::Null);
+    after["handoff"] = match ended {
+        handoff::Ended::Resumed => {
+            after["action_note"] = json!("The user finished and handed the browser back. Everything you knew about the page may have changed: read the snapshot.");
+            json!("resumed")
+        }
+        handoff::Ended::TimedOut(waited) => {
+            after["action_note"] = json!(format!(
+                "The user did not finish within {} s. You can handoff again or continue without them.",
+                waited.as_secs()
+            ));
+            json!("timed_out")
+        }
+    };
+    after.to_string()
+}
+
 pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
     if let Some(steps) = args.get("steps").and_then(Value::as_array) {
         return run_browser_batch(workspace, args, steps).await;
@@ -149,6 +202,10 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         .get("action")
         .and_then(|v| v.as_str())
         .unwrap_or("snapshot");
+
+    if action == "handoff" {
+        return run_handoff(workspace, args).await;
+    }
 
     if action == "close" {
         shutdown_browser().await;
