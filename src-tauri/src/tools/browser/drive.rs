@@ -1377,8 +1377,12 @@ fn assess_page(
     let lower_url = final_url.to_ascii_lowercase();
     let lower_title = final_title.to_ascii_lowercase();
     let lower_text = text_str.to_ascii_lowercase();
+    // Small local pages (files, localhost) are often tiny on purpose; only the address tells parking.
+    let local = lower_url.starts_with("file:")
+        || lower_url.contains("://localhost")
+        || lower_url.contains("://127.0.0.1");
     let looks_parked_or_blank =
-        (interactive_len <= 1 && text_trimmed_len < 40 && !text_str.contains("iframe"))
+        (!local && interactive_len <= 1 && text_trimmed_len < 40 && !text_str.contains("iframe"))
             || lower_url.ends_with("/lander")
             || lower_url.contains("sedoparking")
             || lower_url.contains("parkingcrew");
@@ -1590,7 +1594,7 @@ async fn wait_for(
         }
         if started.elapsed() >= timeout {
             out.action_error = Some(format!(
-                "Timed out after {} ms waiting for {}{}. Observe the page to see what it shows now.",
+                "Timed out after {} ms waiting for {}{}. Read the snapshot below: the page may word it differently. If you are not sure it will appear, wait with a shorter timeout.",
                 timeout.as_millis(),
                 described,
                 if gone { " to go away" } else { "" }
