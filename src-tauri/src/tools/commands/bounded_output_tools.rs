@@ -226,11 +226,7 @@ pub(in super::super) async fn execute_command_result(
         .and_then(Value::as_u64)
         .unwrap_or(1_048_576)
         .clamp(1, 1_048_576) as usize;
-    let timeout = args
-        .get("timeout")
-        .and_then(Value::as_u64)
-        .unwrap_or(300)
-        .clamp(1, 900);
+    let timeout = command_timeout_secs(args);
     #[cfg(windows)]
     {
         return match windows_appcontainer::host_shell_output(&cmd, timeout, limit).await {
@@ -474,5 +470,31 @@ pub(crate) async fn bounded_output_with_input(
             stdout: stdout.into_bytes(),
             stderr: stderr.into_bytes(),
         })
+    }
+}
+
+/// The seconds `run_cmd` waits. Models often send milliseconds: a value too large to be
+/// seconds (over the 900 s cap) is read as milliseconds rather than as a 15-minute wait.
+pub(super) fn command_timeout_secs(args: &Value) -> u64 {
+    match args.get("timeout").and_then(Value::as_u64) {
+        None => 300,
+        Some(value) if value > 900 => (value / 1000).clamp(1, 900),
+        Some(value) => value.clamp(1, 900),
+    }
+}
+
+#[cfg(test)]
+mod command_timeout_tests {
+    use super::command_timeout_secs;
+    use serde_json::json;
+
+    #[test]
+    fn reads_seconds_and_large_values_as_milliseconds() {
+        assert_eq!(command_timeout_secs(&json!({})), 300);
+        assert_eq!(command_timeout_secs(&json!({"timeout": 30})), 30);
+        assert_eq!(command_timeout_secs(&json!({"timeout": 900})), 900);
+        assert_eq!(command_timeout_secs(&json!({"timeout": 2000})), 2);
+        assert_eq!(command_timeout_secs(&json!({"timeout": 120000})), 120);
+        assert_eq!(command_timeout_secs(&json!({"timeout": 5_000_000})), 900);
     }
 }

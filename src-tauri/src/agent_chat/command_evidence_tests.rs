@@ -114,7 +114,6 @@ fn passing_post_edit_check_does_not_replace_denied_reproduction() {
         verification.observe(record, prompt);
     }
     assert_eq!(verification.incomplete_summary(), None);
-    assert!(verification.needs_additional_check());
     let wrapped = tool(
         "run_cmd",
         "cd . && node test.cjs 2>&1",
@@ -125,20 +124,15 @@ fn passing_post_edit_check_does_not_replace_denied_reproduction() {
     let failed_related = tool("run_cmd", "node related.cjs", "error", "exit_code: 1");
     for record in [&wrapped, &diff, &failed_related] {
         verification.observe(record, prompt);
-        assert!(verification.needs_additional_check());
     }
     let passed_related = tool("run_cmd", "node related.cjs", "success", "exit_code: 0");
     verification.observe(&passed_related, prompt);
-    assert!(!verification.needs_additional_check());
     let mut verification: TurnCommandVerification =
         serde_json::from_value(serde_json::to_value(verification).unwrap()).unwrap();
-    assert!(!verification.needs_additional_check());
     verification.observe(&failed_related, prompt);
-    assert!(verification.needs_additional_check());
     verification.observe(&passed_related, prompt);
     verification.observe(&edit, prompt);
     verification.observe(&passed, prompt);
-    assert!(verification.needs_additional_check());
 
     let prompt = "Antes de editar, ejecuta `node test.cjs`. Luego verifica el arreglo.";
     let mut verification = TurnCommandVerification::from_prompt(prompt);
@@ -158,7 +152,6 @@ fn passing_post_edit_check_does_not_replace_denied_reproduction() {
         verification.observe(record, prompt);
     }
     assert_eq!(verification.incomplete_summary(), None);
-    assert!(!verification.needs_additional_check());
 
     let mut verification = TurnCommandVerification::from_prompt(prompt);
     for record in [&edit, &failed_related, &diff, &passed] {
@@ -166,5 +159,41 @@ fn passing_post_edit_check_does_not_replace_denied_reproduction() {
     }
     assert!(verification.incomplete_summary().is_some());
     verification.observe(&passed_related, prompt);
+    assert_eq!(verification.incomplete_summary(), None);
+}
+
+#[test]
+fn a_denied_post_edit_check_does_not_outlast_a_passing_one() {
+    let prompt = "Build the page.";
+    let tool = |name: &str, command: &str, status: &str, output: &str| -> AgentToolCallRecord {
+        serde_json::from_value(json!({
+            "id": name,
+            "name": name,
+            "argsJson": json!({ "command": command }).to_string(),
+            "status": status,
+            "outputPreview": output,
+            "exitCode": command_exit_code(output),
+            "durationMs": 0
+        }))
+        .unwrap()
+    };
+    let edit = tool("edit_file", "", "success", "");
+    let denied = tool(
+        "run_cmd",
+        "python3 -c \"check\" && node --check x.js",
+        "denied",
+        "",
+    );
+    let passed = tool(
+        "run_cmd",
+        "node --check x.js",
+        "success",
+        "exit_code: 0\nstdout:\n",
+    );
+
+    let mut verification = TurnCommandVerification::from_prompt(prompt);
+    for record in [&edit, &denied, &passed] {
+        verification.observe(record, prompt);
+    }
     assert_eq!(verification.incomplete_summary(), None);
 }

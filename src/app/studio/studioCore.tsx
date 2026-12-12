@@ -111,12 +111,10 @@ export function useStudioCore() {
   const setRightPanelOpen = useGraphStore((s) => s.setRightPanelOpen);
   const sidebarCollapsed = !leftPanelOpen;
   const rightPanelCollapsed = !rightPanelOpen;
-  const [wideInspector, setWideInspector] = useState(false);
-  const inspectorExpanded = wideInspector && rightPanelOpen && rightPanelTab === "inspector";
-  const paletteHidden = sidebarCollapsed || inspectorExpanded;
+  const paletteHidden = sidebarCollapsed;
   const [harnessLeftWidth, setHarnessLeftWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem("loors_harness_left_w"));
-    return Number.isFinite(saved) && saved >= 190 && saved <= 440 ? saved : 256;
+    return Number.isFinite(saved) && saved >= 190 && saved <= 440 ? saved : 252;
   });
   const [harnessRightWidth, setHarnessRightWidth] = useState<number>(() => {
     const saved = Number(localStorage.getItem("loors_harness_right_w"));
@@ -477,9 +475,6 @@ export function useStudioCore() {
     setRightPanelOpen,
     sidebarCollapsed,
     rightPanelCollapsed,
-    wideInspector,
-    setWideInspector,
-    inspectorExpanded,
     paletteHidden,
     harnessLeftWidth,
     setHarnessLeftWidth,

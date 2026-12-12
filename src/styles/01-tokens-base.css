@@ -3,101 +3,112 @@
    One source of truth for colour, type, radius and elevation. Components
    use only these tokens; [data-theme] switches the whole palette.
    ===================================================================== */
+/* Default style: a modern desktop app in the Apple / Google tradition. Soft
+   surfaces told apart by tone, glass chrome, generous radii, a sans for the
+   interface and reading, monospace only for code, paths and tool output.
+   The original terminal look lives in themes/terminal.css. */
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Surfaces, from the window background up */
-  --bg: #070b09;
-  --panel: #0c1210;
-  --panel-2: #111917;
-  --panel-3: #18211e;
-  --line: #26302c;
-  --surface-glass: var(--panel);
+  /* Surfaces, from the window background up (macOS dark) */
+  --bg: #161618;
+  --panel: #1e1e20;
+  --panel-2: #262628;
+  --panel-3: #2f2f32;
+  --line: #3a3a3d;
+  --surface-glass: color-mix(in srgb, #1e1e20 78%, transparent);
 
   /* Translucent bases: hover/borders mix --overlay, shadows mix --shadow,
      translucent surfaces (glass bars, pills) mix --scrim */
   --overlay: #ffffff;
   --shadow: #000000;
-  --scrim: #070b09;
+  --scrim: #161618;
 
   /* Text */
-  --text: #d8e4dc;
-  --text-2: #b4c0ba;
-  --muted: #7d8d84;
-  --subtle: #55605b;
+  --text: #f5f5f7;
+  --text-2: #d1d1d6;
+  --muted: #98989f;
+  --subtle: #6c6c72;
 
-  /* Brand accent: the Loors green */
-  --accent: #62f2a8;
-  --accent-strong: #3fd68c;
-  --accent-fg: #8bf7c0;
-  --on-accent: #03140b;
+  /* Brand accent: the Loors green, as a system green */
+  --accent: #30d158;
+  --accent-strong: #28b84c;
+  --accent-fg: #5fe07f;
+  --on-accent: #04160a;
 
   /* Status */
-  --success: #62f2a8;
-  --success-fg: #86efac;
-  --danger: #ff5d73;
-  --danger-fg: #ff9aa8;
-  --warning: #ffb454;
-  --warning-fg: #ffcb7d;
-  --info: #5cc8ff;
-  --info-fg: #9ddcff;
-  --pink: #c4a1ff;
+  --success: #30d158;
+  --success-fg: #6ee08b;
+  --danger: #ff453a;
+  --danger-fg: #ff7b73;
+  --warning: #ff9f0a;
+  --warning-fg: #ffbd5a;
+  --info: #0a84ff;
+  --info-fg: #64aeff;
+  --pink: #bf5af2;
 
   /* Ember: the second voice. Prompts, cursor, in-progress. */
-  --ember: #ffb454;
-  --ember-fg: #ffcb7d;
+  --ember: #ff9f0a;
+  --ember-fg: #ffbd5a;
 }
 
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Light palette: warm stone greys, tonal layers (canvas < panel < raised) */
-  --bg: #e4e6e1;
-  --panel: #f4f5f1;
-  --panel-2: #eaece6;
-  --panel-3: #dcdfd6;
-  --line: #bcc2b6;
+  /* Light palette (macOS light): grey window, white cards */
+  --bg: #f2f2f5;
+  --panel: #ffffff;
+  --panel-2: #f7f7f9;
+  --panel-3: #ececf0;
+  --line: #d8d8dd;
+  --surface-glass: color-mix(in srgb, #ffffff 76%, transparent);
 
-  --overlay: rgba(32, 30, 26, 0.85);
-  --shadow: rgba(32, 30, 26, 0.4);
-  --scrim: #f4f5f1;
+  --overlay: rgba(0, 0, 0, 0.85);
+  --shadow: rgba(0, 0, 0, 0.45);
+  --scrim: #ffffff;
 
-  --text: #16201a;
-  --text-2: #2b362f;
-  --muted: #55615a;
-  --subtle: #7f8a83;
+  --text: #1d1d1f;
+  --text-2: #3a3a3c;
+  --muted: #6e6e73;
+  --subtle: #a1a1a6;
 
-  --accent: #138a3f;
-  --accent-strong: #0f7433;
-  --accent-fg: #15803d;
+  --accent: #248a3d;
+  --accent-strong: #1d7533;
+  --accent-fg: #1f7d37;
   --on-accent: #ffffff;
 
-  --success: #16a34a;
-  --success-fg: #15803d;
-  --danger: #dc2626;
-  --danger-fg: #b91c1c;
-  --warning: #d97706;
-  --warning-fg: #a16207;
-  --info: #0284c7;
-  --info-fg: #0369a1;
-  --pink: #7c3aed;
-  --ember: #c2650a;
-  --ember-fg: #9a4f06;
+  --success: #248a3d;
+  --success-fg: #1d7533;
+  --danger: #d70015;
+  --danger-fg: #b50012;
+  --warning: #c93400;
+  --warning-fg: #a32a00;
+  --info: #0066cc;
+  --info-fg: #0058b0;
+  --pink: #8944ab;
+  --ember: #c93400;
+  --ember-fg: #a32a00;
 }
 
 :root {
   /* Derived colours (same formula in both themes) */
-  --border: color-mix(in srgb, var(--overlay) 11%, transparent);
-  --border-strong: color-mix(in srgb, var(--overlay) 20%, transparent);
-  --hover: color-mix(in srgb, var(--accent) 8%, transparent);
+  --border: color-mix(in srgb, var(--overlay) 8%, transparent);
+  --border-strong: color-mix(in srgb, var(--overlay) 14%, transparent);
+  --hover: color-mix(in srgb, var(--overlay) 6%, transparent);
   --primary: var(--accent);
   --primary-hover: var(--accent-strong);
   --specular: none;
-  --focus-ring: 0 0 0 1px var(--accent);
-  --elev-1: none;
-  --elev-2: 0 0 0 1px var(--border-strong), 6px 6px 0 color-mix(in srgb, var(--shadow) 55%, transparent);
-  --elev-3: 0 0 0 1px var(--border-strong), 8px 8px 0 color-mix(in srgb, var(--shadow) 60%, transparent);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+  --elev-1: 0 1px 2px color-mix(in srgb, var(--shadow) 14%, transparent), 0 1px 1px color-mix(in srgb, var(--shadow) 8%, transparent);
+  --elev-2: 0 0 0 0.5px var(--border-strong), 0 6px 20px color-mix(in srgb, var(--shadow) 22%, transparent);
+  --elev-3: 0 0 0 0.5px var(--border-strong), 0 22px 60px color-mix(in srgb, var(--shadow) 35%, transparent);
+  --glass-blur: blur(24px) saturate(170%);
+
+  /* Rules and fills the screen layouts share with the terminal style */
+  --tui-rule: var(--border);
+  --tui-dim: color-mix(in srgb, var(--accent) 35%, transparent);
+  --tui-block: color-mix(in srgb, var(--accent) 10%, transparent);
 
   /* Aliases kept for older class names */
   --text-primary: var(--text);
@@ -108,26 +119,30 @@
   --bg-surface-2: var(--panel-2);
 
   /* Type scale */
-  --fs-2xs: 10px; /* floor for readable text */
-  --fs-xs: 10.5px;
-  --fs-sm: 11.5px;
-  --fs-md: 12.5px;
-  --fs-lg: 13.5px;
-  --fs-xl: 15px;
+  --fs-2xs: 11px; /* floor for readable text */
+  --fs-xs: 11.5px;
+  --fs-sm: 12.5px;
+  --fs-md: 13.5px;
+  --fs-lg: 14.5px;
+  --fs-xl: 17px;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter Variable", "Inter", "Segoe UI Variable", "Segoe UI", system-ui, "Noto Sans", Roboto, sans-serif;
+  --font-sans: var(--sans);
   --mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
   --font-mono: var(--mono);
 
   /* Radius scale */
-  --r-xs: 0px;
-  --r-sm: 2px;
-  --r-md: 2px;
-  --r-lg: 3px;
-  --r-xl: 4px;
-  --r-pill: 2px;
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 20px;
+  --r-pill: 999px;
 
-  font-family: var(--mono);
+  font-family: var(--sans);
   font-size: var(--fs-md);
-  font-feature-settings: "calt", "zero";
+  line-height: 1.45;
+  letter-spacing: -0.003em;
+  font-feature-settings: "cv11", "ss01";
   -webkit-font-smoothing: antialiased;
   color: var(--text);
   background: var(--bg);

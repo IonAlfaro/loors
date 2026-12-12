@@ -2,8 +2,9 @@
 //!
 //! A normal exit stops them, but a crash, a forced close or an update installer does not run
 //! that cleanup, and an orphaned llama-server keeps the model in RAM and VRAM. On Windows the
-//! children are bound to a job object that the OS closes with Loors; at startup any leftover
-//! runtime from an earlier run is stopped.
+//! children are bound to a job object that the OS closes with Loors; on Linux the kernel kills
+//! them when Loors dies (parent-death signal); at startup any leftover runtime from an earlier
+//! run is stopped.
 
 use std::path::Path;
 
@@ -69,6 +70,37 @@ pub(crate) fn bind_to_app_lifetime(child: &tokio::process::Child) {
     let _ = child;
 }
 
+/// Arranges, before `cmd` is spawned, for the child to die with Loors. On Linux the kernel
+/// sends SIGKILL to the child when the thread that spawned it ends, which covers crashes,
+/// `kill -9` and test processes that exit without dropping the child. Call it from a thread
+/// that lives as long as the child should (a tokio worker, not a `spawn_blocking` thread).
+/// Elsewhere it does nothing; pair it with [`bind_to_app_lifetime`] after the spawn.
+pub(crate) fn die_with_app(cmd: &mut tokio::process::Command) {
+    #[cfg(target_os = "linux")]
+    {
+        let parent = std::process::id();
+        // SAFETY: the closure runs in the forked child before exec and only makes
+        // async-signal-safe syscalls (prctl, getppid, kill), allocating nothing.
+        unsafe {
+            cmd.pre_exec(move || {
+                use rustix::process::{
+                    getppid, kill_process, set_parent_process_death_signal, Signal,
+                };
+                set_parent_process_death_signal(Some(Signal::KILL))?;
+                // Loors may have died between fork and prctl; then nobody would signal us.
+                if getppid().map(|pid| pid.as_raw_pid() as u32) != Some(parent) {
+                    if let Some(me) = rustix::process::Pid::from_raw(std::process::id() as i32) {
+                        let _ = kill_process(me, Signal::KILL);
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
 /// Stops Loors-managed runtimes left running by an earlier instance that ended abnormally.
 /// Only processes started from `runtime_dir` whose parent no longer exists are touched.
 /// Returns how many were stopped.
@@ -98,6 +130,49 @@ pub(crate) fn reap_orphaned_runtimes(runtime_dir: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_bound_with_die_with_app_dies_when_its_spawner_ends() {
+        // The spawner thread plays Loors: when it ends, the kernel must kill the child.
+        let pid = std::thread::spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let mut cmd = tokio::process::Command::new("sleep");
+                cmd.arg("30");
+                die_with_app(&mut cmd);
+                let child = cmd.spawn().expect("spawn sleep");
+                let pid = child.id().expect("pid");
+                std::mem::forget(child); // no kill_on_drop, no reaping: only the kernel acts
+                pid
+            })
+        })
+        .join()
+        .unwrap();
+        let alive = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map(|stat| {
+                    !stat
+                        .rsplit(')')
+                        .next()
+                        .unwrap_or("")
+                        .trim_start()
+                        .starts_with('Z')
+                })
+                .unwrap_or(false)
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            !alive(pid),
+            "sleep {pid} outlived the thread that spawned it"
+        );
+    }
 
     #[test]
     fn reaping_a_directory_with_no_runtimes_stops_nothing() {

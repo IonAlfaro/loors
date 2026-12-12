@@ -23,7 +23,7 @@ export const DEFAULT_PROFILE: ModelTuningProfile = {
   topP: 0.95,
   minP: 0.05,
   repeatPenalty: 1.05,
-  maxTokens: 6144,
+  maxTokens: 0,
   seed: -1,
   mmprojPath: "",
 };

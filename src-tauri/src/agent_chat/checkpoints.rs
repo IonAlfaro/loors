@@ -40,62 +40,6 @@ pub(super) fn needs_interrupted_file_check(
     false
 }
 
-pub(super) fn reconcile_checkpoint_evidence(session: &mut AgentSession) -> Result<(), String> {
-    let Some(checkpoint) = session.execution_checkpoint.as_mut() else {
-        return Ok(());
-    };
-    let mut plan: ExecutionPlan = serde_json::from_value(checkpoint["plan"].clone())
-        .map_err(|err| format!("Invalid checkpoint plan: {err}"))?;
-    let valid: HashSet<_> = session
-        .messages
-        .iter()
-        .flat_map(|m| &m.tool_calls)
-        .filter(|call| call.status == "success" && !call.undone)
-        .filter_map(|call| Some((call.task_id.as_deref()?, call.id.as_str())))
-        .collect();
-    let mut invalid = HashSet::new();
-    for task in &plan.tasks {
-        let receipts = checkpoint["evidence"][&task.id].as_array();
-        if receipts.is_some_and(|ids| {
-            ids.iter().any(|id| {
-                !id.as_str()
-                    .is_some_and(|id| valid.contains(&(task.id.as_str(), id)))
-            })
-        }) || (task.status == PlanTaskStatus::Done && receipts.is_none_or(Vec::is_empty))
-        {
-            invalid.insert(task.id.clone());
-        }
-    }
-    if invalid.is_empty() {
-        return Ok(());
-    }
-    loop {
-        let size = invalid.len();
-        for task in &plan.tasks {
-            if task.depends_on.iter().any(|id| invalid.contains(id)) {
-                invalid.insert(task.id.clone());
-            }
-        }
-        if invalid.len() == size {
-            break;
-        }
-    }
-    for task in &mut plan.tasks {
-        if invalid.contains(&task.id) {
-            task.status = PlanTaskStatus::Pending;
-            task.evidence.clear();
-            checkpoint["evidence"][&task.id] = json!([]);
-            checkpoint["verification"][&task.id] = json!(false);
-            checkpoint["reviewAttempts"][&task.id] = json!(0);
-        }
-    }
-    checkpoint["plan"] = json!(plan);
-    if let Some(fields) = checkpoint.as_object_mut() {
-        fields.remove("outcome");
-    }
-    Ok(())
-}
-
 pub fn undo_tool_call_in_dir(
     dir: &Path,
     session_id: &str,
@@ -166,7 +110,6 @@ pub fn undo_tool_call_in_dir(
     }
 
     call.undone = true;
-    reconcile_checkpoint_evidence(&mut session)?;
     session.updated_at = now_epoch_secs();
     save_session_in(dir, &mut session)?;
     Ok(session)

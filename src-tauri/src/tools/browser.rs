@@ -131,11 +131,22 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         None
     };
     let req_url = req_url.or(restored_url.as_deref());
-    if let Some(raw) = req_url {
-        if let Err(error) = validate_agent_navigation(raw).await {
-            return json!({ "ok": false, "error": error }).to_string();
-        }
-    }
+    // A file of the workspace opens directly, so the agent can check a page it built; every
+    // other address still goes through the public-web navigation rules.
+    let resolved_url = match req_url {
+        Some(raw) => match workspace_file_url(workspace, raw) {
+            Some(Ok(url)) => Some(url),
+            Some(Err(error)) => return json!({ "ok": false, "error": error }).to_string(),
+            None => {
+                if let Err(error) = validate_agent_navigation(raw).await {
+                    return json!({ "ok": false, "error": error }).to_string();
+                }
+                Some(raw.to_owned())
+            }
+        },
+        None => None,
+    };
+    let req_url = resolved_url.as_deref();
 
     if needs_restart {
         if let Some(mut old) = guard.take() {
@@ -269,5 +280,77 @@ mod cdp_endpoint_security_tests {
         ] {
             assert!(validate_cdp_endpoint(url, 9222).is_err());
         }
+    }
+}
+
+/// The `file://` URL of a workspace file named by `raw`, either as a relative path
+/// (`index.html`, `dist/app.html`) or as a `file://` URL. `None` when `raw` is not a local
+/// file reference; an error when it points outside the workspace.
+pub(crate) fn workspace_file_url(workspace: &str, raw: &str) -> Option<Result<String, String>> {
+    let raw = raw.trim();
+    let outside =
+        || Err("Only files inside the workspace can be opened in the browser.".to_string());
+    if raw.starts_with("file://") {
+        let Ok(url) = reqwest::Url::parse(raw) else {
+            return Some(outside());
+        };
+        let Ok(path) = url.to_file_path() else {
+            return Some(outside());
+        };
+        let root = match super::status::workspace_root(workspace)
+            .and_then(|root| root.canonicalize().map_err(|err| err.to_string()))
+        {
+            Ok(root) => root,
+            Err(error) => return Some(Err(error)),
+        };
+        return Some(match path.canonicalize() {
+            Ok(path) if path.starts_with(&root) && path.is_file() => {
+                reqwest::Url::from_file_path(&path)
+                    .map(|url| url.to_string())
+                    .map_err(|_| "Invalid file path".to_string())
+            }
+            _ => outside(),
+        });
+    }
+    if raw.contains("://") || raw.starts_with("about:") || raw.contains(' ') {
+        return None;
+    }
+    let path = super::resolve_safe_path(workspace, raw).ok()?;
+    if !path.is_file() {
+        return None;
+    }
+    Some(
+        reqwest::Url::from_file_path(&path)
+            .map(|url| url.to_string())
+            .map_err(|_| "Invalid file path".to_string()),
+    )
+}
+
+#[cfg(test)]
+mod workspace_file_url_tests {
+    use super::workspace_file_url;
+
+    #[test]
+    fn opens_workspace_files_and_nothing_outside() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("project");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("index.html"), "<p>ok</p>").unwrap();
+        std::fs::write(root.path().join("secret.html"), "no").unwrap();
+        let ws = workspace.to_str().unwrap();
+
+        let relative = workspace_file_url(ws, "index.html").unwrap().unwrap();
+        assert!(relative.starts_with("file://") && relative.ends_with("/project/index.html"));
+        let absolute = workspace_file_url(ws, &relative).unwrap().unwrap();
+        assert_eq!(absolute, relative);
+
+        let outside = format!("file://{}", root.path().join("secret.html").display());
+        assert!(workspace_file_url(ws, &outside).unwrap().is_err());
+        assert!(workspace_file_url(ws, "file:///etc/passwd")
+            .unwrap()
+            .is_err());
+        assert!(workspace_file_url(ws, "../secret.html").is_none());
+        assert!(workspace_file_url(ws, "missing.html").is_none());
+        assert!(workspace_file_url(ws, "https://example.com").is_none());
     }
 }

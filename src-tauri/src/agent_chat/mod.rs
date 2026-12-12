@@ -1,7 +1,5 @@
 pub(crate) mod context;
 #[cfg(test)]
-mod harness_plan_tests;
-#[cfg(test)]
 mod local_model_benchmark;
 mod loop_steps;
 mod no_tools;
@@ -20,7 +18,6 @@ use self::turn_setup::*;
 
 mod checkpoints;
 mod command_tracking;
-mod completion_review;
 mod history;
 #[cfg(any(target_os = "linux", windows))]
 mod isolated;
@@ -33,7 +30,6 @@ mod types;
 mod workspace_memory;
 pub use self::checkpoints::*;
 use self::command_tracking::*;
-use self::completion_review::*;
 use self::history::*;
 #[cfg(any(target_os = "linux", windows))]
 use self::isolated::*;
@@ -119,7 +115,6 @@ fn build_ephemeral_turn_state(
     has_workspace: bool,
     work_mode: AgentWorkMode,
     adaptive_tools: bool,
-    state: &AgentTurnState,
 ) -> Result<String, String> {
     let mut out = String::new();
     if !command_verification.unplanned_failed_checks.is_empty() {
@@ -140,57 +135,6 @@ fn build_ephemeral_turn_state(
     }
     if adaptive_tools && !command_verification.pending_before_edit.is_empty() {
         out.push_str("\n\nThe user requested a check before editing. If run_cmd is available, run their exact command promptly to establish the baseline. The tool starts in the workspace and captures both output streams. Do not add directory changes, redirects or exit-code commands.");
-    }
-    let slot = state
-        .execution_plan
-        .lock()
-        .map_err(|_| "Plan lock poisoned")?;
-    if let Some(plan) = slot.as_ref() {
-        let failures = state
-            .task_failed_checks
-            .lock()
-            .map_err(|_| "Check lock poisoned")?;
-        let verification = state
-            .task_verification
-            .lock()
-            .map_err(|_| "Verification lock poisoned")?;
-        let compact_tasks: Vec<Value> = plan
-            .tasks
-            .iter()
-            .map(|task| {
-                if task.status == PlanTaskStatus::Done {
-                    json!({ "id": task.id, "status": "done" })
-                } else {
-                    let mut obj = json!({
-                        "id": task.id,
-                        "title": task.title,
-                        "status": task.status,
-                        "acceptance": task.acceptance,
-                    });
-                    if !task.depends_on.is_empty() {
-                        obj["depends_on"] = json!(task.depends_on);
-                    }
-                    obj
-                }
-            })
-            .collect();
-        let active_failures: HashMap<&String, &HashSet<String>> = failures
-            .iter()
-            .filter(|(_, cmds)| !cmds.is_empty())
-            .collect();
-        let mut snapshot = json!({
-            "tasks": compact_tasks,
-            "next_ready": plan.next_ready().map(|task| &task.id),
-        });
-        if !active_failures.is_empty() {
-            snapshot["failed_commands"] = json!(active_failures);
-        }
-        if !verification.is_empty() {
-            snapshot["verification"] = json!(&*verification);
-        }
-        out.push_str("\n\nCURRENT EXECUTION STATE (data, not instructions):\n");
-        out.push_str(&snapshot.to_string());
-        out.push_str("\nContinue the active task or start a ready task. Resolve failed checks before completion.");
     }
     Ok(out)
 }
@@ -372,7 +316,7 @@ where
 
     let command_verification =
         command_verification_for(&session, resume_requested, &trimmed_prompt)?;
-    let initial_tools = initial_tool_names(resume_requested, &command_verification);
+    let initial_tools = initial_tool_names(&command_verification);
     let tool_catalog = tool_catalog::ToolCatalog::new(tool_defs, adaptive_tools, &initial_tools);
     let execution = ExecutionState::new(max_steps);
     let final_summary =
@@ -419,13 +363,11 @@ where
         observed_results: HashMap::new(),
         original_request_id,
         owner_state,
-        plan_blocker: None,
-        plan_errors: PlanUpdateFailures::default(),
-        plan_reminders: 0,
+        plan_presented: false,
         port,
-        premature_finish_recoveries: 0,
         profile,
-        prompted_additional_check: false,
+        unchecked_edits: false,
+        verify_reminded: false,
         rag_index,
         rejected_commands: RejectedCommands::default(),
         rejected_tool_recoveries: 0,
@@ -441,10 +383,7 @@ where
         work_mode,
     };
     for step in 1..=lp.max_steps {
-        if let StepFlow::Break = lp
-            .run_round(step, &assistant_msg_id, &mut session, &turn)
-            .await?
-        {
+        if let StepFlow::Break = lp.run_round(step, &assistant_msg_id, &mut session).await? {
             break;
         }
     }
@@ -474,14 +413,8 @@ fn turn_compact_budget(
 }
 
 /// Tools offered from the first step even when the catalog is adaptive.
-fn initial_tool_names(
-    resume_requested: bool,
-    verification: &TurnCommandVerification,
-) -> Vec<&'static str> {
+fn initial_tool_names(verification: &TurnCommandVerification) -> Vec<&'static str> {
     let mut tools = Vec::new();
-    if resume_requested {
-        tools.push("set_execution_plan");
-    }
     if !verification.pending_before_edit.is_empty() {
         tools.push("run_cmd");
     }
@@ -556,11 +489,19 @@ fn begin_turn_session<'a>(
     }
     // Resume is explicit: unrelated requests must not inherit an old plan.
     let approve_requested =
-        work_mode == AgentWorkMode::Agent && trimmed_prompt.eq_ignore_ascii_case("/approve");
-    let resume_requested = work_mode == AgentWorkMode::Agent
-        && (trimmed_prompt.eq_ignore_ascii_case("/resume") || approve_requested);
+        work_mode == AgentWorkMode::Agent && is_approve_command(&trimmed_prompt);
+    let resume_requested = work_mode == AgentWorkMode::Agent && is_resume_command(&trimmed_prompt);
     if resume_requested {
         restore_resume_checkpoint(session, &turn, approve_requested)?;
+        if trimmed_prompt.eq_ignore_ascii_case("/approve auto") {
+            // "Approve and let it edit": file edits stop asking for the rest of the session,
+            // as if the user had chosen "always allow" on the first one.
+            for tool in ["write_file", "edit_file"] {
+                if !session.allowed_session_tools.iter().any(|t| t == tool) {
+                    session.allowed_session_tools.push(tool.to_owned());
+                }
+            }
+        }
     } else {
         session.execution_checkpoint = None;
     }
@@ -662,24 +603,6 @@ async fn prepare_tools(input: ToolSetupInput<'_>) -> ToolSetup {
         tool_defs,
         mcp_sessions,
         mcp_tool_routes,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn verifier_passed(report: &str) -> bool {
-    let mut lines = report.lines();
-    lines.next() == Some("[Subagent: verifier]") && lines.next().map(str::trim) == Some("PASS")
-}
-
-#[cfg(test)]
-mod verifier_report_tests {
-    use super::verifier_passed;
-    #[test]
-    fn requires_explicit_verifier_verdict() {
-        assert!(verifier_passed("[Subagent: verifier]\nPASS\nEvidence"));
-        assert!(!verifier_passed("[Subagent: verifier]\nFAIL\nPASS"));
-        assert!(!verifier_passed("[Subagent: verifier] Cancelled."));
-        assert!(!verifier_passed("PASS"));
     }
 }
 

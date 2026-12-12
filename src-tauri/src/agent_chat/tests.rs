@@ -199,14 +199,6 @@ fn session_persistence_and_undo_restore_previous_file_state() {
         }],
     };
 
-    sess.messages[0].tool_calls[0].task_id = Some("a".into());
-    sess.execution_checkpoint = Some(json!({
-        "plan":{"tasks":[
-            {"id":"a","title":"A","acceptance":["edited"],"status":"done"},
-            {"id":"b","title":"B","acceptance":["tested"],"depends_on":["a"],"status":"in_progress"}
-        ]},
-        "evidence":{"a":["c1"]}, "verification":{"a":true}
-    }));
     save_session_in(&sess_dir, &mut sess).unwrap();
     fs::write(&target, "new user edit").unwrap();
     assert!(undo_tool_call_in_dir(&sess_dir, "s1", "m1", "c1").is_err());
@@ -217,10 +209,6 @@ fn session_persistence_and_undo_restore_previous_file_state() {
     assert_eq!(budget.iterations, 8);
     assert_eq!(budget.recovery_attempts, 0);
     assert!(updated.messages[0].tool_calls[0].undone);
-    let checkpoint = updated.execution_checkpoint.unwrap();
-    assert_eq!(checkpoint["plan"]["tasks"][0]["status"], "pending");
-    assert_eq!(checkpoint["plan"]["tasks"][1]["status"], "pending");
-    assert_eq!(checkpoint["verification"]["a"], false);
     assert_eq!(fs::read_to_string(&target).unwrap(), "estado original\n");
 
     let mut interrupted = load_session_in(&sess_dir, "s1").unwrap();

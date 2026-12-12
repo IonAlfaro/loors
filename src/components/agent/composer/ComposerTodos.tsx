@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { saveAgentAuxMap } from "../agentHelpers";
-import { pendingCheckpointAction } from "../../AgentExecutionCheckpoint";
+import { PlanActions, pendingCheckpointAction } from "../../AgentExecutionCheckpoint";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
 
 export function ComposerTodos({ ctx }: { ctx: AgentWorkspaceCtx }) {
@@ -47,19 +47,12 @@ export function ComposerTodos({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   </strong>
                   <div className="u-row-6 u-items-center">
                     {pending && (
-                      <button
-                        type="button"
-                        className="composer-env-pill"
+                      <PlanActions
+                        approval={pending.approval}
+                        locale={locale}
                         disabled={!session.modelPath || Boolean(input.trim()) || pendingAttachments.length > 0}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void sendTurn(pending.command, false, []);
-                        }}
-                      >
-                        {pending.approval
-                          ? (locale === "es" ? "Aprobar y ejecutar" : "Approve and run")
-                          : (locale === "es" ? "Reanudar" : "Resume")}
-                      </button>
+                        onContinue={(command) => void sendTurn(command, false, [])}
+                      />
                     )}
                     <button
                       type="button"
