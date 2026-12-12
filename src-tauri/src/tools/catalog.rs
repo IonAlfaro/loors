@@ -311,27 +311,37 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "browser_action",
-                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, hover, type into inputs, press keys, scroll, evaluate JS, audit console/network errors and take screenshots.",
+                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, double-click, hover, drag and drop, attach files to uploads, type into inputs, press keys (also chords like Control+A), scroll (also inside panels), wait for an element/text/address instead of guessing delays, hand the browser to the user for a login or CAPTCHA (handoff), evaluate JS (async allowed), manage tabs, answer JavaScript dialogs, report downloads and new tabs, audit console/network errors and take screenshots.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["goto", "snapshot", "click", "hover", "type", "select", "press", "scroll", "evaluate", "screenshot", "close"],
+                            "enum": ["goto", "snapshot", "click", "dblclick", "hover", "drag", "set_files", "wait", "handoff", "type", "select", "press", "scroll", "evaluate", "screenshot", "tabs", "new_tab", "switch_tab", "close_tab", "close"],
                             "description": "Action to run in the browser"
                         },
                         "url": { "type": "string", "description": "URL to open (required for goto or the first action)" },
-                        "selector": { "type": "string", "description": "CSS selector, snapshot index '[3]' or the visible text of the button/input" },
-                        "text": { "type": "string", "description": "Text to type (for type; the field is clicked, cleared and typed into like a person would), or the option to choose in a dropdown (for select: click cannot operate a native <select>)" },
-                        "key": { "type": "string", "description": "Key to press (Enter, Tab, Escape, ArrowDown...)" },
+                        "selector": { "type": "string", "description": "What to act on. Best: a ref from the snapshot, like [3]. Also role=button[name=\"Save\"] (add >> nth=1 to pick one of several), text=Next, a CSS selector, or the visible text of a control" },
+                        "text": { "type": "string", "description": "With handoff: what the user should do, in one sentence. Text to type (for type; the field is clicked, cleared and typed into like a person would), or the option to choose in a dropdown (for select: click cannot operate a native <select>)" },
+                        "key": { "type": "string", "description": "Key or chord to press (Enter, Tab, Escape, ArrowDown, Control+A, Shift+Tab...)" },
                         "submit": { "type": "boolean", "description": "With type: press Enter after typing (to run a search)" },
                         "x": { "type": "number", "description": "With click/hover and no selector: horizontal position in CSS pixels from the left of the page (see 'viewport' in the result), for controls the element list cannot name" },
                         "y": { "type": "number", "description": "With click/hover and no selector: vertical position in CSS pixels from the top of the page" },
-                        "direction": { "type": "string", "enum": ["down", "up"], "description": "Scroll direction" },
+                        "direction": { "type": "string", "enum": ["down", "up", "left", "right"], "description": "Scroll direction" },
+                        "to": { "type": "string", "description": "With drag: where to drop what selector picks up (a ref or locator)" },
+                        "files": { "type": "array", "items": { "type": "string" }, "description": "With set_files: workspace-relative paths of the files to attach to the file input in selector" },
+                        "until_url": { "type": "string", "description": "With wait: part of the page address to wait for (after a redirect or login)" },
+                        "state": { "type": "string", "enum": ["visible", "hidden"], "description": "With wait: wait for the selector or text to appear (visible, default) or to go away (hidden)" },
+                        "timeout": { "type": "number", "description": "With wait: milliseconds to wait at most (default 10000, max 60000)" },
+                        "steps": { "type": "array", "items": { "type": "object" }, "description": "Several actions in one call (at most 12), each an object with the same fields as a single call, for example [{\"action\":\"type\",\"selector\":\"[3]\",\"text\":\"ana\"},{\"action\":\"click\",\"selector\":\"[4]\"}]. They run in order and stop at the first one that fails; you get the page as the last step left it. Refs stay valid for as long as their page does not reload, so use them from your latest snapshot. Do not batch steps that depend on seeing what the previous one changed. action may be left out of the outer call" },
+                        "scope": { "type": "string", "enum": ["viewport", "full"], "description": "With snapshot: what to list. viewport (default) is what is on screen; full is the whole page. A ref in selector lists just that element and what is inside it (for example an iframe)" },
+                        "tab": { "type": "string", "description": "Tab name from the result's tabs list (for example t2), for switch_tab and close_tab" },
+                        "dialog": { "type": "string", "enum": ["accept", "dismiss"], "description": "Answer to a JavaScript dialog (alert/confirm/prompt) that blocks the page; for a prompt pass the answer in text" },
+                        "amount": { "type": "number", "description": "With scroll: pixels to scroll (default 600). Use x and y to scroll a panel instead of the page" },
                         "script": { "type": "string", "description": "JS code to run (for evaluate)" },
                         "screenshotPath": { "type": "string", "description": "Relative path where the PNG screenshot is saved" }
                     },
-                    "required": ["action"]
+                    "required": []
                 }
             }
         }));

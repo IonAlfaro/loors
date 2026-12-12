@@ -239,3 +239,292 @@ pub(super) async fn validate_agent_navigation(raw: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Starts, or restarts, the observer of this browser. Without it the agent still works, but dialogs,
+/// popups, downloads and page errors go unseen.
+pub(super) async fn ensure_watcher(session: &mut PersistentBrowser) {
+    let alive = session
+        .watcher
+        .as_ref()
+        .map(Watcher::is_alive)
+        .unwrap_or(false);
+    if alive {
+        return;
+    }
+    session.watcher = Watcher::start(session.port).await.ok();
+}
+
+/// The short name the agent uses for a tab; assigned the first time the tab is mentioned.
+pub(super) fn tab_label(session: &mut PersistentBrowser, target_id: &str) -> String {
+    let next = session.next_tab_label;
+    let number = *session
+        .tab_labels
+        .entry(target_id.to_string())
+        .or_insert(next);
+    if number == next {
+        session.next_tab_label += 1;
+    }
+    format!("t{number}")
+}
+
+/// The tabs of this conversation as the agent sees them.
+pub(super) async fn agent_tabs(session: &mut PersistentBrowser, session_key: &str) -> Vec<Value> {
+    let tabs = list_cdp_tabs_for_session(session, session_key).await;
+    tabs.into_iter()
+        .map(|t| {
+            let label = tab_label(session, &t.id);
+            json!({ "tab": label, "title": t.title, "url": t.url, "active": t.active })
+        })
+        .collect()
+}
+
+/// Most tabs one conversation may keep open; more than this slows the browser and loses the thread.
+pub(super) const MAX_TABS: usize = 8;
+
+/// One line about the tabs: how many, which one is active, and when it is time to close some.
+pub(super) fn tab_summary(tabs: &[Value]) -> String {
+    let active = tabs
+        .iter()
+        .find(|t| t["active"] == true)
+        .map(|t| {
+            format!(
+                " Active: {} ({}).",
+                t["tab"].as_str().unwrap_or("?"),
+                t["url"].as_str().unwrap_or("")
+            )
+        })
+        .unwrap_or_default();
+    let advice = if tabs.len() >= MAX_TABS {
+        format!(" Limit is {MAX_TABS}: close tabs you are done with (close_tab) before opening more.")
+    } else if tabs.len() > 3 {
+        " Close tabs you are done with (close_tab).".to_string()
+    } else {
+        String::new()
+    };
+    format!("{} tabs open.{active}{advice}", tabs.len())
+}
+
+fn owned_tab_by_name(
+    session: &mut PersistentBrowser,
+    session_key: &str,
+    name: &str,
+) -> Option<String> {
+    let owned = session
+        .session_tabs
+        .get(session_key)
+        .cloned()
+        .unwrap_or_default();
+    let wanted = name.trim();
+    owned.into_iter().find(|id| {
+        id == wanted
+            || id.starts_with(wanted) && wanted.len() >= 6
+            || tab_label(session, id).eq_ignore_ascii_case(wanted)
+    })
+}
+
+/// Opens a blank tab for this conversation and makes it the active one.
+pub(super) async fn agent_new_tab(
+    session: &mut PersistentBrowser,
+    session_key: &str,
+) -> Result<(), String> {
+    let open = session
+        .session_tabs
+        .get(session_key)
+        .map(Vec::len)
+        .unwrap_or(0);
+    if open >= MAX_TABS {
+        return Err(format!(
+            "Tab limit reached ({MAX_TABS} open). Close tabs you no longer need with close_tab, or reuse one with switch_tab."
+        ));
+    }
+    let client = http_client();
+    let endpoint = format!("http://127.0.0.1:{}/json/new?about:blank", session.port);
+    let resp = client
+        .put(&endpoint)
+        .send()
+        .await
+        .or(client.get(&endpoint).send().await)
+        .map_err(|e| format!("Failed to open a tab: {e}"))?;
+    let tab: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid new-tab reply: {e}"))?;
+    let id = tab
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("The new tab has no id")?
+        .to_string();
+    let ws = tab
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .ok_or("The new tab has no debugger address")?
+        .to_string();
+    session
+        .session_tabs
+        .entry(session_key.to_string())
+        .or_default()
+        .push(id.clone());
+    session
+        .session_active_tab
+        .insert(session_key.to_string(), id.clone());
+    tab_label(session, &id);
+    session.active_target_id = id;
+    session.ws_url = ws;
+    session.current_url = "about:blank".to_string();
+    session.last_page_url.clear();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    Ok(())
+}
+
+/// Makes another tab of this conversation the one the agent works in.
+pub(super) async fn agent_switch_tab(
+    session: &mut PersistentBrowser,
+    session_key: &str,
+    name: &str,
+) -> Result<(), String> {
+    let id = owned_tab_by_name(session, session_key, name).ok_or_else(|| {
+        format!("There is no tab '{name}'. Use action \"tabs\" to list the open ones.")
+    })?;
+    let client = http_client();
+    let pages: Vec<Value> = client
+        .get(format!("http://127.0.0.1:{}/json/list", session.port))
+        .send()
+        .await
+        .map_err(|e| format!("Browser not reachable: {e}"))?
+        .json()
+        .await
+        .unwrap_or_default();
+    let page = pages
+        .into_iter()
+        .find(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        .ok_or_else(|| format!("Tab '{name}' was closed."))?;
+    let ws = page
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .ok_or("That tab cannot be driven")?
+        .to_string();
+    session.active_target_id = id.clone();
+    session
+        .session_active_tab
+        .insert(session_key.to_string(), id.clone());
+    session.ws_url = ws;
+    session.current_url = page
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("about:blank")
+        .to_string();
+    let _ = client
+        .get(format!(
+            "http://127.0.0.1:{}/json/activate/{id}",
+            session.port
+        ))
+        .send()
+        .await;
+    Ok(())
+}
+
+/// Closes a tab of this conversation (the active one by default). The last tab cannot be closed.
+pub(super) async fn agent_close_tab(
+    session: &mut PersistentBrowser,
+    session_key: &str,
+    name: Option<&str>,
+) -> Result<String, String> {
+    let owned_count = session
+        .session_tabs
+        .get(session_key)
+        .map(Vec::len)
+        .unwrap_or(0);
+    if owned_count <= 1 {
+        return Err(
+            "This is the only open tab. Use goto to open another page in it instead.".into(),
+        );
+    }
+    let id = match name {
+        Some(name) => owned_tab_by_name(session, session_key, name).ok_or_else(|| {
+            format!("There is no tab '{name}'. Use action \"tabs\" to list the open ones.")
+        })?,
+        None => session
+            .session_active_tab
+            .get(session_key)
+            .cloned()
+            .ok_or("There is no active tab")?,
+    };
+    let label = tab_label(session, &id);
+    let _ = http_client()
+        .get(format!("http://127.0.0.1:{}/json/close/{id}", session.port))
+        .send()
+        .await;
+    if let Some(owned) = session.session_tabs.get_mut(session_key) {
+        owned.retain(|t| t != &id);
+    }
+    if session.session_active_tab.get(session_key) == Some(&id) {
+        session.session_active_tab.remove(session_key);
+    }
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let _ = ensure_session_tab(session, session_key, false).await;
+    Ok(label)
+}
+
+/// Adds the tabs a page of this conversation opened to its tabs. Returns `(label, url)` for each one
+/// kept, and the addresses of the ones closed because the conversation was at its tab limit.
+pub(super) async fn adopt_popups(
+    session: &mut PersistentBrowser,
+    session_key: &str,
+    popups: &[PopupInfo],
+) -> (Vec<(String, String)>, Vec<String>) {
+    if popups.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let live = list_cdp_tabs(session.port, &session.active_target_id).await;
+    let mut adopted = Vec::new();
+    let mut closed = Vec::new();
+    for popup in popups {
+        let owned = session
+            .session_tabs
+            .get(session_key)
+            .cloned()
+            .unwrap_or_default();
+        if !owned.contains(&popup.opener_id) {
+            continue;
+        }
+        let Some(tab) = live.iter().find(|t| t.id == popup.target_id) else {
+            continue;
+        };
+        // Past the limit a popup is closed instead of kept: nobody asked for it and it would pile up.
+        if !owned.contains(&popup.target_id) && owned.len() >= MAX_TABS {
+            let _ = http_client()
+                .get(format!(
+                    "http://127.0.0.1:{}/json/close/{}",
+                    session.port, popup.target_id
+                ))
+                .send()
+                .await;
+            closed.push(tab.url.clone());
+            continue;
+        }
+        if !owned.contains(&popup.target_id) {
+            session
+                .session_tabs
+                .entry(session_key.to_string())
+                .or_default()
+                .push(popup.target_id.clone());
+        }
+        adopted.push((tab_label(session, &popup.target_id), tab.url.clone()));
+    }
+    (adopted, closed)
+}
+
+/// Adopts every popup that the conversation's tabs opened and that no result has reported yet.
+/// Adopting is idempotent, so this is safe to call whenever the tab list is about to be shown.
+pub(super) async fn adopt_pending_popups(session: &mut PersistentBrowser, session_key: &str) {
+    let Some(view) = session.watcher.as_ref().map(Watcher::view) else {
+        return;
+    };
+    let owned = session
+        .session_tabs
+        .get(session_key)
+        .cloned()
+        .unwrap_or_default();
+    let popups: Vec<PopupInfo> = owned.iter().flat_map(|tab| view.popups_since(0, tab)).collect();
+    adopt_popups(session, session_key, &popups).await;
+}

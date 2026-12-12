@@ -16,16 +16,28 @@ use tokio_tungstenite::tungstenite::Message;
 
 mod capture;
 mod cdp;
+mod conn;
 mod events;
+mod frames;
+mod handoff;
 mod launch;
 mod portable;
+mod refs;
+mod resolve;
+mod snapshot;
 mod tabs;
+mod watcher;
 use self::capture::*;
 use self::cdp::*;
+use self::conn::*;
 pub use self::events::*;
 use self::launch::*;
 pub(in crate::tools) use self::portable::*;
+use self::refs::TabRefs;
+use self::resolve::*;
+use self::snapshot::*;
 use self::tabs::*;
+use self::watcher::*;
 
 mod interact;
 pub use interact::browser_interact;
@@ -74,11 +86,126 @@ pub async fn shutdown_browser() {
     }
 }
 
+/// The most steps one batch may hold.
+const MAX_BATCH_STEPS: usize = 12;
+
+/// Runs a list of actions in order and answers once: with what the last one left on the page, or with
+/// the step that failed (the rest are not run, because they were written for a page that did not
+/// turn out as expected).
+async fn run_browser_batch(workspace: &str, args: &Value, steps: &[Value]) -> String {
+    if steps.is_empty() || steps.len() > MAX_BATCH_STEPS {
+        return json!({
+            "ok": false,
+            "error": format!("steps must hold between 1 and {MAX_BATCH_STEPS} actions."),
+        })
+        .to_string();
+    }
+    let mut done: Vec<Value> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let Some(mut step_args) = step.as_object().cloned() else {
+            return json!({ "ok": false, "error": format!("Step {} is not an object.", index + 1), "steps_done": index }).to_string();
+        };
+        if step_args.contains_key("steps") || step_args.get("action").and_then(Value::as_str) == Some("close") {
+            return json!({ "ok": false, "error": format!("Step {} cannot be a batch or a close.", index + 1), "steps_done": index }).to_string();
+        }
+        // Tab and screenshot choices of the batch apply to every step that does not set its own.
+        for key in ["tab", "screenshotPath"] {
+            if let (Some(v), false) = (args.get(key), step_args.contains_key(key)) {
+                step_args.insert(key.to_string(), v.clone());
+            }
+        }
+        let last = index + 1 == steps.len();
+        if !last {
+            step_args.insert("_quiet".to_string(), json!(true));
+        }
+        let raw = Box::pin(run_browser_action(workspace, &Value::Object(step_args))).await;
+        let mut result: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "ok": false, "error": raw }));
+        let ok = result["ok"] == true && result["error"].is_null();
+        let note = result["action_note"].as_str().unwrap_or("").to_string();
+        let blocked = result.get("dialog").map(|d| !d.is_null()).unwrap_or(false);
+        if !ok || last || blocked {
+            result["steps_done"] = json!(if ok { index + 1 } else { index });
+            result["steps_total"] = json!(steps.len());
+            if !ok {
+                result["failed_step"] = json!(index + 1);
+            } else if blocked && !last {
+                result["warning"] = json!(format!(
+                    "Stopped after step {} because a dialog opened; the remaining steps were not run.",
+                    index + 1
+                ));
+            }
+            result["steps"] = json!(done);
+            return result.to_string();
+        }
+        done.push(json!({ "step": index + 1, "action": step["action"], "note": note }));
+    }
+    json!({ "ok": true }).to_string()
+}
+
+/// Gives the browser to the user until they say they are done (or the time runs out), then reports
+/// the page as they left it. The browser is not locked meanwhile: the panel drives it.
+async fn run_handoff(workspace: &str, args: &Value) -> String {
+    let message = args
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("The agent needs you to continue in the browser.");
+    let session_key = args
+        .get("__session_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("default");
+    let timeout_ms = args
+        .get("timeout")
+        .and_then(Value::as_u64)
+        .unwrap_or(600_000)
+        .clamp(10_000, 1_800_000);
+    // Show the page first, so the person sees what they are being asked about.
+    let mut look = json!({ "action": "snapshot", "__session_id": session_key });
+    if let Some(tab) = args.get("tab") {
+        look["tab"] = tab.clone();
+    }
+    let before: Value = serde_json::from_str(&Box::pin(run_browser_action(workspace, &look)).await)
+        .unwrap_or(Value::Null);
+    if before["ok"] != true {
+        return before.to_string();
+    }
+    let url = before["url"].as_str().unwrap_or("").to_string();
+    let ended = match handoff::wait_for_person(session_key, message, &url, Duration::from_millis(timeout_ms)).await {
+        Ok(ended) => ended,
+        Err(err) => return json!({ "ok": false, "error": err }).to_string(),
+    };
+    let mut after: Value = serde_json::from_str(&Box::pin(run_browser_action(workspace, &look)).await)
+        .unwrap_or(Value::Null);
+    after["handoff"] = match ended {
+        handoff::Ended::Resumed => {
+            after["action_note"] = json!("The user finished and handed the browser back. Everything you knew about the page may have changed: read the snapshot.");
+            json!("resumed")
+        }
+        handoff::Ended::TimedOut(waited) => {
+            after["action_note"] = json!(format!(
+                "The user did not finish within {} s. You can handoff again or continue without them.",
+                waited.as_secs()
+            ));
+            json!("timed_out")
+        }
+    };
+    after.to_string()
+}
+
 pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
+    if let Some(steps) = args.get("steps").and_then(Value::as_array) {
+        return run_browser_batch(workspace, args, steps).await;
+    }
     let action = args
         .get("action")
         .and_then(|v| v.as_str())
         .unwrap_or("snapshot");
+
+    if action == "handoff" {
+        return run_handoff(workspace, args).await;
+    }
 
     if action == "close" {
         shutdown_browser().await;
@@ -159,7 +286,7 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         if req_url.is_none() {
             return json!({
                 "ok": false,
-                "error": "Proporciona 'url' en la primera llamada a browser_action (ej. action='goto', url='https://...')."
+                "error": "Provide 'url' on the first browser_action call (for example action='goto', url='https://...')."
             })
             .to_string();
         }
@@ -185,26 +312,89 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
     if let Err(err) = ensure_session_tab(session, agent_session_key, true).await {
         return json!({ "ok": false, "error": err }).to_string();
     }
+    ensure_watcher(session).await;
+
+    // Tab management never touches the page itself; `new_tab` with a url and `switch_tab` go on to
+    // navigate or to show the page they landed on.
+    let mut action = action;
+    let tab_name = args
+        .get("tab")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    match action {
+        "tabs" => {
+            adopt_pending_popups(session, agent_session_key).await;
+            let tabs = agent_tabs(session, agent_session_key).await;
+            return json!({ "ok": true, "tabs_status": tab_summary(&tabs), "tabs": tabs }).to_string();
+        }
+        "new_tab" => {
+            if let Err(err) = agent_new_tab(session, agent_session_key).await {
+                return json!({ "ok": false, "error": err }).to_string();
+            }
+            if req_url.is_some() {
+                action = "goto";
+            } else {
+                let tabs = agent_tabs(session, agent_session_key).await;
+                return json!({ "ok": true, "action_note": "Opened a blank tab and switched to it.", "tabs_status": tab_summary(&tabs), "tabs": tabs }).to_string();
+            }
+        }
+        "switch_tab" => {
+            let Some(name) = tab_name else {
+                return json!({ "ok": false, "error": "switch_tab needs 'tab' (for example \"t2\"); action \"tabs\" lists them." }).to_string();
+            };
+            if let Err(err) = agent_switch_tab(session, agent_session_key, name).await {
+                return json!({ "ok": false, "error": err }).to_string();
+            }
+            action = "snapshot";
+        }
+        "close_tab" => {
+            return match agent_close_tab(session, agent_session_key, tab_name).await {
+                Ok(label) => {
+                    let tabs = agent_tabs(session, agent_session_key).await;
+                    json!({ "ok": true, "action_note": format!("Closed tab {label}."), "tabs_status": tab_summary(&tabs), "tabs": tabs }).to_string()
+                }
+                Err(err) => json!({ "ok": false, "error": err }).to_string(),
+            };
+        }
+        _ => {}
+    }
+
     let coordinate = |name: &str| args.get(name).and_then(Value::as_f64);
+    let mut files = Vec::new();
+    for item in args.get("files").and_then(Value::as_array).into_iter().flatten() {
+        let Some(rel) = item.as_str() else { continue };
+        match super::resolve_safe_path(workspace, rel) {
+            Ok(path) if path.is_file() => files.push(path),
+            Ok(_) => return json!({ "ok": false, "error": format!("File not found in the workspace: {rel}") }).to_string(),
+            Err(err) => return json!({ "ok": false, "error": err }).to_string(),
+        }
+    }
     let extras = drive::ActionExtras {
+        until_url: args.get("until_url").and_then(Value::as_str).unwrap_or("").to_string(),
+        timeout_ms: args.get("timeout").and_then(Value::as_u64).unwrap_or(0),
+        state: args.get("state").and_then(Value::as_str).unwrap_or("visible").to_string(),
+        to: args.get("to").and_then(Value::as_str).unwrap_or("").to_string(),
+        files,
         point: coordinate("x").zip(coordinate("y")),
         submit: args.get("submit").and_then(Value::as_bool).unwrap_or(false),
+        amount: coordinate("amount"),
     };
-    let res = drive_cdp_action(
-        session,
-        agent_session_key,
+    let request = drive::DriveRequest {
+        session_key: agent_session_key,
         action,
-        req_url,
+        url: req_url,
         selector,
         text,
         key,
         script,
         direction,
         extras,
-        &screenshot_path,
-        &state_path,
-    )
-    .await;
+        args,
+        screenshot_path: &screenshot_path,
+        state_path: &state_path,
+    };
+    let res = drive_cdp_action(session, &request).await;
 
     match res {
         Ok(val) => val.to_string(),
@@ -266,6 +456,8 @@ async fn wait_for_page_target_checked(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_v2;
 
 #[cfg(test)]
 mod cdp_endpoint_security_tests {
