@@ -311,7 +311,7 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "browser_action",
-                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, hover, type into inputs, press keys, scroll, evaluate JS, audit console/network errors and take screenshots.",
+                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, hover, type into inputs, press keys (also chords like Control+A), scroll (also inside panels), evaluate JS (async allowed), audit console/network errors and take screenshots.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -323,11 +323,12 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                         "url": { "type": "string", "description": "URL to open (required for goto or the first action)" },
                         "selector": { "type": "string", "description": "CSS selector, snapshot index '[3]' or the visible text of the button/input" },
                         "text": { "type": "string", "description": "Text to type (for type; the field is clicked, cleared and typed into like a person would), or the option to choose in a dropdown (for select: click cannot operate a native <select>)" },
-                        "key": { "type": "string", "description": "Key to press (Enter, Tab, Escape, ArrowDown...)" },
+                        "key": { "type": "string", "description": "Key or chord to press (Enter, Tab, Escape, ArrowDown, Control+A, Shift+Tab...)" },
                         "submit": { "type": "boolean", "description": "With type: press Enter after typing (to run a search)" },
                         "x": { "type": "number", "description": "With click/hover and no selector: horizontal position in CSS pixels from the left of the page (see 'viewport' in the result), for controls the element list cannot name" },
                         "y": { "type": "number", "description": "With click/hover and no selector: vertical position in CSS pixels from the top of the page" },
-                        "direction": { "type": "string", "enum": ["down", "up"], "description": "Scroll direction" },
+                        "direction": { "type": "string", "enum": ["down", "up", "left", "right"], "description": "Scroll direction" },
+                        "amount": { "type": "number", "description": "With scroll: pixels to scroll (default 600). Use x and y to scroll a panel instead of the page" },
                         "script": { "type": "string", "description": "JS code to run (for evaluate)" },
                         "screenshotPath": { "type": "string", "description": "Relative path where the PNG screenshot is saved" }
                     },

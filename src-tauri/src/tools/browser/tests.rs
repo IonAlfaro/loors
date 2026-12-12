@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 // Both tests drive and close the same process-wide browser session.
-static BROWSER_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+pub(super) static BROWSER_TEST_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
 
 #[tokio::test]
 async fn browser_action_rejects_screenshot_paths_outside_workspace() {

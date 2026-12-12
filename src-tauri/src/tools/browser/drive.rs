@@ -55,6 +55,45 @@ impl Cdp {
         cdp_eval(&mut self.ws, &mut self.next_id, expression).await
     }
 
+    /// Evaluates a script the way a console would: top-level `await` works, a returned promise is
+    /// awaited, `const` may be declared again on a later call, and a thrown error comes back as `Err`.
+    async fn eval_script(&mut self, expression: &str) -> Result<String, String> {
+        let res = self
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression": expression,
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                    "replMode": true,
+                    "userGesture": true,
+                }),
+            )
+            .await
+            .map_err(|e| {
+                if e.contains("Timed out") {
+                    "The script did not finish in time (an unresolved promise or an endless loop). Make it return sooner.".to_string()
+                } else {
+                    e
+                }
+            })?;
+        if let Some(details) = res.get("exceptionDetails") {
+            let text = details
+                .pointer("/exception/description")
+                .or_else(|| details.pointer("/exception/value"))
+                .and_then(Value::as_str)
+                .or_else(|| details.get("text").and_then(Value::as_str))
+                .unwrap_or("script error");
+            let first_line: String = text.lines().next().unwrap_or(text).chars().take(300).collect();
+            return Err(format!("JavaScript error: {first_line}"));
+        }
+        Ok(match res.pointer("/result/value") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        })
+    }
+
     async fn live_jpeg(
         &mut self,
         url: &str,
@@ -87,6 +126,8 @@ impl Cdp {
 pub(super) struct ActionExtras {
     pub(super) point: Option<(f64, f64)>,
     pub(super) submit: bool,
+    /// Pixels to scroll (default 600).
+    pub(super) amount: Option<f64>,
 }
 
 /// What the agent asked the page to do.
@@ -423,29 +464,102 @@ async fn perform_action(
             tokio::time::sleep(Duration::from_millis(650)).await;
             out.action_note = format!("Pressed key {key}");
         }
-        "scroll" => {
-            let direction = input.direction;
-            let step = if direction == "up" { -220 } else { 220 };
-            for _ in 0..3 {
-                let _ = cdp.eval(&format!("window.scrollBy(0, {step})")).await;
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                cdp.live_jpeg(
-                    current_url,
-                    "scroll",
-                    Some(format!("Scroll {direction}")),
-                    (None, None),
-                )
-                .await;
+        "scroll" => scroll(cdp, current_url, input, &mut out).await?,
+        "evaluate" if !input.script.is_empty() => match cdp.eval_script(input.script).await {
+            Ok(value) => {
+                out.eval_result = Some(value);
+                out.action_note = "Script evaluated".to_string();
             }
-            out.action_note = format!("Scroll {direction}");
-        }
-        "evaluate" if !input.script.is_empty() => {
-            out.eval_result = Some(cdp.eval(input.script).await?);
-            out.action_note = "JS evaluado".to_string();
-        }
+            Err(error) => out.action_error = Some(error),
+        },
         _ => {}
     }
     Ok(out)
+}
+
+/// Where the wheel would scroll at a point: the nearest scrollable ancestor, or the page itself.
+const SCROLL_PROBE_JS: &str = r##"((x, y) => {
+    const scrollable = (el, style) => (
+        (/(auto|scroll|overlay)/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 1) ||
+        (/(auto|scroll|overlay)/.test(style.overflowX) && el.scrollWidth > el.clientWidth + 1));
+    let el = document.elementFromPoint(x, y);
+    while (el && el !== document.body && el !== document.documentElement) {
+        if (scrollable(el, getComputedStyle(el))) {
+            const label = (el.getAttribute("aria-label") || el.id || el.tagName.toLowerCase()).slice(0, 30);
+            return JSON.stringify({ kind: "container", label, top: Math.round(el.scrollTop), left: Math.round(el.scrollLeft),
+                maxTop: Math.round(el.scrollHeight - el.clientHeight), maxLeft: Math.round(el.scrollWidth - el.clientWidth) });
+        }
+        el = el.parentElement;
+    }
+    const root = document.scrollingElement || document.documentElement;
+    return JSON.stringify({ kind: "page", label: "page", top: Math.round(root.scrollTop), left: Math.round(root.scrollLeft),
+        maxTop: Math.round(root.scrollHeight - innerHeight), maxLeft: Math.round(root.scrollWidth - innerWidth) });
+})"##;
+
+/// Scrolls with real wheel input at a point (default: the middle of the page), so scrollable panels and
+/// modals move too, not only the window. Reports where it ended up and whether it hit the end.
+async fn scroll(
+    cdp: &mut Cdp,
+    current_url: &str,
+    input: &ActionInput<'_>,
+    out: &mut ActionOutcome,
+) -> Result<(), String> {
+    let (vw, vh) = {
+        let (w, h, _) = get_preferred_viewport();
+        (w as f64, h as f64)
+    };
+    let (x, y) = input.extras.point.unwrap_or((vw / 2.0, vh / 2.0));
+    let amount = input.extras.amount.unwrap_or(600.0).clamp(10.0, 5000.0);
+    let (dx, dy) = match input.direction {
+        "up" => (0.0, -amount),
+        "left" => (-amount, 0.0),
+        "right" => (amount, 0.0),
+        _ => (0.0, amount),
+    };
+    let probe = format!("{SCROLL_PROBE_JS}({x}, {y})");
+    let read = |raw: String| serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null);
+    let before = read(cdp.eval(&probe).await?);
+    out.cursor_x = Some(x);
+    out.cursor_y = Some(y);
+    let steps = 3;
+    for _ in 0..steps {
+        cdp.call(
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": dx / steps as f64, "deltaY": dy / steps as f64 }),
+        )
+        .await?;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        cdp.live_jpeg(
+            current_url,
+            "scroll",
+            Some(format!("Scroll {}", input.direction)),
+            (None, None),
+        )
+        .await;
+    }
+    // Smooth scrolling keeps moving for a moment after the last wheel event.
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    let after = read(cdp.eval(&probe).await?);
+    let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    let vertical = dy != 0.0;
+    let (key, max_key) = if vertical { ("top", "maxTop") } else { ("left", "maxLeft") };
+    let (from, to, max) = (number(&before, key), number(&after, key), number(&after, max_key));
+    let place = after.get("label").and_then(Value::as_str).unwrap_or("page");
+    let at_end = if dy > 0.0 || dx > 0.0 { to >= max - 1.0 } else { to <= 1.0 };
+    out.action_note = if (to - from).abs() < 1.0 {
+        let edge = if at_end { "already at the end" } else { "nothing here can scroll" };
+        format!("Did not scroll {}: {edge} of the {place}", input.direction)
+    } else {
+        format!(
+            "Scrolled {} {}px in the {place} (now at {} of {}{})",
+            input.direction,
+            (to - from).abs().round(),
+            to.round(),
+            max.round(),
+            if at_end { ", the end" } else { "" }
+        )
+    };
+    Ok(())
 }
 
 async fn click_or_hover(
@@ -625,6 +739,14 @@ fn key_event_fields(key: &str) -> (String, String, u32, Option<String>) {
         "PageUp" => named("PageUp", 33, None),
         "PageDown" => named("PageDown", 34, None),
         " " | "Space" => (" ".into(), "Space".into(), 32, Some(" ".into())),
+        "Insert" => named("Insert", 45, None),
+        f if f.len() >= 2
+            && f.starts_with('F')
+            && f[1..].parse::<u32>().map(|n| (1..=12).contains(&n)).unwrap_or(false) =>
+        {
+            let n: u32 = f[1..].parse().unwrap_or(1);
+            named(f, 111 + n, None)
+        }
         single if single.chars().count() == 1 => {
             let c = single.chars().next().unwrap_or(' ');
             let upper = c.to_ascii_uppercase();
@@ -646,22 +768,92 @@ fn key_event_fields(key: &str) -> (String, String, u32, Option<String>) {
     }
 }
 
-/// A real key press (down and up) with the codes pages expect.
-async fn press_key(cdp: &mut Cdp, key: &str) {
-    let (key, code, vk, text) = key_event_fields(key);
+const MOD_ALT: u32 = 1;
+const MOD_CTRL: u32 = 2;
+const MOD_META: u32 = 4;
+const MOD_SHIFT: u32 = 8;
+
+/// Splits a combination such as `Control+Shift+A` or `ControlOrMeta+a` into its modifier mask and
+/// the key that is pressed with them. A lone `+` is the plus key.
+fn parse_key_combo(combo: &str) -> (u32, String) {
+    let combo = combo.trim();
+    if combo == "+" || !combo.contains('+') {
+        return (0, combo.to_string());
+    }
+    let (head, last) = match combo.strip_suffix('+') {
+        Some(rest) => (rest.trim_end_matches('+'), "+"),
+        None => match combo.rsplit_once('+') {
+            Some((h, l)) => (h, l),
+            None => ("", combo),
+        },
+    };
+    let mut mask = 0;
+    for part in head.split('+').filter(|p| !p.is_empty()) {
+        mask |= match part.to_ascii_lowercase().as_str() {
+            "control" | "ctrl" => MOD_CTRL,
+            "shift" => MOD_SHIFT,
+            "alt" | "option" => MOD_ALT,
+            "meta" | "cmd" | "command" | "super" => MOD_META,
+            "controlormeta" | "cmdorctrl" => {
+                if cfg!(target_os = "macos") {
+                    MOD_META
+                } else {
+                    MOD_CTRL
+                }
+            }
+            _ => 0,
+        };
+    }
+    (mask, last.to_string())
+}
+
+/// Editing commands the browser runs for a shortcut; headless Chromium does not map the key chord to
+/// them by itself.
+fn shortcut_commands(key: &str, modifiers: u32) -> Vec<&'static str> {
+    if modifiers & (MOD_CTRL | MOD_META) == 0 {
+        return Vec::new();
+    }
+    let shift = modifiers & MOD_SHIFT != 0;
+    match key.to_ascii_lowercase().as_str() {
+        "a" => vec!["selectAll"],
+        "c" => vec!["copy"],
+        "x" => vec!["cut"],
+        "v" => vec!["paste"],
+        "z" if shift => vec!["redo"],
+        "z" => vec!["undo"],
+        "y" => vec!["redo"],
+        _ => Vec::new(),
+    }
+}
+
+/// A real key press (down and up) with the codes pages expect, including chords like `Control+A`.
+async fn press_key(cdp: &mut Cdp, combo: &str) {
+    let (modifiers, key) = parse_key_combo(combo);
+    let (key, code, vk, text) = key_event_fields(&key);
+    // A chord with Control or Meta is a command, not typed text.
+    let text = if modifiers & (MOD_CTRL | MOD_META | MOD_ALT) != 0 {
+        None
+    } else {
+        text
+    };
     let mut down = json!({
         "type": if text.is_some() { "keyDown" } else { "rawKeyDown" },
         "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk,
+        "modifiers": modifiers,
     });
     if let Some(text) = &text {
         down["text"] = json!(text);
         down["unmodifiedText"] = json!(text);
     }
+    let commands = shortcut_commands(&key, modifiers);
+    if !commands.is_empty() {
+        down["commands"] = json!(commands);
+    }
     let _ = cdp.call("Input.dispatchKeyEvent", down).await;
     let _ = cdp
         .call(
             "Input.dispatchKeyEvent",
-            json!({ "type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk }),
+            json!({ "type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": modifiers }),
         )
         .await;
 }
