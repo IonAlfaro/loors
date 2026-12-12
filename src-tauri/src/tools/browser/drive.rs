@@ -78,6 +78,12 @@ impl Cdp {
 /// Optional extras of an action: a screen point to click, and whether to press Enter after typing.
 #[derive(Clone, Default)]
 pub(super) struct ActionExtras {
+    /// With `wait`: the page URL must contain this.
+    pub(super) until_url: String,
+    /// With `wait`: how long to wait, in milliseconds.
+    pub(super) timeout_ms: u64,
+    /// With `wait`: `visible` (default) or `hidden`.
+    pub(super) state: String,
     /// Where `drag` ends: a ref or locator.
     pub(super) to: String,
     /// Files for `set_files`, already checked to be inside the workspace.
@@ -483,11 +489,10 @@ async fn recover_lost_page(
     if now != "about:blank" {
         return Ok(None);
     }
-    check_navigation(
-        cdp.call("Page.navigate", json!({ "url": previous_url }))
-            .await?,
-    )?;
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let nav = cdp.call("Page.navigate", json!({ "url": previous_url })).await?;
+    let loader = nav.get("loaderId").and_then(Value::as_str).map(str::to_string);
+    check_navigation(nav)?;
+    cdp.wait_loaded(loader.as_deref(), Duration::from_secs(15)).await;
     session.current_url = previous_url.to_string();
     Ok(Some(previous_url.to_string()))
 }
@@ -528,8 +533,10 @@ async fn navigate_if_needed(
     if !should_nav {
         return Ok(());
     }
-    check_navigation(cdp.call("Page.navigate", json!({ "url": url })).await?)?;
-    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let nav = cdp.call("Page.navigate", json!({ "url": url })).await?;
+    let loader = nav.get("loaderId").and_then(Value::as_str).map(str::to_string);
+    check_navigation(nav)?;
+    cdp.wait_loaded(loader.as_deref(), Duration::from_secs(15)).await;
     session.current_url = url.to_string();
     // Emit immediate visual frame so the right Browser pane updates live right away
     if let Ok(shot) = cdp
@@ -575,7 +582,7 @@ async fn perform_action(
             type_into(cdp, ctx, current_url, input, &mut out).await?;
             if input.extras.submit && out.action_error.is_none() {
                 press_key(cdp, "Enter").await;
-                tokio::time::sleep(Duration::from_millis(700)).await;
+                cdp.settle(Duration::from_millis(3000)).await;
                 out.action_note.push_str(" and pressed Enter");
             }
         }
@@ -594,10 +601,11 @@ async fn perform_action(
         "press" if !input.key.is_empty() => {
             let key = input.key;
             press_key(cdp, key).await;
-            tokio::time::sleep(Duration::from_millis(650)).await;
+            cdp.settle(Duration::from_millis(2500)).await;
             out.action_note = format!("Pressed key {key}");
         }
         "scroll" => scroll(cdp, ctx, current_url, input, &mut out).await?,
+        "wait" => wait_for(cdp, ctx, input, &mut out).await?,
         "drag" if !input.selector.is_empty() && !input.extras.to.is_empty() => {
             drag(cdp, ctx, current_url, input, &mut out).await?
         }
@@ -1175,8 +1183,8 @@ async fn select_option(
     out.cursor_y = Some(point.y);
     let chosen = v["chosen"].as_str().unwrap_or("").to_string();
     out.target_label = Some(format!("Select {chosen}"));
-    // Sorting and filtering selects reload the results: give the page a moment before observing it.
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // Sorting and filtering selects reload the results: let the page finish before observing it.
+    cdp.settle(Duration::from_millis(3000)).await;
     cdp.live_jpeg(
         current_url,
         input.action,
@@ -1402,7 +1410,7 @@ async fn drag(
     .await?;
     out.cursor_x = Some(end.x);
     out.cursor_y = Some(end.y);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    cdp.settle(Duration::from_millis(2000)).await;
     cdp.live_jpeg(current_url, "drag", out.target_label.clone(), (out.cursor_x, out.cursor_y)).await;
     out.action_note = format!("Dragged {} to {}", from.label, to.label);
     Ok(())
@@ -1455,7 +1463,90 @@ async fn set_files(
         vec![],
     )
     .await?;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    cdp.settle(Duration::from_millis(2000)).await;
     out.action_note = format!("Attached {} file(s) to {}", files.len(), target.label);
     Ok(())
+}
+
+/// Waits for something to be true instead of guessing a delay: an element to show up or go away,
+/// text to appear, the address to change, or a script to return something true.
+async fn wait_for(
+    cdp: &mut Cdp,
+    ctx: &mut PageCtx,
+    input: &ActionInput<'_>,
+    out: &mut ActionOutcome,
+) -> Result<(), String> {
+    let x = &input.extras;
+    let gone = x.state == "hidden";
+    let condition = [!input.selector.is_empty(), !input.text.is_empty(), !x.until_url.is_empty(), !input.script.is_empty()]
+        .iter()
+        .filter(|set| **set)
+        .count();
+    if condition != 1 {
+        out.action_error = Some(
+            "wait needs exactly one condition: selector (an element), text (visible on the page), until_url (part of the address) or script (returns true). Add state \"hidden\" to wait for an element or text to go away, and timeout in milliseconds (default 10000, at most 60000)."
+                .to_string(),
+        );
+        return Ok(());
+    }
+    let timeout = Duration::from_millis(if x.timeout_ms == 0 { 10_000 } else { x.timeout_ms.min(60_000) });
+    let started = tokio::time::Instant::now();
+    let described = if !input.selector.is_empty() {
+        format!("element {}", input.selector)
+    } else if !input.text.is_empty() {
+        format!("text {:?}", input.text)
+    } else if !x.until_url.is_empty() {
+        format!("the address to contain {:?}", x.until_url)
+    } else {
+        "the script to return true".to_string()
+    };
+    loop {
+        let met = if !input.selector.is_empty() {
+            let found = match resolve(cdp, ctx, input.selector).await {
+                Ok(target) => Some(target),
+                Err(e) if e.transient => None,
+                // Ambiguous or stale: waiting will not fix it.
+                Err(e) => {
+                    out.action_error = Some(e.message);
+                    return Ok(());
+                }
+            };
+            match found {
+                Some(target) if gone => !is_visible(cdp, &target).await,
+                Some(target) => is_visible(cdp, &target).await,
+                None => gone,
+            }
+        } else if !input.text.is_empty() {
+            let probe = format!(
+                "document.body && document.body.innerText.toLowerCase().includes({})",
+                serde_json::to_string(&input.text.to_lowercase()).unwrap_or_default()
+            );
+            (cdp.eval(&probe).await? == "true") != gone
+        } else if !x.until_url.is_empty() {
+            cdp.eval("location.href").await?.contains(x.until_url.as_str())
+        } else {
+            let value = cdp.eval_script(input.script).await.unwrap_or_default();
+            !matches!(value.as_str(), "" | "false" | "0" | "null" | "undefined")
+        };
+        if met {
+            cdp.settle(Duration::from_millis(1500)).await;
+            out.action_note = format!(
+                "Waited {} ms: {}{}",
+                started.elapsed().as_millis(),
+                described,
+                if gone { " is gone" } else { " is there" }
+            );
+            return Ok(());
+        }
+        if started.elapsed() >= timeout {
+            out.action_error = Some(format!(
+                "Timed out after {} ms waiting for {}{}. Observe the page to see what it shows now.",
+                timeout.as_millis(),
+                described,
+                if gone { " to go away" } else { "" }
+            ));
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }

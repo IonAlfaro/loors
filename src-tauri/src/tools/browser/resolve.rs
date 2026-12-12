@@ -630,6 +630,14 @@ pub(super) async fn click_point(
     })
 }
 
+/// Is the element drawn with some visible area right now?
+pub(super) async fn is_visible(cdp: &mut Cdp, target: &Target) -> bool {
+    match call_fn(cdp, target, POINT_JS, vec![]).await {
+        Ok(v) => v.get("error").is_none(),
+        Err(_) => false,
+    }
+}
+
 /// After the pointer moved: is the element still there, enabled, and the thing under the pointer?
 pub(super) async fn recheck(
     cdp: &mut Cdp,

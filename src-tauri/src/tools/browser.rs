@@ -254,6 +254,9 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         }
     }
     let extras = drive::ActionExtras {
+        until_url: args.get("until_url").and_then(Value::as_str).unwrap_or("").to_string(),
+        timeout_ms: args.get("timeout").and_then(Value::as_u64).unwrap_or(0),
+        state: args.get("state").and_then(Value::as_str).unwrap_or("visible").to_string(),
         to: args.get("to").and_then(Value::as_str).unwrap_or("").to_string(),
         files,
         point: coordinate("x").zip(coordinate("y")),
