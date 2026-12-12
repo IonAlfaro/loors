@@ -231,6 +231,28 @@ mod tests {
         );
     }
 
+    /// Stops the servers a test started under its workspace when the test ends, even
+    /// if it fails. A server left running would keep its output pipe open, and on
+    /// Windows tokio reads that pipe on a blocking thread that the test's runtime
+    /// waits for when it shuts down: the test would never finish.
+    struct StopServers(PathBuf);
+
+    impl Drop for StopServers {
+        fn drop(&mut self) {
+            if let Ok(mut map) = registry().try_lock() {
+                map.retain(|(root, _), entry| {
+                    if !root.starts_with(&self.0) {
+                        return true;
+                    }
+                    if let Entry::Ready(client) = entry {
+                        client.shutdown();
+                    }
+                    false
+                });
+            }
+        }
+    }
+
     /// Runs only where clangd is installed: a real server, a real broken file.
     #[tokio::test]
     async fn clangd_reports_an_error_in_an_edited_file_and_its_fix() {
@@ -241,6 +263,7 @@ mod tests {
             eprintln!("clangd not installed; skipped");
             return;
         }
+        let _stop = StopServers(ws_path.clone());
         let file = ws_path.join("main.c");
         std::fs::write(&file, "int main(void) { return undefined_name; }\n").unwrap();
         let report = diagnostics_for_file(&ws_path, &file)
@@ -267,6 +290,7 @@ mod tests {
             eprintln!("clangd not installed; skipped");
             return;
         }
+        let _stop = StopServers(ws_path.clone());
         let header = ws_path.join("value.h");
         let main = ws_path.join("main.c");
         std::fs::write(&header, "#define VALUE 1\n").unwrap();
