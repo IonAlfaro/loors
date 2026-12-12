@@ -211,7 +211,11 @@ impl WatchView {
         self.shared
             .lock()
             .ok()
-            .and_then(|s| s.console_errors.get(target_id).map(|l| l.iter().cloned().collect()))
+            .and_then(|s| {
+                s.console_errors
+                    .get(target_id)
+                    .map(|l| l.iter().cloned().collect())
+            })
             .unwrap_or_default()
     }
 
@@ -219,7 +223,11 @@ impl WatchView {
         self.shared
             .lock()
             .ok()
-            .and_then(|s| s.network_errors.get(target_id).map(|l| l.iter().cloned().collect()))
+            .and_then(|s| {
+                s.network_errors
+                    .get(target_id)
+                    .map(|l| l.iter().cloned().collect())
+            })
             .unwrap_or_default()
     }
 
@@ -317,7 +325,8 @@ impl WatchView {
     }
 }
 
-type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn send_raw(
     ws: &mut Ws,
@@ -360,7 +369,10 @@ async fn run(
         ),
     ];
     for (method, params) in boot {
-        if send_raw(&mut ws, &mut next_id, method, params, None).await.is_err() {
+        if send_raw(&mut ws, &mut next_id, method, params, None)
+            .await
+            .is_err()
+        {
             break;
         }
     }
@@ -448,7 +460,11 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, value: &Value) -> Option<String> {
                         PopupInfo {
                             target_id: info.get("targetId").and_then(Value::as_str)?.to_string(),
                             opener_id: opener.to_string(),
-                            url: info.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+                            url: info
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
                         },
                     ));
                     if s.popups.len() > MAX_POPUPS {
@@ -476,7 +492,13 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, value: &Value) -> Option<String> {
         }
         "Page.javascriptDialogOpening" => {
             let target = target_of(&s, session)?;
-            let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+            let text = |key: &str| {
+                params
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            };
             s.dialogs.insert(
                 target,
                 DialogInfo {
@@ -509,15 +531,26 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, value: &Value) -> Option<String> {
                         args.iter()
                             .map(|a| {
                                 a.get("value")
-                                    .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
-                                    .or_else(|| a.get("description").and_then(Value::as_str).map(str::to_string))
+                                    .map(|v| {
+                                        v.as_str()
+                                            .map(str::to_string)
+                                            .unwrap_or_else(|| v.to_string())
+                                    })
+                                    .or_else(|| {
+                                        a.get("description")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string)
+                                    })
                                     .unwrap_or_default()
                             })
                             .collect::<Vec<_>>()
                             .join(" ")
                     })
                     .unwrap_or_default();
-                push_capped(s.console_errors.entry(target).or_default(), short(&text, 240));
+                push_capped(
+                    s.console_errors.entry(target).or_default(),
+                    short(&text, 240),
+                );
             }
         }
         "Runtime.exceptionThrown" => {
@@ -530,7 +563,10 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, value: &Value) -> Option<String> {
                 .unwrap_or("JS Error");
             let first = text.lines().next().unwrap_or(text);
             let place = details.get("url").and_then(Value::as_str).unwrap_or("");
-            let line = details.get("lineNumber").and_then(Value::as_u64).unwrap_or(0);
+            let line = details
+                .get("lineNumber")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             let entry = if place.is_empty() {
                 short(first, 240)
             } else {
@@ -540,7 +576,10 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, value: &Value) -> Option<String> {
         }
         "Network.requestWillBeSent" => {
             let id = params.get("requestId").and_then(Value::as_str)?.to_string();
-            let url = params.pointer("/request/url").and_then(Value::as_str)?.to_string();
+            let url = params
+                .pointer("/request/url")
+                .and_then(Value::as_str)?
+                .to_string();
             if s.requests.insert(id.clone(), url).is_none() {
                 s.request_order.push_back(id);
             }
@@ -551,8 +590,14 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, value: &Value) -> Option<String> {
             }
         }
         "Network.responseReceived" => {
-            let status = params.pointer("/response/status").and_then(Value::as_u64).unwrap_or(0);
-            let url = params.pointer("/response/url").and_then(Value::as_str).unwrap_or("");
+            let status = params
+                .pointer("/response/status")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let url = params
+                .pointer("/response/url")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if status >= 400 && !url.ends_with("/favicon.ico") {
                 let target = target_of(&s, session)?;
                 push_capped(
@@ -562,11 +607,20 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, value: &Value) -> Option<String> {
             }
         }
         "Network.loadingFailed" => {
-            let canceled = params.get("canceled").and_then(Value::as_bool).unwrap_or(false);
-            let error = params.get("errorText").and_then(Value::as_str).unwrap_or("");
+            let canceled = params
+                .get("canceled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let error = params
+                .get("errorText")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if !canceled && !error.contains("ERR_ABORTED") {
                 let target = target_of(&s, session)?;
-                let id = params.get("requestId").and_then(Value::as_str).unwrap_or("");
+                let id = params
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let url = s.requests.get(id).cloned().unwrap_or_default();
                 if !url.ends_with("/favicon.ico") {
                     push_capped(
@@ -584,8 +638,16 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, value: &Value) -> Option<String> {
                 seq,
                 DownloadInfo {
                     guid,
-                    url: params.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
-                    suggested: params.get("suggestedFilename").and_then(Value::as_str).unwrap_or("download").to_string(),
+                    url: params
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    suggested: params
+                        .get("suggestedFilename")
+                        .and_then(Value::as_str)
+                        .unwrap_or("download")
+                        .to_string(),
                     state: "inProgress".to_string(),
                     bytes: 0,
                 },
@@ -596,8 +658,15 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, value: &Value) -> Option<String> {
         }
         "Browser.downloadProgress" => {
             let guid = params.get("guid").and_then(Value::as_str)?;
-            let state = params.get("state").and_then(Value::as_str).unwrap_or("inProgress").to_string();
-            let received = params.get("receivedBytes").and_then(Value::as_f64).unwrap_or(0.0) as u64;
+            let state = params
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("inProgress")
+                .to_string();
+            let received = params
+                .get("receivedBytes")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as u64;
             for (_, d) in s.downloads.iter_mut() {
                 if d.guid == guid {
                     d.state = state.clone();

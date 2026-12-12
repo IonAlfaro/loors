@@ -538,8 +538,8 @@ async fn local_model_tool_benchmark() -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
-/// Real-model trial of a build request: the agent must plan and produce the file with its
-/// tools in an empty workspace, not paste the program into the chat.
+// Real-model trial of a build request: the agent must plan and produce the file with its
+// tools in an empty workspace, not paste the program into the chat.
 
 /// The event handler of a real build run: logs every event, answers questions, and approves
 /// only what the scratch workspace can take (file tools, read-only checks, the browser).

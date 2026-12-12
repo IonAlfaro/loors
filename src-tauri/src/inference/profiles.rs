@@ -215,7 +215,14 @@ pub fn selected_projector(configured: &str, model_path: &str) -> Option<String> 
 }
 
 fn projector_beside(model: &Path) -> Option<String> {
-    if crate::models::is_gguf_projector(&model.to_string_lossy()) {
+    // Judge by the file name alone: folders are not part of it, and Windows separates them
+    // with `\`, which the name check does not split on.
+    let file_name = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    if crate::models::is_gguf_projector(&file_name(model)) {
         return None;
     }
     let folder = model.parent()?;
@@ -227,13 +234,11 @@ fn projector_beside(model: &Path) -> Option<String> {
                 .ok()?
                 .filter_map(Result::ok)
                 .map(|entry| entry.path())
-                .filter(|path| {
-                    path.is_file() && crate::models::is_gguf_projector(&path.to_string_lossy())
-                })
+                .filter(|path| path.is_file() && crate::models::is_gguf_projector(&file_name(path)))
                 .collect();
             // Several precisions of one projector: take the most compact that keeps quality.
             found.sort_by_key(|path| {
-                let name = path.to_string_lossy().to_ascii_lowercase();
+                let name = file_name(path);
                 (
                     !name.contains("f16") || name.contains("bf16"),
                     !name.contains("bf16"),
