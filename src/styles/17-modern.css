@@ -1,47 +1,45 @@
 /* =====================================================================
-   Default style: calm and modern. Last in the cascade, and scoped to
-   [data-ui="modern"] so the "Terminal" style (themes/terminal.css) never
-   has to undo it. Sans for the interface and reading; monospace kept for
-   code, paths, commands and tool output.
+   Default style: Material 3. Last in the cascade and scoped to
+   [data-ui="modern"], so the "Terminal" style (themes/terminal.css) never
+   has to undo it. Rules are written as :root[data-ui="modern"] so they win
+   over the component sheets without !important.
+
+   The system, in short:
+   - Colour roles come from the tokens (--md-*). Surfaces are told apart by
+     tone (surface < container-low < container < high < highest), not lines.
+   - Interaction is a state layer: on-surface at 8% on hover, 10% pressed.
+   - Shapes: full pills for buttons, chips 8, cards 12, menus 12, sheets and
+     dialogs 28. Selection is the secondary container, never a border.
+   - Type: Roboto when present; weights 400 for reading, 500 for labels.
    ===================================================================== */
 
 :root[data-ui="modern"] {
-  caret-color: var(--accent);
+  caret-color: var(--md-primary);
+  --control-r: var(--r-pill);
+  --chip-r: var(--r-sm);
+  --card-r: var(--r-md);
+  --fill: var(--md-surface-container-high);
+  --fill-hover: var(--md-surface-container-highest);
+  --selected: var(--md-secondary-container);
+  --on-selected: var(--md-on-secondary-container);
+  --hairline: 1px solid var(--md-outline-variant);
+  --motion: 200ms var(--ease-emphasized);
 }
 
-[data-ui="modern"] button,
-[data-ui="modern"] input,
-[data-ui="modern"] select,
-[data-ui="modern"] textarea,
-[data-ui="modern"] optgroup {
+[data-ui="modern"] :is(button, input, select, textarea, optgroup) {
   font-family: inherit;
 }
-
-[data-ui="modern"] pre,
-[data-ui="modern"] code,
-[data-ui="modern"] kbd,
-[data-ui="modern"] samp,
-[data-ui="modern"] .activity-tool-target,
-[data-ui="modern"] .activity-tool-body,
-[data-ui="modern"] .diag-log {
+[data-ui="modern"] :is(pre, code, kbd, samp, .activity-tool-target, .activity-tool-body, .diag-log) {
   font-family: var(--mono);
   font-feature-settings: "calt", "zero";
 }
 
-/* ---- Motion: gentle, never on the canvas (dragging must be instant) ---- */
-[data-ui="modern"] button,
-[data-ui="modern"] a,
-[data-ui="modern"] input,
-[data-ui="modern"] select,
-[data-ui="modern"] textarea,
-[data-ui="modern"] [role="tab"],
-[data-ui="modern"] [role="menuitem"] {
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+/* ---- Motion: M3 emphasized easing; never on the canvas (dragging must be instant) */
+[data-ui="modern"] :is(button, a, input, select, textarea, [role="tab"], [role="menuitem"]) {
+  transition: background-color var(--motion), border-color var(--motion), color var(--motion),
+    box-shadow var(--motion), border-radius var(--motion);
 }
-[data-ui="modern"] .react-flow__node,
-[data-ui="modern"] .react-flow__node *,
-[data-ui="modern"] .react-flow__edge,
-[data-ui="modern"] .react-flow__edge * {
+[data-ui="modern"] :is(.react-flow__node, .react-flow__node *, .react-flow__edge, .react-flow__edge *) {
   transition: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -54,671 +52,847 @@
   }
 }
 
-/* ---- Scrollbars: thin, rounded, out of the way ------------------------- */
+/* ---- Focus: the M3 focus indicator, only for the keyboard ---------------- */
+:root[data-ui="modern"] :is(button, a, [role="tab"], [role="button"], [tabindex]):focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
+}
+
+/* ---- Scrollbars ----------------------------------------------------------- */
 [data-ui="modern"] * {
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--overlay) 18%, transparent) transparent;
+  scrollbar-color: var(--md-outline-variant) transparent;
 }
 [data-ui="modern"] ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 [data-ui="modern"] ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--overlay) 16%, transparent);
+  background: var(--md-outline-variant);
   border: 3px solid transparent;
   background-clip: padding-box;
   border-radius: 999px;
 }
 [data-ui="modern"] ::-webkit-scrollbar-thumb:hover {
-  background-color: color-mix(in srgb, var(--overlay) 28%, transparent);
-}
-
-/* ---- Chrome ----------------------------------------------------------------- */
-[data-ui="modern"] .brand {
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-[data-ui="modern"] .panel-title,
-[data-ui="modern"] .projects-title {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--muted);
-}
-
-/* ---- Buttons and chips -------------------------------------------------------- */
-[data-ui="modern"] .btn-primary,
-[data-ui="modern"] .btn-secondary,
-[data-ui="modern"] .btn-danger {
-  font-weight: 550;
-  border-radius: var(--r-md);
-}
-[data-ui="modern"] .icon-btn {
-  border-radius: var(--r-md);
-}
-[data-ui="modern"] .btn-secondary {
-  background: var(--panel-2);
-  border-color: var(--border);
-}
-[data-ui="modern"] .btn-secondary:hover:not(:disabled),
-[data-ui="modern"] .icon-btn:hover:not(:disabled) {
-  background: var(--hover);
-  border-color: var(--border-strong);
-}
-[data-ui="modern"] .chip,
-[data-ui="modern"] .pill {
-  border-radius: var(--r-pill);
-}
-[data-ui="modern"] .chip.active {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  color: var(--accent-fg);
-}
-
-/* ---- Forms --------------------------------------------------------------------- */
-[data-ui="modern"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-[data-ui="modern"] select,
-[data-ui="modern"] textarea {
-  border-radius: var(--r-md);
-}
-[data-ui="modern"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
-[data-ui="modern"] select:focus,
-[data-ui="modern"] textarea:focus {
-  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-[data-ui="modern"] input::placeholder,
-[data-ui="modern"] textarea::placeholder {
-  color: var(--subtle);
-}
-[data-ui="modern"] input[type="checkbox"],
-[data-ui="modern"] input[type="radio"],
-[data-ui="modern"] input[type="range"] {
-  accent-color: var(--accent);
-}
-
-/* ---- Modals, menus, tooltips: soft elevation ---------------------------------- */
-[data-ui="modern"] .modal-backdrop,
-[data-ui="modern"] dialog.loors-dialog::backdrop {
-  background: color-mix(in srgb, var(--shadow) 55%, transparent);
-}
-[data-ui="modern"] .modal-card {
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-xl);
-  box-shadow: var(--elev-3);
-}
-[data-ui="modern"] .modal-title {
-  font-size: var(--fs-lg);
-  font-weight: 600;
-}
-[data-ui="modern"] [role="menu"],
-[data-ui="modern"] [role="listbox"],
-[data-ui="modern"] .context-menu,
-[data-ui="modern"] .popover {
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-lg);
-  box-shadow: var(--elev-2);
-}
-[data-ui="modern"] [role="menuitem"],
-[data-ui="modern"] [role="option"] {
-  border-radius: var(--r-sm);
-}
-[data-ui="modern"] [role="menuitem"]:hover,
-[data-ui="modern"] [role="option"]:hover,
-[data-ui="modern"] [role="option"][aria-selected="true"] {
-  background: var(--hover);
-}
-[data-ui="modern"] [role="tooltip"] {
-  border-radius: var(--r-sm);
-  box-shadow: var(--elev-2);
-}
-
-/* ---- App rail and sidebar -------------------------------------------------------- */
-[data-ui="modern"] .app-rail-btn {
-  border-radius: var(--r-md);
-}
-[data-ui="modern"] .app-rail-btn.active {
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent-fg);
-}
-[data-ui="modern"] .sidebar-new-conv-btn {
-  border-radius: var(--r-md);
-}
-
-/* ---- Conversation: room to read ---------------------------------------------------- */
-[data-ui="modern"] .agent-assistant-body {
-  font-size: var(--fs-lg);
-  line-height: 1.65;
-}
-[data-ui="modern"] .agent-assistant-body .md-root {
-  font-size: var(--fs-lg);
-  line-height: 1.65;
-}
-[data-ui="modern"] .agent-assistant-body .md-root p {
-  margin-block: 0.55em;
-}
-[data-ui="modern"] .agent-assistant-body .md-root h1,
-[data-ui="modern"] .agent-assistant-body .md-root h2,
-[data-ui="modern"] .agent-assistant-body .md-root h3 {
-  letter-spacing: -0.01em;
-  line-height: 1.3;
-  margin-block: 1em 0.4em;
-}
-[data-ui="modern"] .agent-assistant-body .md-root code:not(pre code) {
-  font-size: 0.88em;
-  padding: 0.1em 0.35em;
-  border-radius: var(--r-xs);
-  background: var(--panel-3);
-}
-[data-ui="modern"] .agent-assistant-body .md-root pre {
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--panel-2);
-  font-size: var(--fs-sm);
-  line-height: 1.55;
-}
-[data-ui="modern"] .agent-user-bubble {
-  background: var(--panel-3);
-  border: 1px solid var(--border);
-  border-radius: var(--r-xl) var(--r-xl) var(--r-xs) var(--r-xl);
-}
-[data-ui="modern"] .floating-composer {
-  border: 1px solid var(--border-strong);
-  border-radius: 16px;
-  background: var(--panel);
-  box-shadow: var(--elev-2);
-}
-[data-ui="modern"] .floating-composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  box-shadow: var(--focus-ring), var(--elev-2);
-}
-
-/* ---- Tool activity: quiet log lines ------------------------------------------------ */
-[data-ui="modern"] .activity-tool-list,
-[data-ui="modern"] .activity-tool-list--grouped {
-  border-left: 1px solid var(--border);
-}
-[data-ui="modern"] .activity-tool-verb {
-  color: var(--text-2);
-  font-weight: 550;
-}
-
-/* ---- Notices ---------------------------------------------------------------------- */
-[data-ui="modern"] .notice,
-[data-ui="modern"] .hw-error {
-  border-radius: var(--r-md);
-}
-
-/* ---- Studio canvas ---------------------------------------------------------------- */
-[data-ui="modern"] .loors-node {
-  border-radius: var(--r-lg);
-  box-shadow: var(--elev-1);
-}
-[data-ui="modern"] .react-flow__controls,
-[data-ui="modern"] .react-flow__minimap {
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  box-shadow: var(--elev-1);
-}
-
-/* ---- Settings ---------------------------------------------------------------------- */
-[data-ui="modern"] .settings-nav-btn {
-  border-radius: var(--r-md);
-}
-[data-ui="modern"] .hub-tab-btn.active {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent-fg);
-}
-[data-ui="modern"] .hub-empty-box {
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--r-lg);
+  background-color: var(--md-outline);
 }
 
 /* =====================================================================
-   Apple / Google finish: glass chrome, surfaces told apart by tone
-   instead of lines, pill buttons, tinted secondary actions.
+   Surfaces: rail and drawer sit on a container tone, the work area on
+   the surface. No dividers between them.
    ===================================================================== */
-
-/* ---- Glass chrome: top bar, rail and sidebar ------------------------- */
-[data-ui="modern"] .loors-topbar,
-[data-ui="modern"] .app-rail,
-[data-ui="modern"] .loors-sidebar {
-  background: var(--surface-glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+:root[data-ui="modern"] :is(.app-rail, .loors-sidebar, .agent-sidebar, .harness-sidebar) {
+  background: var(--md-surface-container-low);
+  border-right: 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
-[data-ui="modern"] .loors-topbar {
-  border-bottom: 0.5px solid var(--border-strong);
+:root[data-ui="modern"] .app-rail {
+  background: var(--md-surface-container);
 }
-[data-ui="modern"] .app-rail,
-[data-ui="modern"] .loors-sidebar {
-  border-right: 0.5px solid var(--border-strong);
-}
-[data-ui="modern"] .loors-inspector {
-  border-left: 0.5px solid var(--border-strong);
-}
-
-/* ---- Buttons: pills; secondary actions are tinted, not outlined ------ */
-
-[data-ui="modern"] .btn-primary {
+:root[data-ui="modern"] :is(.loors-topbar, .loors-inspector) {
+  background: var(--md-surface);
   border-color: transparent;
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 35%, transparent);
-}
-[data-ui="modern"] .btn-primary:hover:not(:disabled) {
-  background: var(--accent-strong);
-}
-[data-ui="modern"] .btn-secondary {
-  background: color-mix(in srgb, var(--overlay) 8%, transparent);
-  border-color: transparent;
-  color: var(--text);
-}
-[data-ui="modern"] .btn-secondary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--overlay) 13%, transparent);
-  border-color: transparent;
-}
-[data-ui="modern"] .btn-danger {
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
-  border-color: transparent;
-  color: var(--danger-fg);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
-[data-ui="modern"] .icon-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--overlay) 9%, transparent);
-  border-color: transparent;
-}
-[data-ui="modern"] .btn-primary:active:not(:disabled),
-[data-ui="modern"] .btn-secondary:active:not(:disabled),
-[data-ui="modern"] .icon-btn:active:not(:disabled) {
-  transform: scale(0.97);
-}
-[data-ui="modern"] .chip,
-[data-ui="modern"] .pill,
-[data-ui="modern"] .composer-env-pill {
-  border-radius: var(--r-pill);
-}
-[data-ui="modern"] .chip {
-  background: color-mix(in srgb, var(--overlay) 6%, transparent);
-  border-color: transparent;
-}
-
-/* ---- Inputs: filled fields, like macOS and Material ------------------- */
-[data-ui="modern"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-[data-ui="modern"] select,
-[data-ui="modern"] textarea {
-  background-color: color-mix(in srgb, var(--overlay) 6%, transparent);
-  border-color: transparent;
-  border-radius: var(--r-md);
-}
-[data-ui="modern"] .floating-composer textarea,
-[data-ui="modern"] .diag-search input {
-  background: transparent;
-}
-
-/* ---- Navigation: soft selected pills ----------------------------------- */
-[data-ui="modern"] .app-rail-btn,
-[data-ui="modern"] .settings-nav-btn {
-  border-radius: var(--r-md);
-}
-[data-ui="modern"] .app-rail-btn:hover,
-[data-ui="modern"] .settings-nav-btn:hover {
-  background: color-mix(in srgb, var(--overlay) 7%, transparent);
-}
-[data-ui="modern"] .app-rail-btn.active,
-[data-ui="modern"] .settings-nav-btn.active {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent-fg);
-}
-[data-ui="modern"] .sidebar-new-conv-btn {
-  border: 0;
-  border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent-fg);
-  font-weight: 590;
-}
-[data-ui="modern"] .sidebar-new-conv-btn:hover {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-/* ---- Cards and choices: filled tiles --------------------------------------- */
-[data-ui="modern"] .settings-lang-card {
-  border-radius: var(--r-lg);
-  border-color: transparent;
-  background: color-mix(in srgb, var(--overlay) 5%, transparent);
-}
-[data-ui="modern"] .settings-lang-card:hover {
-  background: color-mix(in srgb, var(--overlay) 9%, transparent);
-  border-color: transparent;
-}
-[data-ui="modern"] .settings-lang-card.active {
-  background: color-mix(in srgb, var(--accent) 15%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  color: var(--text);
-}
-
-/* ---- Conversation ---------------------------------------------------------- */
-[data-ui="modern"] .agent-user-bubble {
-  background: color-mix(in srgb, var(--accent) 14%, var(--panel-2));
-  border: 0;
-  border-radius: 20px 20px 6px 20px;
-  padding: 10px 15px;
-}
-[data-ui="modern"] .floating-composer {
-  border: 0.5px solid var(--border-strong);
-  border-radius: 24px;
-  background: var(--surface-glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: var(--elev-3);
-  padding: 12px 14px;
-}
-[data-ui="modern"] .floating-composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  box-shadow: var(--focus-ring), var(--elev-3);
-}
-[data-ui="modern"] .agent-assistant-body .md-root pre {
-  border: 0;
-  border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--overlay) 5%, var(--panel));
-}
-
-/* ---- Modals and menus: big radii, glass, deep soft shadow ------------------- */
-[data-ui="modern"] .modal-card {
-  border: 0.5px solid var(--border-strong);
-  border-radius: var(--r-xl);
-  box-shadow: var(--elev-3);
-}
-[data-ui="modern"] .modal-header,
-[data-ui="modern"] .modal-footer {
-  border-color: var(--border);
-}
-[data-ui="modern"] [role="menu"],
-[data-ui="modern"] [role="listbox"],
-[data-ui="modern"] .context-menu,
-[data-ui="modern"] .popover {
-  border: 0.5px solid var(--border-strong);
-  border-radius: var(--r-lg);
-  background: var(--surface-glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: var(--elev-3);
-  padding: 4px;
-}
-[data-ui="modern"] [role="menuitem"],
-[data-ui="modern"] [role="option"] {
-  border-radius: var(--r-xs);
-}
-
-/* ---- Studio nodes: cards ------------------------------------------------------ */
-[data-ui="modern"] .loors-node {
-  border: 0.5px solid var(--border-strong);
-  border-radius: var(--r-lg);
-  box-shadow: var(--elev-2);
-}
-[data-ui="modern"] .loors-node.selected,
-[data-ui="modern"] .react-flow__node.selected .loors-node {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring), var(--elev-2);
-}
-
-/* =====================================================================
-   Harmony: one rule per kind of element, so everything rhymes.
-   Controls (buttons, pickers, tabs, segments, nav, fields): radius 8,
-   a quiet fill, no outline. Cards: radius 14, panel fill, hairline.
-   Dialogs: radius 20. Pills only for send and for tags. Selection is
-   always the same green tint, never a border.
-   ===================================================================== */
-:root[data-ui="modern"] {
-  --control-r: var(--r-sm);
-  --card-r: var(--r-lg);
-  --fill: color-mix(in srgb, var(--overlay) 6%, transparent);
-  --fill-hover: color-mix(in srgb, var(--overlay) 10%, transparent);
-  --selected: color-mix(in srgb, var(--accent) 15%, transparent);
-  --hairline: 1px solid var(--border);
-}
-
-/* ---- Controls --------------------------------------------------------- */
-[data-ui="modern"] :is(.btn-primary, .btn-secondary, .btn-danger, .icon-btn,
-  .sidebar-new-conv-btn, .zero-suggestion-btn, .composer-plus-btn, .composer-model-btn,
-  .effort-pill-btn, .composer-env-pill, .ctx-trigger-btn, .workbench-tab-btn,
-  .settings-nav-btn, .settings-lang-card, .app-rail-btn, .ws-selector-card, .hub-tab-btn,
-  .palette-tile, .harness-demo-action) {
-  border-radius: var(--control-r);
-  font-weight: 550;
-}
-[data-ui="modern"] :is(.btn-secondary, .sidebar-new-conv-btn, .zero-suggestion-btn,
-  .composer-plus-btn, .composer-model-btn, .ws-selector-card, .settings-lang-card) {
-  background: var(--fill);
-  border: 1px solid transparent;
-  color: var(--text-2);
-  box-shadow: none;
-}
-[data-ui="modern"] :is(.btn-secondary, .sidebar-new-conv-btn, .zero-suggestion-btn,
-  .composer-plus-btn, .composer-model-btn, .ws-selector-card, .settings-lang-card,
-  .icon-btn, .effort-pill-btn, .composer-env-pill, .ctx-trigger-btn, .workbench-tab-btn,
-  .palette-tile):hover:not(:disabled) {
-  background: var(--fill-hover);
-  border-color: transparent;
-  color: var(--text);
-}
-[data-ui="modern"] .sidebar-new-conv-btn,
-[data-ui="modern"] .zero-suggestion-btn {
-  color: var(--text);
-}
-[data-ui="modern"] .composer-model-btn.is-empty {
-  color: var(--accent-fg);
-}
-[data-ui="modern"] .ws-selector-card.unset {
-  border: 1px dashed var(--border-strong);
-  background: transparent;
-}
-
-/* Primary: always the same solid green */
-[data-ui="modern"] :is(.btn-primary, .harness-demo-action) {
-  background: var(--accent);
-  color: var(--on-accent);
-  border: 1px solid transparent;
-  font-weight: 600;
-}
-[data-ui="modern"] :is(.btn-primary, .harness-demo-action):hover:not(:disabled) {
-  background: var(--accent-strong);
-  color: var(--on-accent);
-}
-[data-ui="modern"] .btn-primary:disabled {
-  background: var(--fill);
-  color: var(--subtle);
-  box-shadow: none;
-  opacity: 1;
-}
-
-/* Send: the one round button */
-[data-ui="modern"] .composer-send-btn {
-  border-radius: var(--r-pill);
-  width: 32px;
-  height: 32px;
-}
-
-/* Selected: one tint everywhere */
-[data-ui="modern"] :is(.settings-nav-btn, .settings-lang-card, .app-rail-btn, .hub-tab-btn,
-  .workbench-tab-btn, .chip):is(.active, [aria-pressed="true"], [aria-selected="true"]) {
-  background: var(--selected);
-  border-color: transparent;
-  color: var(--accent-fg);
-  box-shadow: none;
-}
-
-/* Fields: filled, but titles that are editable read as text until touched */
-[data-ui="modern"] .session-title-input {
-  background: transparent;
-  font-weight: 600;
-}
-[data-ui="modern"] .session-title-input:hover {
-  background: var(--fill);
-}
-[data-ui="modern"] .session-title-input:focus {
-  background: var(--fill);
-}
-
-/* ---- Cards ------------------------------------------------------------ */
-[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic, .harness-featured-demo,
-  .harness-launcher-prompt, .rt-card, .update-notes, .io-current, .hub-empty-box) {
-  border-radius: var(--card-r);
-}
-[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic, .harness-featured-demo, .rt-card) {
-  background: var(--panel-2);
-  border: var(--hairline);
-}
-[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic):hover {
-  background: var(--panel-3);
-  border-color: var(--border-strong);
-}
-[data-ui="modern"] .harness-launcher-basic > svg:first-child {
-  color: var(--accent-fg);
-}
-
-/* Settings: the rows are a list, the choices sit together on the right */
-[data-ui="modern"] .settings-lang-grid {
-  gap: 4px;
-  padding: 3px;
-  border-radius: calc(var(--control-r) + 3px);
-  background: var(--fill);
-  border: 0;
-}
-[data-ui="modern"] .settings-lang-grid .settings-lang-card {
-  background: transparent;
-}
-[data-ui="modern"] .settings-lang-grid .settings-lang-card:is(.active, [aria-pressed="true"]) {
-  background: var(--panel-3);
-  color: var(--text);
-  box-shadow: var(--elev-1);
-}
-[data-ui="modern"] .settings-choice-stack {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-/* ---- Older, more specific rules the harmony has to win over ------------ */
-:root[data-ui="modern"] .agent-workspace-root .sidebar-new-conv-btn.is-secondary {
-  background: var(--fill);
-  border: 1px solid transparent;
-  color: var(--text);
-  border-radius: var(--control-r);
-}
-:root[data-ui="modern"] .agent-workspace-root .sidebar-new-conv-btn.is-secondary:hover {
-  background: var(--fill-hover);
-}
-:root[data-ui="modern"] input.session-title-input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-}
-:root[data-ui="modern"] input.session-title-input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):is(:hover, :focus) {
-  background: var(--fill);
-}
-:root[data-ui="modern"] .composer-model-btn.is-empty,
-:root[data-ui="modern"] .composer-bar .composer-model-btn.is-empty {
-  border-color: transparent;
-  background: var(--selected);
-  color: var(--accent-fg);
-}
-:root[data-ui="modern"] .composer-plus-btn {
-  border-color: transparent;
-}
-/* Grouped controls sit on one quiet fill instead of inside an outline */
-:root[data-ui="modern"] :is(.composer-tune-group, .workbench-tab-group) {
-  border: 0;
-  border-radius: calc(var(--control-r) + 3px);
-  background: var(--fill);
-  padding: 2px;
-}
-
-/* =====================================================================
-   Studio
-   ===================================================================== */
-/* Inspector / Workflow Designer: a segmented control, like Settings */
-:root[data-ui="modern"] .right-panel-tabs {
-  border: 0;
-  border-radius: calc(var(--control-r) + 3px);
-  background: var(--fill);
-  padding: 3px;
-  gap: 3px;
-}
-:root[data-ui="modern"] .right-panel-tab {
-  border: 0;
-  border-radius: var(--control-r);
-  font-weight: 550;
-  color: var(--muted);
-}
-:root[data-ui="modern"] .right-panel-tab.active {
-  background: var(--panel-3);
-  color: var(--text);
-  box-shadow: var(--elev-1);
-}
-
-/* Selected node: a solid accent edge with a soft ring, never dashed */
-:root[data-ui="modern"] .react-flow .loors-node.is-selected,
-:root[data-ui="modern"] .react-flow__node.selected .loors-node {
-  border: 1px solid var(--accent);
-  box-shadow: var(--focus-ring), var(--elev-2);
-}
-
-/* Editable names read as titles until touched */
-:root[data-ui="modern"] input.inspector-name:not([type="checkbox"]) {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-}
-:root[data-ui="modern"] input.inspector-name:not([type="checkbox"]):is(:hover, :focus) {
-  background: var(--fill);
-}
-
-/* A field inside a composer box is part of the box, not a box of its own */
-:root[data-ui="modern"] :is(.architect-composer-box, .floating-composer) textarea {
-  background: transparent;
-  box-shadow: none;
-  border-color: transparent;
-}
-:root[data-ui="modern"] .architect-composer-box {
-  border: 0.5px solid var(--border-strong);
-  border-radius: 18px;
-  background: var(--panel-2);
-}
-:root[data-ui="modern"] .architect-composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  box-shadow: var(--focus-ring);
-}
-
-/* Canvas toolbar floats like the composer */
-:root[data-ui="modern"] .canvas-toolbar,
-:root[data-ui="modern"] .react-flow__panel.canvas-controls {
-  border: 0.5px solid var(--border-strong);
-  border-radius: calc(var(--control-r) + 4px);
-  box-shadow: var(--elev-2);
-}
-:root[data-ui="modern"] .canvas-tool-btn {
-  border-radius: var(--control-r);
-}
-
-/* =====================================================================
-   One top bar height everywhere, so switching Agent <-> Studio keeps
-   the chrome still: agent header, sidebar top, studio tabs, right panel.
-   ===================================================================== */
+/* One top bar height everywhere, so switching Agent <-> Studio keeps the
+   chrome still: agent header, sidebar top, studio tabs, right panel. */
 :root[data-ui="modern"] :is(.agent-session-header, .sidebar-top-action, .sidebar-search,
   .harness-header, .right-panel-heading) {
   box-sizing: border-box;
   height: var(--header-h);
   min-height: var(--header-h);
   max-height: var(--header-h);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 0;
 }
 :root[data-ui="modern"] .sidebar-top-action {
   display: flex;
   align-items: center;
-  padding: 0 10px;
+  padding: 0 12px;
+  background: transparent;
 }
-:root[data-ui="modern"] .sidebar-top-action .sidebar-new-conv-btn {
+
+/* ---- Navigation rail: the icon sits in a pill indicator, the label below */
+:root[data-ui="modern"] .app-rail-btn {
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-md);
+  color: var(--md-on-surface-variant);
+  gap: 4px;
+}
+:root[data-ui="modern"] .app-rail-btn {
+  padding: 0;
+  justify-items: center;
+  justify-content: center;
+}
+:root[data-ui="modern"] .app-rail-btn > svg {
+  box-sizing: content-box;
+  padding: 5px 13px;
+  border-radius: var(--r-pill);
+  transition: background-color var(--motion), color var(--motion);
+}
+/* Rail buttons without a label (inbox, models, settings): a round icon button */
+:root[data-ui="modern"] .app-rail-btn:not(:has(.app-rail-label)) > svg {
+  padding: 9px;
+}
+:root[data-ui="modern"] .app-rail-btn:hover:not(:disabled) {
+  background: transparent;
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .app-rail-btn:hover:not(:disabled) > svg {
+  background: var(--state-hover);
+}
+:root[data-ui="modern"] .app-rail-btn:is(.active, [aria-selected="true"]) {
+  background: transparent;
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .app-rail-btn:is(.active, [aria-selected="true"]) > svg {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+:root[data-ui="modern"] .app-rail-label {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+:root[data-ui="modern"] .app-rail-btn:is(.active, [aria-selected="true"]) .app-rail-label {
+  color: var(--md-on-surface);
+}
+/* Keyboard focus stays inside the narrow rail */
+:root[data-ui="modern"] .app-rail-btn:focus-visible {
+  outline-offset: -2px;
+}
+:root[data-ui="modern"] .app-rail-btn::before,
+:root[data-ui="modern"] .app-rail-btn::after {
+  display: none;
+}
+:root[data-ui="modern"] .app-rail-sep {
+  background: var(--md-outline-variant);
+}
+
+/* ---- Navigation drawer: extended FAB on top, pill items ------------------- */
+:root[data-ui="modern"] :is(.sidebar-new-conv-btn, .agent-workspace-root .sidebar-new-conv-btn.is-secondary) {
   width: 100%;
-  height: 32px;
+  height: 40px;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  font-weight: 500;
+  font-size: var(--fs-md);
+  box-shadow: var(--elev-1);
+}
+:root[data-ui="modern"] :is(.sidebar-new-conv-btn, .agent-workspace-root .sidebar-new-conv-btn.is-secondary):hover {
+  background: color-mix(in srgb, var(--md-on-primary-container) 8%, var(--md-primary-container));
+  box-shadow: var(--elev-2);
+}
+:root[data-ui="modern"] :is(.panel-title, .projects-title) {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--md-on-surface-variant);
+}
+:root[data-ui="modern"] .project-group-header {
+  border-radius: var(--r-pill);
+  font-weight: 500;
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .project-group-header:hover {
+  background: var(--state-hover);
+}
+:root[data-ui="modern"] .project-chat-pill {
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+}
+:root[data-ui="modern"] .project-chat-pill:hover {
+  background: var(--state-hover);
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .project-chat-pill.active {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  box-shadow: none;
+}
+:root[data-ui="modern"] .project-chat-pill.active .project-chat-title {
+  color: var(--md-on-secondary-container);
+  font-weight: 500;
+}
+
+/* =====================================================================
+   Buttons
+   ===================================================================== */
+:root[data-ui="modern"] :is(.btn-primary, .btn-secondary, .btn-danger, .harness-demo-action) {
+  border-radius: var(--r-pill);
+  border: 1px solid transparent;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  box-shadow: none;
+}
+/* Filled */
+:root[data-ui="modern"] :is(.btn-primary, .harness-demo-action) {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+:root[data-ui="modern"] :is(.btn-primary, .harness-demo-action):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-on-primary) 8%, var(--md-primary));
+  color: var(--md-on-primary);
+  box-shadow: var(--elev-1);
+}
+:root[data-ui="modern"] .btn-primary:disabled {
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
+  opacity: 1;
+}
+/* Tonal */
+:root[data-ui="modern"] .btn-secondary {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+:root[data-ui="modern"] .btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-on-secondary-container) 8%, var(--md-secondary-container));
+  border-color: transparent;
+  color: var(--md-on-secondary-container);
+}
+/* Error tonal */
+:root[data-ui="modern"] .btn-danger {
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+}
+:root[data-ui="modern"] .btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-on-error-container) 8%, var(--md-error-container));
+}
+/* Standard icon buttons: round, a state layer on hover */
+:root[data-ui="modern"] :is(.icon-btn, .micro-action-btn, .canvas-tool-btn) {
+  border-color: transparent;
+  border-radius: var(--r-pill);
+  background: transparent;
+}
+:root[data-ui="modern"] :is(.icon-btn, .micro-action-btn, .canvas-tool-btn):hover:not(:disabled) {
+  background: var(--state-hover);
+  border-color: transparent;
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] :is(.btn-primary, .btn-secondary, .btn-danger, .icon-btn):active:not(:disabled) {
+  transform: none;
+  background-image: linear-gradient(var(--state-press), var(--state-press));
+}
+:root[data-ui="modern"] .icon-btn[aria-pressed="true"]:not(.panel-toggle) {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+/* ---- Chips: assist and filter chips, radius 8, outlined ------------------- */
+:root[data-ui="modern"] :is(.chip, .pill, .zero-suggestion-btn, .composer-env-pill) {
+  border-radius: var(--chip-r);
+  border: 1px solid var(--md-outline-variant);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-weight: 500;
+}
+:root[data-ui="modern"] :is(.chip, .zero-suggestion-btn, .composer-env-pill):hover {
+  background: var(--state-hover);
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] :is(.chip, .pill).active {
+  background: var(--md-secondary-container);
+  border-color: transparent;
+  color: var(--md-on-secondary-container);
+}
+
+/* ---- Segmented buttons: Files / Diff / Browser, and the Settings choices -- */
+:root[data-ui="modern"] :is(.workbench-tab-group, .settings-lang-grid) {
+  display: inline-flex;
+  gap: 0;
+  padding: 0;
+  border: 1px solid var(--md-outline);
+  border-radius: var(--r-pill);
+  background: transparent;
+  overflow: hidden;
+}
+:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--md-on-surface);
+  font-weight: 500;
+  box-shadow: none;
+}
+:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card) + :is(.workbench-tab-btn, .settings-lang-card) {
+  border-left: 1px solid var(--md-outline);
+}
+:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card):hover:not(:disabled) {
+  background: var(--state-hover);
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card):is(.active, [aria-pressed="true"]) {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  box-shadow: none;
+}
+:root[data-ui="modern"] .settings-choice-stack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* ---- Tabs: Inspector / Workflow designer, Studio tabs --------------------- */
+:root[data-ui="modern"] .right-panel-tabs {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+  gap: 4px;
+  align-self: stretch;
+}
+:root[data-ui="modern"] .right-panel-tab {
+  position: relative;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-weight: 500;
+  box-shadow: none;
+}
+:root[data-ui="modern"] .right-panel-tab:hover {
+  background: var(--state-hover);
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .right-panel-tab.active {
+  background: transparent;
+  color: var(--md-primary);
+  box-shadow: none;
+}
+:root[data-ui="modern"] .right-panel-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 0;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--md-primary);
+}
+:root[data-ui="modern"] .hub-tab-btn {
+  border-radius: var(--r-pill);
+}
+:root[data-ui="modern"] .hub-tab-btn.active {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+/* =====================================================================
+   Text fields: outlined, 2px primary when focused
+   ===================================================================== */
+:root[data-ui="modern"] :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea) {
+  background-color: transparent;
+  border: 1px solid var(--md-outline);
+  border-radius: var(--r-sm);
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea):hover:not(:focus):not(:disabled) {
+  border-color: var(--md-on-surface);
+}
+:root[data-ui="modern"] :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea):focus {
+  border-color: var(--md-primary);
+  box-shadow: inset 0 0 0 1px var(--md-primary);
+  outline: none;
+}
+:root[data-ui="modern"] :is(input, textarea)::placeholder {
+  color: var(--md-on-surface-variant);
+  opacity: 0.8;
+}
+:root[data-ui="modern"] input:is([type="checkbox"], [type="radio"], [type="range"]) {
+  accent-color: var(--md-primary);
+}
+/* Names and titles that can be edited read as text until touched */
+:root[data-ui="modern"] :is(input.session-title-input, input.inspector-name):not([type="checkbox"]) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  font-weight: 500;
+}
+:root[data-ui="modern"] :is(input.session-title-input, input.inspector-name):not([type="checkbox"]):hover {
+  background: var(--state-hover);
+  border-color: transparent;
+}
+:root[data-ui="modern"] :is(input.session-title-input, input.inspector-name):not([type="checkbox"]):focus {
+  background: transparent;
+  border-color: var(--md-primary);
+  box-shadow: inset 0 0 0 1px var(--md-primary);
+}
+/* A field inside a composer or search box is part of the box */
+:root[data-ui="modern"] :is(.architect-composer-box, .floating-composer) textarea,
+:root[data-ui="modern"] :is(.diag-search, .sidebar-search) input {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* =====================================================================
+   Dialogs, menus, tooltips
+   ===================================================================== */
+:root[data-ui="modern"] :is(.modal-backdrop, dialog.loors-dialog::backdrop) {
+  background: color-mix(in srgb, var(--scrim) 40%, transparent);
+}
+:root[data-ui="modern"] .modal-card {
+  background: var(--md-surface-container-high);
+  border: 0;
+  border-radius: var(--r-xl);
+  box-shadow: var(--elev-3);
+}
+:root[data-ui="modern"] .modal-title {
+  font-size: 20px;
+  font-weight: 400;
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] :is(.modal-header, .modal-footer) {
+  border-color: transparent;
+}
+:root[data-ui="modern"] :is([role="menu"], [role="listbox"], .context-menu, .popover) {
+  background: var(--md-surface-container);
+  border: 0;
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-2);
+  padding: 4px;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root[data-ui="modern"] :is([role="menuitem"], [role="option"]) {
+  border-radius: var(--r-sm);
+}
+:root[data-ui="modern"] :is([role="menuitem"], [role="option"]):hover {
+  background: var(--state-hover);
+}
+:root[data-ui="modern"] [role="option"][aria-selected="true"] {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+:root[data-ui="modern"] [role="tooltip"] {
+  background: var(--md-inverse-surface);
+  color: var(--md-inverse-on-surface);
+  border: 0;
+  border-radius: var(--r-xs);
+  box-shadow: none;
+}
+
+/* =====================================================================
+   Conversation
+   ===================================================================== */
+:root[data-ui="modern"] :is(.agent-assistant-body, .agent-assistant-body .md-root) {
+  font-size: var(--fs-lg);
+  line-height: 1.6;
+}
+:root[data-ui="modern"] .agent-assistant-body .md-root p {
+  margin-block: 0.55em;
+}
+:root[data-ui="modern"] .agent-assistant-body .md-root :is(h1, h2, h3) {
+  font-weight: 500;
+  line-height: 1.3;
+  margin-block: 1em 0.4em;
+}
+:root[data-ui="modern"] .agent-assistant-body .md-root code:not(pre code) {
+  font-size: 0.88em;
+  padding: 0.12em 0.4em;
+  border-radius: var(--r-xs);
+  background: var(--md-surface-container-highest);
+}
+:root[data-ui="modern"] .agent-assistant-body .md-root pre {
+  border: 0;
+  border-radius: var(--r-md);
+  background: var(--md-surface-container);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+/* The user's message: a primary-container bubble, like a sent message */
+:root[data-ui="modern"] .agent-user-bubble {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border: 0;
+  border-radius: 20px 20px 4px 20px;
+  padding: 10px 16px;
+}
+:root[data-ui="modern"] .agent-avatar {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-radius: var(--r-pill);
+}
+/* Later steps of the same answer line up with the first: one column */
+:root[data-ui="modern"] .agent-assistant-row.agent-assistant-continuation {
+  border-left: 0;
+  margin-left: 0;
+  padding-left: 0;
+}
+
+/* ---- Tool activity: an outlined card --------------------------------------- */
+:root[data-ui="modern"] .activity-tool-group {
+  border: var(--hairline);
+  border-radius: var(--card-r);
+  background: transparent;
+  padding: 0;
+  overflow: hidden;
+}
+:root[data-ui="modern"] .activity-tool-group-head {
+  border-radius: 0;
+  padding: 8px 12px;
+}
+:root[data-ui="modern"] .activity-tool-group-head:hover {
+  background: var(--state-hover);
+}
+:root[data-ui="modern"] :is(.activity-tool-list, .activity-tool-list--grouped) {
+  border-left: 0;
+}
+:root[data-ui="modern"] .activity-tool-group .activity-tool-list {
+  border-top: 0;
+  background: transparent;
+}
+:root[data-ui="modern"] .activity-tool-group .activity-tool-list:has(> .activity-tool-row) {
+  border-top: var(--hairline);
+}
+:root[data-ui="modern"] .activity-tool-group-count {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+:root[data-ui="modern"] .activity-tool-row.status-error {
+  background: color-mix(in srgb, var(--md-error) 8%, transparent);
+}
+:root[data-ui="modern"] .activity-tool-verb {
+  color: var(--md-on-surface-variant);
+  font-weight: 500;
+}
+
+/* ---- Composer: a docked search bar -------------------------------------- */
+:root[data-ui="modern"] .floating-composer {
+  border: 0;
+  border-radius: var(--r-xl);
+  background: var(--md-surface-container-high);
+  box-shadow: none;
+  padding: 12px 14px;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+:root[data-ui="modern"] .floating-composer:focus-within {
+  box-shadow: inset 0 0 0 1px var(--md-outline);
+}
+/* Pickers in the composer are assist chips; grouped ones keep their gap */
+:root[data-ui="modern"] :is(.composer-tune-group) {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  gap: 6px;
+}
+:root[data-ui="modern"] .composer-tune-group > * + * {
+  border-left: 0;
+}
+:root[data-ui="modern"] :is(.composer-model-btn, .effort-pill-btn) {
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--chip-r);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-weight: 500;
+  box-shadow: none;
+}
+:root[data-ui="modern"] .composer-bar :is(.composer-model-btn, .effort-pill-btn):hover:not(:disabled) {
+  background: var(--state-hover);
+  border-color: var(--md-outline-variant);
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] :is(.composer-model-btn.is-empty, .composer-bar .composer-model-btn.is-empty) {
+  background: var(--md-secondary-container);
+  border-color: transparent;
+  color: var(--md-on-secondary-container);
+}
+:root[data-ui="modern"] :is(.composer-plus-btn, .ctx-trigger-btn) {
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+}
+:root[data-ui="modern"] :is(.composer-plus-btn, .ctx-trigger-btn):hover:not(:disabled) {
+  background: var(--state-hover);
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .composer-sep {
+  background: var(--md-outline-variant);
+}
+/* Send: a filled icon button */
+:root[data-ui="modern"] .composer-send-btn {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+:root[data-ui="modern"] .composer-send-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-on-primary) 8%, var(--md-primary));
+  box-shadow: var(--elev-1);
+}
+:root[data-ui="modern"] .composer-send-btn:disabled {
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
+}
+
+/* ---- Notices ----------------------------------------------------------------- */
+:root[data-ui="modern"] :is(.notice, .hw-error) {
+  border-radius: var(--r-md);
+}
+
+/* =====================================================================
+   Cards and settings
+   ===================================================================== */
+:root[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic, .harness-featured-demo,
+  .harness-launcher-prompt, .rt-card, .update-notes, .io-current, .hub-empty-box, .ws-selector-card) {
+  border-radius: var(--card-r);
+}
+/* Filled cards */
+:root[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic, .harness-featured-demo, .rt-card) {
+  background: var(--md-surface-container);
+  border: 0;
+  box-shadow: none;
+}
+:root[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic):hover {
+  background: var(--md-surface-container-high);
+  box-shadow: var(--elev-1);
+}
+:root[data-ui="modern"] .harness-launcher-basic > svg:first-child {
+  color: var(--md-primary);
+}
+:root[data-ui="modern"] .hub-empty-box {
+  border: 1px dashed var(--md-outline-variant);
+}
+:root[data-ui="modern"] .ws-selector-card {
+  border: var(--hairline);
+  background: transparent;
+}
+:root[data-ui="modern"] .ws-selector-card:hover {
+  background: var(--state-hover);
+}
+:root[data-ui="modern"] .ws-selector-card.unset {
+  border-style: dashed;
+}
+/* Settings list on the left: drawer items */
+:root[data-ui="modern"] .settings-nav-btn {
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-weight: 500;
+}
+:root[data-ui="modern"] .settings-nav-btn:hover {
+  background: var(--state-hover);
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .settings-nav-btn.active {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+/* Choice tiles outside a segmented group */
+:root[data-ui="modern"] .settings-lang-card {
+  border: var(--hairline);
+  border-radius: var(--card-r);
+  background: transparent;
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .settings-lang-card:hover {
+  background: var(--state-hover);
+}
+:root[data-ui="modern"] .settings-lang-card.active {
+  background: var(--md-secondary-container);
+  border-color: transparent;
+  color: var(--md-on-secondary-container);
+}
+
+/* =====================================================================
+   Studio
+   ===================================================================== */
+/* Nodes: elevated cards; the selected one gets a 2px primary outline */
+:root[data-ui="modern"] .loors-node {
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--card-r);
+  box-shadow: var(--elev-1);
+}
+:root[data-ui="modern"] :is(.react-flow .loors-node.is-selected, .react-flow__node.selected .loors-node, .loors-node.selected) {
+  border-color: var(--md-primary);
+  box-shadow: 0 0 0 1px var(--md-primary), var(--elev-2);
+}
+/* Floating toolbars: a pill on the canvas */
+:root[data-ui="modern"] :is(.canvas-toolbar, .react-flow__panel.canvas-controls, .react-flow__controls, .react-flow__minimap) {
+  background: var(--md-surface-container);
+  border: 0;
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev-2);
+}
+:root[data-ui="modern"] .architect-composer-box {
+  border: 0;
+  border-radius: var(--r-xl);
+  background: var(--md-surface-container-high);
+}
+:root[data-ui="modern"] .architect-composer-box:focus-within {
+  box-shadow: inset 0 0 0 1px var(--md-outline);
+}
+:root[data-ui="modern"] .palette-tile {
+  border-radius: var(--r-sm);
+}
+:root[data-ui="modern"] .palette-tile:hover {
+  background: var(--state-hover);
+}
+
+/* ---- Brand ---------------------------------------------------------------- */
+:root[data-ui="modern"] .brand {
+  font-weight: 500;
+}
+
+/* ---- Switches: the M3 switch (outlined track off, filled track and a
+   bigger thumb on) --------------------------------------------------------- */
+:root[data-ui="modern"] :is(input[type="checkbox"][role="switch"], .cs-switch) {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  position: relative;
+  box-sizing: border-box;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  border: 2px solid var(--md-outline);
+  border-radius: var(--r-pill);
+  background: var(--md-surface-container-highest);
+  cursor: pointer;
+  transition: background-color var(--motion), border-color var(--motion);
+}
+:root[data-ui="modern"] :is(input[type="checkbox"][role="switch"], .cs-switch)::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--md-outline);
+  transform: translateY(-50%);
+  transition: left var(--motion), width var(--motion), height var(--motion), background-color var(--motion);
+}
+:root[data-ui="modern"] :is(input[type="checkbox"][role="switch"], .cs-switch):checked {
+  border-color: var(--md-primary);
+  background: var(--md-primary);
+}
+:root[data-ui="modern"] :is(input[type="checkbox"][role="switch"], .cs-switch):checked::after {
+  left: 18px;
+  width: 16px;
+  height: 16px;
+  background: var(--md-on-primary);
+}
+:root[data-ui="modern"] :is(input[type="checkbox"][role="switch"], .cs-switch):hover:not(:disabled)::after {
+  box-shadow: 0 0 0 8px var(--state-hover);
+}
+:root[data-ui="modern"] :is(input[type="checkbox"][role="switch"], .cs-switch):disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+/* Settings list: no side bar on the selected item */
+:root[data-ui="modern"] .settings-nav-btn.active {
+  box-shadow: none;
+  border-color: transparent;
+}
+:root[data-ui="modern"] .settings-nav-btn.active .settings-nav-icon {
+  color: var(--md-on-secondary-container);
+}
+
+/* Studio prompt boxes: one filled container, the field inside it borderless */
+:root[data-ui="modern"] .harness-launcher-prompt {
+  border: 0;
+  border-radius: var(--r-lg);
+  background: var(--md-surface-container-high);
+}
+:root[data-ui="modern"] .harness-launcher-prompt textarea {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* =====================================================================
+   Menus and pickers: one M3 menu surface for every popover
+   ===================================================================== */
+:root[data-ui="modern"] :is(.model-popover, .effort-popover, .effort-pop, .ctx-menu, .model-chip-pop,
+  .inspector-node-menu, .chat-row-menu, .tab-add-pop, .tab-add-menu, .quick-add-menu,
+  .composer-work-mode-menu, .composer-pin-popover, .attach-menu, .pin-dropdown, .cs-popover,
+  .compact-popover) {
+  background: var(--md-surface-container);
+  border: 0;
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev-2);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* Strips inside a picker share its surface */
+:root[data-ui="modern"] :is(.model-pop-search, .model-pop-footer, .model-pop-runtime-bar, .model-pop-group-head) {
+  background: transparent;
+  border-color: transparent;
+}
+/* The search field of a picker is a search bar, not a boxed field */
+:root[data-ui="modern"] .model-pop-search input {
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--md-surface-container-high);
+  padding-inline: 12px;
+  box-shadow: none;
+}
+:root[data-ui="modern"] .model-pop-search input:focus {
+  border: 0;
+  box-shadow: none;
+  background: var(--md-surface-container-highest);
+}
+:root[data-ui="modern"] .model-pop-group {
+  background: var(--md-surface-container-high);
+  border: 0;
+  border-radius: var(--r-md);
+}
+:root[data-ui="modern"] .model-pop-hub-btn {
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-weight: 500;
+}
+:root[data-ui="modern"] .model-pop-hub-btn:hover {
+  background: color-mix(in srgb, var(--md-on-secondary-container) 8%, var(--md-secondary-container));
+}
+:root[data-ui="modern"] .runtime-chip-btn {
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--chip-r);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-weight: 500;
+}
+:root[data-ui="modern"] .runtime-chip-btn.active {
+  border-color: transparent;
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+:root[data-ui="modern"] .model-pop-tuning:hover {
+  background: var(--state-hover);
+}
+
+/* Empty conversation: an M3 display headline (regular weight, no tight tracking) */
+:root[data-ui="modern"] .agent-zero-minimal h2 {
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .agent-zero-minimal p {
+  color: var(--md-on-surface-variant);
+}
+
+/* Headers sit on the surface of the area they head */
+:root[data-ui="modern"] :is(.agent-session-header, .harness-header) {
+  background: var(--md-surface);
 }
