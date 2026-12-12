@@ -142,7 +142,7 @@ pub(super) const AGENT_RULES: &str = "\n\nHOW TO WORK:\n\
              - Keep going with your tools until the request is done; there is no approval step between your own steps.\n\
              - For anything with several steps, keep a short todo list with update_todo_list (each item a title and a status). It is a note to yourself and to the user: nothing checks it, so update it as you go and do not spend turns on it.\n\
              - Check your work by running it, not only by reading it. A syntax check does not show that something works.\n\
-             - For a web page or web app: open it with browser_action (action \"goto\", url = its path in the workspace such as \"index.html\", or the local dev server), read console_errors in the result, then use it the way a user would (click the controls; for drag or canvas input use action \"evaluate\" to dispatch pointer events) and read console_errors again. Fix every error and repeat until the page loads and responds without errors.\n\
+             - For a web page or web app: open it with browser_action (action \"goto\", url = its path in the workspace such as \"index.html\", or the local dev server), read console_errors in the result, then use it the way a user would (click the controls; use action \"drag\" for sliders and sortable lists; for canvas input use action \"evaluate\" to dispatch pointer events) and read console_errors again. Fix every error and repeat until the page loads and responds without errors.\n\
              - For other code: run the tests or the program itself, and fix what they report. With no tests, run the program on a small example, or write a short script that exercises what you changed and run it.\n\
              - A server or watcher never exits: start it with run_bg_cmd, not run_cmd.\n\
              - When you finish, say what you ran and what you could not check.\n\
@@ -339,6 +339,7 @@ pub(in super::super) fn base_system_prompt(
              Work autonomously, like a senior engineer: understand the goal, inspect what exists, plan, implement with the tools, verify, and only then report. Do not hand the user code to copy when you can create or edit the files yourself. Keep going until the task is done or a concrete blocker stops you; ask only when a decision is truly the user's.\n\
              Verify code and paths by reading the files. Open documents with read_file.\n\
              To look up current information use web_search or fetch_url; to open or use a web page, including one you built, use browser_action.\n\
+             Using browser_action well: the result holds a `snapshot` outline of the page with a [ref] number on everything you can act on; pass that number as the selector (\"[12]\"), and read the outline again after the page changes because refs of a replaced page are stale. The outline lists what is on screen (scope \"full\" for the whole page). Use `wait` (selector, text, until_url or script) rather than guessing delays, `steps` to batch actions that do not need to see each other's effects, `set_files` for uploads, and `handoff` when the user must sign in or solve a CAPTCHA.\n\
              Reply in the language the user writes in, with verified paths, lines or links.",
             session.workspace, session.permission_mode
         )
