@@ -319,26 +319,6 @@ fn workspace_image(workspace: &str, args: &Value) -> Option<PathBuf> {
     (image.starts_with(&root) && image.is_file()).then_some(image)
 }
 
-#[cfg(test)]
-mod workspace_image_tests {
-    use super::workspace_image;
-    use serde_json::json;
-
-    #[test]
-    fn only_image_files_inside_the_workspace_are_shown() {
-        let root = std::env::temp_dir().join(format!("loors-img-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("shots")).unwrap();
-        std::fs::write(root.join("shots/a.PNG"), b"x").unwrap();
-        std::fs::write(root.join("notes.txt"), b"x").unwrap();
-        let ws = root.to_string_lossy().into_owned();
-        assert!(workspace_image(&ws, &json!({"path": "shots/a.PNG"})).is_some());
-        assert!(workspace_image(&ws, &json!({"path": "notes.txt"})).is_none());
-        assert!(workspace_image(&ws, &json!({"path": "missing.png"})).is_none());
-        assert!(workspace_image(&ws, &json!({"path": "../x.png"})).is_none());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
 /// Marks the call denied and returns the message the model sees.
 fn deny(denied: &mut bool, record: &mut AgentToolCallRecord, message: String) -> String {
     *denied = true;
@@ -588,5 +568,25 @@ where
             tool_output = "Isolated execution is unavailable on this platform.".into();
         }
         tool_output
+    }
+}
+
+#[cfg(test)]
+mod workspace_image_tests {
+    use super::workspace_image;
+    use serde_json::json;
+
+    #[test]
+    fn only_image_files_inside_the_workspace_are_shown() {
+        let root = std::env::temp_dir().join(format!("loors-img-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("shots")).unwrap();
+        std::fs::write(root.join("shots/a.PNG"), b"x").unwrap();
+        std::fs::write(root.join("notes.txt"), b"x").unwrap();
+        let ws = root.to_string_lossy().into_owned();
+        assert!(workspace_image(&ws, &json!({"path": "shots/a.PNG"})).is_some());
+        assert!(workspace_image(&ws, &json!({"path": "notes.txt"})).is_none());
+        assert!(workspace_image(&ws, &json!({"path": "missing.png"})).is_none());
+        assert!(workspace_image(&ws, &json!({"path": "../x.png"})).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
