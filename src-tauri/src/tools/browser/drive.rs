@@ -2,9 +2,6 @@
 
 use super::*;
 
-type CdpWs =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 /// Lets a selector be a `[n]` index into the controls listed by the last snapshot.
 const RESOLVE_INDEX_JS: &str = r"const index = q.match(/^\[?(\d+)\]?$/);
         if (index) {
@@ -33,28 +30,11 @@ const SNAPSHOT_JS: &str = r##"JSON.stringify((() => {
             url: location.href,
             title: document.title,
             interactive,
-            text,
-            console_errors: window.__loorsConsoleErrors || [],
-            network_errors: window.__loorsNetworkErrors || []
+            text
         };
     })())"##;
 
-/// One exclusive CDP connection with its message counter.
-struct Cdp {
-    ws: CdpWs,
-    next_id: u64,
-    session_id: String,
-}
-
 impl Cdp {
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        cdp_call(&mut self.ws, &mut self.next_id, method, params).await
-    }
-
-    async fn eval(&mut self, expression: &str) -> Result<String, String> {
-        cdp_eval(&mut self.ws, &mut self.next_id, expression).await
-    }
-
     /// Evaluates a script the way a console would: top-level `await` works, a returned promise is
     /// awaited, `const` may be declared again on a later call, and a thrown error comes back as `Err`.
     async fn eval_script(&mut self, expression: &str) -> Result<String, String> {
@@ -151,59 +131,162 @@ struct ActionOutcome {
     action_error: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Everything one `browser_action` call asks of the page.
+pub(super) struct DriveRequest<'a> {
+    /// The conversation the call belongs to.
+    pub(super) session_key: &'a str,
+    pub(super) action: &'a str,
+    pub(super) url: Option<&'a str>,
+    pub(super) selector: &'a str,
+    pub(super) text: &'a str,
+    pub(super) key: &'a str,
+    pub(super) script: &'a str,
+    pub(super) direction: &'a str,
+    pub(super) extras: ActionExtras,
+    /// The raw arguments, for the parameters only some actions use.
+    pub(super) args: &'a Value,
+    pub(super) screenshot_path: &'a Path,
+    pub(super) state_path: &'a Path,
+}
+
+/// What the page told the agent besides the action's own effect.
+fn dialog_json(dialog: &DialogInfo) -> Value {
+    json!({ "type": dialog.kind, "message": dialog.message, "default_prompt": dialog.default_prompt })
+}
+
+fn dialog_blocked(url: &str, dialog: &DialogInfo) -> Value {
+    let prompt_hint = if dialog.kind == "prompt" {
+        " For a prompt, also pass text with the answer."
+    } else {
+        ""
+    };
+    json!({
+        "ok": false,
+        "error": format!(
+            "A JavaScript {} dialog is open ({:?}) and blocks the page. Call browser_action with dialog=\"accept\" or dialog=\"dismiss\" (action \"snapshot\") before anything else.{prompt_hint}",
+            dialog.kind, dialog.message
+        ),
+        "dialog": dialog_json(dialog),
+        "url": url,
+    })
+}
+
+/// File name safe to create inside the workspace.
+fn safe_download_name(suggested: &str) -> String {
+    let name: String = Path::new(suggested)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download")
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' })
+        .collect();
+    let trimmed = name.trim_matches(|c| c == '.' || c == ' ');
+    if trimmed.is_empty() { "download".to_string() } else { trimmed.to_string() }
+}
+
+/// Waits for the downloads an action started, copies finished ones into the workspace and describes them.
+async fn collect_downloads(watch: &WatchView, mark: u64, state_path: &Path) -> Vec<Value> {
+    let mut list = watch.downloads_since(mark);
+    for _ in 0..30 {
+        if !list.iter().any(|d| d.state == "inProgress") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        list = watch.downloads_since(mark);
+    }
+    let dir = state_path.parent().map(|p| p.join("downloads"));
+    let mut out = Vec::new();
+    for d in list {
+        let mut entry = json!({ "url": d.url, "state": d.state, "bytes": d.bytes });
+        if d.state == "completed" {
+            if let Some(dir) = &dir {
+                let _ = fs::create_dir_all(dir);
+                let base = safe_download_name(&d.suggested);
+                let mut dest = dir.join(&base);
+                let mut n = 1;
+                while dest.exists() {
+                    n += 1;
+                    dest = dir.join(format!("{n}-{base}"));
+                }
+                if fs::copy(watch.download_path(&d.guid), &dest).is_ok() {
+                    let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or(&base).to_string();
+                    entry["file"] = json!(format!(".loors/downloads/{name}"));
+                }
+            }
+        }
+        out.push(entry);
+    }
+    out
+}
+
+macro_rules! step {
+    ($label:lifetime, $e:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(e) if e == DIALOG_OPEN => break $label true,
+            Err(e) => return Err(e),
+        }
+    };
+}
+
 pub(super) async fn drive_cdp_action(
     session: &mut PersistentBrowser,
-    session_id: &str,
-    action: &str,
-    req_url: Option<&str>,
-    selector: &str,
-    text: &str,
-    key: &str,
-    script: &str,
-    direction: &str,
-    extras: ActionExtras,
-    screenshot_path: &Path,
-    state_path: &Path,
+    req: &DriveRequest<'_>,
 ) -> Result<Value, String> {
+    let (session_id, action) = (req.session_key, req.action);
     // Release any UI screencast actor before the AI agent opens its exclusive CDP connection
     session.actor = None;
+    let target_id = session.active_target_id.clone();
+    let watch = session.watcher.as_ref().map(Watcher::view);
+    if let Some(w) = &watch {
+        w.wait_attached(&target_id).await;
+        if let Some(dialog) = w.pending_dialog(&target_id) {
+            let choice = req.args.get("dialog").and_then(Value::as_str);
+            match choice {
+                Some("accept") | Some("dismiss") => {
+                    let answer = req.args.get("text").and_then(Value::as_str).filter(|_| action == "snapshot");
+                    w.handle_dialog(&target_id, choice == Some("accept"), answer).await?;
+                }
+                _ => return Ok(dialog_blocked(&session.current_url, &dialog)),
+            }
+        }
+    }
     validate_cdp_endpoint(&session.ws_url, session.port)?;
     let (ws, _) = connect_async(&session.ws_url)
         .await
         .map_err(|e| format!("Error WebSocket CDP: {e}"))?;
-    let mut cdp = Cdp {
-        ws,
-        next_id: 1,
-        session_id: session_id.to_owned(),
-    };
+    let mut cdp = Cdp::new(ws, session_id, watch.clone().map(|w| (w, target_id.clone())));
 
+    let mark = watch.as_ref().map(WatchView::mark).unwrap_or(0);
     let previous_url = session.last_page_url.clone();
-    prepare_page(&mut cdp, session).await?;
-    if let Some(url) = req_url {
-        navigate_if_needed(&mut cdp, session, action, url).await?;
-    }
-    let _ = cdp.eval(HOOK_SCRIPT).await;
-    let recovered = recover_lost_page(&mut cdp, session, action, &previous_url).await?;
-
     let input = ActionInput {
         action,
-        selector,
-        text,
-        key,
-        script,
-        direction,
-        extras,
+        selector: req.selector,
+        text: req.text,
+        key: req.key,
+        script: req.script,
+        direction: req.direction,
+        extras: req.extras,
     };
-    let mut outcome = match &recovered {
-        // The element numbers the agent holds belong to the page that was lost: do not click a stranger.
-        Some(url) if matches!(action, "click" | "hover" | "type" | "select") && extras.point.is_none() => ActionOutcome {
-            action_error: Some(format!(
-                "The browser had lost the page (it was blank). Reloaded {url}; scroll position and typed text were reset. Read the new list of controls and repeat the action."
-            )),
-            ..ActionOutcome::default()
-        },
-        _ => perform_action(&mut cdp, &session.current_url, &input).await?,
+    let mut outcome = ActionOutcome::default();
+    let mut recovered: Option<String> = None;
+    let dialog_hit = 'flow: {
+        step!('flow, prepare_page(&mut cdp, session).await);
+        if let Some(url) = req.url {
+            step!('flow, navigate_if_needed(&mut cdp, session, action, url).await);
+        }
+        recovered = step!('flow, recover_lost_page(&mut cdp, session, action, &previous_url).await);
+        outcome = match &recovered {
+            // The element numbers the agent holds belong to the page that was lost: do not click a stranger.
+            Some(url) if matches!(action, "click" | "hover" | "type" | "select") && input.extras.point.is_none() => ActionOutcome {
+                action_error: Some(format!(
+                    "The browser had lost the page (it was blank). Reloaded {url}; scroll position and typed text were reset. Read the new list of controls and repeat the action."
+                )),
+                ..ActionOutcome::default()
+            },
+            _ => step!('flow, perform_action(&mut cdp, &session.current_url, &input).await),
+        };
+        false
     };
     if let Some(url) = &recovered {
         if outcome.action_note.is_empty() {
@@ -211,12 +294,30 @@ pub(super) async fn drive_cdp_action(
         }
     }
 
+    // A dialog that opened during the action blocks every further command: report it and stop here.
+    let open_dialog = if dialog_hit {
+        watch.as_ref().and_then(|w| w.pending_dialog(&target_id)).or_else(|| cdp.open_dialog())
+    } else {
+        cdp.open_dialog()
+    };
+    if let Some(dialog) = open_dialog {
+        let mut v = dialog_blocked(&session.current_url, &dialog);
+        v["ok"] = json!(outcome.action_error.is_none());
+        v["error"] = json!(outcome.action_error);
+        v["action_note"] = json!(format!(
+            "{} A JavaScript {} dialog opened ({:?}). Answer it with dialog=\"accept\" or dialog=\"dismiss\".",
+            outcome.action_note, dialog.kind, dialog.message
+        ).trim().to_string());
+        v["warning"] = json!("The page is blocked by a JavaScript dialog until you answer it.");
+        return Ok(v);
+    }
+
     // Always capture final screenshot of the action so live viewer updates smoothly
     let (saved_screenshot, b64_frame) = capture_and_emit(
         session_id,
         &mut cdp.ws,
         &mut cdp.next_id,
-        screenshot_path,
+        req.screenshot_path,
         action,
         outcome.target_label.clone(),
         outcome.cursor_x,
@@ -224,7 +325,7 @@ pub(super) async fn drive_cdp_action(
     )
     .await;
 
-    // Capture structured DOM snapshot + JS console / network audit
+    // Capture structured DOM snapshot
     let snap_raw = cdp.eval(SNAPSHOT_JS).await?;
     let snap: Value =
         serde_json::from_str(&snap_raw).unwrap_or_else(|_| json!({ "raw": snap_raw }));
@@ -238,18 +339,20 @@ pub(super) async fn drive_cdp_action(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let console_errors = string_array(&snap, "console_errors");
-    let network_errors = string_array(&snap, "network_errors");
+    let (console_errors, network_errors) = match &watch {
+        Some(w) => (w.console_errors(&target_id), w.network_errors(&target_id)),
+        None => (Vec::new(), Vec::new()),
+    };
 
     session.current_url = final_url.clone();
     if final_url != "about:blank" {
         session.last_page_url = final_url.clone();
     }
-    if let Some(parent) = state_path.parent() {
+    if let Some(parent) = req.state_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let _ = fs::write(
-        state_path,
+        req.state_path,
         serde_json::to_string_pretty(&json!({ "lastUrl": final_url })).unwrap_or_default(),
     );
 
@@ -277,7 +380,16 @@ pub(super) async fn drive_cdp_action(
         compact_failure_snapshot(&mut interactive_val, &mut text_val);
     }
 
-    Ok(json!({
+    // What the action caused beside its own effect: tabs it opened and files it downloaded.
+    let (new_tabs, downloads) = match &watch {
+        Some(w) => {
+            let popups = w.popups_since(mark, &target_id);
+            let tabs = adopt_popups(session, session_id, &popups).await;
+            (tabs, collect_downloads(w, mark, req.state_path).await)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    let mut result = json!({
         "ok": outcome.action_error.is_none(),
         "error": outcome.action_error,
         "engine": "persistent-rust-cdp",
@@ -295,7 +407,22 @@ pub(super) async fn drive_cdp_action(
         "eval_result": outcome.eval_result,
         "interactive": interactive_val,
         "text": text_val
-    }))
+    });
+    if !new_tabs.is_empty() {
+        result["new_tabs"] = json!(new_tabs
+            .iter()
+            .map(|(tab, url)| json!({ "tab": tab, "url": url }))
+            .collect::<Vec<_>>());
+        result["new_tabs_note"] = json!("These tabs were opened by the action; you are still in the previous tab. Use switch_tab to work in one.");
+    }
+    if !downloads.is_empty() {
+        result["downloads"] = json!(downloads);
+    }
+    let tabs = agent_tabs(session, session_id).await;
+    if tabs.len() > 1 {
+        result["tabs"] = json!(tabs);
+    }
+    Ok(result)
 }
 
 const FAILURE_CONTROLS: usize = 30;
@@ -341,19 +468,7 @@ async fn recover_lost_page(
     )?;
     tokio::time::sleep(Duration::from_millis(1300)).await;
     session.current_url = previous_url.to_string();
-    let _ = cdp.eval(HOOK_SCRIPT).await;
     Ok(Some(previous_url.to_string()))
-}
-
-fn string_array(snap: &Value, key: &str) -> Vec<String> {
-    snap.get(key)
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 async fn prepare_page(cdp: &mut Cdp, session: &mut PersistentBrowser) -> Result<(), String> {
@@ -374,12 +489,6 @@ async fn prepare_page(cdp: &mut Cdp, session: &mut PersistentBrowser) -> Result<
                 "deviceScaleFactor": pref_dpr,
                 "mobile": false
             }),
-        )
-        .await;
-    let _ = cdp
-        .call(
-            "Page.addScriptToEvaluateOnNewDocument",
-            json!({ "source": HOOK_SCRIPT }),
         )
         .await;
     Ok(())
