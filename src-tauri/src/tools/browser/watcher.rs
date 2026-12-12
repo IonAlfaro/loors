@@ -363,10 +363,6 @@ async fn run(
             json!({ "behavior": "allowAndName", "downloadPath": download_dir.to_string_lossy(), "eventsEnabled": true }),
         ),
         ("Target.setDiscoverTargets", json!({ "discover": true })),
-        (
-            "Target.setAutoAttach",
-            json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }),
-        ),
     ];
     for (method, params) in boot {
         if send_raw(&mut ws, &mut next_id, method, params, None)
@@ -399,6 +395,15 @@ async fn run(
                         });
                     }
                     continue;
+                }
+                // Pages are attached after they exist, never during their creation: an automatic
+                // attach makes `window.open` wait for the observer and hangs the opening page.
+                if value.get("method").and_then(Value::as_str) == Some("Target.targetCreated")
+                    && value.pointer("/params/targetInfo/type").and_then(Value::as_str) == Some("page")
+                {
+                    if let Some(target) = value.pointer("/params/targetInfo/targetId").and_then(Value::as_str) {
+                        let _ = send_raw(&mut ws, &mut next_id, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }), None).await;
+                    }
                 }
                 let attach = handle_event(&shared, &value);
                 if let Some(session) = attach {

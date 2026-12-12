@@ -464,3 +464,18 @@ pub(super) async fn adopt_popups(
     }
     adopted
 }
+
+/// Adopts every popup that the conversation's tabs opened and that no result has reported yet.
+/// Adopting is idempotent, so this is safe to call whenever the tab list is about to be shown.
+pub(super) async fn adopt_pending_popups(session: &mut PersistentBrowser, session_key: &str) {
+    let Some(view) = session.watcher.as_ref().map(Watcher::view) else {
+        return;
+    };
+    let owned = session
+        .session_tabs
+        .get(session_key)
+        .cloned()
+        .unwrap_or_default();
+    let popups: Vec<PopupInfo> = owned.iter().flat_map(|tab| view.popups_since(0, tab)).collect();
+    adopt_popups(session, session_key, &popups).await;
+}
