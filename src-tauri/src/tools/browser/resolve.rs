@@ -474,7 +474,7 @@ pub(super) async fn resolve(
             } else {
                 format!(" Closest controls: {}", list_candidates(ctx, &near))
             };
-            Err(ResolveError::transient(format!("Element not found: {selector}.{hint}")))
+            Err(ResolveError::transient(format!("Element not found: {selector}.{hint} If the page is still loading or changing, use wait with this selector; if it is inside a closed menu or another tab, open that first.")))
         }
         n => Err(ResolveError::permanent(format!(
             "{selector} matches {n} elements. Use one of these refs, or make the locator more specific (a name, or `>> nth=0`): {}",
@@ -600,7 +600,7 @@ pub(super) async fn click_point(
     }
     if need_enabled && v.get("disabled").and_then(Value::as_bool) == Some(true) {
         return Err(ResolveError::transient(format!(
-            "Control is disabled: {}",
+            "Control is disabled: {}. It usually enables once the required fields are filled; fill them, or wait for the page to finish loading.",
             target.label
         )));
     }

@@ -820,3 +820,70 @@ async fn window_open_from_a_click_leaves_the_page_responsive() {
     ws.run(json!({ "action": "close" })).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn tab_status_limit_subtree_and_next_step_hints() {
+    if skip_without_browser() {
+        return;
+    }
+    let _lock = V2_LOCK.lock().await;
+    let _loop = Loopback::on();
+    let page = r##"<!doctype html><title>Hints</title><body>
+        <nav><button>Menu item</button></nav>
+        <section aria-label="Cart"><button>Pay now</button><button disabled>Place order</button></section>
+        <iframe srcdoc="<button>Inside frame</button>"></iframe></body>"##;
+    let (port, server) = serve(vec![html(page)]).await;
+    let ws = Workspace::new("tab-status");
+    let first = ws
+        .run(json!({ "action": "goto", "url": format!("http://127.0.0.1:{port}/") }))
+        .await;
+    let outline = first["snapshot"].as_str().unwrap().to_string();
+    let ref_of = |text: &str, needle: &str| -> String {
+        text.lines()
+            .find(|l| l.contains(needle))
+            .and_then(|l| l.trim().strip_prefix('['))
+            .and_then(|l| l.split(']').next())
+            .unwrap_or_else(|| panic!("no {needle} in {text}"))
+            .to_string()
+    };
+
+    // A subtree snapshot of a ref inside the frame lists that frame's content only.
+    let inner = ref_of(&outline, "Inside frame");
+    let sub = ws
+        .run(json!({ "action": "snapshot", "selector": &inner }))
+        .await;
+    let sub_text = sub["snapshot"].as_str().unwrap();
+    assert!(sub_text.contains("Inside frame"), "{sub_text}");
+    assert!(!sub_text.contains("Menu item"), "{sub_text}");
+
+    // Hints that say what to do next.
+    let disabled = ws
+        .run(json!({ "action": "click", "selector": "text=Place order" }))
+        .await;
+    let msg = disabled["error"].as_str().unwrap_or_default();
+    assert!(msg.contains("disabled") && msg.contains("fill"), "{disabled}");
+    let missing = ws
+        .run(json!({ "action": "click", "selector": "text=Nothing like this" }))
+        .await;
+    assert!(
+        missing["error"].as_str().unwrap_or_default().contains("use wait"),
+        "{missing}"
+    );
+
+    // The tab list comes with a one-line status, and the number of tabs is capped.
+    let mut last = json!({});
+    for _ in 0..12 {
+        last = ws.run(json!({ "action": "new_tab" })).await;
+        if last["ok"] == false {
+            break;
+        }
+    }
+    assert_eq!(last["ok"], false, "the limit must stop new tabs: {last}");
+    assert!(last["error"].as_str().unwrap().contains("Tab limit"), "{last}");
+    let tabs = ws.run(json!({ "action": "tabs" })).await;
+    let status = tabs["tabs_status"].as_str().unwrap();
+    assert!(status.contains("8 tabs open") && status.contains("close_tab"), "{status}");
+
+    ws.run(json!({ "action": "close" })).await;
+    server.abort();
+}
