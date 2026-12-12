@@ -76,3 +76,15 @@ Ports and resume policy per node kind are declared once in `src/types/workflow-c
 - Long functions are split into a context struct with one method per phase plus small free helpers; early returns inside a phase become `Result<_, String>` with `?`. Prefer this to growing a function.
 - Security-sensitive modules (`windows_appcontainer.rs`, `broker_workspace/source.rs`) are changed only with a specific reason and a test; they are not refactored for style.
 - Anything outward goes through the guards in [manual chapter 12](manual/12-security-and-privacy.md): SSRF checks, allow-lists, redaction, the sandbox and the audit log.
+
+## Browser tool (`src-tauri/src/tools/browser/`)
+
+The agent's browser is one persistent Chromium driven over CDP. Each `browser_action` call opens a short page-level connection; the person's panel uses a long-lived one with screencast (`interact.rs`).
+
+- `watcher.rs` keeps a browser-level observer alive between calls: dialogs, popups, downloads, console and network errors. It injects nothing into pages.
+- `snapshot.rs` reads the accessibility tree (and the trees of iframes, including cross-site ones through their own sessions, see `frames.rs`) into a compact outline. Clickable elements get a `[ref]`.
+- `refs.rs` keeps refs stable per tab: identity is (frame, backend node id, document). A navigation makes old refs stale; there is no fallback by name.
+- `resolve.rs` turns a selector (`[3]`, `role=button[name="Save"]`, `text=…`, CSS) into one element and a safe click point (largest visible rect, hit-test, re-check after the pointer moves). Failures say whether waiting helps (transient) or not.
+- Errors carry the next step to try; results list the tabs with a one-line `tabs_status`. A conversation keeps at most 8 tabs: `new_tab` refuses past that and surplus popups are closed.
+- `drive.rs` runs the actions; `browser.rs` also handles `steps` (batches) and `handoff` (waits for the person, who presses "Done" in the panel, without holding the browser lock).
+

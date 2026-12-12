@@ -207,6 +207,13 @@ pub(super) struct PersistentBrowser {
     pub(super) actor: Option<CdpActor>,
     pub(super) session_tabs: HashMap<String, Vec<String>>,
     pub(super) session_active_tab: HashMap<String, String>,
+    /// Observes dialogs, popups, downloads and page errors between and during agent calls.
+    pub(super) watcher: Option<Watcher>,
+    /// The elements the agent was shown, per tab (by target id).
+    pub(super) tab_refs: HashMap<String, Arc<Mutex<TabRefs>>>,
+    /// Short names (`t1`, `t2`...) the agent uses for tabs, in the order they were first seen.
+    pub(super) tab_labels: HashMap<String, u32>,
+    pub(super) next_tab_label: u32,
 }
 
 pub(super) async fn ensure_actor<'a>(

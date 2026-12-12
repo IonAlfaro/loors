@@ -1,50 +1,5 @@
 use super::*;
 
-pub(super) const HOOK_SCRIPT: &str = r##"(() => {
-    if (window.__loorsHooked) return;
-    window.__loorsHooked = true;
-    window.__loorsConsoleErrors = window.__loorsConsoleErrors || [];
-    window.__loorsNetworkErrors = window.__loorsNetworkErrors || [];
-    const origError = console.error;
-    console.error = function(...args) {
-        try {
-            const msg = args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ').slice(0, 240);
-            window.__loorsConsoleErrors.push(msg);
-            if (window.__loorsConsoleErrors.length > 30) window.__loorsConsoleErrors.shift();
-        } catch {}
-        return origError.apply(console, args);
-    };
-    window.addEventListener('error', (e) => {
-        try {
-            window.__loorsConsoleErrors.push((e.message || 'JS Error') + ' @' + (e.filename || '') + ':' + (e.lineno || 0));
-            if (window.__loorsConsoleErrors.length > 30) window.__loorsConsoleErrors.shift();
-        } catch {}
-    });
-    window.addEventListener('unhandledrejection', (e) => {
-        try {
-            window.__loorsConsoleErrors.push('UnhandledRejection: ' + String(e.reason || '').slice(0, 200));
-            if (window.__loorsConsoleErrors.length > 30) window.__loorsConsoleErrors.shift();
-        } catch {}
-    });
-    if (window.fetch) {
-        const origFetch = window.fetch;
-        window.fetch = async function(...args) {
-            try {
-                const resp = await origFetch.apply(this, args);
-                if (!resp.ok && resp.status >= 400) {
-                    window.__loorsNetworkErrors.push(`HTTP ${resp.status} ${resp.url || ''}`.slice(0, 200));
-                    if (window.__loorsNetworkErrors.length > 30) window.__loorsNetworkErrors.shift();
-                }
-                return resp;
-            } catch (err) {
-                window.__loorsNetworkErrors.push(`FETCH FAIL ${String(args[0] || '')}: ${String(err)}`.slice(0, 200));
-                if (window.__loorsNetworkErrors.length > 30) window.__loorsNetworkErrors.shift();
-                throw err;
-            }
-        };
-    }
-})()"##;
-
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn emit_live_jpeg<S>(
     session_id: &str,
@@ -153,37 +108,6 @@ pub(super) fn check_navigation(result: Value) -> Result<(), String> {
 
 pub(super) fn same_url(a: &str, b: &str) -> bool {
     a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
-}
-
-pub(super) async fn cdp_eval<S>(
-    ws: &mut S,
-    next_id: &mut u64,
-    expression: &str,
-) -> Result<String, String>
-where
-    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
-        + futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
-        + Unpin,
-{
-    let res = cdp_call(
-        ws,
-        next_id,
-        "Runtime.evaluate",
-        json!({
-            "expression": expression,
-            "returnByValue": true
-        }),
-    )
-    .await?;
-    Ok(res
-        .get("result")
-        .and_then(|r| r.get("value"))
-        .and_then(|v| {
-            v.as_str()
-                .map(|s| s.to_string())
-                .or_else(|| Some(v.to_string()))
-        })
-        .unwrap_or_default())
 }
 
 pub(super) async fn cdp_call<S>(

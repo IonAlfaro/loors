@@ -1003,3 +1003,36 @@
   font-weight: 400;
   max-width: 340px;
 }
+
+/* The agent handed the browser over: say what it needs and let the person give it back. */
+.embedded-browser-handoff {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--accent, #8b5cf6);
+  background: var(--bg-surface-2, #18181b);
+  color: var(--text, #f4f4f5);
+  font-size: 12.5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.embedded-browser-handoff button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--accent, #8b5cf6);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}

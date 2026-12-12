@@ -411,7 +411,7 @@ export function ToolActivityRow({
                 const url = typeof parsed.url === "string" ? parsed.url : "";
                 const note = typeof parsed.action_note === "string" ? parsed.action_note : "";
                 const err = typeof parsed.error === "string" ? parsed.error : "";
-                const interactiveCount = Array.isArray(parsed.interactive) ? parsed.interactive.length : 0;
+                const interactiveCount = typeof parsed.interactive_count === "number" ? parsed.interactive_count : 0;
                 const jsErrs = Array.isArray(parsed.console_errors) ? parsed.console_errors.length : 0;
                 const netErrs = Array.isArray(parsed.network_errors) ? parsed.network_errors.length : 0;
                 return (
