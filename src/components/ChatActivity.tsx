@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
-import { Clock, Paperclip, RefreshCw, X } from "lucide-react";
+import { Clock, CornerDownRight, Paperclip, RefreshCw, X } from "lucide-react";
 import { QueuedMessageItem } from "./chatActivity/toolPresentation";
 
 export function MessageQueueTray({
@@ -16,15 +16,18 @@ export function MessageQueueTray({
 }) {
   const { locale } = useI18n();
   if (items.length === 0) return null;
+  const allSteering = items.every((item) => item.steering);
   return (
     <div className="composer-queue-tray">
       <div className="composer-queue-head">
         <span className="composer-queue-title">
-          <Clock size={12} />
+          {allSteering ? <CornerDownRight size={12} /> : <Clock size={12} />}
           <span>
-            {locale === "es"
-              ? `En cola (${items.length})`
-              : `Queued (${items.length})`}
+            {allSteering
+              ? (locale === "es" ? "El agente lo leerá en su siguiente paso" : "The agent reads it at its next step")
+              : locale === "es"
+                ? `En cola (${items.length})`
+                : `Queued (${items.length})`}
           </span>
         </span>
         {!isBusy && onRunNext && (
@@ -39,8 +42,9 @@ export function MessageQueueTray({
       </div>
       <div className="composer-queue-list">
         {items.map((item, idx) => (
-          <div key={item.id} className={`composer-queue-item${idx === 0 ? ' is-first' : ''}`}>
-            <span className="composer-queue-idx">{idx + 1}</span>
+          <div key={item.id} className={`composer-queue-item${idx === 0 ? ' is-first' : ''}${item.steering ? ' is-steering' : ''}`}
+            title={item.steering ? (locale === "es" ? "Para el agente, en su siguiente paso" : "For the agent, at its next step") : undefined}>
+            <span className="composer-queue-idx">{item.steering ? <CornerDownRight size={11} /> : idx + 1}</span>
             {item.attachments && item.attachments.length > 0 && (
               <span className="composer-queue-clip" title={locale === "es" ? `${item.attachments.length} archivo(s) adjunto(s)` : `${item.attachments.length} attached file(s)}`}>
                 <Paperclip size={12} />

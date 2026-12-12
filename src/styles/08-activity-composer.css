@@ -1000,3 +1000,12 @@
   border-color: color-mix(in srgb, var(--overlay) 9%, transparent);
   color: var(--text);
 }
+
+/* A message on its way to the running agent. */
+.composer-queue-item.is-steering .composer-queue-idx {
+  background: color-mix(in srgb, var(--info) 18%, transparent);
+  color: var(--info);
+}
+.composer-queue-item.is-steering .composer-queue-text {
+  color: var(--text);
+}

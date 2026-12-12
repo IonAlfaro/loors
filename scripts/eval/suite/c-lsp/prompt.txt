@@ -1,0 +1,1 @@
+Add `int clamp_int(int v, int lo, int hi)` to the mathx module (declared in `mathx.h`, defined in `mathx.c`): it returns `lo` below the range, `hi` above it and `v` otherwise. Make `main.c` print `clamp_int(15, 0, 10)` on its own line, then build with `make` and run `./app`.

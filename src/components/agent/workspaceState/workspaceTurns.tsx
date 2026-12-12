@@ -77,18 +77,29 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
     if (retryMessage && (curSession.executionCheckpoint || !curSession.messages.some(m => m.id === retryMessage.id && m.role === "user"))) return;
     if (runningTurns.current.has(id)) {
       if (queuedItem || retryMessage) return;
+      // Plain text reaches the running agent at its next step; attachments and commands
+      // (/plan, /approve…) wait for a turn of their own.
+      const steering = attachmentsToSend.length === 0 && !trimmed.startsWith("/");
+      const itemId = `u-${makeSessionId()}`;
       setMessageQueue((prev) => [
         ...prev,
         {
-          id: makeSessionId(),
+          id: itemId,
           text: trimmed,
           attachments: attachmentsToSend.length > 0 ? [...attachmentsToSend] : undefined,
           sessionId: id,
+          steering: steering || undefined,
         },
       ]);
       if (!explicitAttachments) {
         setInput("");
         setPendingAttachments([]);
+      }
+      if (steering) {
+        const accepted = await invoke<boolean>("steer_agent_turn", { sessionId: id, messageId: itemId, text: trimmed })
+          .catch(() => false);
+        // The turn was ending: keep it as an ordinary queued message.
+        if (!accepted) setMessageQueue((prev) => prev.map((item) => item.id === itemId ? { ...item, steering: undefined } : item));
       }
       return;
     }
@@ -211,6 +222,12 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
       }
       turnErrors.current.set(id, msg);
     } finally {
+      // Messages for the agent that it never read become the next turn; those it read are
+      // already in the conversation.
+      const delivered = new Set((completedTurns.current.get(id)?.messages ?? []).map((m) => m.id));
+      setMessageQueue((prev) => prev
+        .filter((item) => !(item.sessionId === id && item.steering && delivered.has(item.id)))
+        .map((item) => item.sessionId === id && item.steering ? { ...item, steering: undefined } : item));
       discardBufferedTokens.current(id);
       activeTurnIds.current.delete(id);
       runningTurns.current.delete(id);
@@ -230,7 +247,7 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
       if (!waiting.has(id)) {
         completedTurns.current.delete(id);
       } else if (!pausedQueues.current.has(id) && !runningTurns.current.has(id)) {
-        const next = queuedMessages.find((message) => message.sessionId === id);
+        const next = queuedMessages.find((message) => message.sessionId === id && !message.steering);
         if (!next) continue;
         const target = activeSessionIdRef.current === id ? sessionRef.current : completed;
         if (target.id !== id || !target.modelPath) continue;

@@ -382,6 +382,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     setSelectedQuestionOpts,
     setCustomQuestionAnswer,
     setTurnOutcomes,
+    setMessageQueue,
     setPermissions,
     setQuestions,
     setTodoItems,

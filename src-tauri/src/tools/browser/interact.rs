@@ -68,7 +68,10 @@ pub async fn browser_interact(
     // the browser lock, which the panel's own clicks use.
     if action == "resume" {
         handoff::resume();
-        return Ok(inactive_response(req.width.unwrap_or(0), req.height.unwrap_or(0)));
+        return Ok(inactive_response(
+            req.width.unwrap_or(0),
+            req.height.unwrap_or(0),
+        ));
     }
 
     if action == "open_external" {

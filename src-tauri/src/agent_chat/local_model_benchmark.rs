@@ -820,6 +820,25 @@ fn suite_allows(tool: &str, command: &str) -> bool {
     }
 }
 
+/// Sends `steer` to the running turn once, when its first tool call finishes, as a user
+/// typing while the agent works would.
+fn with_steering(
+    inner: impl Fn(AgentChatEvent) + Send + Sync + 'static,
+    state: Arc<AgentChatState>,
+    steer: Option<String>,
+    steered: Arc<AtomicBool>,
+) -> impl Fn(AgentChatEvent) + Send + Sync + 'static {
+    move |event| {
+        if let (Some(text), AgentChatEvent::ToolFinished { session_id, .. }) = (&steer, &event) {
+            if !steered.swap(true, Ordering::SeqCst) {
+                let accepted = state.steer_turn(session_id, "u-steer-1".into(), text.clone());
+                println!("STEER {accepted:?} {}", truncate_chars(text, 80));
+            }
+        }
+        inner(event)
+    }
+}
+
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
@@ -897,6 +916,11 @@ async fn task_suite_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
             "agentLimits": {"iterations": 40, "totalInferences": 100, "recoveryAttempts": 2},
         }))?;
         let log = Arc::new(Mutex::new(fs::File::create(root.join("events.jsonl"))?));
+        // `steer.txt`: what the user tells the agent while it works, after its first tool.
+        let steer = fs::read_to_string(task.join("steer.txt"))
+            .ok()
+            .map(|text| text.trim().to_owned());
+        let steered = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
         let mut outcome = String::from("none");
         let mut plan_ok = true;
@@ -912,7 +936,12 @@ async fn task_suite_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
                     turn,
                     None,
                     Vec::new(),
-                    eval_events(Arc::clone(&state), Arc::clone(&log), started, suite_allows),
+                    with_steering(
+                        eval_events(Arc::clone(&state), Arc::clone(&log), started, suite_allows),
+                        Arc::clone(&state),
+                        steer.clone(),
+                        Arc::clone(&steered),
+                    ),
                 ),
             )
             .await;

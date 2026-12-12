@@ -27,6 +27,8 @@ export interface QueuedMessageItem {
   id: string;
   text: string;
   attachments?: string[];
+  /** Handed to the running turn: the agent reads it at its next step. */
+  steering?: boolean;
 }
 
 export function summarizeToolArgs(argsJson: string): string {

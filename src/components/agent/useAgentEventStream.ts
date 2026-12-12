@@ -9,6 +9,7 @@ import {
   type PendingAgentQuestion,
 } from "../../types/graph";
 import { saveAgentAuxMap } from "./agentHelpers";
+import { type QueuedMessageItem } from "../ChatActivity";
 import { clearPromptProgress, setPromptProgress } from "./promptProgressStore";
 
 export type PermissionRequest = {
@@ -42,6 +43,7 @@ export interface AgentEventStreamDeps {
   setSelectedQuestionOpts: Dispatch<SetStateAction<string[]>>;
   setCustomQuestionAnswer: Dispatch<SetStateAction<string>>;
   setTurnOutcomes: Dispatch<SetStateAction<Record<string, TurnFinished>>>;
+  setMessageQueue: Dispatch<SetStateAction<(QueuedMessageItem & { sessionId: string })[]>>;
   setPermissions: Dispatch<SetStateAction<Record<string, PermissionRequest>>>;
   setQuestions: Dispatch<SetStateAction<Record<string, PendingAgentQuestion>>>;
   setTodoItems: Dispatch<SetStateAction<AgentTodoItem[]>>;
@@ -78,6 +80,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       setSelectedQuestionOpts,
       setCustomQuestionAnswer,
       setTurnOutcomes,
+      setMessageQueue,
       setPermissions,
       setQuestions,
       setTodoItems,
@@ -190,9 +193,15 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         if (visible) showSession(next);
       };
 
-      if (!visible && p.type !== "token" && p.type !== "tool_started" && p.type !== "tool_finished" && p.type !== "todo_updated" && p.type !== "artifact_updated") return;
+      if (!visible && p.type !== "token" && p.type !== "tool_started" && p.type !== "tool_finished" && p.type !== "todo_updated" && p.type !== "artifact_updated" && p.type !== "user_message_injected") return;
 
-      if (p.type === "todo_updated") {
+      if (p.type === "user_message_injected") {
+        // It leaves the queue tray and joins the conversation where the agent read it.
+        setMessageQueue((prev) => prev.filter((item) => item.id !== p.message.id));
+        updateTurn((prev) => prev.messages.some((m) => m.id === p.message.id)
+          ? prev
+          : { ...prev, messages: [...prev.messages, p.message] });
+      } else if (p.type === "todo_updated") {
         todosBySession.current.set(p.session_id, p.items); saveAgentAuxMap("loors_agent_todos_v1", todosBySession.current);
         if (visible) setTodoItems(p.items);
       } else if (p.type === "artifact_updated") {

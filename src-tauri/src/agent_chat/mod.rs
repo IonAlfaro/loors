@@ -224,11 +224,17 @@ where
         &cancel,
     )
     .await?;
+    let port = runtime.as_ref().map(|lease| lease.port);
     state.subagent_parallelism.store(
-        profile.agent_parallelism.clamp(1, 4) as usize,
+        subagent_parallelism(
+            profile.agent_parallelism,
+            is_cloud && !local_api,
+            port,
+            llama,
+        )
+        .await,
         Ordering::Release,
     );
-    let port = runtime.as_ref().map(|lease| lease.port);
 
     let assistant_msg_id = format!(
         "a-{}",
@@ -387,10 +393,31 @@ where
             break;
         }
     }
+    // Whatever arrives from now on is a turn of its own; the UI keeps undelivered messages
+    // in its queue.
+    lp.state.close_steering();
 
     lp.conclude(&mut session)?;
 
     Ok(session)
+}
+
+/// How many subagents run at once. A fixed slot count from the model's profile wins; the
+/// automatic setting follows what the loaded runtime decodes concurrently, and a hosted
+/// cloud model takes a few at a time (a local OpenAI-compatible server, one).
+async fn subagent_parallelism(
+    configured: u32,
+    is_cloud: bool,
+    port: Option<u16>,
+    llama: &LlamaCppManager,
+) -> usize {
+    let n = match (configured, is_cloud, port) {
+        (n, _, _) if n > 0 => n,
+        (_, true, None) => 3,
+        (_, false, Some(port)) => llama.concurrent_requests(port).await,
+        _ => 1,
+    };
+    n.clamp(1, 4) as usize
 }
 
 /// Token count at which the history of this turn is compacted.

@@ -3,92 +3,137 @@
    One source of truth for colour, type, radius and elevation. Components
    use only these tokens; [data-theme] switches the whole palette.
    ===================================================================== */
-/* Default style: a modern desktop app in the Apple / Google tradition. Soft
-   surfaces told apart by tone, glass chrome, generous radii, a sans for the
-   interface and reading, monospace only for code, paths and tool output.
+/* Default style: Material 3. Colour roles follow Google's scheme: neutral
+   greys with a blue primary (green is kept for success); surfaces are told apart
+   by tone instead of lines; shapes follow the M3 scale. The legacy names
+   (--bg, --panel, --text…) map onto the roles so older rules keep working.
    The original terminal look lives in themes/terminal.css. */
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Surfaces, from the window background up (macOS dark) */
-  --bg: #161618;
-  --panel: #1e1e20;
-  --panel-2: #262628;
-  --panel-3: #2f2f32;
-  --line: #3a3a3d;
-  --surface-glass: color-mix(in srgb, #1e1e20 78%, transparent);
+  /* M3 roles (dark scheme) */
+  --md-primary: #a8c7fa;
+  --md-on-primary: #062e6f;
+  --md-primary-container: #0842a0;
+  --md-on-primary-container: #d3e3fd;
+  --md-secondary-container: #004a77;
+  --md-on-secondary-container: #c2e7ff;
+  --md-tertiary-container: #0f5223;
+  --md-on-tertiary-container: #c4eed0;
+  --md-error: #ffb4ab;
+  --md-error-container: #93000a;
+  --md-on-error-container: #ffdad6;
+  --md-surface: #131314;
+  --md-surface-container-lowest: #0e0e0f;
+  --md-surface-container-low: #1b1c1d;
+  --md-surface-container: #1e1f20;
+  --md-surface-container-high: #282a2c;
+  --md-surface-container-highest: #333537;
+  --md-on-surface: #e3e3e3;
+  --md-on-surface-variant: #c4c7c5;
+  --md-outline: #8e918f;
+  --md-outline-variant: #444746;
+  --md-inverse-surface: #e3e3e3;
+  --md-inverse-on-surface: #303030;
 
-  /* Translucent bases: hover/borders mix --overlay, shadows mix --shadow,
-     translucent surfaces (glass bars, pills) mix --scrim */
-  --overlay: #ffffff;
+  /* Legacy names */
+  --bg: var(--md-surface);
+  --panel: var(--md-surface-container);
+  --panel-2: var(--md-surface-container-high);
+  --panel-3: var(--md-surface-container-highest);
+  --line: var(--md-outline-variant);
+  --surface-glass: var(--md-surface-container);
+
+  /* Translucent bases: state layers and borders mix --overlay, shadows --shadow */
+  --overlay: #e3e3e3;
   --shadow: #000000;
-  --scrim: #161618;
+  --scrim: #000000;
 
-  /* Text */
-  --text: #f5f5f7;
-  --text-2: #d1d1d6;
-  --muted: #98989f;
-  --subtle: #6c6c72;
+  --text: var(--md-on-surface);
+  --text-2: var(--md-on-surface-variant);
+  --muted: #a3a6a4;
+  --subtle: #75787a;
 
-  /* Brand accent: the Loors green, as a system green */
-  --accent: #30d158;
-  --accent-strong: #28b84c;
-  --accent-fg: #5fe07f;
-  --on-accent: #04160a;
+  --accent: var(--md-primary);
+  --accent-strong: #c2d7fb;
+  --accent-fg: var(--md-primary);
+  --on-accent: var(--md-on-primary);
 
-  /* Status */
-  --success: #30d158;
-  --success-fg: #6ee08b;
-  --danger: #ff453a;
-  --danger-fg: #ff7b73;
-  --warning: #ff9f0a;
-  --warning-fg: #ffbd5a;
-  --info: #0a84ff;
-  --info-fg: #64aeff;
-  --pink: #bf5af2;
+  --success: #6dd58c;
+  --success-fg: #6dd58c;
+  --danger: #ffb4ab;
+  --danger-fg: #ffb4ab;
+  --warning: #f5bd62;
+  --warning-fg: #f5bd62;
+  --info: #a8c7fa;
+  --info-fg: #a8c7fa;
+  --pink: #f0b6f5;
 
-  /* Ember: the second voice. Prompts, cursor, in-progress. */
-  --ember: #ff9f0a;
-  --ember-fg: #ffbd5a;
+  --ember: #f5bd62;
+  --ember-fg: #f5bd62;
 }
 
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Light palette (macOS light): grey window, white cards */
-  --bg: #f2f2f5;
-  --panel: #ffffff;
-  --panel-2: #f7f7f9;
-  --panel-3: #ececf0;
-  --line: #d8d8dd;
-  --surface-glass: color-mix(in srgb, #ffffff 76%, transparent);
+  /* M3 roles (light scheme) */
+  --md-primary: #0b57d0;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #d3e3fd;
+  --md-on-primary-container: #041e49;
+  --md-secondary-container: #c2e7ff;
+  --md-on-secondary-container: #001d35;
+  --md-tertiary-container: #c4eed0;
+  --md-on-tertiary-container: #072711;
+  --md-error: #ba1a1a;
+  --md-error-container: #ffdad6;
+  --md-on-error-container: #410002;
+  --md-surface: #ffffff;
+  --md-surface-container-lowest: #ffffff;
+  --md-surface-container-low: #f8f9fa;
+  --md-surface-container: #f0f2f4;
+  --md-surface-container-high: #e9ebee;
+  --md-surface-container-highest: #e1e3e6;
+  --md-on-surface: #1f1f1f;
+  --md-on-surface-variant: #444746;
+  --md-outline: #747775;
+  --md-outline-variant: #c4c7c5;
+  --md-inverse-surface: #303030;
+  --md-inverse-on-surface: #f2f2f2;
 
-  --overlay: rgba(0, 0, 0, 0.85);
-  --shadow: rgba(0, 0, 0, 0.45);
-  --scrim: #ffffff;
+  --bg: var(--md-surface);
+  --panel: var(--md-surface-container-lowest);
+  --panel-2: var(--md-surface-container-low);
+  --panel-3: var(--md-surface-container-high);
+  --line: var(--md-outline-variant);
+  --surface-glass: var(--md-surface-container-low);
 
-  --text: #1d1d1f;
-  --text-2: #3a3a3c;
-  --muted: #6e6e73;
-  --subtle: #a1a1a6;
+  --overlay: #1f1f1f;
+  --shadow: #000000;
+  --scrim: #000000;
 
-  --accent: #248a3d;
-  --accent-strong: #1d7533;
-  --accent-fg: #1f7d37;
-  --on-accent: #ffffff;
+  --text: var(--md-on-surface);
+  --text-2: var(--md-on-surface-variant);
+  --muted: #5f6368;
+  --subtle: #80868b;
 
-  --success: #248a3d;
-  --success-fg: #1d7533;
-  --danger: #d70015;
-  --danger-fg: #b50012;
-  --warning: #c93400;
-  --warning-fg: #a32a00;
-  --info: #0066cc;
-  --info-fg: #0058b0;
-  --pink: #8944ab;
-  --ember: #c93400;
-  --ember-fg: #a32a00;
+  --accent: var(--md-primary);
+  --accent-strong: #0842a0;
+  --accent-fg: var(--md-primary);
+  --on-accent: var(--md-on-primary);
+
+  --success: #146c2e;
+  --success-fg: #146c2e;
+  --danger: #ba1a1a;
+  --danger-fg: #ba1a1a;
+  --warning: #8a5100;
+  --warning-fg: #8a5100;
+  --info: #0b57d0;
+  --info-fg: #0b57d0;
+  --pink: #84468d;
+  --ember: #8a5100;
+  --ember-fg: #8a5100;
 }
 
 :root {
@@ -99,11 +144,16 @@
   --primary: var(--accent);
   --primary-hover: var(--accent-strong);
   --specular: none;
-  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
-  --elev-1: 0 1px 2px color-mix(in srgb, var(--shadow) 14%, transparent), 0 1px 1px color-mix(in srgb, var(--shadow) 8%, transparent);
-  --elev-2: 0 0 0 0.5px var(--border-strong), 0 6px 20px color-mix(in srgb, var(--shadow) 22%, transparent);
-  --elev-3: 0 0 0 0.5px var(--border-strong), 0 22px 60px color-mix(in srgb, var(--shadow) 35%, transparent);
-  --glass-blur: blur(24px) saturate(170%);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--md-primary) 40%, transparent);
+  /* M3 elevation levels 1-3 (key + ambient shadow) */
+  --elev-1: 0 1px 2px color-mix(in srgb, var(--shadow) 30%, transparent), 0 1px 3px 1px color-mix(in srgb, var(--shadow) 15%, transparent);
+  --elev-2: 0 1px 2px color-mix(in srgb, var(--shadow) 30%, transparent), 0 2px 6px 2px color-mix(in srgb, var(--shadow) 15%, transparent);
+  --elev-3: 0 1px 3px color-mix(in srgb, var(--shadow) 30%, transparent), 0 4px 8px 3px color-mix(in srgb, var(--shadow) 15%, transparent);
+  --glass-blur: none;
+  /* M3 state layers: on-surface at 8% (hover) and 10% (pressed/focus) */
+  --state-hover: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
+  --state-press: color-mix(in srgb, var(--md-on-surface) 10%, transparent);
+  --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
 
   /* Rules and fills the screen layouts share with the terminal style */
   --tui-rule: var(--border);
@@ -120,29 +170,29 @@
 
   /* Type scale */
   --fs-2xs: 11px; /* floor for readable text */
-  --fs-xs: 11.5px;
+  --fs-xs: 12px; /* M3 label-medium / body-small */
   --fs-sm: 12.5px;
-  --fs-md: 13.5px;
-  --fs-lg: 14.5px;
-  --fs-xl: 17px;
-  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter Variable", "Inter", "Segoe UI Variable", "Segoe UI", system-ui, "Noto Sans", Roboto, sans-serif;
+  --fs-md: 14px; /* M3 body-medium, label-large */
+  --fs-lg: 15px;
+  --fs-xl: 18px;
+  --sans: "Roboto Flex", Roboto, "Google Sans Text", "Google Sans", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Noto Sans", sans-serif;
   --font-sans: var(--sans);
   --mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
   --font-mono: var(--mono);
 
   /* Radius scale */
-  --r-xs: 6px;
+  /* M3 shape scale: extra-small, small, medium, large, extra-large */
+  --r-xs: 4px;
   --r-sm: 8px;
-  --r-md: 10px;
-  --r-lg: 14px;
-  --r-xl: 20px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 28px;
   --r-pill: 999px;
 
   font-family: var(--sans);
   font-size: var(--fs-md);
   line-height: 1.45;
-  letter-spacing: -0.003em;
-  font-feature-settings: "cv11", "ss01";
+  letter-spacing: 0.01em;
   -webkit-font-smoothing: antialiased;
   color: var(--text);
   background: var(--bg);

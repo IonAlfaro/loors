@@ -182,6 +182,27 @@ pub(super) fn stop_agent_turn(
     Ok(())
 }
 
+/// Sends a message to the agent while it works; `false` means it should be sent as a new turn.
+#[tauri::command]
+pub(super) fn steer_agent_turn(
+    agent_state: State<'_, AgentChatState>,
+    session_id: String,
+    message_id: String,
+    text: String,
+) -> Result<bool, String> {
+    agent_state.steer_turn(&session_id, message_id, text)
+}
+
+/// Takes back a message sent with `steer_agent_turn` that the agent has not read yet.
+#[tauri::command]
+pub(super) fn unsteer_agent_turn(
+    agent_state: State<'_, AgentChatState>,
+    session_id: String,
+    message_id: String,
+) -> bool {
+    agent_state.unsteer_turn(&session_id, &message_id)
+}
+
 #[tauri::command]
 pub(super) fn resolve_agent_permission(
     agent_state: State<'_, AgentChatState>,

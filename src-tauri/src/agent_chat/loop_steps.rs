@@ -468,6 +468,35 @@ where
         false
     }
 
+    /// Puts what the user sent during the turn into the conversation, as their own messages,
+    /// so the model reads it before its next step. `true` if anything arrived.
+    pub(super) fn deliver_steering(&mut self, session: &mut AgentSession) -> bool {
+        let notes = self.state.take_steering();
+        if notes.is_empty() {
+            return false;
+        }
+        for note in notes {
+            let message = AgentChatMessage {
+                role: "user".to_string(),
+                content: note.text.clone(),
+                ..new_assistant_message(note.id)
+            };
+            session.messages.push(message.clone());
+            self.push_chat_text(
+                "user",
+                format!(
+                    "[Message from the user, sent while you were working]\n{}",
+                    note.text
+                ),
+            );
+            (self.emit)(AgentChatEvent::UserMessageInjected {
+                session_id: session.id.clone(),
+                message,
+            });
+        }
+        true
+    }
+
     /// Records how the turn ended on the session and tells the UI.
     pub(super) fn conclude(mut self, session: &mut AgentSession) -> Result<(), String> {
         if self.cancel.load(Ordering::SeqCst) && self.execution.outcome() == TurnOutcome::StepLimit
@@ -567,6 +596,11 @@ where
             );
             return Ok(StepFlow::Break);
         }
+        // The first step answers into the message created with the turn, so steering waits
+        // for the second, where it lands between two assistant messages.
+        if step > 1 {
+            self.deliver_steering(&mut *session);
+        }
         self.emit_progress(&session.id);
         // Preserve each model iteration as its own chronological assistant message.
         let assistant_msg_id = if step == 1 {
@@ -620,6 +654,18 @@ where
         }
 
         if tool_calls.is_empty() {
+            // The user wrote while this answer was being written: the turn goes on, so the
+            // model can take the message into account instead of ending without it.
+            if !output_truncated
+                && !resp.content.trim().is_empty()
+                && step < self.max_steps
+                && self.state.inference_count.load(Ordering::SeqCst)
+                    < self.state.budget.total_inferences
+                && self.state.has_steering()
+            {
+                self.push_chat_text("assistant", resp.content.clone());
+                return Ok(StepFlow::Continue);
+            }
             match self.finish_without_tool_calls(step, output_truncated, &resp)? {
                 StepFlow::Next(()) => {}
                 StepFlow::Break => return Ok(StepFlow::Break),

@@ -1,0 +1,1 @@
+Create `greet.js` exporting `greet(name)`, which returns `Hello, <name>!`, add a test for it in `greet.test.js` using `node:test`, and run the test.

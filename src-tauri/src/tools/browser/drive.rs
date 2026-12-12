@@ -383,7 +383,11 @@ pub(super) async fn drive_cdp_action(
     let skip_outline = req.args.get("_quiet").and_then(Value::as_bool) == Some(true)
         && outcome.action_error.is_none();
     let outline = if skip_outline {
-        Ok(Snapshot { text: String::new(), refs: 0, text_chars: 0 })
+        Ok(Snapshot {
+            text: String::new(),
+            refs: 0,
+            text_chars: 0,
+        })
     } else {
         match ctx.frames(&mut cdp).await {
             Ok(frames) => take_snapshot(&mut cdp, frames, &refs_handle, scope, limits).await,
@@ -451,7 +455,11 @@ pub(super) async fn drive_cdp_action(
         Some(w) => {
             let popups = w.popups_since(mark, &target_id);
             let (tabs, closed) = adopt_popups(session, session_id, &popups).await;
-            (tabs, closed, collect_downloads(w, mark, req.state_path).await)
+            (
+                tabs,
+                closed,
+                collect_downloads(w, mark, req.state_path).await,
+            )
         }
         None => (Vec::new(), Vec::new(), Vec::new()),
     };
@@ -511,10 +519,16 @@ async fn recover_lost_page(
     if now != "about:blank" {
         return Ok(None);
     }
-    let nav = cdp.call("Page.navigate", json!({ "url": previous_url })).await?;
-    let loader = nav.get("loaderId").and_then(Value::as_str).map(str::to_string);
+    let nav = cdp
+        .call("Page.navigate", json!({ "url": previous_url }))
+        .await?;
+    let loader = nav
+        .get("loaderId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     check_navigation(nav)?;
-    cdp.wait_loaded(loader.as_deref(), Duration::from_secs(15)).await;
+    cdp.wait_loaded(loader.as_deref(), Duration::from_secs(15))
+        .await;
     session.current_url = previous_url.to_string();
     Ok(Some(previous_url.to_string()))
 }
@@ -556,9 +570,13 @@ async fn navigate_if_needed(
         return Ok(());
     }
     let nav = cdp.call("Page.navigate", json!({ "url": url })).await?;
-    let loader = nav.get("loaderId").and_then(Value::as_str).map(str::to_string);
+    let loader = nav
+        .get("loaderId")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     check_navigation(nav)?;
-    cdp.wait_loaded(loader.as_deref(), Duration::from_secs(15)).await;
+    cdp.wait_loaded(loader.as_deref(), Duration::from_secs(15))
+        .await;
     session.current_url = url.to_string();
     // Emit immediate visual frame so the right Browser pane updates live right away
     if let Ok(shot) = cdp
@@ -1440,7 +1458,11 @@ async fn drag(
     out.target_label = Some(format!("Drag {} to {}", from.label, to.label));
     out.cursor_x = Some(start.x);
     out.cursor_y = Some(start.y);
-    cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": start.x, "y": start.y })).await?;
+    cdp.call(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mouseMoved", "x": start.x, "y": start.y }),
+    )
+    .await?;
     cdp.call(
         "Input.dispatchMouseEvent",
         json!({ "type": "mousePressed", "x": start.x, "y": start.y, "button": "left", "buttons": 1, "clickCount": 1 }),
@@ -1465,7 +1487,13 @@ async fn drag(
     out.cursor_x = Some(end.x);
     out.cursor_y = Some(end.y);
     cdp.settle(Duration::from_millis(2000)).await;
-    cdp.live_jpeg(current_url, "drag", out.target_label.clone(), (out.cursor_x, out.cursor_y)).await;
+    cdp.live_jpeg(
+        current_url,
+        "drag",
+        out.target_label.clone(),
+        (out.cursor_x, out.cursor_y),
+    )
+    .await;
     out.action_note = format!("Dragged {} to {}", from.label, to.label);
     Ok(())
 }
@@ -1478,7 +1506,9 @@ async fn set_files(
     out: &mut ActionOutcome,
 ) -> Result<(), String> {
     if input.extras.files.is_empty() {
-        out.action_error = Some("set_files needs files: workspace-relative paths of the files to attach".to_string());
+        out.action_error = Some(
+            "set_files needs files: workspace-relative paths of the files to attach".to_string(),
+        );
         return Ok(());
     }
     let target = match resolve(cdp, ctx, input.selector).await {
@@ -1502,7 +1532,12 @@ async fn set_files(
         ));
         return Ok(());
     }
-    let files: Vec<String> = input.extras.files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+    let files: Vec<String> = input
+        .extras
+        .files
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
     cdp.call_on(
         target.session.as_deref(),
         "DOM.setFileInputFiles",
@@ -1532,10 +1567,15 @@ async fn wait_for(
 ) -> Result<(), String> {
     let x = &input.extras;
     let gone = x.state == "hidden";
-    let condition = [!input.selector.is_empty(), !input.text.is_empty(), !x.until_url.is_empty(), !input.script.is_empty()]
-        .iter()
-        .filter(|set| **set)
-        .count();
+    let condition = [
+        !input.selector.is_empty(),
+        !input.text.is_empty(),
+        !x.until_url.is_empty(),
+        !input.script.is_empty(),
+    ]
+    .iter()
+    .filter(|set| **set)
+    .count();
     if condition != 1 {
         out.action_error = Some(
             "wait needs exactly one condition: selector (an element), text (visible on the page), until_url (part of the address) or script (returns true). Add state \"hidden\" to wait for an element or text to go away, and timeout in milliseconds (default 10000, at most 60000)."
@@ -1543,7 +1583,11 @@ async fn wait_for(
         );
         return Ok(());
     }
-    let timeout = Duration::from_millis(if x.timeout_ms == 0 { 10_000 } else { x.timeout_ms.min(60_000) });
+    let timeout = Duration::from_millis(if x.timeout_ms == 0 {
+        10_000
+    } else {
+        x.timeout_ms.min(60_000)
+    });
     let started = tokio::time::Instant::now();
     let described = if !input.selector.is_empty() {
         format!("element {}", input.selector)
@@ -1577,7 +1621,9 @@ async fn wait_for(
             );
             (cdp.eval(&probe).await? == "true") != gone
         } else if !x.until_url.is_empty() {
-            cdp.eval("location.href").await?.contains(x.until_url.as_str())
+            cdp.eval("location.href")
+                .await?
+                .contains(x.until_url.as_str())
         } else {
             let value = cdp.eval_script(input.script).await.unwrap_or_default();
             !matches!(value.as_str(), "" | "false" | "0" | "null" | "undefined")
@@ -1612,8 +1658,10 @@ mod hint_tests {
     #[test]
     fn script_errors_get_a_next_step() {
         assert!(script_error_hint("ReferenceError: x is not defined").contains("own"));
-        assert!(script_error_hint("TypeError: Cannot read properties of null (reading 'click')")
-            .contains("snapshot"));
+        assert!(
+            script_error_hint("TypeError: Cannot read properties of null (reading 'click')")
+                .contains("snapshot")
+        );
         assert_eq!(script_error_hint("Error: boom"), "");
     }
 

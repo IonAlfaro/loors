@@ -105,7 +105,9 @@ async fn run_browser_batch(workspace: &str, args: &Value, steps: &[Value]) -> St
         let Some(mut step_args) = step.as_object().cloned() else {
             return json!({ "ok": false, "error": format!("Step {} is not an object.", index + 1), "steps_done": index }).to_string();
         };
-        if step_args.contains_key("steps") || step_args.get("action").and_then(Value::as_str) == Some("close") {
+        if step_args.contains_key("steps")
+            || step_args.get("action").and_then(Value::as_str) == Some("close")
+        {
             return json!({ "ok": false, "error": format!("Step {} cannot be a batch or a close.", index + 1), "steps_done": index }).to_string();
         }
         // Tab and screenshot choices of the batch apply to every step that does not set its own.
@@ -119,7 +121,8 @@ async fn run_browser_batch(workspace: &str, args: &Value, steps: &[Value]) -> St
             step_args.insert("_quiet".to_string(), json!(true));
         }
         let raw = Box::pin(run_browser_action(workspace, &Value::Object(step_args))).await;
-        let mut result: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "ok": false, "error": raw }));
+        let mut result: Value =
+            serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "ok": false, "error": raw }));
         let ok = result["ok"] == true && result["error"].is_null();
         let note = result["action_note"].as_str().unwrap_or("").to_string();
         let blocked = result.get("dialog").map(|d| !d.is_null()).unwrap_or(false);
@@ -172,12 +175,20 @@ async fn run_handoff(workspace: &str, args: &Value) -> String {
         return before.to_string();
     }
     let url = before["url"].as_str().unwrap_or("").to_string();
-    let ended = match handoff::wait_for_person(session_key, message, &url, Duration::from_millis(timeout_ms)).await {
+    let ended = match handoff::wait_for_person(
+        session_key,
+        message,
+        &url,
+        Duration::from_millis(timeout_ms),
+    )
+    .await
+    {
         Ok(ended) => ended,
         Err(err) => return json!({ "ok": false, "error": err }).to_string(),
     };
-    let mut after: Value = serde_json::from_str(&Box::pin(run_browser_action(workspace, &look)).await)
-        .unwrap_or(Value::Null);
+    let mut after: Value =
+        serde_json::from_str(&Box::pin(run_browser_action(workspace, &look)).await)
+            .unwrap_or(Value::Null);
     after["handoff"] = match ended {
         handoff::Ended::Resumed => {
             after["action_note"] = json!("The user finished and handed the browser back. Everything you knew about the page may have changed: read the snapshot.");
@@ -326,7 +337,8 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         "tabs" => {
             adopt_pending_popups(session, agent_session_key).await;
             let tabs = agent_tabs(session, agent_session_key).await;
-            return json!({ "ok": true, "tabs_status": tab_summary(&tabs), "tabs": tabs }).to_string();
+            return json!({ "ok": true, "tabs_status": tab_summary(&tabs), "tabs": tabs })
+                .to_string();
         }
         "new_tab" => {
             if let Err(err) = agent_new_tab(session, agent_session_key).await {
@@ -362,7 +374,12 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
 
     let coordinate = |name: &str| args.get(name).and_then(Value::as_f64);
     let mut files = Vec::new();
-    for item in args.get("files").and_then(Value::as_array).into_iter().flatten() {
+    for item in args
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let Some(rel) = item.as_str() else { continue };
         match super::resolve_safe_path(workspace, rel) {
             Ok(path) if path.is_file() => files.push(path),
@@ -371,10 +388,22 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         }
     }
     let extras = drive::ActionExtras {
-        until_url: args.get("until_url").and_then(Value::as_str).unwrap_or("").to_string(),
+        until_url: args
+            .get("until_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
         timeout_ms: args.get("timeout").and_then(Value::as_u64).unwrap_or(0),
-        state: args.get("state").and_then(Value::as_str).unwrap_or("visible").to_string(),
-        to: args.get("to").and_then(Value::as_str).unwrap_or("").to_string(),
+        state: args
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or("visible")
+            .to_string(),
+        to: args
+            .get("to")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
         files,
         point: coordinate("x").zip(coordinate("y")),
         submit: args.get("submit").and_then(Value::as_bool).unwrap_or(false),

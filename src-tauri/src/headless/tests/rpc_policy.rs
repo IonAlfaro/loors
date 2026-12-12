@@ -8,6 +8,9 @@ pub(super) fn rpc_policy_rejects_unlisted_and_mutating_methods() {
     assert!(!RpcAccess::Execute.allows("run_agent_turn"));
     assert!(!RpcAccess::Execute.allows("send_agent_instruction"));
     assert!(!RpcAccess::Execute.allows("resolve_agent_permission"));
+    // Steering is a prompt to the agent: full access, like starting a turn.
+    assert!(!RpcAccess::Execute.allows("steer_agent_turn"));
+    assert!(!RpcAccess::Execute.allows("unsteer_agent_turn"));
     assert!(RpcAccess::Execute.allows("stop_workflow"));
     for cmd in [
         "install_runtime",
