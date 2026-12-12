@@ -85,7 +85,66 @@ pub async fn shutdown_browser() {
     }
 }
 
+/// The most steps one batch may hold.
+const MAX_BATCH_STEPS: usize = 12;
+
+/// Runs a list of actions in order and answers once: with what the last one left on the page, or with
+/// the step that failed (the rest are not run, because they were written for a page that did not
+/// turn out as expected).
+async fn run_browser_batch(workspace: &str, args: &Value, steps: &[Value]) -> String {
+    if steps.is_empty() || steps.len() > MAX_BATCH_STEPS {
+        return json!({
+            "ok": false,
+            "error": format!("steps must hold between 1 and {MAX_BATCH_STEPS} actions."),
+        })
+        .to_string();
+    }
+    let mut done: Vec<Value> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let Some(mut step_args) = step.as_object().cloned() else {
+            return json!({ "ok": false, "error": format!("Step {} is not an object.", index + 1), "steps_done": index }).to_string();
+        };
+        if step_args.contains_key("steps") || step_args.get("action").and_then(Value::as_str) == Some("close") {
+            return json!({ "ok": false, "error": format!("Step {} cannot be a batch or a close.", index + 1), "steps_done": index }).to_string();
+        }
+        // Tab and screenshot choices of the batch apply to every step that does not set its own.
+        for key in ["tab", "screenshotPath"] {
+            if let (Some(v), false) = (args.get(key), step_args.contains_key(key)) {
+                step_args.insert(key.to_string(), v.clone());
+            }
+        }
+        let last = index + 1 == steps.len();
+        if !last {
+            step_args.insert("_quiet".to_string(), json!(true));
+        }
+        let raw = Box::pin(run_browser_action(workspace, &Value::Object(step_args))).await;
+        let mut result: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({ "ok": false, "error": raw }));
+        let ok = result["ok"] == true && result["error"].is_null();
+        let note = result["action_note"].as_str().unwrap_or("").to_string();
+        let blocked = result.get("dialog").map(|d| !d.is_null()).unwrap_or(false);
+        if !ok || last || blocked {
+            result["steps_done"] = json!(if ok { index + 1 } else { index });
+            result["steps_total"] = json!(steps.len());
+            if !ok {
+                result["failed_step"] = json!(index + 1);
+            } else if blocked && !last {
+                result["warning"] = json!(format!(
+                    "Stopped after step {} because a dialog opened; the remaining steps were not run.",
+                    index + 1
+                ));
+            }
+            result["steps"] = json!(done);
+            return result.to_string();
+        }
+        done.push(json!({ "step": index + 1, "action": step["action"], "note": note }));
+    }
+    json!({ "ok": true }).to_string()
+}
+
 pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
+    if let Some(steps) = args.get("steps").and_then(Value::as_array) {
+        return run_browser_batch(workspace, args, steps).await;
+    }
     let action = args
         .get("action")
         .and_then(|v| v.as_str())

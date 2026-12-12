@@ -369,9 +369,16 @@ pub(super) async fn drive_cdp_action(
     // A failed step should cost a few lines, not a whole page: keep what is needed to try again.
     let limits = outcome.action_error.is_some().then_some((45, 3_000));
     let refs_handle = ctx.refs.clone();
-    let outline = match ctx.frames(&mut cdp).await {
-        Ok(frames) => take_snapshot(&mut cdp, frames, &refs_handle, scope, limits).await,
-        Err(e) => Err(e),
+    // Inside a batch the steps in the middle are not observed: only the last one (or a failure) is.
+    let skip_outline = req.args.get("_quiet").and_then(Value::as_bool) == Some(true)
+        && outcome.action_error.is_none();
+    let outline = if skip_outline {
+        Ok(Snapshot { text: String::new(), refs: 0, text_chars: 0 })
+    } else {
+        match ctx.frames(&mut cdp).await {
+            Ok(frames) => take_snapshot(&mut cdp, frames, &refs_handle, scope, limits).await,
+            Err(e) => Err(e),
+        }
     };
     let outline = match outline {
         Ok(o) => o,

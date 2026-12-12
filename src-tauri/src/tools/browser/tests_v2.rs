@@ -643,3 +643,59 @@ async fn waits_are_driven_by_conditions_not_delays() {
     ws.run(json!({ "action": "close" })).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn a_batch_of_steps_runs_in_order_and_stops_at_the_first_failure() {
+    if skip_without_browser() {
+        return;
+    }
+    let _lock = V2_LOCK.lock().await;
+    let _loop = Loopback::on();
+    let page = r##"<!doctype html><title>Batch</title><body>
+        <label>Email <input id="email"></label>
+        <button onclick="document.title = 'sent:' + document.getElementById('email').value">Send</button></body>"##;
+    let (port, server) = serve(vec![html(page)]).await;
+    let ws = Workspace::new("pr5");
+    let url = format!("http://127.0.0.1:{port}/");
+    let snap = ws.run(json!({ "action": "goto", "url": url })).await;
+    let outline = snap["snapshot"].as_str().unwrap().to_string();
+    let ref_of = |needle: &str| -> String {
+        let line = outline.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} in {outline}"));
+        line.trim().split(']').next().unwrap().trim_start_matches('[').to_string()
+    };
+    let (email, send) = (ref_of("textbox"), ref_of("button \"Send\""));
+
+    // Refs from the snapshot work through the whole batch, and only the last step is observed.
+    let batch = ws
+        .run(json!({ "steps": [
+            { "action": "type", "selector": email, "text": "ana@example.com" },
+            { "action": "click", "selector": send },
+        ]}))
+        .await;
+    assert_eq!(batch["ok"], true, "{batch}");
+    assert_eq!(batch["steps_done"], 2, "{batch}");
+    assert_eq!(batch["title"], "sent:ana@example.com", "{batch}");
+    assert_eq!(batch["steps"].as_array().unwrap().len(), 1, "{batch}");
+    assert!(batch["snapshot"].as_str().unwrap().contains("Send"), "{batch}");
+
+    // A failing step stops the batch; the steps after it do not run.
+    let failing = ws
+        .run(json!({ "steps": [
+            { "action": "click", "selector": "text=No such control" },
+            { "action": "evaluate", "script": "document.title = 'must not run'" },
+        ]}))
+        .await;
+    assert_eq!(failing["ok"], false, "{failing}");
+    assert_eq!(failing["failed_step"], 1, "{failing}");
+    assert_eq!(failing["steps_done"], 0, "{failing}");
+    let title = ws.run(json!({ "action": "evaluate", "script": "document.title" })).await;
+    assert_eq!(title["eval_result"], "sent:ana@example.com", "{title}");
+
+    let too_many = ws.run(json!({ "steps": vec![json!({ "action": "snapshot" }); 13] })).await;
+    assert_eq!(too_many["ok"], false);
+    let nested = ws.run(json!({ "steps": [{ "steps": [] }] })).await;
+    assert_eq!(nested["ok"], false);
+
+    ws.run(json!({ "action": "close" })).await;
+    server.abort();
+}
