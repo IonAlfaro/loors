@@ -275,15 +275,18 @@ pub(super) async fn run_subagent_loop(
         reasoning,
     };
 
+    // The system prompt is the same for every subagent of the workspace and the role goes
+    // with the task, so siblings share one prompt prefix a local server evaluates once and
+    // reuses from its cache.
     let mut messages = vec![
         plain_message(
             "system",
             format!(
-                "You are an isolated read-only subagent ({role}) working in workspace '{workspace}'. \
+                "You are an isolated read-only subagent working in workspace '{workspace}'. \
                  Use your tools to investigate thoroughly and return a concise, factual report with exact file paths and line numbers."
             ),
         ),
-        plain_message("user", task.to_string()),
+        plain_message("user", format!("Your role: {role}\n\nTask:\n{task}")),
     ];
 
     let mut final_reply = String::new();
@@ -367,5 +370,22 @@ pub(super) async fn run_subagent_loop(
             completed: true,
             text: format!("[Subagent: {role}]\n{}", truncate_chars(&final_reply, 6000)),
         }
+    }
+}
+
+#[cfg(test)]
+mod parallelism_tests {
+    use super::super::subagent_parallelism;
+    use crate::inference::llama_cpp::LlamaCppManager;
+
+    #[tokio::test]
+    async fn a_fixed_slot_count_wins_and_automatic_follows_the_runtime() {
+        let llama = LlamaCppManager::new();
+        assert_eq!(subagent_parallelism(2, false, Some(8080), &llama).await, 2);
+        assert_eq!(subagent_parallelism(9, true, None, &llama).await, 4);
+        // A hosted model runs a few at once; a runtime that is not loaded, one.
+        assert_eq!(subagent_parallelism(0, true, None, &llama).await, 3);
+        assert_eq!(subagent_parallelism(0, false, Some(8080), &llama).await, 1);
+        assert_eq!(subagent_parallelism(0, false, None, &llama).await, 1);
     }
 }

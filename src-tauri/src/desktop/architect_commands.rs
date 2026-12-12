@@ -508,6 +508,8 @@ pub(crate) fn run() {
             recover_agent_session,
             run_agent_turn,
             stop_agent_turn,
+            steer_agent_turn,
+            unsteer_agent_turn,
             resolve_agent_permission,
             resolve_agent_question,
             undo_agent_tool_call,

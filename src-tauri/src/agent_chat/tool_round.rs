@@ -56,7 +56,7 @@ where
         let t0 = Instant::now();
         let mut denied = false;
 
-        let tool_output = self
+        let mut tool_output = self
             .run_tool_call(
                 ToolCallInput {
                     assistant_msg_id,
@@ -72,6 +72,12 @@ where
                 &mut (*session),
             )
             .await;
+        if !denied {
+            if let Some(report) = self.edit_diagnostics(&record, &session.workspace).await {
+                tool_output.push_str("\n\n");
+                tool_output.push_str(&report);
+            }
+        }
 
         self.settle_tool_record(
             &ToolRunInfo {
@@ -209,6 +215,41 @@ where
             tool_message.push_str("\n[Output shortened. Use grep_search to find a symbol or phrase, then read only the matching line range. For directory listings, scope the path.]");
         }
         tool_message
+    }
+
+    /// The language server's view of a file the model just wrote or edited, so a mistake
+    /// shows up in the same step instead of at the next build.
+    async fn edit_diagnostics(
+        &self,
+        record: &AgentToolCallRecord,
+        workspace: &str,
+    ) -> Option<String> {
+        let edited = matches!(record.name.as_str(), "edit_file" | "write_file")
+            && matches!(record.status.as_str(), "running" | "success");
+        if !edited
+            || !self.has_workspace
+            || self.strict_isolation
+            || crate::tools::commands::isolated_tools_required()
+        {
+            return None;
+        }
+        let rel = record.file_path.as_deref()?;
+        let file = crate::tools::resolve_safe_path(workspace, rel).ok()?;
+        let root = crate::tools::workspace_root(workspace)
+            .ok()?
+            .canonicalize()
+            .ok()?;
+        let cancel = self.cancel.clone();
+        let stopped = async move {
+            while !cancel.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        };
+        // Stopping the turn does not wait for a slow language server.
+        tokio::select! {
+            report = crate::lsp::diagnostics_for_file(&root, &file) => report,
+            _ = stopped => None,
+        }
     }
 
     /// Keeps track of whether what the model changed has run successfully since: a file edit

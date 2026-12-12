@@ -181,6 +181,12 @@ export type AgentChatEvent = { turn_id?: string | null } & (
       compact_at_tokens: number;
     }
   | {
+      /** A message the user sent during the turn reached the model. */
+      type: "user_message_injected";
+      session_id: string;
+      message: AgentChatMessage;
+    }
+  | {
       type: "turn_finished";
       session_id: string;
       status: string;

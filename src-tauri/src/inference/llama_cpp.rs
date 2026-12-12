@@ -152,6 +152,23 @@ impl LlamaCppManager {
         self.lease(config, None, cancel).await
     }
 
+    /// How many requests the runtime on `port` decodes at once: its slots, or two when
+    /// they share one context window (admission then keeps them within it).
+    pub(crate) async fn concurrent_requests(&self, port: u16) -> u32 {
+        self.active
+            .lock()
+            .await
+            .as_ref()
+            .filter(|runtime| runtime.port == port)
+            .map_or(1, |runtime| {
+                match (runtime.slots, &runtime.shared_context) {
+                    (_, Some(_)) => 2,
+                    (Some(n), None) => n.max(1),
+                    (None, None) => 1,
+                }
+            })
+    }
+
     pub async fn lease_for_agent(
         &self,
         config: ModelLoadConfig,
