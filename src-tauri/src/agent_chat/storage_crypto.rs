@@ -695,30 +695,46 @@ const LINUX_ANCHOR_PURPOSE: &str = "session-revisions-v1";
 #[cfg(target_os = "linux")]
 fn linux_anchor_exists(account: &str) -> Result<bool, String> {
     use std::{collections::HashMap, time::Duration};
-    let connection = dbus::blocking::Connection::new_session()
-        .map_err(|_| "Cannot connect to session Secret Service")?;
-    let proxy = connection.with_proxy(
-        "org.freedesktop.secrets",
-        "/org/freedesktop/secrets",
-        Duration::from_secs(5),
-    );
-    let attributes = HashMap::from([
-        ("application", "loors"),
-        ("purpose", LINUX_ANCHOR_PURPOSE),
-        ("key-id", account),
-    ]);
-    let (unlocked, locked): (Vec<dbus::Path<'static>>, Vec<dbus::Path<'static>>) = proxy
-        .method_call(
-            "org.freedesktop.Secret.Service",
-            "SearchItems",
-            (attributes,),
-        )
-        .map_err(|_| "Cannot determine whether a native revision anchor exists")?;
-    match unlocked.len().saturating_add(locked.len()) {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err("Ambiguous native session revision anchors".into()),
+    // The keyring daemon can answer slowly while a local model saturates the machine, and a
+    // single slow reply must not abort a long agent turn. Only a successful reply is trusted;
+    // after the last attempt the failure still stands.
+    const ATTEMPTS: u32 = 3;
+    let mut last_error = "Cannot determine whether a native revision anchor exists";
+    for attempt in 0..ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(500 * u64::from(attempt)));
+        }
+        let Ok(connection) = dbus::blocking::Connection::new_session() else {
+            last_error = "Cannot connect to session Secret Service";
+            continue;
+        };
+        let proxy = connection.with_proxy(
+            "org.freedesktop.secrets",
+            "/org/freedesktop/secrets",
+            Duration::from_secs(15),
+        );
+        let attributes = HashMap::from([
+            ("application", "loors"),
+            ("purpose", LINUX_ANCHOR_PURPOSE),
+            ("key-id", account),
+        ]);
+        let reply: Result<(Vec<dbus::Path<'static>>, Vec<dbus::Path<'static>>), _> = proxy
+            .method_call(
+                "org.freedesktop.Secret.Service",
+                "SearchItems",
+                (attributes,),
+            );
+        let Ok((unlocked, locked)) = reply else {
+            last_error = "Cannot determine whether a native revision anchor exists";
+            continue;
+        };
+        return match unlocked.len().saturating_add(locked.len()) {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err("Ambiguous native session revision anchors".into()),
+        };
     }
+    Err(last_error.into())
 }
 
 #[cfg(target_os = "linux")]

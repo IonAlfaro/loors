@@ -543,6 +543,7 @@ impl LlamaCppManager {
             },
             outcome,
         )?;
+        crate::process_guard::die_with_app(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|e| {
             emit_load_progress("error", &target_name, None, "Could not start llama-server");

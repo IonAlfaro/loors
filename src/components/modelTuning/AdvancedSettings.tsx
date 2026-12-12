@@ -113,8 +113,9 @@ export function AdvancedSettings({ s }: { s: ModelTuningState }) {
                   value={profile.mmprojPath}
                   onChange={(e) => patch({ mmprojPath: e.target.value })}
                 >
-                  <option value="">{L("None", "Ninguno")}</option>
-                  {profile.mmprojPath && !mmprojFiles.some((m) => m.path === profile.mmprojPath) && (
+                  <option value="">{L("Automatic (the one downloaded with the model)", "Automático (el descargado con el modelo)")}</option>
+                  <option value="none">{L("None (no image input)", "Ninguno (sin imágenes)")}</option>
+                  {profile.mmprojPath && profile.mmprojPath !== "none" && !mmprojFiles.some((m) => m.path === profile.mmprojPath) && (
                     <option value={profile.mmprojPath}>{L("Saved projector (not discovered)", "Proyector guardado (no encontrado)")}: {profile.mmprojPath}</option>
                   )}
                   {projectorGroups.nearby.length > 0 && (

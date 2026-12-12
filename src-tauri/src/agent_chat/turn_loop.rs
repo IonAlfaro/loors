@@ -36,13 +36,10 @@ where
     // Only the Windows isolated-command path reads it.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(super) owner_state: &'a AgentChatState,
-    pub(super) plan_blocker: Option<String>,
-    pub(super) plan_errors: PlanUpdateFailures,
-    pub(super) plan_reminders: usize,
+    /// Plan mode presented its plan: the turn ends after this round.
+    pub(super) plan_presented: bool,
     pub(super) port: Option<u16>,
-    pub(super) premature_finish_recoveries: usize,
     pub(super) profile: crate::inference::ModelTuningProfile,
-    pub(super) prompted_additional_check: bool,
     pub(super) rag_index: Option<KnowledgeIndex>,
     pub(super) rejected_commands: RejectedCommands,
     pub(super) rejected_tool_recoveries: usize,
@@ -54,7 +51,11 @@ where
     pub(super) strict_isolation: bool,
     pub(super) tool_catalog: tool_catalog::ToolCatalog,
     pub(super) trimmed_prompt: String,
+    /// A file was changed and nothing has run successfully since.
+    pub(super) unchecked_edits: bool,
     pub(super) used_chars: usize,
+    /// The model was reminded once to run what it changed.
+    pub(super) verify_reminded: bool,
     pub(super) work_mode: AgentWorkMode,
 }
 

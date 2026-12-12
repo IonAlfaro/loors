@@ -1,0 +1,6 @@
+Add coupon support to the cart in src/cart.js. Export a new function `applyCoupon(cart, code)`:
+- "SAVE10" takes 10% off the items subtotal,
+- "FREESHIP" makes shipping free,
+- any other code throws an Error with the message "Invalid coupon",
+- only one coupon applies at a time: applying another replaces the previous one.
+`total(cart)` must take the coupon into account. Keep the existing tests passing and add tests for the new behaviour (run them with `node --test`).

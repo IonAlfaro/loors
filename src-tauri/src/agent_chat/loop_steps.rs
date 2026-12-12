@@ -16,14 +16,7 @@ where
                 (self.emit)(AgentChatEvent::HarnessProgress {
                     session_id: session.id.clone(),
                     phase: "recovering".into(),
-                    task_title: self.state.execution_plan.lock().ok().and_then(|slot| {
-                        slot.as_ref().and_then(|plan| {
-                            plan.tasks
-                                .iter()
-                                .find(|task| task.status == PlanTaskStatus::InProgress)
-                                .map(|task| task.title.clone())
-                        })
-                    }),
+                    task_title: current_todo(self.state),
                     inferences: self.state.inference_count.load(Ordering::SeqCst),
                     inference_limit: self.state.budget.total_inferences,
                 });
@@ -34,7 +27,7 @@ where
                 self.llm_messages.push(ChatMessage {
                         role: "user".into(),
                         content: Some(format!(
-                            "Loors detected repeated identical tool results. Recovery attempt {replans}/{}. Diagnose the blocker, inspect relevant evidence, and choose a materially different strategy. Preserve the approved objective and completed tasks. Update the plan only if needed. Do not repeat the same failed operation without new evidence. If blocked, report failure.", self.state.budget.recovery_attempts, replans = self.replans
+                            "Loors detected repeated identical tool results. Recovery attempt {replans}/{}. Diagnose the blocker, inspect relevant evidence, and choose a materially different strategy. Keep the original objective and the work already done. Do not repeat the same failed operation without new evidence. If blocked, report failure.", self.state.budget.recovery_attempts, replans = self.replans
                         )),
                         tool_calls: None,
                         tool_call_id: None,
@@ -63,7 +56,6 @@ where
             self.has_workspace,
             self.work_mode,
             self.adaptive_tools,
-            self.state,
         )?;
         let request_tools = self.tool_catalog.request_tools();
         let tool_bytes = chat_tool_bytes(&request_tools);
@@ -164,6 +156,15 @@ where
             }
             return Ok(None);
         }
+        #[cfg(test)]
+        if let Ok(path) = std::env::var("LOORS_DEBUG_REQUEST") {
+            if !Path::new(&path).exists() {
+                let _ = fs::write(&path, serde_json::to_string_pretty(&json!({
+                    "tools": request_tools.iter().map(|t| t["function"]["name"].clone()).collect::<Vec<_>>(),
+                    "messages": request_messages.iter().map(|m| json!({"role": m.role, "content": m.content})).collect::<Vec<_>>(),
+                })).unwrap_or_default());
+            }
+        }
         Ok(Some((request_tools, request_messages, prompt_tokens)))
     }
 }
@@ -257,18 +258,12 @@ where
             tools: request_tools.to_vec(),
             temperature: self.profile.temperature,
             top_p: Some(self.profile.top_p),
-            max_tokens: if self.context_size > 0 && prompt_tokens < self.context_size as usize {
-                let available = self.context_size - prompt_tokens as u32;
-                Some(if self.profile.max_tokens == 0 {
-                    available
-                } else {
-                    self.profile.max_tokens.min(available)
-                })
-            } else if self.profile.max_tokens > 0 {
-                Some(self.profile.max_tokens)
-            } else {
-                None
-            },
+            max_tokens: output_limit(
+                self.profile.max_tokens,
+                self.degenerate_retries,
+                self.context_size,
+                prompt_tokens,
+            ),
             min_p: Some(self.profile.min_p),
             repeat_penalty: Some(if self.degenerate_retries > 0 {
                 self.profile.repeat_penalty.max(1.1) + 0.05 * self.degenerate_retries as f32
@@ -326,6 +321,21 @@ where
                 });
                 return StepFlow::Continue;
             }
+        }
+        if err.starts_with(crate::inference::INVALID_TOOL_ARGUMENTS)
+            && step < self.max_steps
+            && self.rejected_tool_recoveries < self.state.budget.recovery_attempts.max(2)
+            && self.state.inference_count.load(Ordering::SeqCst)
+                < self.state.budget.total_inferences
+        {
+            // A call that breaks its own schema is the model's to correct, like any failed
+            // tool call; nothing from that response ran.
+            self.rejected_tool_recoveries += 1;
+            self.push_chat_text(
+                "user",
+                format!("{err}. No tool from that response was executed. Send the call again with arguments that follow the tool's schema."),
+            );
+            return StepFlow::Continue;
         }
         self.execution.finish(TurnOutcome::Error);
         self.final_summary = err.clone();
@@ -396,14 +406,7 @@ where
         (self.emit)(AgentChatEvent::HarnessProgress {
             session_id: session_id.to_string(),
             phase: "reasoning".into(),
-            task_title: self.state.execution_plan.lock().ok().and_then(|slot| {
-                slot.as_ref().and_then(|plan| {
-                    plan.tasks
-                        .iter()
-                        .find(|task| task.status == PlanTaskStatus::InProgress)
-                        .map(|task| task.title.clone())
-                })
-            }),
+            task_title: current_todo(self.state),
             inferences: self.state.inference_count.load(Ordering::SeqCst),
             inference_limit: self.state.budget.total_inferences,
         });
@@ -424,7 +427,7 @@ where
         }
     }
 
-    /// What follows a round of tool calls: stop for a pending review or a plan blocker, show
+    /// What follows a round of tool calls: stop for a pending review or a presented plan, show
     /// the model the screenshots and warn it about repeating itself. `true` ends the turn.
     pub(super) fn settle_after_tools(&mut self, attach_shots: Vec<String>) -> bool {
         if self.isolated_review_pending {
@@ -433,15 +436,16 @@ where
             return true;
         }
 
-        if let Some(summary) = self.plan_blocker.take() {
-            self.execution.finish(TurnOutcome::Incomplete);
-            self.final_summary = summary;
+        if self.plan_presented {
+            // Plan mode ends once the plan is in front of the user.
+            self.execution.finish(TurnOutcome::Completed);
+            self.final_summary.clear();
             return true;
         }
         if !attach_shots.is_empty() {
             self.llm_messages.push(ChatMessage {
                 role: "user".to_string(),
-                content: Some("[Browser screenshot attached for visual inspection]".to_string()),
+                content: Some("[Image attached for visual inspection: the screenshot or picture from the tool call above]".to_string()),
                 tool_calls: None,
                 tool_call_id: None,
                 image_paths: attach_shots,
@@ -480,7 +484,18 @@ where
             }
         }
 
-        // Persist the terminal outcome with the existing plan checkpoint.
+        // An approved plan that was carried out is finished; one that stopped stays, so the
+        // user can resume it.
+        let plan_done = self.execution.outcome() == TurnOutcome::Completed
+            && session
+                .execution_checkpoint
+                .as_ref()
+                .and_then(|checkpoint| checkpoint.get("awaitingApproval"))
+                .and_then(Value::as_bool)
+                == Some(false);
+        if plan_done {
+            session.execution_checkpoint = None;
+        }
         if let Some(checkpoint) = session
             .execution_checkpoint
             .as_mut()
@@ -532,7 +547,6 @@ where
         step: usize,
         base_msg_id: &str,
         session: &mut AgentSession,
-        turn: &Arc<AgentTurnState>,
     ) -> Result<StepFlow<()>, String> {
         if self.cancel.load(Ordering::SeqCst) {
             self.execution.finish(TurnOutcome::Cancelled);
@@ -606,17 +620,7 @@ where
         }
 
         if tool_calls.is_empty() {
-            match self
-                .finish_without_tool_calls(
-                    step,
-                    &output_truncated,
-                    &request_tools,
-                    &resp,
-                    &mut *session,
-                    turn,
-                )
-                .await?
-            {
+            match self.finish_without_tool_calls(step, output_truncated, &resp)? {
                 StepFlow::Next(()) => {}
                 StepFlow::Break => return Ok(StepFlow::Break),
                 StepFlow::Continue => return Ok(StepFlow::Continue),
@@ -641,7 +645,8 @@ where
         self.execution.execute_tools();
         let mut attach_shots: Vec<String> = Vec::new();
 
-        for tc in tool_calls {
+        let mut pending = tool_calls.into_iter();
+        while let Some(tc) = pending.next() {
             match self
                 .execute_tool_call(
                     step,
@@ -654,7 +659,20 @@ where
                 .await?
             {
                 StepFlow::Next(()) => {}
-                StepFlow::Break => break,
+                StepFlow::Break => {
+                    // Every call the model made needs an answer, or the next request is
+                    // rejected when the turn goes on after a recoverable block.
+                    for skipped in pending.by_ref() {
+                        self.llm_messages.push(ChatMessage {
+                            role: "tool".to_string(),
+                            content: Some("[Tool status: skipped]\nNot executed: an earlier call in this round stopped the round.".to_string()),
+                            tool_calls: None,
+                            tool_call_id: Some(skipped.id),
+                            image_paths: Vec::new(),
+                        });
+                    }
+                    break;
+                }
                 StepFlow::Continue => continue,
             }
         }
@@ -663,5 +681,51 @@ where
             return Ok(StepFlow::Break);
         }
         Ok(StepFlow::Next(()))
+    }
+}
+
+/// The output cap for one request. A reply cut off by the cap loses its tool calls, so each
+/// retry doubles it (up to 8x); a configured 0 means "whatever the context leaves".
+pub(super) fn output_limit(
+    configured: u32,
+    retries: u32,
+    context_size: u32,
+    prompt_tokens: usize,
+) -> Option<u32> {
+    let limit = configured.saturating_mul(1u32 << retries.min(3));
+    if context_size > 0 && prompt_tokens < context_size as usize {
+        let available = context_size - prompt_tokens as u32;
+        Some(if limit == 0 {
+            available
+        } else {
+            limit.min(available)
+        })
+    } else if limit > 0 {
+        Some(limit)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod output_limit_tests {
+    use super::output_limit;
+
+    #[test]
+    fn doubles_per_truncation_retry_and_stops_at_eight_times() {
+        assert_eq!(output_limit(6144, 0, 0, 0), Some(6144));
+        assert_eq!(output_limit(6144, 1, 0, 0), Some(12288));
+        assert_eq!(output_limit(6144, 9, 0, 0), Some(6144 * 8));
+    }
+
+    #[test]
+    fn never_exceeds_what_the_context_leaves() {
+        assert_eq!(output_limit(6144, 3, 20000, 10000), Some(10000));
+        assert_eq!(output_limit(0, 2, 20000, 10000), Some(10000));
+    }
+
+    #[test]
+    fn zero_without_context_is_unlimited() {
+        assert_eq!(output_limit(0, 2, 0, 0), None);
     }
 }

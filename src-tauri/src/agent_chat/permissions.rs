@@ -75,17 +75,48 @@ impl AgentWorkMode {
 
     pub(super) fn allows_tool(self, name: &str) -> bool {
         match self {
-            Self::Agent => true,
+            // Agent mode carries a plan out; only Plan mode presents one.
+            Self::Agent => name != "present_plan",
             Self::Chat => false,
             Self::Plan => {
                 READONLY_TOOLS.contains(&name)
                     || matches!(
                         name,
-                        "search_knowledge" | "knowledge_tree" | "set_execution_plan"
+                        "search_knowledge" | "knowledge_tree" | "ask_question" | "present_plan"
                     )
             }
         }
     }
+}
+
+/// `/approve` and `/resume` take up a saved plan; `/approve auto` also lets it edit files
+/// without asking.
+pub(super) fn is_resume_command(content: &str) -> bool {
+    let content = content.trim();
+    content.eq_ignore_ascii_case("/resume") || is_approve_command(content)
+}
+
+pub(super) fn is_approve_command(content: &str) -> bool {
+    let content = content.trim();
+    content.eq_ignore_ascii_case("/approve") || content.eq_ignore_ascii_case("/approve auto")
+}
+
+#[test]
+fn modes_enforce_tool_boundaries() {
+    assert!(!AgentWorkMode::Chat.allows_tool("read_file"));
+    assert!(AgentWorkMode::Plan.allows_tool("read_file"));
+    assert!(AgentWorkMode::Plan.allows_tool("present_plan"));
+    assert!(AgentWorkMode::Plan.allows_tool("ask_question"));
+    assert!(!AgentWorkMode::Agent.allows_tool("present_plan"));
+    for name in ["write_file", "run_cmd", "browser_action", "mcp__example"] {
+        assert!(!AgentWorkMode::Plan.allows_tool(name));
+        assert!(AgentWorkMode::Agent.allows_tool(name));
+    }
+    assert!(AgentWorkMode::from_prompt("/plan feature").0 == AgentWorkMode::Plan);
+    assert_eq!(AgentWorkMode::from_prompt("/plan feature").1, "feature");
+    assert!(AgentWorkMode::from_prompt("/planet").0 == AgentWorkMode::Agent);
+    assert!(is_approve_command("/approve auto") && is_resume_command(" /resume "));
+    assert!(!is_approve_command("/approve everything"));
 }
 
 pub fn tool_requires_permission(name: &str) -> bool {
@@ -126,7 +157,7 @@ pub(super) fn isolated_agent_tool_allowed(name: &str, desktop_broker: bool) -> b
     }
     matches!(
         name,
-        "ask_question" | "update_todo_list" | "set_execution_plan" | "enable_tools"
+        "ask_question" | "update_todo_list" | "present_plan" | "enable_tools"
     ) || crate::tools::isolated_dispatch_allowed(name)
         || (cfg!(target_os = "linux")
             && matches!(
@@ -170,7 +201,7 @@ pub(super) fn strict_agent_policy_rejects_host_and_unknown_tools_at_all_platform
         assert!(!isolated_subagent_tool_allowed(name), "{name}");
     }
     assert!(isolated_agent_tool_allowed("ask_question", false));
-    assert!(isolated_agent_tool_allowed("set_execution_plan", false));
+    assert!(isolated_agent_tool_allowed("present_plan", false));
     assert_eq!(
         isolated_agent_tool_allowed("run_isolated_cmd", true),
         cfg!(windows)

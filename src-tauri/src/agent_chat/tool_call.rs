@@ -2,7 +2,6 @@ use super::*;
 
 /// Per-call inputs of `TurnLoop::run_tool_call`.
 pub(super) struct ToolCallInput<'a> {
-    pub(super) active_task_id: &'a Option<String>,
     pub(super) assistant_msg_id: &'a String,
     pub(super) benchmark_rejection: Option<String>,
     pub(super) call_id: &'a String,
@@ -33,7 +32,6 @@ where
         session: &mut AgentSession,
     ) -> String {
         let ToolCallInput {
-            active_task_id,
             assistant_msg_id,
             benchmark_rejection,
             call_id,
@@ -53,44 +51,6 @@ where
             }
         };
         let tool_name = tc.function.name.as_str();
-        let mut parsed_args = parsed_args;
-        if self.work_mode == AgentWorkMode::Plan && tool_name == "set_execution_plan" {
-            // Plan mode only proposes: whatever statuses the model sends, the
-            // proposal is stored as pending until the user approves it.
-            if let Some(tasks) = parsed_args.get_mut("tasks").and_then(Value::as_array_mut) {
-                for task in tasks.iter_mut().filter_map(Value::as_object_mut) {
-                    task.insert("status".into(), Value::String("pending".into()));
-                }
-            }
-        }
-        if self.work_mode == AgentWorkMode::Agent
-            && tool_name == "set_execution_plan"
-            && self
-                .state
-                .execution_plan
-                .lock()
-                .is_ok_and(|slot| slot.is_none())
-        {
-            // A brand-new plan with nothing started: begin its first unblocked task now,
-            // otherwise the next work tool (often in the same round) is refused until
-            // the model spends another call just to start it.
-            if let Some(tasks) = parsed_args.get_mut("tasks").and_then(Value::as_array_mut) {
-                let started = tasks.iter().any(|t| {
-                    t.get("status")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| s.eq_ignore_ascii_case("in_progress"))
-                });
-                let first = tasks.iter_mut().find(|t| {
-                    t.get("depends_on")
-                        .is_none_or(|d| d.as_array().is_some_and(|a| a.is_empty()) || d.is_null())
-                });
-                if let (false, Some(task)) = (started, first) {
-                    if let Some(obj) = task.as_object_mut() {
-                        obj.insert("status".into(), Value::String("in_progress".into()));
-                    }
-                }
-            }
-        }
         let commands = permission_commands(tool_name, &parsed_args);
         let permission = self.rejected_commands.permission(
             tool_name,
@@ -119,10 +79,22 @@ where
         if let Some(message) = benchmark_rejection {
             return deny(denied, record, message);
         }
-        if let Some(message) =
-            self.denial_after_routing(permission, active_task_id.is_none(), session, tc)
-        {
+        if let Some(message) = self.denial_after_routing(permission, session, tc) {
             return deny(denied, record, message);
+        }
+        if tool_name == "present_plan" {
+            return self.present_plan(&parsed_args, assistant_msg_id, record, session);
+        }
+        if tool_name == "read_file" && self.has_mmproj && !self.strict_isolation {
+            if let Some(image) = workspace_image(&session.workspace, &parsed_args) {
+                // A model that sees images looks at the picture itself instead of OCR text.
+                record.screenshot_path = Some(image.to_string_lossy().into_owned());
+                record.status = "success".into();
+                return format!(
+                    "The image {} is attached below for you to look at.",
+                    parsed_args["path"].as_str().unwrap_or_default()
+                );
+            }
         }
         if tool_name == "run_isolated_cmd" {
             return self
@@ -199,29 +171,23 @@ where
     fn denial_after_routing(
         &self,
         permission: RejectedCommandPermission,
-        no_active_task: bool,
         session: &AgentSession,
         tc: &crate::inference::ToolCall,
     ) -> Option<String> {
         let tool_name = tc.function.name.as_str();
-        // Once a plan exists, side-effecting tools require an active task.
-        let plan_requires_task = self
-            .state
-            .execution_plan
-            .lock()
-            .map(|slot| slot.is_some())
-            .unwrap_or(true);
         if permission == RejectedCommandPermission::Blocked {
             Some("The user already rejected this command during this turn. Report the block and do not repeat the execution with another tool.".into())
         } else if !self.work_mode.allows_tool(tool_name) {
             Some("Tool unavailable in the selected work mode.".into())
-        } else if plan_requires_task && no_active_task && tool_requires_permission(tool_name) {
-            Some("Start a ready task with set_execution_plan before using this tool.".into())
         } else if session.permission_mode == PermissionMode::ReadOnly
             && !(READONLY_TOOLS.contains(&tool_name)
                 || matches!(
                     tool_name,
-                    "search_knowledge" | "knowledge_tree" | "set_execution_plan"
+                    "search_knowledge"
+                        | "knowledge_tree"
+                        | "update_todo_list"
+                        | "ask_question"
+                        | "present_plan"
                 ))
         {
             Some(format!(
@@ -272,6 +238,104 @@ where
             &self.emit,
         )
         .await
+    }
+}
+
+impl<'a, F> TurnLoop<'a, F>
+where
+    F: Fn(AgentChatEvent) + Send + Sync + 'static,
+{
+    /// Plan mode's last step: the plan is shown in the reply and saved for the user to approve
+    /// (`/approve`), and the turn ends.
+    fn present_plan(
+        &mut self,
+        args: &Value,
+        assistant_msg_id: &str,
+        record: &mut AgentToolCallRecord,
+        session: &mut AgentSession,
+    ) -> String {
+        let plan = args
+            .get("plan")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if plan.is_empty() {
+            record.status = "error".into();
+            return "present_plan needs the plan as Markdown in 'plan'.".into();
+        }
+        let mut steps = parse_todo_items(args);
+        if steps.is_empty() {
+            steps = plan_steps_from_markdown(plan);
+        }
+        for step in &mut steps {
+            step.status = "pending".into();
+        }
+        session.execution_checkpoint = Some(plan_checkpoint(
+            &session.workspace,
+            plan,
+            &steps,
+            true,
+            self.original_request_id.as_deref(),
+        ));
+        if let Some(message) = session.messages.last_mut() {
+            let shown = if message.content.trim().is_empty() {
+                plan.to_owned()
+            } else {
+                format!("\n\n{plan}")
+            };
+            message.content.push_str(&shown);
+            (self.emit)(AgentChatEvent::Token {
+                session_id: session.id.clone(),
+                message_id: assistant_msg_id.to_owned(),
+                is_thinking: false,
+                token: shown,
+            });
+        }
+        if let Ok(mut slot) = self.state.todo_items.lock() {
+            *slot = Some(steps.clone());
+        }
+        (self.emit)(AgentChatEvent::TodoUpdated {
+            session_id: session.id.clone(),
+            items: steps,
+        });
+        self.plan_presented = true;
+        "The plan is shown to the user, who will approve it or ask for changes. Your turn is over."
+            .into()
+    }
+}
+
+/// An image file inside the workspace that `read_file` was asked for, as a canonical path.
+fn workspace_image(workspace: &str, args: &Value) -> Option<PathBuf> {
+    let path = args.get("path")?.as_str()?;
+    let lower = path.to_ascii_lowercase();
+    if ![".png", ".jpg", ".jpeg", ".webp", ".gif"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        return None;
+    }
+    let root = Path::new(workspace).canonicalize().ok()?;
+    let image = root.join(path).canonicalize().ok()?;
+    (image.starts_with(&root) && image.is_file()).then_some(image)
+}
+
+#[cfg(test)]
+mod workspace_image_tests {
+    use super::workspace_image;
+    use serde_json::json;
+
+    #[test]
+    fn only_image_files_inside_the_workspace_are_shown() {
+        let root = std::env::temp_dir().join(format!("loors-img-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("shots")).unwrap();
+        std::fs::write(root.join("shots/a.PNG"), b"x").unwrap();
+        std::fs::write(root.join("notes.txt"), b"x").unwrap();
+        let ws = root.to_string_lossy().into_owned();
+        assert!(workspace_image(&ws, &json!({"path": "shots/a.PNG"})).is_some());
+        assert!(workspace_image(&ws, &json!({"path": "notes.txt"})).is_none());
+        assert!(workspace_image(&ws, &json!({"path": "missing.png"})).is_none());
+        assert!(workspace_image(&ws, &json!({"path": "../x.png"})).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

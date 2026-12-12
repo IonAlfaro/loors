@@ -40,8 +40,6 @@ export interface AgentChatMessage {
 export interface AgentLimits {
   iterations?: number;
   totalInferences?: number;
-  verifierSteps?: number;
-  reviewAttempts?: number;
   identicalResults?: number;
   recoveryAttempts?: number;
 }

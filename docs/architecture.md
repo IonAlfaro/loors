@@ -40,7 +40,9 @@ loors-cli (src-tauri/src/bin/loors-cli.rs) ─────► loors_lib::headles
 1. `turn_setup.rs` builds the system prompt, the tool list (`tool_catalog.rs`: a few tools are always visible, the rest load on demand through `enable_tools`) and the history, compacted by `context.rs` when it nears the context window.
 2. `loop_steps.rs::run_round` checks cancellation, stagnation and the inference budget, builds the request, streams tokens to the UI (`TokenSink`) and handles a failed call.
 3. If the model asked for tools, `tool_round.rs::execute_tool_call` runs each call: `tool_call.rs` decides whether it is denied (permission mode, safety review in `tool_safety.rs`, repeated calls), needs a prompt, or goes on; `tool_dispatch.rs` routes it to a built-in tool, a background task, an MCP server or an isolated command.
-4. If it asked for none, `no_tools.rs` decides whether the turn is finished: it reviews completion against the plan (`completion_review.rs`) and either ends or nudges the model to continue.
+4. If it asked for none, the turn is over (`no_tools.rs`): the loop is free, like a person at the keyboard. The one exception is files the model changed with nothing run successfully afterwards; it is reminded once to run its work, and the turn ends as *unverified* if it still does not.
+
+In Plan mode the model explores read-only and ends with `present_plan`: the plan is shown in the reply and saved on the session (`plan.rs`, checkpoint version 2) until the user sends `/approve` (or `/approve auto`, which also lets it edit files without asking). The approved plan is then carried out in Agent mode, with its steps as the todo list; if the run stops early, `/resume` continues it.
 
 `StepFlow` (`Next`, `Continue`, `Break`) is how the helpers tell the loop what to do. Persisted sessions are in `session_storage.rs` (encrypted with `storage_crypto.rs`). Commands that edit files outside the workspace go through `isolated.rs` and the broker, never straight to the shell.
 

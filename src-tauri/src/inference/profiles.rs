@@ -200,6 +200,78 @@ pub fn resolve_load_config_with_profile(
     )
 }
 
+/// The `mmprojPath` that turns the vision projector off. Empty means automatic.
+pub const MMPROJ_NONE: &str = "none";
+
+/// The projector a profile loads: the one it names, none when it says so, and otherwise the
+/// projector downloaded with the model (in its folder, or the folder above for quantization
+/// subfolders), so a vision model sees images without a setting nobody knows about.
+pub fn selected_projector(configured: &str, model_path: &str) -> Option<String> {
+    match configured.trim() {
+        MMPROJ_NONE => None,
+        "" => projector_beside(Path::new(model_path)),
+        path => Some(path.to_owned()),
+    }
+}
+
+fn projector_beside(model: &Path) -> Option<String> {
+    if crate::models::is_gguf_projector(&model.to_string_lossy()) {
+        return None;
+    }
+    let folder = model.parent()?;
+    [Some(folder), folder.parent()]
+        .into_iter()
+        .flatten()
+        .find_map(|dir| {
+            let mut found: Vec<PathBuf> = fs::read_dir(dir)
+                .ok()?
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.is_file() && crate::models::is_gguf_projector(&path.to_string_lossy())
+                })
+                .collect();
+            // Several precisions of one projector: take the most compact that keeps quality.
+            found.sort_by_key(|path| {
+                let name = path.to_string_lossy().to_ascii_lowercase();
+                (
+                    !name.contains("f16") || name.contains("bf16"),
+                    !name.contains("bf16"),
+                    name,
+                )
+            });
+            found
+                .first()
+                .map(|path| path.to_string_lossy().into_owned())
+        })
+}
+
+#[cfg(test)]
+mod projector_tests {
+    use super::*;
+
+    #[test]
+    fn a_projector_downloaded_with_the_model_is_used_unless_turned_off() {
+        let root = std::env::temp_dir().join(format!("loors-mmproj-{}", std::process::id()));
+        let quant = root.join("UD-Q4_K_M");
+        fs::create_dir_all(&quant).unwrap();
+        let model = quant.join("Model-Q4_K_M-00001-of-00002.gguf");
+        fs::write(&model, b"").unwrap();
+        let model = model.to_string_lossy().into_owned();
+        assert_eq!(selected_projector("", &model), None);
+        fs::write(root.join("mmproj-BF16.gguf"), b"").unwrap();
+        fs::write(root.join("mmproj-F16.gguf"), b"").unwrap();
+        let found = selected_projector("", &model).unwrap();
+        assert!(found.ends_with("mmproj-F16.gguf"), "{found}");
+        assert_eq!(selected_projector("none", &model), None);
+        assert_eq!(
+            selected_projector("/x/p.gguf", &model).as_deref(),
+            Some("/x/p.gguf")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
 pub(crate) fn resolve_load_config_from_profile(
     binary_path: String,
     model_path: &str,
@@ -222,9 +294,9 @@ pub(crate) fn resolve_load_config_from_profile(
         raw_ctx
     };
     let mmproj = match override_mmproj {
+        Some(m) if m.trim() == MMPROJ_NONE => None,
         Some(m) if !m.trim().is_empty() => Some(m),
-        _ if !profile.mmproj_path.trim().is_empty() => Some(profile.mmproj_path.clone()),
-        _ => None,
+        _ => selected_projector(&profile.mmproj_path, model_path),
     };
     let flash_attn =
         profile.flash_attn || (profile.cache_type_v != "f16" && !profile.cache_type_v.is_empty());

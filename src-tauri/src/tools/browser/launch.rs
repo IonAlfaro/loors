@@ -70,8 +70,11 @@ pub(super) async fn spawn_browser_with_profile(
         cmd.arg("--headless=new");
     }
     // Keep Chromium sandbox enabled; fail startup if the host cannot support it.
+    // WebGL runs on the software renderer: without it every 3D page the agent checks would
+    // fail to create a context, which reads as a broken page.
     cmd.args([
-        "--disable-gpu",
+        "--use-angle=swiftshader",
+        "--enable-unsafe-swiftshader",
         "--disable-extensions",
         "--no-first-run",
         "--no-default-browser-check",
@@ -88,6 +91,7 @@ pub(super) async fn spawn_browser_with_profile(
         Stdio::null()
     })
     .kill_on_drop(true);
+    crate::process_guard::die_with_app(&mut cmd);
 
     let mut child = cmd
         .spawn()

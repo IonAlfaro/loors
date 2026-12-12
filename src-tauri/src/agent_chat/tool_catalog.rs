@@ -21,10 +21,12 @@ const INITIAL_TOOLS: &[&str] = &[
     "fetch_url",
     "search_knowledge",
     "knowledge_tree",
-    "set_execution_plan",
     "update_todo_list",
+    "present_plan",
     "ask_question",
     "spawn_subagent",
+    // Checking a page it built means opening it; loading the tool first costs a step.
+    "browser_action",
 ];
 
 fn name(definition: &Value) -> &str {
@@ -203,7 +205,7 @@ mod tests {
 
     fn catalog(adaptive: bool) -> ToolCatalog {
         ToolCatalog::new(
-            ["read_file", "edit_file", "browser_action", "mcp__example"]
+            ["read_file", "edit_file", "docker_exec", "mcp__example"]
                 .into_iter()
                 .map(|name| json!({"function": {"name": name}}))
                 .collect(),
@@ -221,17 +223,15 @@ mod tests {
             ["read_file", "edit_file", ENABLE_TOOL]
         );
         assert!(matches!(
-            catalog.route(&first, ENABLE_TOOL, &json!({"names": ["browser_action"]})),
+            catalog.route(&first, ENABLE_TOOL, &json!({"names": ["docker_exec"]})),
             Some(Ok(_))
         ));
         assert!(matches!(
-            catalog.route(&first, "browser_action", &json!({})),
+            catalog.route(&first, "docker_exec", &json!({})),
             Some(Err(_))
         ));
         let second = catalog.request_tools();
-        assert!(catalog
-            .route(&second, "browser_action", &json!({}))
-            .is_none());
+        assert!(catalog.route(&second, "docker_exec", &json!({})).is_none());
         assert!(!second
             .iter()
             .any(|definition| name(definition) == "mcp__example"));
@@ -245,7 +245,7 @@ mod tests {
             catalog.route(
                 &first,
                 ENABLE_TOOL,
-                &json!({"names": ["browser_action", "unknown"]})
+                &json!({"names": ["docker_exec", "unknown"]})
             ),
             Some(Err(_))
         ));
@@ -285,16 +285,28 @@ mod tests {
     #[test]
     fn essential_tools_are_visible_without_loading() {
         let catalog = ToolCatalog::new(
-            ["read_file", "run_cmd", "git_diff", "browser_action"]
-                .into_iter()
-                .map(|name| json!({"function": {"name": name}}))
-                .collect(),
+            [
+                "read_file",
+                "run_cmd",
+                "git_diff",
+                "browser_action",
+                "docker_exec",
+            ]
+            .into_iter()
+            .map(|name| json!({"function": {"name": name}}))
+            .collect(),
             true,
             &[],
         );
         assert_eq!(
             catalog.request_tools().iter().map(name).collect::<Vec<_>>(),
-            ["read_file", "run_cmd", "git_diff", ENABLE_TOOL]
+            [
+                "read_file",
+                "run_cmd",
+                "git_diff",
+                "browser_action",
+                ENABLE_TOOL
+            ]
         );
     }
 
@@ -303,19 +315,17 @@ mod tests {
         let mut catalog = catalog(false);
         let tools = catalog.request_tools();
         assert_eq!(tools.len(), 4);
-        assert!(catalog
-            .route(&tools, "browser_action", &json!({}))
-            .is_none());
+        assert!(catalog.route(&tools, "docker_exec", &json!({})).is_none());
         assert!(matches!(
             catalog.route(&tools, "unknown", &json!({})),
             Some(Err(_))
         ));
         assert!(matches!(
-            catalog.route(&tools, "browser_action", &Value::Null),
+            catalog.route(&tools, "docker_exec", &Value::Null),
             Some(Err(_))
         ));
         assert!(matches!(
-            catalog.route(&[], "browser_action", &json!({})),
+            catalog.route(&[], "docker_exec", &json!({})),
             Some(Err(_))
         ));
     }
@@ -323,11 +333,11 @@ mod tests {
     #[test]
     fn requested_initial_tools_must_exist_in_the_filtered_catalog() {
         let definitions = catalog(false).request_tools();
-        let tools = ToolCatalog::new(definitions, true, &["browser_action", "not_available"])
-            .request_tools();
+        let tools =
+            ToolCatalog::new(definitions, true, &["docker_exec", "not_available"]).request_tools();
         assert!(tools
             .iter()
-            .any(|definition| name(definition) == "browser_action"));
+            .any(|definition| name(definition) == "docker_exec"));
         assert!(!tools
             .iter()
             .any(|definition| name(definition) == "not_available"));

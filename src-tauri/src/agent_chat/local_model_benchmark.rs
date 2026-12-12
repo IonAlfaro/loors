@@ -21,6 +21,8 @@ pub(super) struct BenchmarkConfig {
     pub(super) gpu_layers: Option<i32>,
     pub(super) project: bool,
     pub(super) reasoning_budget: Option<u32>,
+    /// Lets every tool through; the caller's permission handler is the only gate.
+    pub(super) unrestricted: bool,
 }
 
 const CHAT_FILE: &str = "src/main/resources/static/js/chat.js";
@@ -86,6 +88,9 @@ pub(super) fn restriction(name: &str) -> String {
 
 impl BenchmarkConfig {
     pub(super) fn allows_tool(&self, name: &str, args: &Value) -> bool {
+        if self.unrestricted {
+            return true;
+        }
         if !self.project {
             return fixture_tool(name, args);
         }
@@ -100,7 +105,7 @@ impl BenchmarkConfig {
             "edit_file" => path.replace('\\', "/") == CHAT_FILE,
             "run_cmd" => args["command"] == CHAT_TEST || args["command"] == SNAPSHOT_TEST,
             "read_file" | "find_files" | "grep_search" | "list_files" | "code_symbols"
-            | "git_diff" | "set_execution_plan" | "update_todo_list" => relative,
+            | "git_diff" | "update_todo_list" => relative,
             _ => false,
         }
     }
@@ -190,6 +195,7 @@ async fn benchmark_trial(
             gpu_layers,
             project: false,
             reasoning_budget: None,
+            unrestricted: false,
         }),
         ..Default::default()
     });
@@ -364,6 +370,7 @@ async fn mushimu_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
             gpu_layers: Some(gpu_layers),
             project: true,
             reasoning_budget,
+            unrestricted: false,
         }),
         ..Default::default()
     });
@@ -529,4 +536,722 @@ async fn local_model_tool_benchmark() -> Result<(), Box<dyn std::error::Error>> 
         assert!(successes > 0, "No {profile} trial completed the fixture");
     }
     Ok(())
+}
+
+/// Real-model trial of a build request: the agent must plan and produce the file with its
+/// tools in an empty workspace, not paste the program into the chat.
+
+/// The event handler of a real build run: logs every event, answers questions, and approves
+/// only what the scratch workspace can take (file tools, read-only checks, the browser).
+#[cfg(test)]
+fn eval_events(
+    event_state: Arc<AgentChatState>,
+    log: Arc<Mutex<fs::File>>,
+    started: Instant,
+    approve: fn(&str, &str) -> bool,
+) -> impl Fn(AgentChatEvent) + Send + Sync + 'static {
+    let pending_calls = Mutex::new(HashMap::<String, String>::new());
+    move |event| {
+        use std::io::Write;
+        if let Ok(mut log) = log.lock() {
+            let _ = writeln!(
+                log,
+                "{}",
+                json!({"ms": started.elapsed().as_millis(), "event": &event})
+            );
+        }
+        match event {
+            AgentChatEvent::ToolStarted { call, .. } => {
+                if matches!(call.name.as_str(), "run_cmd" | "run_bg_cmd") {
+                    pending_calls
+                        .lock()
+                        .unwrap()
+                        .insert(call.id, call.args_json);
+                }
+            }
+            AgentChatEvent::PermissionRequested {
+                request_id,
+                session_id,
+                tool_name,
+                call_id,
+                preview,
+                ..
+            } => {
+                // The full command decides, not the preview.
+                let command = pending_calls
+                    .lock()
+                    .unwrap()
+                    .remove(&call_id)
+                    .and_then(|args| serde_json::from_str::<Value>(&args).ok())
+                    .and_then(|args| args["command"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let approved = approve(&tool_name, &command);
+                println!(
+                    "PERMISSION {approved} {tool_name} {}",
+                    truncate_chars(&preview, 120)
+                );
+                let _ = event_state.resolve_permission(
+                    Some(&session_id),
+                    PermissionDecision {
+                        request_id,
+                        approved,
+                        always_allow_tool: false,
+                    },
+                );
+            }
+            AgentChatEvent::QuestionRequested {
+                session_id,
+                request_id,
+                ..
+            } => {
+                println!("QUESTION");
+                let _ = event_state.resolve_question(
+                    Some(&session_id),
+                    QuestionDecision {
+                        request_id,
+                        answers: vec!["Use your best judgment and continue.".into()],
+                    },
+                );
+            }
+            AgentChatEvent::ToolFinished { call, .. } => {
+                println!(
+                    "TOOL {} {} {}ms {}",
+                    call.name,
+                    call.status,
+                    call.duration_ms,
+                    truncate_chars(&call.output_preview, 200)
+                );
+            }
+            AgentChatEvent::TurnFinished {
+                status, summary, ..
+            } => println!("FINISH {status} {summary}"),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a local model; set LOORS_BENCH_MODEL and LOORS_BUILD_EVAL_ROOT"]
+async fn build_task_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
+    let root = PathBuf::from(std::env::var("LOORS_BUILD_EVAL_ROOT")?);
+    let workspace = root.join("project");
+    fs::create_dir_all(&workspace)?;
+    let model = std::env::var("LOORS_BENCH_MODEL")?;
+    let gpu_layers = std::env::var("LOORS_BENCH_GPU_LAYERS")
+        .ok()
+        .map(|value| value.parse::<i32>())
+        .transpose()?
+        .unwrap_or(-2);
+    let context = std::env::var("LOORS_BENCH_CONTEXT")
+        .ok()
+        .map(|value| value.parse::<u32>())
+        .transpose()?
+        .unwrap_or(65_536);
+    let prompt = fs::read_to_string(root.join("prompt.txt"))?;
+    let binary = crate::runtime::find_installed_binary(RuntimeBackendKind::Vulkan)
+        .ok_or("llama.cpp runtime not installed")?
+        .binary_path;
+    let llama = LlamaCppManager::new();
+    let state = Arc::new(AgentChatState {
+        benchmark: Some(BenchmarkConfig {
+            sessions: root.join("sessions"),
+            adaptive_tools: true,
+            reduced_tools: false,
+            gpu_layers: Some(gpu_layers),
+            project: false,
+            reasoning_budget: None,
+            unrestricted: true,
+        }),
+        ..Default::default()
+    });
+    let event_state = Arc::clone(&state);
+    let session = serde_json::from_value(json!({
+        "id": format!("build-eval-{}", std::process::id()), "title": "Build task", "workspace": workspace,
+        "modelPath": model, "permissionMode": "ask", "useRag": false,
+        "compactAtTokens": 0,
+        "agentLimits": {"iterations": 40, "totalInferences": 100, "recoveryAttempts": 2},
+    }))?;
+    let log = Arc::new(Mutex::new(fs::File::create(root.join("events.jsonl"))?));
+    let started = Instant::now();
+    // With LOORS_BUILD_EVAL_PLAN=1 the request goes through Plan mode first: the plan must be
+    // presented and saved for approval with nothing built, then `/approve auto` carries it out.
+    let plan_first = std::env::var("LOORS_BUILD_EVAL_PLAN").is_ok_and(|value| value == "1");
+    let mut session: AgentSession = session;
+    let mut turns = vec![prompt.clone()];
+    if plan_first {
+        turns = vec![format!("/plan {prompt}"), "/approve auto".to_string()];
+    }
+    let mut result = Ok(Ok(session.clone()));
+    for (index, turn_prompt) in turns.into_iter().enumerate() {
+        println!("TURN {}", truncate_chars(&turn_prompt, 60));
+        result = tokio::time::timeout(
+            Duration::from_secs(
+                std::env::var("LOORS_BENCH_TIMEOUT")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(2_400),
+            ),
+            run_agent_turn(
+                &llama,
+                binary.clone(),
+                &state,
+                session.clone(),
+                turn_prompt,
+                Some(context),
+                Vec::new(),
+                eval_events(
+                    Arc::clone(&event_state),
+                    Arc::clone(&log),
+                    started,
+                    |tool, command| {
+                        matches!(tool, "write_file" | "edit_file")
+                        || (tool == "run_cmd" && is_readonly_node_check(command))
+                        // The tool itself confines local files to the workspace.
+                        || tool == "browser_action"
+                    },
+                ),
+            ),
+        )
+        .await;
+        match &result {
+            Ok(Ok(next)) => session = next.clone(),
+            _ => break,
+        }
+        if plan_first && index == 0 {
+            let checkpoint = session.execution_checkpoint.clone().unwrap_or_default();
+            let plan = checkpoint["plan"].as_str().unwrap_or_default();
+            fs::write(root.join("plan.md"), plan)?;
+            println!(
+                "PLAN awaiting={} steps={} chars={}",
+                checkpoint["awaitingApproval"],
+                checkpoint["steps"].as_array().map_or(0, Vec::len),
+                plan.len()
+            );
+            let built = fs::read_dir(&workspace)?
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name() != ".loors");
+            if checkpoint["awaitingApproval"] != json!(true) || plan.trim().is_empty() || built {
+                llama.shutdown().await;
+                return Err(format!(
+                    "Plan mode did not stop at a saved plan (built anything: {built})."
+                )
+                .into());
+            }
+        }
+    }
+    llama.shutdown().await;
+    let session = result??;
+    if plan_first && session.execution_checkpoint.is_some() {
+        println!("NOTE the approved plan's checkpoint was kept: the run did not complete");
+    }
+    fs::write(
+        root.join("session.json"),
+        serde_json::to_vec_pretty(&session)?,
+    )?;
+    // Score what was built, not how the turn ended: every page must load and survive use.
+    let checker = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/eval/check-page.mjs");
+    let pages: Vec<PathBuf> = fs::read_dir(&workspace)?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "html"))
+        .collect();
+    if pages.is_empty() {
+        return Err("The agent produced no HTML page.".into());
+    }
+    let mut failures = Vec::new();
+    for page in pages {
+        let output = std::process::Command::new("node")
+            .arg(&checker)
+            .arg(&page)
+            .arg(root.join("result.png"))
+            .arg("--require-canvas")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+            .output()?;
+        let report = String::from_utf8_lossy(&output.stdout);
+        println!("PAGE {} {}", page.display(), report.trim());
+        if !output.status.success() {
+            failures.push(format!("{}: {}", page.display(), report.trim()));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "The built page failed in a browser: {}",
+            failures.join("; ")
+        )
+        .into())
+    }
+}
+
+/// What the task suite lets the agent run in its scratch copy: file tools, the browser, and
+/// commands (which run sandboxed in the workspace) that do not reach the network, install
+/// packages, escalate or touch anything outside the project.
+fn suite_allows(tool: &str, command: &str) -> bool {
+    const BLOCKED: &[&str] = &[
+        "curl",
+        "wget",
+        "sudo",
+        "ssh",
+        "scp",
+        "git push",
+        "git clone",
+        "pip install",
+        "npm install",
+        "npm i ",
+        "cargo install",
+        "rm -rf /",
+        "~/",
+        "$HOME",
+        "/home/",
+        "/etc/",
+        "chmod 777",
+        "mkfs",
+        "dd if=",
+        "nc ",
+        "http://",
+        "https://",
+    ];
+    match tool {
+        "write_file" | "edit_file" | "delete_file" | "browser_action" => true,
+        "run_cmd" | "run_bg_cmd" => {
+            !command.trim().is_empty() && !BLOCKED.iter().any(|token| command.contains(token))
+        }
+        _ => false,
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs the real agent on every task under `LOORS_SUITE_DIR` (or the ones `LOORS_SUITE_ONLY`
+/// names, comma-separated). A task folder holds `prompt.txt` (a first line `/plan …` goes
+/// through Plan mode and is then approved with `/approve auto`), an optional `seed/` project,
+/// and `check.sh`, run as `check.sh <project> <reply.md>` after the agent finishes, with
+/// hidden checks the agent never saw. Results go to `LOORS_SUITE_OUT`.
+#[tokio::test]
+#[ignore = "runs a real model; set LOORS_BENCH_MODEL, LOORS_SUITE_DIR and LOORS_SUITE_OUT"]
+async fn task_suite_real_agent_run() -> Result<(), Box<dyn std::error::Error>> {
+    let suite = PathBuf::from(std::env::var("LOORS_SUITE_DIR")?);
+    let out = PathBuf::from(std::env::var("LOORS_SUITE_OUT")?);
+    let model = std::env::var("LOORS_BENCH_MODEL")?;
+    let only: Vec<String> = std::env::var("LOORS_SUITE_ONLY")
+        .map(|value| value.split(',').map(|s| s.trim().to_owned()).collect())
+        .unwrap_or_default();
+    let binary = crate::runtime::find_installed_binary(RuntimeBackendKind::Vulkan)
+        .ok_or("llama.cpp runtime not installed")?
+        .binary_path;
+    let mut tasks: Vec<PathBuf> = fs::read_dir(&suite)?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.join("prompt.txt").is_file())
+        .filter(|path| only.is_empty() || only.iter().any(|name| path.ends_with(name)))
+        .collect();
+    tasks.sort();
+    let llama = LlamaCppManager::new();
+    let mut summary = Vec::new();
+    for task in tasks {
+        let name = task
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let root = out.join(&name);
+        let _ = fs::remove_dir_all(&root);
+        let workspace = root.join("project");
+        fs::create_dir_all(&workspace)?;
+        if task.join("seed").is_dir() {
+            copy_tree(&task.join("seed"), &workspace)?;
+        }
+        let prompt = fs::read_to_string(task.join("prompt.txt"))?
+            .trim()
+            .to_owned();
+        let mut turns = vec![prompt.clone()];
+        if prompt.starts_with("/plan ") {
+            turns.push("/approve auto".into());
+        }
+        let state = Arc::new(AgentChatState {
+            benchmark: Some(BenchmarkConfig {
+                sessions: root.join("sessions"),
+                adaptive_tools: true,
+                reduced_tools: false,
+                gpu_layers: None,
+                project: false,
+                reasoning_budget: None,
+                unrestricted: true,
+            }),
+            ..Default::default()
+        });
+        let mut session: AgentSession = serde_json::from_value(json!({
+            "id": format!("suite-{name}-{}", std::process::id()), "title": name, "workspace": workspace,
+            "modelPath": model, "permissionMode": "ask", "useRag": false, "compactAtTokens": 0,
+            "agentLimits": {"iterations": 40, "totalInferences": 100, "recoveryAttempts": 2},
+        }))?;
+        let log = Arc::new(Mutex::new(fs::File::create(root.join("events.jsonl"))?));
+        let started = Instant::now();
+        let mut outcome = String::from("none");
+        let mut plan_ok = true;
+        for (index, turn) in turns.into_iter().enumerate() {
+            println!("SUITE {name} TURN {}", truncate_chars(&turn, 70));
+            let result = tokio::time::timeout(
+                Duration::from_secs(1_200),
+                run_agent_turn(
+                    &llama,
+                    binary.clone(),
+                    &state,
+                    session.clone(),
+                    turn,
+                    None,
+                    Vec::new(),
+                    eval_events(Arc::clone(&state), Arc::clone(&log), started, suite_allows),
+                ),
+            )
+            .await;
+            match result {
+                Ok(Ok(next)) => session = next,
+                Ok(Err(error)) => {
+                    outcome = format!("error: {}", truncate_chars(&error, 160));
+                    break;
+                }
+                Err(_) => {
+                    outcome = "timeout".into();
+                    break;
+                }
+            }
+            if index == 0 && prompt.starts_with("/plan ") {
+                plan_ok = session
+                    .execution_checkpoint
+                    .as_ref()
+                    .is_some_and(|c| c["awaitingApproval"] == json!(true));
+            }
+        }
+        let events = fs::read_to_string(root.join("events.jsonl")).unwrap_or_default();
+        if let Some(line) = events
+            .lines()
+            .rev()
+            .find(|line| line.contains("\"turn_finished\"") || line.contains("TurnFinished"))
+        {
+            let value: Value = serde_json::from_str(line).unwrap_or_default();
+            let event = &value["event"];
+            outcome = format!(
+                "{} {}",
+                event["status"].as_str().unwrap_or("?"),
+                truncate_chars(event["summary"].as_str().unwrap_or(""), 100)
+            );
+        }
+        let reply: String = session
+            .messages
+            .iter()
+            .rev()
+            .take_while(|m| m.role != "user")
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        fs::write(root.join("reply.md"), &reply)?;
+        fs::write(
+            root.join("session.json"),
+            serde_json::to_vec_pretty(&session)?,
+        )?;
+        let tools = session.messages.iter().flat_map(|m| &m.tool_calls).count();
+        let check = std::process::Command::new("bash")
+            .arg(task.join("check.sh"))
+            .arg(&workspace)
+            .arg(root.join("reply.md"))
+            .current_dir(&task)
+            .output()?;
+        let report = format!(
+            "{}{}",
+            String::from_utf8_lossy(&check.stdout),
+            String::from_utf8_lossy(&check.stderr)
+        );
+        fs::write(root.join("check.txt"), &report)?;
+        let passed = check.status.success() && plan_ok;
+        let line = format!(
+            "SUITE {name} {} {}s tools={tools} outcome=[{outcome}] plan_ok={plan_ok} check=[{}]",
+            if passed { "PASS" } else { "FAIL" },
+            started.elapsed().as_secs(),
+            truncate_chars(report.trim().lines().last().unwrap_or(""), 160)
+        );
+        println!("{line}");
+        summary.push((passed, line));
+    }
+    llama.shutdown().await;
+    let passed = summary.iter().filter(|(ok, _)| *ok).count();
+    let text = summary
+        .iter()
+        .map(|(_, line)| line.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(
+        out.join("summary.txt"),
+        format!("{text}\n{passed}/{} passed\n", summary.len()),
+    )?;
+    println!("SUITE RESULT {passed}/{}", summary.len());
+    if passed == summary.len() {
+        Ok(())
+    } else {
+        Err(format!("{passed}/{} tasks passed", summary.len()).into())
+    }
+}
+
+/// A command line made only of read-only checks: `node`/`python3` that only read and parse,
+/// plus `head`/`tail`/`grep`/`wc`/`cat`/`sed`/`awk` filters, joined by `&&` or `|`, with output
+/// optionally sent to a plain file in the workspace or merged with `2>&1`. Nothing that deletes,
+/// spawns, writes outside the workspace or reaches the network.
+fn check_flat(command: &str) -> bool {
+    const DANGEROUS: &[&str] = &[
+        "child_process",
+        "execSync",
+        "spawn",
+        "writeFile",
+        "appendFile",
+        "createWriteStream",
+        "unlink",
+        "rmSync",
+        "rmdir",
+        "rename",
+        "mkdir",
+        "copyFile",
+        "symlink",
+        "fetch(",
+        "require('net')",
+        "require(\"net\")",
+        "require('http",
+        "require(\"http",
+        "require('dgram",
+        "process.kill",
+        "eval(",
+        "import(",
+        "os.system",
+        "os.remove",
+        "os.rename",
+        "os.popen",
+        "subprocess",
+        "shutil",
+        "socket",
+        "urllib",
+        "requests",
+        "write_text",
+        "write_bytes",
+        "touch(",
+        "rmtree",
+        "__import__",
+        "exec(",
+        "'w'",
+        "\"w\"",
+        "'a'",
+        "\"a\"",
+        "'wb'",
+        "\"wb\"",
+        "mode=",
+        "system(",
+        "getline",
+        "--in-place",
+        "$(",
+        "`",
+        "http.server",
+        "createServer",
+        "listen(",
+        " -m ",
+    ];
+    const BINARIES: &[&str] = &[
+        "node", "python3", "head", "tail", "grep", "wc", "cat", "sed", "awk",
+    ];
+    // Split into segments at top-level `&&` and `|`, keeping quoted text inside its segment.
+    let mut segments = vec![String::new()];
+    let mut quote = None;
+    let chars: Vec<char> = command.chars().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        match quote {
+            Some(open) => {
+                if ch == open {
+                    quote = None;
+                }
+                segments.last_mut().unwrap().push(ch);
+            }
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                segments.last_mut().unwrap().push(ch);
+            }
+            None if ch == '&' && chars.get(index + 1) == Some(&'&') => {
+                segments.push(String::new());
+                index += 1;
+            }
+            None if ch == '|' && chars.get(index + 1) != Some(&'|') => segments.push(String::new()),
+            None => segments.last_mut().unwrap().push(ch),
+        }
+        index += 1;
+    }
+    if quote.is_some() || DANGEROUS.iter().any(|token| command.contains(token)) {
+        return false;
+    }
+    segments.iter().all(|segment| {
+        // Only what the shell sees: quoted spans removed.
+        let mut outside = String::new();
+        let mut open = None;
+        for ch in segment.chars() {
+            match open {
+                Some(q) if ch == q => open = None,
+                Some(_) => {}
+                None if ch == '"' || ch == '\'' => open = Some(ch),
+                None => outside.push(ch),
+            }
+        }
+        let outside = outside.replace("2>&1", "");
+        let mut words = outside.split_whitespace();
+        let Some(binary) = words.next() else {
+            return false;
+        };
+        let sed_in_place = binary == "sed" && outside.contains(" -i");
+        let mut ok = BINARIES.contains(&binary) && !sed_in_place;
+        // Redirects to or from a bare file name in the workspace (`> out.mjs`, `< page.html`).
+        let args: Vec<&str> = words.collect();
+        let plain = |name: &str| {
+            !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        };
+        let mut kept = Vec::new();
+        let mut index = 0;
+        while index < args.len() {
+            let word = args[index];
+            if let Some(operator) = ["<", ">"].into_iter().find(|op| word.starts_with(op)) {
+                let (target, step) = if word == operator {
+                    (args.get(index + 1).copied().unwrap_or(""), 2)
+                } else {
+                    (&word[1..], 1)
+                };
+                ok &= plain(target);
+                index += step;
+            } else {
+                kept.push(word);
+                index += 1;
+            }
+        }
+        let args = &kept;
+        ok && !args
+            .iter()
+            .any(|word| word.contains(['&', ';', '|', '>', '<', '$', '`']))
+    })
+}
+
+/// Accepts `<( ... )` process substitutions whose content is itself a read-only check, by
+/// validating the inner command and replacing the substitution with a plain file name.
+fn is_readonly_node_check(command: &str) -> bool {
+    let chars: Vec<char> = command.chars().collect();
+    let mut flat = String::new();
+    let mut quote = None;
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        match quote {
+            Some(open) => {
+                if ch == open {
+                    quote = None;
+                }
+                flat.push(ch);
+            }
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+                flat.push(ch);
+            }
+            None if ch == '<' && chars.get(index + 1) == Some(&'(') => {
+                let (mut depth, mut inner_quote, mut end) = (0usize, None, None);
+                for (offset, &c) in chars[index + 1..].iter().enumerate() {
+                    match inner_quote {
+                        Some(open) if c == open => inner_quote = None,
+                        Some(_) => {}
+                        None if c == '"' || c == '\'' => inner_quote = Some(c),
+                        None if c == '(' => depth += 1,
+                        None if c == ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = Some(index + 1 + offset);
+                                break;
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                let Some(end) = end else { return false };
+                let inner: String = chars[index + 2..end].iter().collect();
+                if !check_flat(&inner) {
+                    return false;
+                }
+                flat.push_str("procsub");
+                index = end;
+            }
+            None => flat.push(ch),
+        }
+        index += 1;
+    }
+    check_flat(&flat)
+}
+
+#[test]
+fn readonly_node_check_rule() {
+    assert!(is_readonly_node_check("node --check inline.mjs"));
+    assert!(is_readonly_node_check(
+        "node -e \"const fs=require('fs'); const h=fs.readFileSync('index.html','utf8'); new Function(h); console.log('ok')\""
+    ));
+    assert!(!is_readonly_node_check(
+        "node -e \"require('child_process').execSync('id')\""
+    ));
+    assert!(!is_readonly_node_check(
+        "node -e \"require('fs').writeFileSync('a','b')\""
+    ));
+    assert!(!is_readonly_node_check("node --check a.js && rm -rf ."));
+    assert!(!is_readonly_node_check("node --check a.js; rm -rf ."));
+    assert!(!is_readonly_node_check("node --check $(rm -rf .)"));
+    assert!(!is_readonly_node_check("rm -rf ."));
+    assert!(!is_readonly_node_check("python3 -m http.server 8000"));
+    assert!(is_readonly_node_check("node --check a.mjs 2>&1 | head -30"));
+    assert!(is_readonly_node_check("sed -n '/<script>/,/<\\/script>/p' a.html | sed '1d;$d' > check.mjs && node --check check.mjs"));
+    assert!(is_readonly_node_check(
+        "node --input-type=module --check < page.mjs"
+    ));
+    assert!(is_readonly_node_check("node --check --input-type=module < <(sed -n '/<script>/,/<\\/script>/p' index.html | sed '1d;$d')"));
+    assert!(is_readonly_node_check("node --check < <(cat a.html)"));
+    assert!(!is_readonly_node_check("node --check < <(rm -rf .)"));
+    assert!(!is_readonly_node_check(
+        "node --check < <(cat a.html; rm x)"
+    ));
+    assert!(!is_readonly_node_check("node --check < /etc/passwd"));
+    assert!(!is_readonly_node_check("sed -n 'p' a.html > /tmp/x.js"));
+    assert!(!is_readonly_node_check("sed -n 'p' a.html > ../x.js"));
+    assert!(!is_readonly_node_check("sed -i 's/a/b/' a.html"));
+    assert!(!is_readonly_node_check("cat a.html | sh"));
+    assert!(!is_readonly_node_check("node a.js; rm -rf ."));
+    assert!(is_readonly_node_check(
+        "node -e \"const m=require('fs').readFileSync('a.html','utf8'); try{ new Function(m) }catch(e){ console.error(e.message); process.exit(1); }\""
+    ));
+    assert!(is_readonly_node_check(
+        "python3 -c \"import re\\nhtml = open('a.html').read()\\nprint(len(re.findall('x', html)))\""
+    ));
+    assert!(is_readonly_node_check("python3 -c \"from pathlib import Path; s=Path('index.html').read_text(); assert s.startswith('<!DOCTYPE html>'); print(len(s))\""));
+    assert!(!is_readonly_node_check(
+        "python3 -c \"from pathlib import Path; Path('a.txt').write_text('x')\""
+    ));
+    assert!(!is_readonly_node_check(
+        "python3 -c \"import os; os.system('id')\""
+    ));
+    assert!(!is_readonly_node_check(
+        "python3 -c \"open('a','w').write('x')\""
+    ));
 }

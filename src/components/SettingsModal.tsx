@@ -17,6 +17,8 @@ import {
   Sun,
   Upload,
   X,
+  Sparkles,
+  SquareTerminal,
 } from "lucide-react";
 import { invoke, isTauriDesktop } from "../lib/bridge";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
@@ -75,7 +77,7 @@ export function SettingsModal({
   const settingsLabel = locale === "es" ? "Configuración" : "Settings";
   const autoSaveHarnesses = useGraphStore((s) => s.autoSaveHarnesses);
   const setAutoSaveHarnesses = useGraphStore((s) => s.setAutoSaveHarnesses);
-  const { preference: themePreference, setPreference: setThemePreference } = useTheme();
+  const { preference: themePreference, setPreference: setThemePreference, uiStyle, setUiStyle } = useTheme();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [shell, setShell] = useState<ShellIsolationState | null>(null);
   const [transferBusy, setTransferBusy] = useState(false);
@@ -329,6 +331,7 @@ export function SettingsModal({
                   <div id="settings-theme-label" className="settings-group-title">
                     {locale === "es" ? "Apariencia" : "Appearance"}
                   </div>
+                  <div className="settings-choice-stack">
                   <div className="settings-lang-grid settings-theme-grid" role="group" aria-labelledby="settings-theme-label">
                     {themes.map((theme) => {
                       const active = themePreference === theme.id;
@@ -345,6 +348,28 @@ export function SettingsModal({
                         </button>
                       );
                     })}
+                  </div>
+                  <div className="settings-lang-grid" role="group"
+                    aria-label={locale === "es" ? "Estilo" : "Style"}>
+                    {([
+                      { id: "modern", label: locale === "es" ? "Moderno" : "Modern", icon: <Sparkles size={14} /> },
+                      { id: "terminal", label: locale === "es" ? "Terminal" : "Terminal", icon: <SquareTerminal size={14} /> },
+                    ] as const).map((style) => {
+                      const active = uiStyle === style.id;
+                      return (
+                        <button
+                          key={style.id}
+                          type="button"
+                          className={`settings-lang-card ${active ? "active" : ""}`}
+                          aria-pressed={active}
+                          onClick={() => setUiStyle(style.id)}
+                        >
+                          {style.icon}
+                          {style.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                   </div>
                 </div>
 
