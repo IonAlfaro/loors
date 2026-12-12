@@ -311,13 +311,13 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "browser_action",
-                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, hover, type into inputs, press keys (also chords like Control+A), scroll (also inside panels), evaluate JS (async allowed), audit console/network errors and take screenshots.",
+                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, hover, type into inputs, press keys (also chords like Control+A), scroll (also inside panels), evaluate JS (async allowed), manage tabs, answer JavaScript dialogs, report downloads and new tabs, audit console/network errors and take screenshots.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["goto", "snapshot", "click", "hover", "type", "select", "press", "scroll", "evaluate", "screenshot", "close"],
+                            "enum": ["goto", "snapshot", "click", "hover", "type", "select", "press", "scroll", "evaluate", "screenshot", "tabs", "new_tab", "switch_tab", "close_tab", "close"],
                             "description": "Action to run in the browser"
                         },
                         "url": { "type": "string", "description": "URL to open (required for goto or the first action)" },
@@ -328,6 +328,8 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                         "x": { "type": "number", "description": "With click/hover and no selector: horizontal position in CSS pixels from the left of the page (see 'viewport' in the result), for controls the element list cannot name" },
                         "y": { "type": "number", "description": "With click/hover and no selector: vertical position in CSS pixels from the top of the page" },
                         "direction": { "type": "string", "enum": ["down", "up", "left", "right"], "description": "Scroll direction" },
+                        "tab": { "type": "string", "description": "Tab name from the result's tabs list (for example t2), for switch_tab and close_tab" },
+                        "dialog": { "type": "string", "enum": ["accept", "dismiss"], "description": "Answer to a JavaScript dialog (alert/confirm/prompt) that blocks the page; for a prompt pass the answer in text" },
                         "amount": { "type": "number", "description": "With scroll: pixels to scroll (default 600). Use x and y to scroll a panel instead of the page" },
                         "script": { "type": "string", "description": "JS code to run (for evaluate)" },
                         "screenshotPath": { "type": "string", "description": "Relative path where the PNG screenshot is saved" }

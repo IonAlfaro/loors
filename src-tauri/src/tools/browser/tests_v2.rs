@@ -156,3 +156,96 @@ async fn evaluate_async_chords_and_panel_scroll() {
     ws.run(json!({ "action": "close" })).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn dialogs_popups_downloads_and_errors_are_observed() {
+    if skip_without_browser() {
+        return;
+    }
+    let _lock = V2_LOCK.lock().await;
+    let _loop = Loopback::on();
+    let page = r#"<!doctype html><title>Observed</title><body>
+        <button id="alert" onclick="alert('Hello from the page')">Show alert</button>
+        <button id="confirm" onclick="document.title = confirm('Sure?') ? 'yes' : 'no'">Ask</button>
+        <button id="prompt" onclick="document.title = 'got:' + prompt('Name?', 'anon')">Prompt</button>
+        <a id="blank" href="/second" target="_blank">Open second</a>
+        <button id="dl" onclick="location.href='/report'">Download</button>
+        <button id="boom" onclick="console.error('custom failure'); fetch('/missing')">Break</button>
+        <script>setTimeout(() => { throw new Error('startup crash'); }, 50);</script></body>"#;
+    let (port, server) = serve(vec![
+        html(page),
+        ("/second", "text/html", "<!doctype html><title>Second</title><h1>Second page</h1>".to_string()),
+        ("/report", "application/octet-stream", "col1,col2\n1,2\n".to_string()),
+    ])
+    .await;
+    let ws = Workspace::new("pr1");
+    let url = format!("http://127.0.0.1:{port}/");
+    let first = ws.run(json!({ "action": "goto", "url": url })).await;
+    assert_eq!(first["ok"], true, "{first}");
+
+    let agent = ws.run(json!({ "action": "evaluate", "script": "navigator.userAgent" })).await;
+    assert!(!agent["eval_result"].as_str().unwrap().contains("Headless"), "{agent}");
+
+    // Errors the page raised on its own are recorded by the observer, with no script injected into it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let broke = ws.run(json!({ "action": "click", "selector": "#boom" })).await;
+    assert_eq!(broke["ok"], true, "{broke}");
+    let console = broke["console_errors"].to_string();
+    assert!(console.contains("custom failure") && console.contains("startup crash"), "{broke}");
+    assert!(broke["network_errors"].to_string().contains("HTTP 404"), "{broke}");
+
+    // An alert blocks the page; the call returns at once and says how to answer it.
+    let started = std::time::Instant::now();
+    let alert = ws.run(json!({ "action": "click", "selector": "#alert" })).await;
+    assert!(started.elapsed() < Duration::from_secs(10), "an open dialog must not stall the call");
+    assert_eq!(alert["dialog"]["type"], "alert", "{alert}");
+    assert!(alert["dialog"]["message"].as_str().unwrap().contains("Hello from the page"));
+    let blocked = ws.run(json!({ "action": "click", "selector": "#confirm" })).await;
+    assert_eq!(blocked["ok"], false);
+    assert!(blocked["error"].as_str().unwrap().contains("dialog"), "{blocked}");
+    let cleared = ws.run(json!({ "action": "snapshot", "dialog": "accept" })).await;
+    assert_eq!(cleared["ok"], true, "{cleared}");
+
+    // confirm: dismissing answers false; prompt: accepting passes the typed answer.
+    let ask = ws.run(json!({ "action": "click", "selector": "#confirm" })).await;
+    assert_eq!(ask["dialog"]["type"], "confirm", "{ask}");
+    let no = ws.run(json!({ "action": "snapshot", "dialog": "dismiss" })).await;
+    assert_eq!(no["title"], "no", "{no}");
+    let ask = ws.run(json!({ "action": "click", "selector": "#prompt" })).await;
+    assert_eq!(ask["dialog"]["type"], "prompt", "{ask}");
+    let named = ws.run(json!({ "action": "snapshot", "dialog": "accept", "text": "Loors" })).await;
+    assert_eq!(named["title"], "got:Loors", "{named}");
+
+    // A link that opens a new tab is reported, and the agent can move to it and back.
+    let opened = ws.run(json!({ "action": "click", "selector": "#blank" })).await;
+    assert_eq!(opened["ok"], true, "{opened}");
+    let new_tabs = opened["new_tabs"].as_array().expect("new_tabs missing");
+    assert_eq!(new_tabs.len(), 1, "{opened}");
+    let label = new_tabs[0]["tab"].as_str().unwrap().to_string();
+    assert!(opened["tabs"].as_array().unwrap().len() == 2, "{opened}");
+    let moved = ws.run(json!({ "action": "switch_tab", "tab": label })).await;
+    assert_eq!(moved["ok"], true, "{moved}");
+    assert_eq!(moved["title"], "Second", "{moved}");
+    let closed = ws.run(json!({ "action": "close_tab" })).await;
+    assert_eq!(closed["ok"], true, "{closed}");
+    let back = ws.run(json!({ "action": "snapshot" })).await;
+    assert_eq!(back["url"], url, "closing a tab returns to the previous one: {back}");
+    let alone = ws.run(json!({ "action": "close_tab" })).await;
+    assert_eq!(alone["ok"], false, "the last tab cannot be closed: {alone}");
+    let fresh = ws.run(json!({ "action": "new_tab", "url": format!("http://127.0.0.1:{port}/second") })).await;
+    assert_eq!(fresh["title"], "Second", "{fresh}");
+    let listed = ws.run(json!({ "action": "tabs" })).await;
+    assert_eq!(listed["tabs"].as_array().unwrap().len(), 2, "{listed}");
+
+    // A download is saved into the workspace and reported.
+    ws.run(json!({ "action": "switch_tab", "tab": "t1" })).await;
+    let got = ws.run(json!({ "action": "click", "selector": "#dl" })).await;
+    let files = got["downloads"].as_array().expect("downloads missing");
+    assert_eq!(files.len(), 1, "{got}");
+    let rel = files[0]["file"].as_str().unwrap();
+    assert!(rel.starts_with(".loors/downloads/"), "{rel}");
+    assert_eq!(fs::read_to_string(ws.path.join(rel)).unwrap(), "col1,col2\n1,2\n");
+
+    ws.run(json!({ "action": "close" })).await;
+    server.abort();
+}

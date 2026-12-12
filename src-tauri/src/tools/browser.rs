@@ -16,16 +16,20 @@ use tokio_tungstenite::tungstenite::Message;
 
 mod capture;
 mod cdp;
+mod conn;
 mod events;
 mod launch;
 mod portable;
 mod tabs;
+mod watcher;
 use self::capture::*;
 use self::cdp::*;
+use self::conn::*;
 pub use self::events::*;
 use self::launch::*;
 pub(in crate::tools) use self::portable::*;
 use self::tabs::*;
+use self::watcher::*;
 
 mod interact;
 pub use interact::browser_interact;
@@ -159,7 +163,7 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         if req_url.is_none() {
             return json!({
                 "ok": false,
-                "error": "Proporciona 'url' en la primera llamada a browser_action (ej. action='goto', url='https://...')."
+                "error": "Provide 'url' on the first browser_action call (for example action='goto', url='https://...')."
             })
             .to_string();
         }
@@ -185,27 +189,70 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
     if let Err(err) = ensure_session_tab(session, agent_session_key, true).await {
         return json!({ "ok": false, "error": err }).to_string();
     }
+    ensure_watcher(session).await;
+
+    // Tab management never touches the page itself; `new_tab` with a url and `switch_tab` go on to
+    // navigate or to show the page they landed on.
+    let mut action = action;
+    let tab_name = args.get("tab").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+    match action {
+        "tabs" => {
+            let tabs = agent_tabs(session, agent_session_key).await;
+            return json!({ "ok": true, "tabs": tabs }).to_string();
+        }
+        "new_tab" => {
+            if let Err(err) = agent_new_tab(session, agent_session_key).await {
+                return json!({ "ok": false, "error": err }).to_string();
+            }
+            if req_url.is_some() {
+                action = "goto";
+            } else {
+                let tabs = agent_tabs(session, agent_session_key).await;
+                return json!({ "ok": true, "action_note": "Opened a blank tab and switched to it.", "tabs": tabs }).to_string();
+            }
+        }
+        "switch_tab" => {
+            let Some(name) = tab_name else {
+                return json!({ "ok": false, "error": "switch_tab needs 'tab' (for example \"t2\"); action \"tabs\" lists them." }).to_string();
+            };
+            if let Err(err) = agent_switch_tab(session, agent_session_key, name).await {
+                return json!({ "ok": false, "error": err }).to_string();
+            }
+            action = "snapshot";
+        }
+        "close_tab" => {
+            return match agent_close_tab(session, agent_session_key, tab_name).await {
+                Ok(label) => {
+                    let tabs = agent_tabs(session, agent_session_key).await;
+                    json!({ "ok": true, "action_note": format!("Closed tab {label}."), "tabs": tabs }).to_string()
+                }
+                Err(err) => json!({ "ok": false, "error": err }).to_string(),
+            };
+        }
+        _ => {}
+    }
+
     let coordinate = |name: &str| args.get(name).and_then(Value::as_f64);
     let extras = drive::ActionExtras {
         point: coordinate("x").zip(coordinate("y")),
         submit: args.get("submit").and_then(Value::as_bool).unwrap_or(false),
-        amount: args.get("amount").and_then(Value::as_f64),
+        amount: coordinate("amount"),
     };
-    let res = drive_cdp_action(
-        session,
-        agent_session_key,
+    let request = drive::DriveRequest {
+        session_key: agent_session_key,
         action,
-        req_url,
+        url: req_url,
         selector,
         text,
         key,
         script,
         direction,
         extras,
-        &screenshot_path,
-        &state_path,
-    )
-    .await;
+        args,
+        screenshot_path: &screenshot_path,
+        state_path: &state_path,
+    };
+    let res = drive_cdp_action(session, &request).await;
 
     match res {
         Ok(val) => val.to_string(),

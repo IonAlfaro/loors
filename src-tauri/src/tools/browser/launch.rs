@@ -151,6 +151,9 @@ pub(super) async fn spawn_browser_with_profile(
         actor: None,
         session_tabs: HashMap::new(),
         session_active_tab: HashMap::new(),
+        watcher: None,
+        tab_labels: HashMap::new(),
+        next_tab_label: 1,
     })
 }
 
