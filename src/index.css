@@ -15,4 +15,6 @@
 @import "./styles/13-harness-loors.css";
 @import "./styles/14-cloud-activity.css";
 @import "./styles/15-composer-model.css";
-@import "./styles/16-tui.css";
+@import "./styles/16-screens.css";
+@import "./styles/17-modern.css";
+/* The "Terminal" style, themes/terminal.css, is injected by lib/theme.ts when chosen. */

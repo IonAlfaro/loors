@@ -99,10 +99,6 @@ pub(super) struct TurnCommandVerification {
     #[serde(default)]
     pub(super) unplanned_failed_checks: HashSet<String>,
     pub(super) post_edit_command_passed: bool,
-    #[serde(default)]
-    pub(super) failing_baseline_commands: HashSet<String>,
-    #[serde(default)]
-    pub(super) passing_post_edit_commands: HashSet<String>,
 }
 
 pub(super) fn verification_command(command: &str) -> &str {
@@ -143,7 +139,6 @@ impl TurnCommandVerification {
             ) => {
                 self.edited = true;
                 self.post_edit_command_passed = false;
-                self.passing_post_edit_commands.clear();
             }
             ("run_cmd", status) if !self.edited => {
                 let command = command_identity(&record.args_json);
@@ -157,15 +152,6 @@ impl TurnCommandVerification {
                 if status == "denied" && !requested.is_empty() && prompt.contains(requested) {
                     self.denied_before_edit.insert(requested.to_owned());
                 } else if matches!(status, "success" | "error") && exit_code.is_some() {
-                    let command_key = verification_command(command);
-                    if !command_key.is_empty() {
-                        if exit_code.is_some_and(|code| code > 0) {
-                            self.failing_baseline_commands
-                                .insert(command_key.to_owned());
-                        } else if exit_code == Some(0) {
-                            self.failing_baseline_commands.remove(command_key);
-                        }
-                    }
                     self.pending_before_edit.remove(command);
                     self.denied_before_edit.remove(requested);
                 }
@@ -181,18 +167,12 @@ impl TurnCommandVerification {
                     ),
                     (Some("git"), Some("diff" | "status" | "log" | "show"))
                 );
-                if !command.is_empty() && !report_only {
-                    if record.successful_command() {
-                        self.passing_post_edit_commands.insert(command.to_owned());
-                    } else if matches!(status, "error" | "timeout" | "cancelled") {
-                        self.passing_post_edit_commands.remove(command);
-                    }
-                }
                 if record.task_id.is_none() && !command.is_empty() && !report_only {
                     if record.successful_command() {
                         self.unplanned_failed_checks.remove(command);
                         self.unplanned_check_after_edit = None;
-                    } else {
+                    } else if status != "denied" {
+                        // A denied command never ran, so it did not fail to verify anything.
                         self.unplanned_failed_checks.insert(command.to_owned());
                     }
                 }
@@ -201,14 +181,20 @@ impl TurnCommandVerification {
         }
     }
 
-    pub(super) fn needs_additional_check(&self) -> bool {
-        !self.passing_post_edit_commands.is_empty()
-            && self
-                .passing_post_edit_commands
-                .is_subset(&self.failing_baseline_commands)
+    /// Every unverified post-edit state, including a failed check (tests read it).
+    #[cfg(test)]
+    pub(super) fn incomplete_summary(&self) -> Option<&'static str> {
+        self.requested_check_summary().or_else(|| {
+            (self.unplanned_check_after_edit == Some(false)
+                || !self.unplanned_failed_checks.is_empty())
+            .then_some(
+                "The changes were saved, but the attempted post-edit command did not verify them.",
+            )
+        })
     }
 
-    pub(super) fn incomplete_summary(&self) -> Option<&'static str> {
+    /// What is unverified about a check the user explicitly asked to run before editing.
+    pub(super) fn requested_check_summary(&self) -> Option<&'static str> {
         if self.edited && !self.denied_before_edit.is_empty() {
             return Some(if self.post_edit_command_passed {
                 "A post-edit command passed, but the requested pre-edit check was denied and remains unverified."
@@ -223,10 +209,7 @@ impl TurnCommandVerification {
                 "A requested pre-edit check was not run before editing."
             });
         }
-        (self.unplanned_check_after_edit == Some(false) || !self.unplanned_failed_checks.is_empty())
-            .then_some(
-                "The changes were saved, but the attempted post-edit command did not verify them.",
-            )
+        None
     }
 }
 

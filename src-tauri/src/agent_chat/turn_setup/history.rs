@@ -71,7 +71,7 @@ pub(super) fn historical_tool_previews(
             if call.output_preview.is_empty()
                 || matches!(
                     call.name.as_str(),
-                    "set_execution_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL
+                    "update_todo_list" | "present_plan" | tool_catalog::ENABLE_TOOL
                 )
             {
                 continue;
@@ -260,109 +260,34 @@ pub(in super::super) fn append_user_message(
     });
 }
 
+/// Takes up the saved plan for `/approve` (a plan Plan mode proposed) or `/resume` (an approved
+/// plan whose run stopped early). The plan becomes approved and its todo list carries over.
 pub(in super::super) fn restore_resume_checkpoint(
     session: &mut AgentSession,
     turn: &AgentTurnState,
     approve_requested: bool,
 ) -> Result<(), String> {
-    reconcile_checkpoint_evidence(session)?;
-    let checkpoint = session
+    let (plan, steps, awaiting) =
+        saved_plan(session.execution_checkpoint.as_ref(), &session.workspace)?;
+    if approve_requested && !awaiting {
+        return Err("There is no proposed plan waiting for approval.".into());
+    }
+    if !approve_requested && awaiting {
+        return Err("Approve the proposed plan first.".into());
+    }
+    let original = session
         .execution_checkpoint
         .as_ref()
-        .ok_or_else(|| "No execution checkpoint to resume.".to_string())?;
-    if checkpoint.get("version").and_then(Value::as_u64) != Some(1)
-        || checkpoint.get("workspace").and_then(Value::as_str) != Some(session.workspace.as_str())
-    {
-        return Err("Checkpoint version or workspace mismatch.".into());
-    }
-    let plan: ExecutionPlan = serde_json::from_value(checkpoint["plan"].clone())
-        .map_err(|err| format!("Invalid checkpoint plan: {err}"))?;
-    plan.validate()?;
-    if approve_requested
-        && (!checkpoint
-            .get("awaitingApproval")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || plan
-                .tasks
-                .iter()
-                .any(|task| task.status != PlanTaskStatus::Pending))
-    {
-        return Err("No pending proposal to approve.".into());
-    }
-    if !approve_requested
-        && checkpoint
-            .get("awaitingApproval")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    {
-        return Err("Use /approve to authorize the proposed plan.".into());
-    }
-    if plan.is_complete() {
-        return Err("The checkpoint plan is already complete.".into());
-    }
-    let mut evidence: HashMap<String, Vec<String>> =
-        serde_json::from_value(checkpoint["evidence"].clone())
-            .map_err(|err| format!("Invalid checkpoint evidence: {err}"))?;
-    let failures: HashMap<String, std::collections::HashSet<String>> =
-        serde_json::from_value(checkpoint["failedChecks"].clone())
-            .map_err(|err| format!("Invalid checkpoint failures: {err}"))?;
-    let mut verification: HashMap<String, bool> =
-        serde_json::from_value(checkpoint["verification"].clone())
-            .map_err(|err| format!("Invalid checkpoint verification: {err}"))?;
-    // Persisted evidence describes a previous workspace state. Require
-    // fresh evidence for unfinished tasks, without resetting failed checks
-    // or the independent review budget.
-    evidence.retain(|id, _| {
-        plan.tasks
-            .iter()
-            .any(|task| &task.id == id && task.status == PlanTaskStatus::Done)
-    });
-    verification.retain(|id, _| plan.tasks.iter().any(|task| &task.id == id));
-    for task in &plan.tasks {
-        if task.status != PlanTaskStatus::Done && verification.contains_key(&task.id) {
-            verification.insert(task.id.clone(), false);
-        }
-        if task.status == PlanTaskStatus::Done
-            && (!evidence
-                .get(&task.id)
-                .is_some_and(|ids| ids.iter().any(|id| !id.trim().is_empty()))
-                || verification.get(&task.id) == Some(&false)
-                || failures
-                    .get(&task.id)
-                    .is_some_and(|checks| !checks.is_empty()))
-        {
-            return Err(format!(
-                "Checkpoint has inconsistent completion evidence for task {}.",
-                task.id
-            ));
-        }
-    }
-    *turn
-        .execution_plan
-        .lock()
-        .map_err(|_| "Plan lock poisoned")? = Some(plan);
-    *turn
-        .task_evidence
-        .lock()
-        .map_err(|_| "Evidence lock poisoned")? = evidence;
-    *turn
-        .task_failed_checks
-        .lock()
-        .map_err(|_| "Check lock poisoned")? = failures;
-    *turn
-        .task_verification
-        .lock()
-        .map_err(|_| "Verification lock poisoned")? = verification;
-    let attempts: HashMap<String, usize> = match checkpoint.get("reviewAttempts") {
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|err| format!("Invalid checkpoint review attempts: {err}"))?,
-        None => HashMap::new(),
-    };
-    *turn
-        .task_review_attempts
-        .lock()
-        .map_err(|_| "Review lock poisoned")? = attempts;
+        .and_then(|checkpoint| checkpoint["originalRequestId"].as_str())
+        .map(str::to_owned);
+    session.execution_checkpoint = Some(plan_checkpoint(
+        &session.workspace,
+        &plan,
+        &steps,
+        false,
+        original.as_deref(),
+    ));
+    *turn.todo_items.lock().map_err(|_| "Todo lock poisoned")? = Some(steps);
     Ok(())
 }
 

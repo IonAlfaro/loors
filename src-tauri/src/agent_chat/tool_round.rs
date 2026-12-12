@@ -22,8 +22,7 @@ where
         tc: &crate::inference::ToolCall,
     ) -> Result<StepFlow<()>, String> {
         let call_id = tc.id.clone();
-        let active_task_id = self.active_task_id();
-        let mut record = new_call_record(tc, active_task_id.clone());
+        let mut record = new_call_record(tc);
 
         self.emit_executing_progress(&session.id);
         let journaled = is_journaled_tool(&record.name);
@@ -60,7 +59,6 @@ where
         let tool_output = self
             .run_tool_call(
                 ToolCallInput {
-                    active_task_id: &active_task_id,
                     assistant_msg_id,
                     benchmark_rejection,
                     call_id: &call_id,
@@ -110,9 +108,7 @@ where
             image_paths: Vec::new(),
         });
 
-        if self.cancel.load(Ordering::SeqCst)
-            || self.isolated_review_pending
-            || self.plan_blocker.is_some()
+        if self.cancel.load(Ordering::SeqCst) || self.isolated_review_pending || self.plan_presented
         {
             return Ok(StepFlow::Break);
         }
@@ -145,7 +141,7 @@ where
         record.output_preview = local_tool_preview(tool_output, 3600);
         self.command_verification
             .observe(&(*record), &self.trimmed_prompt);
-        self.record_task_outcome(record, tool_output);
+        self.note_unchecked_edits(record);
         if self.has_mmproj {
             if let Some(ref shot) = record.screenshot_path {
                 if Path::new(shot).exists() {
@@ -162,7 +158,7 @@ where
                 last.tool_calls.push(record.clone());
             }
         }
-        self.write_checkpoint(session, *_step);
+        self.write_checkpoint(session);
         Ok(())
     }
 }
@@ -171,29 +167,11 @@ impl<'a, F> TurnLoop<'a, F>
 where
     F: Fn(AgentChatEvent) + Send + Sync + 'static,
 {
-    fn active_task_id(&self) -> Option<String> {
-        self.state.execution_plan.lock().ok().and_then(|slot| {
-            slot.as_ref().and_then(|plan| {
-                plan.tasks
-                    .iter()
-                    .find(|task| task.status == PlanTaskStatus::InProgress)
-                    .map(|task| task.id.clone())
-            })
-        })
-    }
-
     fn emit_executing_progress(&self, session_id: &str) {
         (self.emit)(AgentChatEvent::HarnessProgress {
             session_id: session_id.to_string(),
             phase: "executing".into(),
-            task_title: self.state.execution_plan.lock().ok().and_then(|slot| {
-                slot.as_ref().and_then(|plan| {
-                    plan.tasks
-                        .iter()
-                        .find(|task| task.status == PlanTaskStatus::InProgress)
-                        .map(|task| task.title.clone())
-                })
-            }),
+            task_title: current_todo(self.state),
             inferences: self.state.inference_count.load(Ordering::SeqCst),
             inference_limit: self.state.budget.total_inferences,
         });
@@ -233,62 +211,21 @@ where
         tool_message
     }
 
-    /// Updates verification, failed-check and evidence bookkeeping for the active task.
-    fn record_task_outcome(&mut self, record: &AgentToolCallRecord, tool_output: &str) {
-        // A file mutation invalidates earlier command verification for the active task.
-        if let Some(task_id) = &record.task_id {
-            if let Ok(mut checks) = self.state.task_verification.lock() {
-                if matches!(
-                    record.name.as_str(),
-                    "edit_file"
-                        | "write_file"
-                        | "delete_file"
-                        | "create_excel"
-                        | "create_csv"
-                        | "create_word"
-                        | "create_pdf"
-                ) && record.status != "denied"
-                {
-                    checks.insert(task_id.clone(), false);
-                } else if record.successful_command() {
-                    if let Some(verified) = checks.get_mut(task_id) {
-                        *verified = true;
-                    }
-                }
+    /// Keeps track of whether what the model changed has run successfully since: a file edit
+    /// leaves the work unchecked until a command exits 0 or the browser opens it without error.
+    /// A failing or refused check does not count, or a broken check would hide broken work.
+    fn note_unchecked_edits(&mut self, record: &AgentToolCallRecord) {
+        match record.name.as_str() {
+            "edit_file" | "write_file" | "delete_file" if record.status == "success" => {
+                self.unchecked_edits = true;
             }
-        }
-        if record.name == "run_cmd" {
-            if let Some(task_id) = &record.task_id {
-                if let Ok(mut failures) = self.state.task_failed_checks.lock() {
-                    if !record.successful_command() {
-                        failures
-                            .entry(task_id.clone())
-                            .or_default()
-                            .insert(command_identity(&record.args_json));
-                    } else if let Some(commands) = failures.get_mut(task_id) {
-                        commands.remove(&command_identity(&record.args_json));
-                    }
-                }
+            "run_cmd" | "run_isolated_cmd" | "docker_exec" if record.successful_command() => {
+                self.unchecked_edits = false;
             }
-        }
-        let work_tool = is_work_tool(&record.name);
-        if record.name == "set_execution_plan" {
-            self.plan_blocker = self.plan_errors.observe(
-                &record.status,
-                tool_output,
-                self.state.budget.identical_results,
-                &self.command_verification,
-            );
-        }
-        if record.status == "success" && work_tool {
-            if let Some(task_id) = &record.task_id {
-                if let Ok(mut evidence) = self.state.task_evidence.lock() {
-                    evidence
-                        .entry(task_id.clone())
-                        .or_default()
-                        .push(record.id.clone());
-                }
+            "run_bg_cmd" | "browser_action" if record.status == "success" => {
+                self.unchecked_edits = false;
             }
+            _ => {}
         }
     }
 
@@ -336,45 +273,32 @@ where
         }
     }
 
-    /// Persists the plan state so an interrupted turn can resume.
-    fn write_checkpoint(&self, session: &mut AgentSession, step: usize) {
-        if let (Ok(plan), Ok(evidence), Ok(failures), Ok(verification), Ok(review_attempts)) = (
-            self.state.execution_plan.lock(),
-            self.state.task_evidence.lock(),
-            self.state.task_failed_checks.lock(),
-            self.state.task_verification.lock(),
-            self.state.task_review_attempts.lock(),
-        ) {
-            if let Some(plan) = plan.as_ref() {
-                session.execution_checkpoint = Some(json!({
-                    "version": 1,
-                    "awaitingApproval": self.work_mode == AgentWorkMode::Plan,
-                    "workspace": session.workspace,
-                    "originalRequestId": &self.original_request_id,
-                    "plan": plan,
-                    "evidence": &*evidence,
-                    "failedChecks": &*failures,
-                    "verification": &*verification,
-                    "commandVerification": &self.command_verification,
-                    "reviewAttempts": &*review_attempts,
-                    "telemetry": {
-                        "iterations": step,
-                        "iterationLimit": self.state.budget.iterations,
-                        "inferences": self.state.inference_count.load(Ordering::SeqCst),
-                        "inferenceLimit": self.state.budget.total_inferences,
-                        "recoveries": self.replans,
-                        "recoveryLimit": self.state.budget.recovery_attempts,
-                    },
-                }));
-            }
+    /// Keeps the todo list of an approved plan on its checkpoint, so a stopped run resumes
+    /// where it was.
+    fn write_checkpoint(&self, session: &mut AgentSession) {
+        let Some(checkpoint) = session
+            .execution_checkpoint
+            .as_mut()
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        if checkpoint.get("awaitingApproval").and_then(Value::as_bool) == Some(true) {
+            return;
+        }
+        if let Some(items) = self
+            .state
+            .todo_items
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+        {
+            checkpoint.insert("steps".into(), json!(items));
         }
     }
 }
 
-fn new_call_record(
-    tc: &crate::inference::ToolCall,
-    task_id: Option<String>,
-) -> AgentToolCallRecord {
+fn new_call_record(tc: &crate::inference::ToolCall) -> AgentToolCallRecord {
     AgentToolCallRecord {
         id: tc.id.clone(),
         name: tc.function.name.clone(),
@@ -383,7 +307,7 @@ fn new_call_record(
         output_preview: String::new(),
         duration_ms: 0,
         exit_code: None,
-        task_id,
+        task_id: None,
         file_path: None,
         previous_content: None,
         undo_expected_state: None,
@@ -408,7 +332,7 @@ fn is_journaled_tool(name: &str) -> bool {
                 | "search_knowledge"
                 | "knowledge_tree"
                 | "enable_tools"
-                | "set_execution_plan"
+                | "present_plan"
                 | "update_todo_list"
         )
 }
@@ -417,6 +341,6 @@ fn is_journaled_tool(name: &str) -> bool {
 fn is_work_tool(name: &str) -> bool {
     !matches!(
         name,
-        "set_execution_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL
+        "present_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL
     )
 }

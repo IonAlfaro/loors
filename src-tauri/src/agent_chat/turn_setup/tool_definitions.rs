@@ -150,32 +150,28 @@ pub(super) fn knowledge_tools() -> Vec<Value> {
 /// Plan, checklist, subagent and question tools, available in every mode.
 pub(super) fn planning_and_delegation_tools() -> Vec<Value> {
     vec![
-        // Structured planning is opt-in for this stage; the legacy checklist remains available.
+        // Plan mode only: hands the finished plan to the user, who approves it or asks for changes.
         json!({
                 "type": "function",
                 "function": {
-                    "name": "set_execution_plan",
-                    "description": "Create a plan: every task should include id, title, acceptance (array of strings saying what proves it done; defaults to the title if omitted) and status. For status changes send only the changed tasks with id, status and evidence for done tasks. Existing scope and other tasks are preserved.",
+                    "name": "present_plan",
+                    "description": "Presents your plan to the user for approval and ends your turn. Call it once, when exploring is done. The user then approves it (it is carried out in Agent mode) or asks for changes.",
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "tasks": {"type": "array", "items": {"type": "object", "properties": {
-                                "id": {"type": "string"}, "title": {"type": "string"},
-                                "depends_on": {"type": "array", "items": {"type": "string"}},
-                                "acceptance": {"type": "array", "items": {"type": "string"}},
-                                "status": {"type": "string", "enum": ["pending", "in_progress", "done", "failed"]},
-                                "evidence": {"type": "array", "items": {"type": "string"}}
-                            }, "required": ["id", "status"]}}
-                        }, "required": ["tasks"]
+                            "plan": { "type": "string", "description": "The plan in Markdown: what you understood, the files to create or change, numbered steps, how the result will be checked, and any risk or open question." },
+                            "steps": { "type": "array", "items": { "type": "string" }, "description": "The numbered steps as short titles, in order; they become the todo list while the plan is carried out." }
+                        },
+                        "required": ["plan"]
                     }
                 }
         }),
-        // Live task checklist tool (available in all modes)
+        // Live task checklist, shown to the user and never enforced.
         json!({
                 "type": "function",
                 "function": {
                     "name": "update_todo_list",
-                    "description": "Updates the live task checklist shown to the user. Always send the full ordered list of steps with status 'pending', 'in_progress', 'done', or 'failed'.",
+                    "description": "Updates the todo list shown to the user. Send the full ordered list every time; each item has a title and a status ('pending', 'in_progress', 'done' or 'failed'). Use it for work with several steps; nothing checks it.",
                     "parameters": {
                         "type": "object",
                         "properties": {

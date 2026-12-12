@@ -1,0 +1,724 @@
+/* =====================================================================
+   Default style: calm and modern. Last in the cascade, and scoped to
+   [data-ui="modern"] so the "Terminal" style (themes/terminal.css) never
+   has to undo it. Sans for the interface and reading; monospace kept for
+   code, paths, commands and tool output.
+   ===================================================================== */
+
+:root[data-ui="modern"] {
+  caret-color: var(--accent);
+}
+
+[data-ui="modern"] button,
+[data-ui="modern"] input,
+[data-ui="modern"] select,
+[data-ui="modern"] textarea,
+[data-ui="modern"] optgroup {
+  font-family: inherit;
+}
+
+[data-ui="modern"] pre,
+[data-ui="modern"] code,
+[data-ui="modern"] kbd,
+[data-ui="modern"] samp,
+[data-ui="modern"] .activity-tool-target,
+[data-ui="modern"] .activity-tool-body,
+[data-ui="modern"] .diag-log {
+  font-family: var(--mono);
+  font-feature-settings: "calt", "zero";
+}
+
+/* ---- Motion: gentle, never on the canvas (dragging must be instant) ---- */
+[data-ui="modern"] button,
+[data-ui="modern"] a,
+[data-ui="modern"] input,
+[data-ui="modern"] select,
+[data-ui="modern"] textarea,
+[data-ui="modern"] [role="tab"],
+[data-ui="modern"] [role="menuitem"] {
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+[data-ui="modern"] .react-flow__node,
+[data-ui="modern"] .react-flow__node *,
+[data-ui="modern"] .react-flow__edge,
+[data-ui="modern"] .react-flow__edge * {
+  transition: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-ui="modern"] *,
+  [data-ui="modern"] *::before,
+  [data-ui="modern"] *::after {
+    transition: none !important;
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* ---- Scrollbars: thin, rounded, out of the way ------------------------- */
+[data-ui="modern"] * {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--overlay) 18%, transparent) transparent;
+}
+[data-ui="modern"] ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+[data-ui="modern"] ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--overlay) 16%, transparent);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+[data-ui="modern"] ::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--overlay) 28%, transparent);
+}
+
+/* ---- Chrome ----------------------------------------------------------------- */
+[data-ui="modern"] .brand {
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+[data-ui="modern"] .panel-title,
+[data-ui="modern"] .projects-title {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+/* ---- Buttons and chips -------------------------------------------------------- */
+[data-ui="modern"] .btn-primary,
+[data-ui="modern"] .btn-secondary,
+[data-ui="modern"] .btn-danger {
+  font-weight: 550;
+  border-radius: var(--r-md);
+}
+[data-ui="modern"] .icon-btn {
+  border-radius: var(--r-md);
+}
+[data-ui="modern"] .btn-secondary {
+  background: var(--panel-2);
+  border-color: var(--border);
+}
+[data-ui="modern"] .btn-secondary:hover:not(:disabled),
+[data-ui="modern"] .icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+[data-ui="modern"] .chip,
+[data-ui="modern"] .pill {
+  border-radius: var(--r-pill);
+}
+[data-ui="modern"] .chip.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent-fg);
+}
+
+/* ---- Forms --------------------------------------------------------------------- */
+[data-ui="modern"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+[data-ui="modern"] select,
+[data-ui="modern"] textarea {
+  border-radius: var(--r-md);
+}
+[data-ui="modern"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+[data-ui="modern"] select:focus,
+[data-ui="modern"] textarea:focus {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+[data-ui="modern"] input::placeholder,
+[data-ui="modern"] textarea::placeholder {
+  color: var(--subtle);
+}
+[data-ui="modern"] input[type="checkbox"],
+[data-ui="modern"] input[type="radio"],
+[data-ui="modern"] input[type="range"] {
+  accent-color: var(--accent);
+}
+
+/* ---- Modals, menus, tooltips: soft elevation ---------------------------------- */
+[data-ui="modern"] .modal-backdrop,
+[data-ui="modern"] dialog.loors-dialog::backdrop {
+  background: color-mix(in srgb, var(--shadow) 55%, transparent);
+}
+[data-ui="modern"] .modal-card {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-xl);
+  box-shadow: var(--elev-3);
+}
+[data-ui="modern"] .modal-title {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+[data-ui="modern"] [role="menu"],
+[data-ui="modern"] [role="listbox"],
+[data-ui="modern"] .context-menu,
+[data-ui="modern"] .popover {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev-2);
+}
+[data-ui="modern"] [role="menuitem"],
+[data-ui="modern"] [role="option"] {
+  border-radius: var(--r-sm);
+}
+[data-ui="modern"] [role="menuitem"]:hover,
+[data-ui="modern"] [role="option"]:hover,
+[data-ui="modern"] [role="option"][aria-selected="true"] {
+  background: var(--hover);
+}
+[data-ui="modern"] [role="tooltip"] {
+  border-radius: var(--r-sm);
+  box-shadow: var(--elev-2);
+}
+
+/* ---- App rail and sidebar -------------------------------------------------------- */
+[data-ui="modern"] .app-rail-btn {
+  border-radius: var(--r-md);
+}
+[data-ui="modern"] .app-rail-btn.active {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent-fg);
+}
+[data-ui="modern"] .sidebar-new-conv-btn {
+  border-radius: var(--r-md);
+}
+
+/* ---- Conversation: room to read ---------------------------------------------------- */
+[data-ui="modern"] .agent-assistant-body {
+  font-size: var(--fs-lg);
+  line-height: 1.65;
+}
+[data-ui="modern"] .agent-assistant-body .md-root {
+  font-size: var(--fs-lg);
+  line-height: 1.65;
+}
+[data-ui="modern"] .agent-assistant-body .md-root p {
+  margin-block: 0.55em;
+}
+[data-ui="modern"] .agent-assistant-body .md-root h1,
+[data-ui="modern"] .agent-assistant-body .md-root h2,
+[data-ui="modern"] .agent-assistant-body .md-root h3 {
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  margin-block: 1em 0.4em;
+}
+[data-ui="modern"] .agent-assistant-body .md-root code:not(pre code) {
+  font-size: 0.88em;
+  padding: 0.1em 0.35em;
+  border-radius: var(--r-xs);
+  background: var(--panel-3);
+}
+[data-ui="modern"] .agent-assistant-body .md-root pre {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}
+[data-ui="modern"] .agent-user-bubble {
+  background: var(--panel-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl) var(--r-xl) var(--r-xs) var(--r-xl);
+}
+[data-ui="modern"] .floating-composer {
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: var(--elev-2);
+}
+[data-ui="modern"] .floating-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: var(--focus-ring), var(--elev-2);
+}
+
+/* ---- Tool activity: quiet log lines ------------------------------------------------ */
+[data-ui="modern"] .activity-tool-list,
+[data-ui="modern"] .activity-tool-list--grouped {
+  border-left: 1px solid var(--border);
+}
+[data-ui="modern"] .activity-tool-verb {
+  color: var(--text-2);
+  font-weight: 550;
+}
+
+/* ---- Notices ---------------------------------------------------------------------- */
+[data-ui="modern"] .notice,
+[data-ui="modern"] .hw-error {
+  border-radius: var(--r-md);
+}
+
+/* ---- Studio canvas ---------------------------------------------------------------- */
+[data-ui="modern"] .loors-node {
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev-1);
+}
+[data-ui="modern"] .react-flow__controls,
+[data-ui="modern"] .react-flow__minimap {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--elev-1);
+}
+
+/* ---- Settings ---------------------------------------------------------------------- */
+[data-ui="modern"] .settings-nav-btn {
+  border-radius: var(--r-md);
+}
+[data-ui="modern"] .hub-tab-btn.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-fg);
+}
+[data-ui="modern"] .hub-empty-box {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-lg);
+}
+
+/* =====================================================================
+   Apple / Google finish: glass chrome, surfaces told apart by tone
+   instead of lines, pill buttons, tinted secondary actions.
+   ===================================================================== */
+
+/* ---- Glass chrome: top bar, rail and sidebar ------------------------- */
+[data-ui="modern"] .loors-topbar,
+[data-ui="modern"] .app-rail,
+[data-ui="modern"] .loors-sidebar {
+  background: var(--surface-glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+[data-ui="modern"] .loors-topbar {
+  border-bottom: 0.5px solid var(--border-strong);
+}
+[data-ui="modern"] .app-rail,
+[data-ui="modern"] .loors-sidebar {
+  border-right: 0.5px solid var(--border-strong);
+}
+[data-ui="modern"] .loors-inspector {
+  border-left: 0.5px solid var(--border-strong);
+}
+
+/* ---- Buttons: pills; secondary actions are tinted, not outlined ------ */
+
+[data-ui="modern"] .btn-primary {
+  border-color: transparent;
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+[data-ui="modern"] .btn-primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+[data-ui="modern"] .btn-secondary {
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+  border-color: transparent;
+  color: var(--text);
+}
+[data-ui="modern"] .btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--overlay) 13%, transparent);
+  border-color: transparent;
+}
+[data-ui="modern"] .btn-danger {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  border-color: transparent;
+  color: var(--danger-fg);
+}
+
+[data-ui="modern"] .icon-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--overlay) 9%, transparent);
+  border-color: transparent;
+}
+[data-ui="modern"] .btn-primary:active:not(:disabled),
+[data-ui="modern"] .btn-secondary:active:not(:disabled),
+[data-ui="modern"] .icon-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+[data-ui="modern"] .chip,
+[data-ui="modern"] .pill,
+[data-ui="modern"] .composer-env-pill {
+  border-radius: var(--r-pill);
+}
+[data-ui="modern"] .chip {
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  border-color: transparent;
+}
+
+/* ---- Inputs: filled fields, like macOS and Material ------------------- */
+[data-ui="modern"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+[data-ui="modern"] select,
+[data-ui="modern"] textarea {
+  background-color: color-mix(in srgb, var(--overlay) 6%, transparent);
+  border-color: transparent;
+  border-radius: var(--r-md);
+}
+[data-ui="modern"] .floating-composer textarea,
+[data-ui="modern"] .diag-search input {
+  background: transparent;
+}
+
+/* ---- Navigation: soft selected pills ----------------------------------- */
+[data-ui="modern"] .app-rail-btn,
+[data-ui="modern"] .settings-nav-btn {
+  border-radius: var(--r-md);
+}
+[data-ui="modern"] .app-rail-btn:hover,
+[data-ui="modern"] .settings-nav-btn:hover {
+  background: color-mix(in srgb, var(--overlay) 7%, transparent);
+}
+[data-ui="modern"] .app-rail-btn.active,
+[data-ui="modern"] .settings-nav-btn.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-fg);
+}
+[data-ui="modern"] .sidebar-new-conv-btn {
+  border: 0;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-fg);
+  font-weight: 590;
+}
+[data-ui="modern"] .sidebar-new-conv-btn:hover {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* ---- Cards and choices: filled tiles --------------------------------------- */
+[data-ui="modern"] .settings-lang-card {
+  border-radius: var(--r-lg);
+  border-color: transparent;
+  background: color-mix(in srgb, var(--overlay) 5%, transparent);
+}
+[data-ui="modern"] .settings-lang-card:hover {
+  background: color-mix(in srgb, var(--overlay) 9%, transparent);
+  border-color: transparent;
+}
+[data-ui="modern"] .settings-lang-card.active {
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--text);
+}
+
+/* ---- Conversation ---------------------------------------------------------- */
+[data-ui="modern"] .agent-user-bubble {
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel-2));
+  border: 0;
+  border-radius: 20px 20px 6px 20px;
+  padding: 10px 15px;
+}
+[data-ui="modern"] .floating-composer {
+  border: 0.5px solid var(--border-strong);
+  border-radius: 24px;
+  background: var(--surface-glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--elev-3);
+  padding: 12px 14px;
+}
+[data-ui="modern"] .floating-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: var(--focus-ring), var(--elev-3);
+}
+[data-ui="modern"] .agent-assistant-body .md-root pre {
+  border: 0;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--overlay) 5%, var(--panel));
+}
+
+/* ---- Modals and menus: big radii, glass, deep soft shadow ------------------- */
+[data-ui="modern"] .modal-card {
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--r-xl);
+  box-shadow: var(--elev-3);
+}
+[data-ui="modern"] .modal-header,
+[data-ui="modern"] .modal-footer {
+  border-color: var(--border);
+}
+[data-ui="modern"] [role="menu"],
+[data-ui="modern"] [role="listbox"],
+[data-ui="modern"] .context-menu,
+[data-ui="modern"] .popover {
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface-glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--elev-3);
+  padding: 4px;
+}
+[data-ui="modern"] [role="menuitem"],
+[data-ui="modern"] [role="option"] {
+  border-radius: var(--r-xs);
+}
+
+/* ---- Studio nodes: cards ------------------------------------------------------ */
+[data-ui="modern"] .loors-node {
+  border: 0.5px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--elev-2);
+}
+[data-ui="modern"] .loors-node.selected,
+[data-ui="modern"] .react-flow__node.selected .loors-node {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring), var(--elev-2);
+}
+
+/* =====================================================================
+   Harmony: one rule per kind of element, so everything rhymes.
+   Controls (buttons, pickers, tabs, segments, nav, fields): radius 8,
+   a quiet fill, no outline. Cards: radius 14, panel fill, hairline.
+   Dialogs: radius 20. Pills only for send and for tags. Selection is
+   always the same green tint, never a border.
+   ===================================================================== */
+:root[data-ui="modern"] {
+  --control-r: var(--r-sm);
+  --card-r: var(--r-lg);
+  --fill: color-mix(in srgb, var(--overlay) 6%, transparent);
+  --fill-hover: color-mix(in srgb, var(--overlay) 10%, transparent);
+  --selected: color-mix(in srgb, var(--accent) 15%, transparent);
+  --hairline: 1px solid var(--border);
+}
+
+/* ---- Controls --------------------------------------------------------- */
+[data-ui="modern"] :is(.btn-primary, .btn-secondary, .btn-danger, .icon-btn,
+  .sidebar-new-conv-btn, .zero-suggestion-btn, .composer-plus-btn, .composer-model-btn,
+  .effort-pill-btn, .composer-env-pill, .ctx-trigger-btn, .workbench-tab-btn,
+  .settings-nav-btn, .settings-lang-card, .app-rail-btn, .ws-selector-card, .hub-tab-btn,
+  .palette-tile, .harness-demo-action) {
+  border-radius: var(--control-r);
+  font-weight: 550;
+}
+[data-ui="modern"] :is(.btn-secondary, .sidebar-new-conv-btn, .zero-suggestion-btn,
+  .composer-plus-btn, .composer-model-btn, .ws-selector-card, .settings-lang-card) {
+  background: var(--fill);
+  border: 1px solid transparent;
+  color: var(--text-2);
+  box-shadow: none;
+}
+[data-ui="modern"] :is(.btn-secondary, .sidebar-new-conv-btn, .zero-suggestion-btn,
+  .composer-plus-btn, .composer-model-btn, .ws-selector-card, .settings-lang-card,
+  .icon-btn, .effort-pill-btn, .composer-env-pill, .ctx-trigger-btn, .workbench-tab-btn,
+  .palette-tile):hover:not(:disabled) {
+  background: var(--fill-hover);
+  border-color: transparent;
+  color: var(--text);
+}
+[data-ui="modern"] .sidebar-new-conv-btn,
+[data-ui="modern"] .zero-suggestion-btn {
+  color: var(--text);
+}
+[data-ui="modern"] .composer-model-btn.is-empty {
+  color: var(--accent-fg);
+}
+[data-ui="modern"] .ws-selector-card.unset {
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+}
+
+/* Primary: always the same solid green */
+[data-ui="modern"] :is(.btn-primary, .harness-demo-action) {
+  background: var(--accent);
+  color: var(--on-accent);
+  border: 1px solid transparent;
+  font-weight: 600;
+}
+[data-ui="modern"] :is(.btn-primary, .harness-demo-action):hover:not(:disabled) {
+  background: var(--accent-strong);
+  color: var(--on-accent);
+}
+[data-ui="modern"] .btn-primary:disabled {
+  background: var(--fill);
+  color: var(--subtle);
+  box-shadow: none;
+  opacity: 1;
+}
+
+/* Send: the one round button */
+[data-ui="modern"] .composer-send-btn {
+  border-radius: var(--r-pill);
+  width: 32px;
+  height: 32px;
+}
+
+/* Selected: one tint everywhere */
+[data-ui="modern"] :is(.settings-nav-btn, .settings-lang-card, .app-rail-btn, .hub-tab-btn,
+  .workbench-tab-btn, .chip):is(.active, [aria-pressed="true"], [aria-selected="true"]) {
+  background: var(--selected);
+  border-color: transparent;
+  color: var(--accent-fg);
+  box-shadow: none;
+}
+
+/* Fields: filled, but titles that are editable read as text until touched */
+[data-ui="modern"] .session-title-input {
+  background: transparent;
+  font-weight: 600;
+}
+[data-ui="modern"] .session-title-input:hover {
+  background: var(--fill);
+}
+[data-ui="modern"] .session-title-input:focus {
+  background: var(--fill);
+}
+
+/* ---- Cards ------------------------------------------------------------ */
+[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic, .harness-featured-demo,
+  .harness-launcher-prompt, .rt-card, .update-notes, .io-current, .hub-empty-box) {
+  border-radius: var(--card-r);
+}
+[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic, .harness-featured-demo, .rt-card) {
+  background: var(--panel-2);
+  border: var(--hairline);
+}
+[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic):hover {
+  background: var(--panel-3);
+  border-color: var(--border-strong);
+}
+[data-ui="modern"] .harness-launcher-basic > svg:first-child {
+  color: var(--accent-fg);
+}
+
+/* Settings: the rows are a list, the choices sit together on the right */
+[data-ui="modern"] .settings-lang-grid {
+  gap: 4px;
+  padding: 3px;
+  border-radius: calc(var(--control-r) + 3px);
+  background: var(--fill);
+  border: 0;
+}
+[data-ui="modern"] .settings-lang-grid .settings-lang-card {
+  background: transparent;
+}
+[data-ui="modern"] .settings-lang-grid .settings-lang-card:is(.active, [aria-pressed="true"]) {
+  background: var(--panel-3);
+  color: var(--text);
+  box-shadow: var(--elev-1);
+}
+[data-ui="modern"] .settings-choice-stack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* ---- Older, more specific rules the harmony has to win over ------------ */
+:root[data-ui="modern"] .agent-workspace-root .sidebar-new-conv-btn.is-secondary {
+  background: var(--fill);
+  border: 1px solid transparent;
+  color: var(--text);
+  border-radius: var(--control-r);
+}
+:root[data-ui="modern"] .agent-workspace-root .sidebar-new-conv-btn.is-secondary:hover {
+  background: var(--fill-hover);
+}
+:root[data-ui="modern"] input.session-title-input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-ui="modern"] input.session-title-input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):is(:hover, :focus) {
+  background: var(--fill);
+}
+:root[data-ui="modern"] .composer-model-btn.is-empty,
+:root[data-ui="modern"] .composer-bar .composer-model-btn.is-empty {
+  border-color: transparent;
+  background: var(--selected);
+  color: var(--accent-fg);
+}
+:root[data-ui="modern"] .composer-plus-btn {
+  border-color: transparent;
+}
+/* Grouped controls sit on one quiet fill instead of inside an outline */
+:root[data-ui="modern"] :is(.composer-tune-group, .workbench-tab-group) {
+  border: 0;
+  border-radius: calc(var(--control-r) + 3px);
+  background: var(--fill);
+  padding: 2px;
+}
+
+/* =====================================================================
+   Studio
+   ===================================================================== */
+/* Inspector / Workflow Designer: a segmented control, like Settings */
+:root[data-ui="modern"] .right-panel-tabs {
+  border: 0;
+  border-radius: calc(var(--control-r) + 3px);
+  background: var(--fill);
+  padding: 3px;
+  gap: 3px;
+}
+:root[data-ui="modern"] .right-panel-tab {
+  border: 0;
+  border-radius: var(--control-r);
+  font-weight: 550;
+  color: var(--muted);
+}
+:root[data-ui="modern"] .right-panel-tab.active {
+  background: var(--panel-3);
+  color: var(--text);
+  box-shadow: var(--elev-1);
+}
+
+/* Selected node: a solid accent edge with a soft ring, never dashed */
+:root[data-ui="modern"] .react-flow .loors-node.is-selected,
+:root[data-ui="modern"] .react-flow__node.selected .loors-node {
+  border: 1px solid var(--accent);
+  box-shadow: var(--focus-ring), var(--elev-2);
+}
+
+/* Editable names read as titles until touched */
+:root[data-ui="modern"] input.inspector-name:not([type="checkbox"]) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root[data-ui="modern"] input.inspector-name:not([type="checkbox"]):is(:hover, :focus) {
+  background: var(--fill);
+}
+
+/* A field inside a composer box is part of the box, not a box of its own */
+:root[data-ui="modern"] :is(.architect-composer-box, .floating-composer) textarea {
+  background: transparent;
+  box-shadow: none;
+  border-color: transparent;
+}
+:root[data-ui="modern"] .architect-composer-box {
+  border: 0.5px solid var(--border-strong);
+  border-radius: 18px;
+  background: var(--panel-2);
+}
+:root[data-ui="modern"] .architect-composer-box:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: var(--focus-ring);
+}
+
+/* Canvas toolbar floats like the composer */
+:root[data-ui="modern"] .canvas-toolbar,
+:root[data-ui="modern"] .react-flow__panel.canvas-controls {
+  border: 0.5px solid var(--border-strong);
+  border-radius: calc(var(--control-r) + 4px);
+  box-shadow: var(--elev-2);
+}
+:root[data-ui="modern"] .canvas-tool-btn {
+  border-radius: var(--control-r);
+}
+
+/* =====================================================================
+   One top bar height everywhere, so switching Agent <-> Studio keeps
+   the chrome still: agent header, sidebar top, studio tabs, right panel.
+   ===================================================================== */
+:root[data-ui="modern"] :is(.agent-session-header, .sidebar-top-action, .sidebar-search,
+  .harness-header, .right-panel-heading) {
+  box-sizing: border-box;
+  height: var(--header-h);
+  min-height: var(--header-h);
+  max-height: var(--header-h);
+  border-bottom: 1px solid var(--border);
+}
+:root[data-ui="modern"] .sidebar-top-action {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+}
+:root[data-ui="modern"] .sidebar-top-action .sidebar-new-conv-btn {
+  width: 100%;
+  height: 32px;
+}

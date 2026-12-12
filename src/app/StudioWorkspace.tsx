@@ -13,8 +13,6 @@ import {
   LayoutGrid,
   Maximize,
   Map as MapIcon,
-  Maximize2,
-  Minimize2,
   Minus,
   Pencil,
   Play,
@@ -52,7 +50,7 @@ function useViewportWidth() {
 }
 
 export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
-  const { locale, t, resolvedTheme, fitView, zoomIn, zoomOut, setLauncherOpen, setStudioWelcome, setIoOpen, setWideInspector, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, renamingHarness, setRenamingHarness, harnessNotice, setHarnessNotice, canvasZoom, setCanvasZoom, setInspectorEdgeId, closingHarnessId, triggerArmed, quickAdd, setQuickAdd, justSaved, canvasRef, harnessViewports, appMode, draftPersistenceError, rightPanelTab, setRightPanelTab, dimResourceEdges, setDimResourceEdges, selectedNodeId, workflowName, setWorkflowName, nodes, onNodesChange, onEdgesChange, onConnect, addNode, autoLayout, harnessTabs, activeHarnessTabId, switchHarnessTab, savedLibraryName, dirty, pendingGate, setSelectedNodeId, importWorkflow, runStatus, setConsoleOpen, sidebarCollapsed, rightPanelCollapsed, inspectorExpanded, paletteHidden, setBanner, addNodeConnected, focusHarnessNode, displayEdges, readiness, openSetupChecklist, handleRun, handleStop, handleCanvasDrop, handlePaneDoubleClick, isRunning, saveHarness, saveFailure, handleSaveWorkflow, requestHarnessClose, statusCluster, screenToFlowPosition } = ctx;
+  const { locale, t, resolvedTheme, fitView, zoomIn, zoomOut, setLauncherOpen, setStudioWelcome, setIoOpen, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, renamingHarness, setRenamingHarness, harnessNotice, setHarnessNotice, canvasZoom, setCanvasZoom, setInspectorEdgeId, closingHarnessId, triggerArmed, quickAdd, setQuickAdd, justSaved, canvasRef, harnessViewports, appMode, draftPersistenceError, rightPanelTab, setRightPanelTab, dimResourceEdges, setDimResourceEdges, selectedNodeId, workflowName, setWorkflowName, nodes, onNodesChange, onEdgesChange, onConnect, addNode, autoLayout, harnessTabs, activeHarnessTabId, switchHarnessTab, savedLibraryName, dirty, pendingGate, setSelectedNodeId, importWorkflow, runStatus, setConsoleOpen, sidebarCollapsed, rightPanelCollapsed, paletteHidden, setBanner, addNodeConnected, focusHarnessNode, displayEdges, readiness, openSetupChecklist, handleRun, handleStop, handleCanvasDrop, handlePaneDoubleClick, isRunning, saveHarness, saveFailure, handleSaveWorkflow, requestHarnessClose, statusCluster, screenToFlowPosition } = ctx;
   const contextMenu = useContextMenu();
   const es = locale === "es";
   const noHarness = harnessTabs.length === 0;
@@ -143,7 +141,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
             paletteHidden || paletteOverlay ? null : "4px",
             "minmax(0, 1fr)",
             rightPanelCollapsed || inspectorOverlay ? null : "4px",
-            rightPanelCollapsed || inspectorOverlay ? null : inspectorExpanded ? "min(680px, 62%)" : `minmax(0, min(${harnessRightWidth}px, 34vw))`,
+            rightPanelCollapsed || inspectorOverlay ? null : `minmax(0, min(${harnessRightWidth}px, 34vw))`,
           ]
             .filter(Boolean)
             .join(" "),
@@ -157,7 +155,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
             width={harnessLeftWidth}
             min={190}
             max={440}
-            defaultWidth={256}
+            defaultWidth={252}
             storageKey="loors_harness_left_w"
             onResize={setHarnessLeftWidth}
           />
@@ -564,7 +562,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
         </div>
 
         {!rightPanelCollapsed && !inspectorOverlay && (
-          !inspectorExpanded ? <PanelResizer
+          <PanelResizer
             label={locale === "es" ? "Ajustar panel derecho" : "Resize right panel"}
             side="right"
             width={harnessRightWidth}
@@ -573,11 +571,11 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
             defaultWidth={360}
             storageKey="loors_harness_right_w"
             onResize={setHarnessRightWidth}
-          /> : <div />
+          />
         )}
 
         <aside
-          className={`loors-right-panel ${inspectorExpanded ? "is-wide-inspector" : ""}`}
+          className="loors-right-panel"
           style={{ display: rightPanelCollapsed ? "none" : "flex" }}
         >
           <div className="right-panel-heading">
@@ -603,19 +601,6 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
               <span>{t("canvas.architect")}</span>
             </button>
           </div>
-
-            {rightPanelTab === "inspector" && (
-              <button
-                type="button"
-                className="icon-btn inspector-width-toggle"
-                aria-pressed={inspectorExpanded}
-                aria-label={locale === "es" ? "Vista amplia del Inspector" : "Wide Inspector"}
-                title={locale === "es" ? "Vista amplia del Inspector" : "Wide Inspector"}
-                onClick={() => setWideInspector((wide) => !wide)}
-              >
-                {inspectorExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-              </button>
-            )}
           </div>
 
           <div

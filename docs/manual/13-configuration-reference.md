@@ -63,10 +63,8 @@ Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-fil
 | `LOORS_MODEL_FALLBACKS` | Fallback chains, `a>b;c>d` |
 | `LOORS_AGENT_ITERATIONS` | Agent steps per turn (default 40, range 1–200) |
 | `LOORS_AGENT_TOTAL_INFERENCES` | Model calls per turn (default 100, range 1–1000) |
-| `LOORS_AGENT_VERIFIER_STEPS` | Steps the independent verifier of a task may take (default 6, range 1–20) |
-| `LOORS_AGENT_REVIEW_ATTEMPTS` | Independent-verification attempts per task before it is rejected (default 3, range 1–10) |
 | `LOORS_AGENT_IDENTICAL_RESULTS` | Identical tool results in a row before the loop treats the agent as stuck (default 4, range 2–20) |
-| `LOORS_AGENT_RECOVERY_ATTEMPTS` | Recovery attempts after stagnation or an early finish (default 2, range 0–10) |
+| `LOORS_AGENT_RECOVERY_ATTEMPTS` | Recovery attempts after the agent repeats the same tool results (default 2, range 0–10) |
 | `LOORS_PII_POLICY`, `LOORS_PII_CATEGORIES`, `LOORS_PII_ALLOW_PROVIDERS` | Personal-data redaction |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, … | Provider keys, auto-detected |
 

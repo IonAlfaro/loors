@@ -69,25 +69,8 @@ where
         .await;
     }
 
-    if name == "set_execution_plan" {
-        return tool_set_execution_plan(
-            state,
-            session_id,
-            workspace,
-            model_path,
-            llama,
-            port,
-            parsed_args,
-            record,
-            rag_index,
-            cancel,
-            emit,
-        )
-        .await;
-    }
-
     if name == "update_todo_list" {
-        return tool_update_todo_list(session_id, parsed_args, emit).await;
+        return tool_update_todo_list(state, session_id, parsed_args, emit).await;
     }
 
     if let Some(output) =
