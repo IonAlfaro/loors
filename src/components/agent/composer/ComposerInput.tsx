@@ -10,6 +10,7 @@ import { AgentComposerInput } from "../../AgentComposerInput";
 import { Check, ChevronUp, FileText, Paperclip, Plus, Search, Settings } from "lucide-react";
 import { MessageQueueTray, ReasoningEffortSelect } from "../../ChatActivity";
 import { type RuntimeBackendKind } from "../../../types/graph";
+import { invoke } from "../../../lib/bridge";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
 
 
@@ -112,13 +113,16 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
               <MessageQueueTray
                 items={messageQueue}
                 isBusy={isCurrentRunning}
-                onRemove={(id) =>
-                  setMessageQueue((prev) => prev.filter((q) => q.id !== id))
-                }
+                onRemove={(id) => {
+                  if (messageQueue.some((q) => q.id === id && q.steering)) {
+                    void invoke("unsteer_agent_turn", { sessionId: session.id, messageId: id }).catch(() => {});
+                  }
+                  setMessageQueue((prev) => prev.filter((q) => q.id !== id));
+                }}
                 onRunNext={() => {
                   const id = session.id;
                   if (activeSessionIdRef.current !== id || runningTurns.current.has(id)) return;
-                  const next = queuedMessages.find(item => item.sessionId === id);
+                  const next = queuedMessages.find(item => item.sessionId === id && !item.steering);
                   if (!next) return;
                   const target = sessionRef.current;
                   if (target.id !== id || !target.modelPath) return;

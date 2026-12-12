@@ -172,7 +172,9 @@ impl Cdp {
                     .map(str::to_string),
                 Err(_) => None,
             };
-            let ours = loader.map(|l| current.as_deref() == Some(l)).unwrap_or(true);
+            let ours = loader
+                .map(|l| current.as_deref() == Some(l))
+                .unwrap_or(true);
             if ours {
                 if let Ok(state) = self.eval("document.readyState").await {
                     if state.trim_matches('"') == "complete" {
@@ -194,7 +196,9 @@ impl Cdp {
         let mut steady = 0;
         while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(120)).await;
-            let Ok(now) = self.eval(SIGNATURE).await else { return };
+            let Ok(now) = self.eval(SIGNATURE).await else {
+                return;
+            };
             if now == last && now.starts_with("complete") {
                 steady += 1;
                 if steady >= 2 {

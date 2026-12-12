@@ -544,6 +544,17 @@ pub(in super::super) async fn rpc_group_3(
                 .stop_turn((!id.is_empty()).then_some(id.as_str()));
             Ok(json!(null))
         }
+        "steer_agent_turn" => {
+            let id = get_str(args, &["sessionId", "session_id"]);
+            let message_id = get_str(args, &["messageId", "message_id"]);
+            let text = get_str(args, &["text"]);
+            Ok(json!(state.agent.steer_turn(&id, message_id, text)?))
+        }
+        "unsteer_agent_turn" => {
+            let id = get_str(args, &["sessionId", "session_id"]);
+            let message_id = get_str(args, &["messageId", "message_id"]);
+            Ok(json!(state.agent.unsteer_turn(&id, &message_id)))
+        }
         "resolve_agent_permission" => {
             let decision: PermissionDecision =
                 serde_json::from_value(args.get("decision").cloned().unwrap_or(Value::Null))

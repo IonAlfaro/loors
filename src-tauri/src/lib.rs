@@ -21,6 +21,7 @@ mod knowledge;
 #[cfg(target_os = "linux")]
 #[path = "agent_chat/linux_secret.rs"]
 mod linux_secret;
+mod lsp;
 mod manual;
 mod mcp;
 mod models;

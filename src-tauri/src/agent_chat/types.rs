@@ -234,6 +234,12 @@ pub enum AgentChatEvent {
         max_tokens: u32,
         compact_at_tokens: u32,
     },
+    /// A message the user sent during the turn reached the model; it is now in the
+    /// conversation, before the next assistant message.
+    UserMessageInjected {
+        session_id: String,
+        message: AgentChatMessage,
+    },
     TurnFinished {
         session_id: String,
         status: String,
@@ -442,6 +448,24 @@ impl AgentChatState {
     ) -> Result<(), String> {
         self.get_turn(id)?.resolve_permission(decision)
     }
+
+    /// Hands a message to the running turn of a conversation. `Ok(false)` when no turn runs
+    /// or it is ending: the message should then be sent as a turn of its own.
+    pub fn steer_turn(&self, session_id: &str, id: String, text: String) -> Result<bool, String> {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return Err("The message is empty.".into());
+        }
+        Ok(self
+            .get_turn(Some(session_id))
+            .is_ok_and(|turn| turn.steer(id, text)))
+    }
+
+    /// Takes back a steering message the model has not seen yet.
+    pub fn unsteer_turn(&self, session_id: &str, id: &str) -> bool {
+        self.get_turn(Some(session_id))
+            .is_ok_and(|turn| turn.unsteer(id))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -518,12 +542,75 @@ pub(super) struct AgentTurnState {
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) pending_permission: Mutex<Option<(String, oneshot::Sender<PermissionDecision>)>>,
     pub(super) pending_question: Mutex<Option<(String, oneshot::Sender<QuestionDecision>)>>,
+    /// Messages the user sent while the turn runs, delivered at the model's next step.
+    pub(super) steering: Mutex<SteeringInbox>,
     #[cfg(windows)]
     pub(super) isolated_receipt:
         Mutex<Option<crate::tools::commands::pending_review::ReviewReceipt>>,
 }
 
+/// A message the user typed while the agent was working.
+#[derive(Debug, Clone)]
+pub(super) struct SteeringNote {
+    pub(super) id: String,
+    pub(super) text: String,
+}
+
+/// Steering waiting for the next model step. Once the turn stops taking it, `closed` is set
+/// and new messages are refused, so the caller can send them as the next turn instead.
+#[derive(Debug, Default)]
+pub(super) struct SteeringInbox {
+    pub(super) pending: Vec<SteeringNote>,
+    pub(super) closed: bool,
+}
+
 impl AgentTurnState {
+    /// Queues a message for the running turn; `false` once the turn no longer takes any.
+    pub(super) fn steer(&self, id: String, text: String) -> bool {
+        let Ok(mut inbox) = self.steering.lock() else {
+            return false;
+        };
+        if inbox.closed || self.cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        inbox.pending.push(SteeringNote { id, text });
+        true
+    }
+
+    /// Takes back a message that has not reached the model yet; `true` if it was still waiting.
+    pub(super) fn unsteer(&self, id: &str) -> bool {
+        let Ok(mut inbox) = self.steering.lock() else {
+            return false;
+        };
+        let before = inbox.pending.len();
+        inbox.pending.retain(|note| note.id != id);
+        inbox.pending.len() != before
+    }
+
+    pub(super) fn has_steering(&self) -> bool {
+        self.steering
+            .lock()
+            .is_ok_and(|inbox| !inbox.closed && !inbox.pending.is_empty())
+    }
+
+    pub(super) fn take_steering(&self) -> Vec<SteeringNote> {
+        self.steering
+            .lock()
+            .map(|mut inbox| std::mem::take(&mut inbox.pending))
+            .unwrap_or_default()
+    }
+
+    /// Stops taking messages; returns any that never reached the model.
+    pub(super) fn close_steering(&self) -> Vec<SteeringNote> {
+        self.steering
+            .lock()
+            .map(|mut inbox| {
+                inbox.closed = true;
+                std::mem::take(&mut inbox.pending)
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn reserve_inference(&self) -> bool {
         let mut used = self.inference_count.load(Ordering::SeqCst);
         loop {
@@ -577,5 +664,74 @@ impl AgentTurnState {
         } else {
             Err("There is no pending permission request.".to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod steering_tests {
+    use super::*;
+
+    fn running(state: &AgentChatState, id: &str) -> Arc<AgentTurnState> {
+        state.begin_turn(id, HarnessBudget::default()).unwrap()
+    }
+
+    #[test]
+    fn a_message_for_a_running_turn_waits_for_its_next_step() {
+        let state = AgentChatState::default();
+        let turn = running(&state, "s1");
+        assert_eq!(
+            state.steer_turn("s1", "m1".into(), "  use pnpm ".into()),
+            Ok(true)
+        );
+        assert!(turn.has_steering());
+        let notes = turn.take_steering();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(
+            (notes[0].id.as_str(), notes[0].text.as_str()),
+            ("m1", "use pnpm")
+        );
+        assert!(!turn.has_steering());
+    }
+
+    #[test]
+    fn a_message_can_be_taken_back_until_the_model_reads_it() {
+        let state = AgentChatState::default();
+        let turn = running(&state, "s1");
+        state.steer_turn("s1", "m1".into(), "a".into()).unwrap();
+        state.steer_turn("s1", "m2".into(), "b".into()).unwrap();
+        assert!(state.unsteer_turn("s1", "m1"));
+        assert!(!state.unsteer_turn("s1", "m1"));
+        let left: Vec<_> = turn.take_steering().into_iter().map(|n| n.id).collect();
+        assert_eq!(left, ["m2"]);
+    }
+
+    #[test]
+    fn an_ending_or_stopped_turn_refuses_messages_so_they_become_the_next_turn() {
+        let state = AgentChatState::default();
+        let turn = running(&state, "s1");
+        state.steer_turn("s1", "m1".into(), "late".into()).unwrap();
+        let undelivered = turn.close_steering();
+        assert_eq!(undelivered.len(), 1);
+        assert_eq!(
+            state.steer_turn("s1", "m2".into(), "later".into()),
+            Ok(false)
+        );
+        assert!(!turn.has_steering());
+
+        let other = running(&state, "s2");
+        state.stop_turn(Some("s2"));
+        assert_eq!(state.steer_turn("s2", "m3".into(), "x".into()), Ok(false));
+        assert!(!other.has_steering());
+    }
+
+    #[test]
+    fn no_turn_means_no_steering_and_empty_text_is_an_error() {
+        let state = AgentChatState::default();
+        assert_eq!(
+            state.steer_turn("none", "m1".into(), "hi".into()),
+            Ok(false)
+        );
+        let _turn = running(&state, "s1");
+        assert!(state.steer_turn("s1", "m1".into(), "   ".into()).is_err());
     }
 }
