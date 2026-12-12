@@ -244,7 +244,18 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
     }
 
     let coordinate = |name: &str| args.get(name).and_then(Value::as_f64);
+    let mut files = Vec::new();
+    for item in args.get("files").and_then(Value::as_array).into_iter().flatten() {
+        let Some(rel) = item.as_str() else { continue };
+        match super::resolve_safe_path(workspace, rel) {
+            Ok(path) if path.is_file() => files.push(path),
+            Ok(_) => return json!({ "ok": false, "error": format!("File not found in the workspace: {rel}") }).to_string(),
+            Err(err) => return json!({ "ok": false, "error": err }).to_string(),
+        }
+    }
     let extras = drive::ActionExtras {
+        to: args.get("to").and_then(Value::as_str).unwrap_or("").to_string(),
+        files,
         point: coordinate("x").zip(coordinate("y")),
         submit: args.get("submit").and_then(Value::as_bool).unwrap_or(false),
         amount: coordinate("amount"),

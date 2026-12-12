@@ -76,8 +76,12 @@ impl Cdp {
 }
 
 /// Optional extras of an action: a screen point to click, and whether to press Enter after typing.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(super) struct ActionExtras {
+    /// Where `drag` ends: a ref or locator.
+    pub(super) to: String,
+    /// Files for `set_files`, already checked to be inside the workspace.
+    pub(super) files: Vec<std::path::PathBuf>,
     pub(super) point: Option<(f64, f64)>,
     pub(super) submit: bool,
     /// Pixels to scroll (default 600).
@@ -269,7 +273,7 @@ pub(super) async fn drive_cdp_action(
         key: req.key,
         script: req.script,
         direction: req.direction,
-        extras: req.extras,
+        extras: req.extras.clone(),
     };
     let mut outcome = ActionOutcome::default();
     let mut recovered: Option<String> = None;
@@ -281,7 +285,7 @@ pub(super) async fn drive_cdp_action(
         recovered = step!('flow, recover_lost_page(&mut cdp, session, action, &previous_url).await);
         outcome = match &recovered {
             // The element numbers the agent holds belong to the page that was lost: do not click a stranger.
-            Some(url) if matches!(action, "click" | "hover" | "type" | "select") && input.extras.point.is_none() => ActionOutcome {
+            Some(url) if matches!(action, "click" | "hover" | "dblclick" | "drag" | "set_files" | "type" | "select") && input.extras.point.is_none() => ActionOutcome {
                 action_error: Some(format!(
                     "The browser had lost the page (it was blank). Reloaded {url}; scroll position and typed text were reset. Read the new list of controls and repeat the action."
                 )),
@@ -593,7 +597,17 @@ async fn perform_action(
             tokio::time::sleep(Duration::from_millis(650)).await;
             out.action_note = format!("Pressed key {key}");
         }
-        "scroll" => scroll(cdp, current_url, input, &mut out).await?,
+        "scroll" => scroll(cdp, ctx, current_url, input, &mut out).await?,
+        "drag" if !input.selector.is_empty() && !input.extras.to.is_empty() => {
+            drag(cdp, ctx, current_url, input, &mut out).await?
+        }
+        "drag" => {
+            out.action_error = Some("drag needs selector (what to pick up) and to (where to drop it)".to_string())
+        }
+        "set_files" if !input.selector.is_empty() => set_files(cdp, ctx, input, &mut out).await?,
+        "set_files" => {
+            out.action_error = Some("set_files needs selector (the file input, or the button that opens the chooser) and files".to_string())
+        }
         "evaluate" if !input.script.is_empty() => match cdp.eval_script(input.script).await {
             Ok(value) => {
                 out.eval_result = Some(value);
@@ -629,6 +643,7 @@ const SCROLL_PROBE_JS: &str = r##"((x, y) => {
 /// modals move too, not only the window. Reports where it ended up and whether it hit the end.
 async fn scroll(
     cdp: &mut Cdp,
+    ctx: &mut PageCtx,
     current_url: &str,
     input: &ActionInput<'_>,
     out: &mut ActionOutcome,
@@ -637,7 +652,18 @@ async fn scroll(
         let (w, h, _) = get_preferred_viewport();
         (w as f64, h as f64)
     };
-    let (x, y) = input.extras.point.unwrap_or((vw / 2.0, vh / 2.0));
+    let mut at = input.extras.point.unwrap_or((vw / 2.0, vh / 2.0));
+    if !input.selector.is_empty() {
+        // Scroll the panel that holds this element: aim the wheel at its middle.
+        match resolve_ready(cdp, ctx, input.selector, false).await {
+            Ok((_, point)) => at = (point.x, point.y),
+            Err(message) => {
+                out.action_error = Some(message);
+                return Ok(());
+            }
+        }
+    }
+    let (x, y) = at;
     let amount = input.extras.amount.unwrap_or(600.0).clamp(10.0, 5000.0);
     let (dx, dy) = match input.direction {
         "up" => (0.0, -amount),
@@ -1325,4 +1351,111 @@ fn assess_page(
         None
     };
     (warning, needs_human_takeover)
+}
+
+/// Picks something up with the mouse and drops it somewhere else: sliders, sortable lists, boards.
+async fn drag(
+    cdp: &mut Cdp,
+    ctx: &mut PageCtx,
+    current_url: &str,
+    input: &ActionInput<'_>,
+    out: &mut ActionOutcome,
+) -> Result<(), String> {
+    let (from, start) = match resolve_ready(cdp, ctx, input.selector, true).await {
+        Ok(found) => found,
+        Err(message) => {
+            out.action_error = Some(message);
+            return Ok(());
+        }
+    };
+    let (to, end) = match resolve_ready(cdp, ctx, &input.extras.to, false).await {
+        Ok(found) => found,
+        Err(message) => {
+            out.action_error = Some(format!("Drop target: {message}"));
+            return Ok(());
+        }
+    };
+    out.target_label = Some(format!("Drag {} to {}", from.label, to.label));
+    out.cursor_x = Some(start.x);
+    out.cursor_y = Some(start.y);
+    cdp.call("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": start.x, "y": start.y })).await?;
+    cdp.call(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mousePressed", "x": start.x, "y": start.y, "button": "left", "buttons": 1, "clickCount": 1 }),
+    )
+    .await?;
+    // Several small moves, as a hand makes them: pages start a drag only after the pointer travels.
+    let steps = 12;
+    for i in 1..=steps {
+        let t = i as f64 / steps as f64;
+        cdp.call(
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseMoved", "x": start.x + (end.x - start.x) * t, "y": start.y + (end.y - start.y) * t, "button": "left", "buttons": 1 }),
+        )
+        .await?;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    cdp.call(
+        "Input.dispatchMouseEvent",
+        json!({ "type": "mouseReleased", "x": end.x, "y": end.y, "button": "left", "buttons": 0, "clickCount": 1 }),
+    )
+    .await?;
+    out.cursor_x = Some(end.x);
+    out.cursor_y = Some(end.y);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    cdp.live_jpeg(current_url, "drag", out.target_label.clone(), (out.cursor_x, out.cursor_y)).await;
+    out.action_note = format!("Dragged {} to {}", from.label, to.label);
+    Ok(())
+}
+
+/// Gives a file input the files, without opening the system chooser (which cannot be driven).
+async fn set_files(
+    cdp: &mut Cdp,
+    ctx: &mut PageCtx,
+    input: &ActionInput<'_>,
+    out: &mut ActionOutcome,
+) -> Result<(), String> {
+    if input.extras.files.is_empty() {
+        out.action_error = Some("set_files needs files: workspace-relative paths of the files to attach".to_string());
+        return Ok(());
+    }
+    let target = match resolve(cdp, ctx, input.selector).await {
+        Ok(t) => t,
+        Err(e) => {
+            out.action_error = Some(e.message);
+            return Ok(());
+        }
+    };
+    let is_file_input = call_fn(
+        cdp,
+        &target,
+        "function() { return this.tagName === 'INPUT' && this.type === 'file'; }",
+        vec![],
+    )
+    .await?;
+    if is_file_input != true {
+        out.action_error = Some(format!(
+            "{} is not a file input. Pass the ref of the file input itself (often listed as a button such as \"Choose file\"; a hidden input can be found with a CSS selector like input[type=file]).",
+            target.label
+        ));
+        return Ok(());
+    }
+    let files: Vec<String> = input.extras.files.iter().map(|p| p.to_string_lossy().to_string()).collect();
+    cdp.call_on(
+        target.session.as_deref(),
+        "DOM.setFileInputFiles",
+        json!({ "objectId": target.object_id, "files": files }),
+    )
+    .await?;
+    // The page learns of the files through events, like a real choice.
+    call_fn(
+        cdp,
+        &target,
+        "function() { this.dispatchEvent(new Event('input', { bubbles: true })); this.dispatchEvent(new Event('change', { bubbles: true })); return true; }",
+        vec![],
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    out.action_note = format!("Attached {} file(s) to {}", files.len(), target.label);
+    Ok(())
 }

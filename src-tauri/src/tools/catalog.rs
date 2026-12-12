@@ -311,23 +311,25 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "browser_action",
-                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, hover, type into inputs, press keys (also chords like Control+A), scroll (also inside panels), evaluate JS (async allowed), manage tabs, answer JavaScript dialogs, report downloads and new tabs, audit console/network errors and take screenshots.",
+                "description": "Controls a real, persistent browser (Edge/Chrome) with a live visual pointer: open URLs, list interactive elements, click, double-click, hover, drag and drop, attach files to uploads, type into inputs, press keys (also chords like Control+A), scroll (also inside panels), evaluate JS (async allowed), manage tabs, answer JavaScript dialogs, report downloads and new tabs, audit console/network errors and take screenshots.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["goto", "snapshot", "click", "hover", "type", "select", "press", "scroll", "evaluate", "screenshot", "tabs", "new_tab", "switch_tab", "close_tab", "close"],
+                            "enum": ["goto", "snapshot", "click", "dblclick", "hover", "drag", "set_files", "type", "select", "press", "scroll", "evaluate", "screenshot", "tabs", "new_tab", "switch_tab", "close_tab", "close"],
                             "description": "Action to run in the browser"
                         },
                         "url": { "type": "string", "description": "URL to open (required for goto or the first action)" },
-                        "selector": { "type": "string", "description": "CSS selector, snapshot index '[3]' or the visible text of the button/input" },
+                        "selector": { "type": "string", "description": "What to act on. Best: a ref from the snapshot, like [3]. Also role=button[name=\"Save\"] (add >> nth=1 to pick one of several), text=Next, a CSS selector, or the visible text of a control" },
                         "text": { "type": "string", "description": "Text to type (for type; the field is clicked, cleared and typed into like a person would), or the option to choose in a dropdown (for select: click cannot operate a native <select>)" },
                         "key": { "type": "string", "description": "Key or chord to press (Enter, Tab, Escape, ArrowDown, Control+A, Shift+Tab...)" },
                         "submit": { "type": "boolean", "description": "With type: press Enter after typing (to run a search)" },
                         "x": { "type": "number", "description": "With click/hover and no selector: horizontal position in CSS pixels from the left of the page (see 'viewport' in the result), for controls the element list cannot name" },
                         "y": { "type": "number", "description": "With click/hover and no selector: vertical position in CSS pixels from the top of the page" },
                         "direction": { "type": "string", "enum": ["down", "up", "left", "right"], "description": "Scroll direction" },
+                        "to": { "type": "string", "description": "With drag: where to drop what selector picks up (a ref or locator)" },
+                        "files": { "type": "array", "items": { "type": "string" }, "description": "With set_files: workspace-relative paths of the files to attach to the file input in selector" },
                         "scope": { "type": "string", "enum": ["viewport", "full"], "description": "With snapshot: what to list. viewport (default) is what is on screen; full is the whole page. A ref in selector lists just that element and what is inside it (for example an iframe)" },
                         "tab": { "type": "string", "description": "Tab name from the result's tabs list (for example t2), for switch_tab and close_tab" },
                         "dialog": { "type": "string", "enum": ["accept", "dismiss"], "description": "Answer to a JavaScript dialog (alert/confirm/prompt) that blocks the page; for a prompt pass the answer in text" },

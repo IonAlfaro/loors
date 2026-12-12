@@ -542,3 +542,60 @@ async fn snapshot_refs_frames_shadow_and_stale_errors() {
     ws.run(json!({ "action": "close" })).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn dblclick_drag_upload_and_scroll_on_a_ref() {
+    if skip_without_browser() {
+        return;
+    }
+    let _lock = V2_LOCK.lock().await;
+    let _loop = Loopback::on();
+    let page = r##"<!doctype html><title>Actions</title><body style="margin:0">
+        <button id="dbl" ondblclick="document.title='double'">Double me</button>
+        <div id="src" style="width:80px;height:40px;background:#ccc;user-select:none">Piece</div>
+        <div id="dst" style="width:120px;height:60px;background:#9cf;margin-top:20px">Drop here</div>
+        <input id="up" type="file" aria-label="Upload report" onchange="document.getElementById('names').textContent = Array.from(this.files).map(f => f.name).join(',')">
+        <p id="names"></p>
+        <div id="panel" aria-label="Log" style="height:80px;overflow:auto;border:1px solid #000">
+          <div style="height:900px">tall</div><button id="deep">Deep button</button></div>
+        <script>
+          const src = document.getElementById('src'), dst = document.getElementById('dst');
+          let down = false;
+          src.addEventListener('mousedown', () => down = true);
+          dst.addEventListener('mouseup', () => { if (down) document.title = 'dropped'; down = false; });
+          window.addEventListener('mouseup', () => down = false);
+        </script></body>"##;
+    let (port, server) = serve(vec![html(page)]).await;
+    let ws = Workspace::new("pr3");
+    std::fs::write(ws.path.join("report.txt"), "hello").unwrap();
+    let url = format!("http://127.0.0.1:{port}/");
+    assert_eq!(ws.run(json!({ "action": "goto", "url": url })).await["ok"], true);
+    let title = |r: Value| r["title"].as_str().unwrap_or("").to_string();
+
+    let dbl = ws.run(json!({ "action": "dblclick", "selector": "text=Double me" })).await;
+    assert_eq!(dbl["ok"], true, "{dbl}");
+    assert_eq!(title(dbl), "double");
+
+    let drag = ws.run(json!({ "action": "drag", "selector": "text=Piece", "to": "text=Drop here" })).await;
+    assert_eq!(drag["ok"], true, "{drag}");
+    assert_eq!(title(drag.clone()), "dropped", "{drag}");
+
+    let up = ws.run(json!({ "action": "set_files", "selector": "#up", "files": ["report.txt"] })).await;
+    assert_eq!(up["ok"], true, "{up}");
+    assert!(up["action_note"].as_str().unwrap().contains("Attached 1"), "{up}");
+    let names = ws.run(json!({ "action": "evaluate", "script": "document.getElementById('names').textContent" })).await;
+    assert_eq!(names["eval_result"], "report.txt");
+    let outside = ws.run(json!({ "action": "set_files", "selector": "#up", "files": ["../secret.txt"] })).await;
+    assert_eq!(outside["ok"], false, "{outside}");
+    let not_input = ws.run(json!({ "action": "set_files", "selector": "text=Double me", "files": ["report.txt"] })).await;
+    assert!(not_input["error"].as_str().unwrap().contains("not a file input"), "{not_input}");
+
+    // Scrolling "on" an element scrolls the panel that holds it, not the page.
+    let panel = ws.run(json!({ "action": "scroll", "selector": "#panel", "direction": "down", "amount": 400 })).await;
+    assert!(panel["action_note"].as_str().unwrap().contains("Scrolled down"), "{panel}");
+    let top = ws.run(json!({ "action": "evaluate", "script": "document.getElementById('panel').scrollTop" })).await;
+    assert!(top["eval_result"].as_str().unwrap().parse::<f64>().unwrap() > 100.0, "{top}");
+
+    ws.run(json!({ "action": "close" })).await;
+    server.abort();
+}
