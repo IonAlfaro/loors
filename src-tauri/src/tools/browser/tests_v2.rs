@@ -599,3 +599,47 @@ async fn dblclick_drag_upload_and_scroll_on_a_ref() {
     ws.run(json!({ "action": "close" })).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn waits_are_driven_by_conditions_not_delays() {
+    if skip_without_browser() {
+        return;
+    }
+    let _lock = V2_LOCK.lock().await;
+    let _loop = Loopback::on();
+    let page = r##"<!doctype html><title>Waits</title><body>
+        <button id="go" onclick="setTimeout(() => { const b = document.createElement('button'); b.textContent = 'Late button'; document.body.appendChild(b); document.getElementById('spin').remove(); }, 900)">Start</button>
+        <p id="spin">Loading…</p>
+        <button id="redir" onclick="setTimeout(() => location.href = '/done', 500)">Redirect</button></body>"##;
+    let (port, server) = serve(vec![html(page), ("/done", "text/html", "<!doctype html><title>Done</title><h1>All done</h1>".to_string())]).await;
+    let ws = Workspace::new("pr4");
+    let url = format!("http://127.0.0.1:{port}/");
+    assert_eq!(ws.run(json!({ "action": "goto", "url": url })).await["ok"], true);
+
+    let started = std::time::Instant::now();
+    ws.run(json!({ "action": "click", "selector": "text=Start" })).await;
+    let appear = ws.run(json!({ "action": "wait", "selector": "text=Late button", "timeout": 8000 })).await;
+    assert_eq!(appear["ok"], true, "{appear}");
+    assert!(appear["snapshot"].as_str().unwrap().contains("Late button"), "{appear}");
+    assert!(started.elapsed() < Duration::from_secs(6), "waited far too long");
+
+    let gone = ws.run(json!({ "action": "wait", "text": "Loading", "state": "hidden", "timeout": 3000 })).await;
+    assert_eq!(gone["ok"], true, "{gone}");
+
+    ws.run(json!({ "action": "click", "selector": "text=Redirect" })).await;
+    let moved = ws.run(json!({ "action": "wait", "until_url": "/done", "timeout": 8000 })).await;
+    assert_eq!(moved["ok"], true, "{moved}");
+    assert!(moved["snapshot"].as_str().unwrap().contains("All done"), "{moved}");
+
+    let by_script = ws.run(json!({ "action": "wait", "script": "document.title === 'Done'" })).await;
+    assert_eq!(by_script["ok"], true, "{by_script}");
+
+    let timeout = ws.run(json!({ "action": "wait", "selector": "text=Never exists", "timeout": 700 })).await;
+    assert_eq!(timeout["ok"], false, "{timeout}");
+    assert!(timeout["error"].as_str().unwrap().contains("Timed out"), "{timeout}");
+    let none = ws.run(json!({ "action": "wait" })).await;
+    assert!(none["error"].as_str().unwrap().contains("exactly one condition"), "{none}");
+
+    ws.run(json!({ "action": "close" })).await;
+    server.abort();
+}

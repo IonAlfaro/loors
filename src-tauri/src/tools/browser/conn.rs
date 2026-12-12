@@ -158,3 +158,52 @@ impl Cdp {
             .unwrap_or_default())
     }
 }
+
+impl Cdp {
+    /// Waits for the document that a navigation started to finish loading (bounded). `loader` is the
+    /// id `Page.navigate` returned: until the page shows it, an old document may still be on screen.
+    pub(super) async fn wait_loaded(&mut self, loader: Option<&str>, max: Duration) {
+        let deadline = tokio::time::Instant::now() + max;
+        while tokio::time::Instant::now() < deadline {
+            let current = match self.call("Page.getFrameTree", json!({})).await {
+                Ok(tree) => tree
+                    .pointer("/frameTree/frame/loaderId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                Err(_) => None,
+            };
+            let ours = loader.map(|l| current.as_deref() == Some(l)).unwrap_or(true);
+            if ours {
+                if let Ok(state) = self.eval("document.readyState").await {
+                    if state.trim_matches('"') == "complete" {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        self.settle(Duration::from_millis(600)).await;
+    }
+
+    /// Lets the page react to something that was just done: returns once it has looked the same for
+    /// a short while (nothing loading, nothing being added or removed), or after `max`.
+    pub(super) async fn settle(&mut self, max: Duration) {
+        const SIGNATURE: &str = "(() => document.readyState + '|' + location.href + '|' + (document.body ? document.body.getElementsByTagName('*').length + ':' + document.body.innerText.length : 0))()";
+        let deadline = tokio::time::Instant::now() + max;
+        let mut last = String::new();
+        let mut steady = 0;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let Ok(now) = self.eval(SIGNATURE).await else { return };
+            if now == last && now.starts_with("complete") {
+                steady += 1;
+                if steady >= 2 {
+                    return;
+                }
+            } else {
+                steady = 0;
+                last = now;
+            }
+        }
+    }
+}
