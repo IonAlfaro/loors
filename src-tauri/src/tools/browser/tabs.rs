@@ -278,6 +278,32 @@ pub(super) async fn agent_tabs(session: &mut PersistentBrowser, session_key: &st
         .collect()
 }
 
+/// Most tabs one conversation may keep open; more than this slows the browser and loses the thread.
+pub(super) const MAX_TABS: usize = 8;
+
+/// One line about the tabs: how many, which one is active, and when it is time to close some.
+pub(super) fn tab_summary(tabs: &[Value]) -> String {
+    let active = tabs
+        .iter()
+        .find(|t| t["active"] == true)
+        .map(|t| {
+            format!(
+                " Active: {} ({}).",
+                t["tab"].as_str().unwrap_or("?"),
+                t["url"].as_str().unwrap_or("")
+            )
+        })
+        .unwrap_or_default();
+    let advice = if tabs.len() >= MAX_TABS {
+        format!(" Limit is {MAX_TABS}: close tabs you are done with (close_tab) before opening more.")
+    } else if tabs.len() > 3 {
+        " Close tabs you are done with (close_tab).".to_string()
+    } else {
+        String::new()
+    };
+    format!("{} tabs open.{active}{advice}", tabs.len())
+}
+
 fn owned_tab_by_name(
     session: &mut PersistentBrowser,
     session_key: &str,
@@ -301,6 +327,16 @@ pub(super) async fn agent_new_tab(
     session: &mut PersistentBrowser,
     session_key: &str,
 ) -> Result<(), String> {
+    let open = session
+        .session_tabs
+        .get(session_key)
+        .map(Vec::len)
+        .unwrap_or(0);
+    if open >= MAX_TABS {
+        return Err(format!(
+            "Tab limit reached ({MAX_TABS} open). Close tabs you no longer need with close_tab, or reuse one with switch_tab."
+        ));
+    }
     let client = http_client();
     let endpoint = format!("http://127.0.0.1:{}/json/new?about:blank", session.port);
     let resp = client

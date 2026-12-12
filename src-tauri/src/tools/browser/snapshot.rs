@@ -228,11 +228,11 @@ async fn collect_frames(
     frames: &mut Frames,
     geo: &Geometry,
     visible_only: bool,
+    start: FrameKey,
 ) -> Result<Vec<FrameAx>, String> {
     const MAX_FRAMES: usize = 12;
     let mut out: Vec<FrameAx> = Vec::new();
-    let mut queue: Vec<(FrameKey, Option<usize>, Option<String>)> =
-        vec![(FrameKey::Main, None, None)];
+    let mut queue: Vec<(FrameKey, Option<usize>, Option<String>)> = vec![(start, None, None)];
     let mut cursor = 0;
     while cursor < queue.len() {
         let (key, parent, parent_node) = queue[cursor].clone();
@@ -727,7 +727,16 @@ pub(super) async fn take_snapshot(
 ) -> Result<Snapshot, String> {
     let geo = load_geometry(cdp).await;
     let viewport_only = scope == Scope::Viewport;
-    let tree = collect_frames(cdp, frames, &geo, viewport_only).await?;
+    // Reading one element only needs the frame it lives in, and the frames below it.
+    let start = match scope {
+        Scope::Subtree(id) => refs
+            .lock()
+            .ok()
+            .and_then(|r| r.get(id).map(|e| e.frame.clone()))
+            .unwrap_or(FrameKey::Main),
+        _ => FrameKey::Main,
+    };
+    let tree = collect_frames(cdp, frames, &geo, viewport_only, start).await?;
     {
         let mut refs = refs
             .lock()
@@ -879,7 +888,7 @@ pub(super) async fn candidates(
     cdp: &mut Cdp,
     frames: &mut Frames,
 ) -> Result<Vec<Candidate>, String> {
-    let tree = collect_frames(cdp, frames, &Geometry::default(), false).await?;
+    let tree = collect_frames(cdp, frames, &Geometry::default(), false, FrameKey::Main).await?;
     let mut out = Vec::new();
     for frame in &tree {
         for id in &frame.order {

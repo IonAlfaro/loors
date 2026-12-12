@@ -326,7 +326,7 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         "tabs" => {
             adopt_pending_popups(session, agent_session_key).await;
             let tabs = agent_tabs(session, agent_session_key).await;
-            return json!({ "ok": true, "tabs": tabs }).to_string();
+            return json!({ "ok": true, "tabs_status": tab_summary(&tabs), "tabs": tabs }).to_string();
         }
         "new_tab" => {
             if let Err(err) = agent_new_tab(session, agent_session_key).await {
@@ -336,7 +336,7 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
                 action = "goto";
             } else {
                 let tabs = agent_tabs(session, agent_session_key).await;
-                return json!({ "ok": true, "action_note": "Opened a blank tab and switched to it.", "tabs": tabs }).to_string();
+                return json!({ "ok": true, "action_note": "Opened a blank tab and switched to it.", "tabs_status": tab_summary(&tabs), "tabs": tabs }).to_string();
             }
         }
         "switch_tab" => {
@@ -352,7 +352,7 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
             return match agent_close_tab(session, agent_session_key, tab_name).await {
                 Ok(label) => {
                     let tabs = agent_tabs(session, agent_session_key).await;
-                    json!({ "ok": true, "action_note": format!("Closed tab {label}."), "tabs": tabs }).to_string()
+                    json!({ "ok": true, "action_note": format!("Closed tab {label}."), "tabs_status": tab_summary(&tabs), "tabs": tabs }).to_string()
                 }
                 Err(err) => json!({ "ok": false, "error": err }).to_string(),
             };

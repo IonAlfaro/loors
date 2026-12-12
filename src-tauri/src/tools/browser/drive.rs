@@ -329,6 +329,7 @@ pub(super) async fn drive_cdp_action(
         v["warning"] = json!("The page is blocked by a JavaScript dialog until you answer it.");
         let tabs = agent_tabs(session, session_id).await;
         if tabs.len() > 1 {
+            v["tabs_status"] = json!(tab_summary(&tabs));
             v["tabs"] = json!(tabs);
         }
         return Ok(v);
@@ -482,6 +483,7 @@ pub(super) async fn drive_cdp_action(
     }
     let tabs = agent_tabs(session, session_id).await;
     if tabs.len() > 1 {
+        result["tabs_status"] = json!(tab_summary(&tabs));
         result["tabs"] = json!(tabs);
     }
     Ok(result)
@@ -609,7 +611,7 @@ async fn perform_action(
             )
         }
         "click" | "hover" | "dblclick" | "type" => {
-            out.action_error = Some("A selector is required".to_string())
+            out.action_error = Some("This action needs a selector: a ref from the snapshot such as \"12\", or a locator such as text=Sign in. Take a snapshot to see the refs.".to_string())
         }
         "press" if !input.key.is_empty() => {
             let key = input.key;
@@ -1304,7 +1306,7 @@ async fn type_into(
     cdp.remove_cursor_overlay().await;
     match outcome {
         FillOutcome::Unchanged => {
-            out.action_error = Some(format!("{} did not accept the text.", target.label));
+            out.action_error = Some(format!("{} did not accept the text: the field ignored it. Click it first, or check whether it is read-only or a custom editor; press keys instead of type if it listens to key events.", target.label));
         }
         FillOutcome::Transformed => {
             let shown: String = actual.chars().take(80).collect();
