@@ -134,7 +134,7 @@ impl LlamaCppManager {
     where
         F: FnMut(bool, &str),
     {
-        let (runtime_identity, model_id, api_key) = {
+        let (runtime_identity, model_id, api_key, model_path) = {
             let mut active = self.active.lock().await;
             let runtime = active
                 .as_mut()
@@ -147,8 +147,18 @@ impl LlamaCppManager {
                 Some(runtime.identity.clone()),
                 runtime.model_id.clone(),
                 runtime.api_key.clone(),
+                runtime.config.model_path.clone(),
             )
         };
+        // Ask for a level the model's template defines, as the chat's selector shows it, so a
+        // node on Medium runs Qwen4 (low, high, xhigh) on Low instead of a level it refuses.
+        if let (Some(effort), Some(caps)) = (
+            request.reasoning_effort.as_deref(),
+            crate::inference::reasoning_caps::for_model_cached(&model_path),
+        ) {
+            request.reasoning_effort =
+                Some(crate::inference::reasoning_caps::snap_effort(effort, &caps));
+        }
         let mut body = local_chat_body(&model_id, &mut request)?;
         if on_progress.is_some() {
             // llama-server streams `prompt_progress` chunks during prefill; older builds ignore it.

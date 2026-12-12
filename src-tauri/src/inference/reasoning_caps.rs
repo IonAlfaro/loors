@@ -56,9 +56,70 @@ pub fn for_model(path: &Path) -> Option<ReasoningCaps> {
     super::gguf_metadata::read_chat_template(path).map(|template| from_template(&template))
 }
 
+/// `for_model`, read once per model file: it runs before every local request.
+pub fn for_model_cached(path: &str) -> Option<ReasoningCaps> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<ReasoningCaps>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(found) = cache.lock().ok().and_then(|c| c.get(path).cloned()) {
+        return found;
+    }
+    let found = for_model(Path::new(path));
+    if let Ok(mut c) = cache.lock() {
+        c.insert(path.to_string(), found.clone());
+    }
+    found
+}
+
+const ORDER: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// The level the model really runs for `requested`: the requested one when the model offers
+/// it, otherwise the closest one it does (the lower one on a tie), as the chat's selector picks
+/// it. Medium on a model with only low, high and xhigh (Qwen4) is low. A model without a
+/// thinking mode, or an unknown level, keeps the request as it is.
+pub fn snap_effort(requested: &str, caps: &ReasoningCaps) -> String {
+    let wanted = requested.trim().to_ascii_lowercase();
+    let Some(rank) = ORDER.iter().position(|level| *level == wanted) else {
+        return requested.to_string();
+    };
+    if !caps.supported || caps.levels.is_empty() {
+        return requested.to_string();
+    }
+    let offered: Vec<usize> = ORDER
+        .iter()
+        .enumerate()
+        .filter(|(_, level)| {
+            (**level == "off" && caps.can_disable) || caps.levels.iter().any(|l| l == *level)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    offered
+        .into_iter()
+        .min_by_key(|i| (i.abs_diff(rank), *i))
+        .map(|i| ORDER[i].to_string())
+        .unwrap_or_else(|| requested.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_the_model_lacks_becomes_the_closest_one_it_offers() {
+        let qwen4 = from_template(
+            r#"{% if reasoning_effort in ['low', 'high', 'xhigh'] %}{% endif %}{% if enable_thinking %}<think>{% endif %}"#,
+        );
+        assert_eq!(snap_effort("medium", &qwen4), "low");
+        assert_eq!(snap_effort("high", &qwen4), "high");
+        assert_eq!(snap_effort("max", &qwen4), "xhigh");
+        assert_eq!(snap_effort("off", &qwen4), "off");
+        let no_switch = from_template("{{ reasoning_effort }}");
+        assert_eq!(snap_effort("off", &no_switch), "low");
+        let plain = from_template("{{ messages }}");
+        assert_eq!(snap_effort("medium", &plain), "medium");
+        assert_eq!(snap_effort("auto", &qwen4), "auto");
+    }
 
     #[test]
     fn a_template_that_spells_its_effort_levels_exposes_exactly_those() {

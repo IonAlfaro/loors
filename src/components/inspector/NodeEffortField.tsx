@@ -1,4 +1,4 @@
-import { EFFORT_ORDER, useReasoningCaps } from "../chatActivity/ReasoningEffortSelect";
+import { EFFORT_ORDER, nearestEffort, useReasoningCaps, type EffortLevel } from "../chatActivity/ReasoningEffortSelect";
 
 // Without a readable model we offer the common levels; with one, every level it declares (incl. xhigh/max).
 const DEFAULT_LEVELS = ["low", "medium", "high"];
@@ -37,19 +37,30 @@ export function NodeEffortField({
     ...(!fromModel || caps.canDisable ? ["off"] : []),
     ...LEVELS.filter((level) => (fromModel ? caps.levels.includes(level) : DEFAULT_LEVELS.includes(level))),
   ];
-  // A level saved earlier stays visible even if this model no longer offers it.
-  const options = !offered.includes(current) ? [...offered, current] : offered;
+  // A level this model lacks runs on the closest one it offers (as the engine sends it), so that is
+  // what the field shows; without a readable model a saved level stays visible as it is.
+  const shown = fromModel && offered.length > 0
+    ? nearestEffort(current as EffortLevel, offered as EffortLevel[])
+    : current;
+  const snapped = shown !== current;
+  const options = !offered.includes(shown) ? [...offered, shown] : offered;
+  const label = (id: string) => (LABELS[id] ? L(...LABELS[id]) : id);
   return (
     <label className="field">
       <span>{L("Thinking / Reasoning Effort", "Thinking / Esfuerzo")}</span>
-      <select value={current} disabled={noReasoning} onChange={(e) => onChange(e.target.value)}>
+      <select value={shown} disabled={noReasoning} onChange={(e) => onChange(e.target.value)}>
         {options.map((id) => (
-          <option key={id} value={id}>{LABELS[id] ? L(...LABELS[id]) : id}</option>
+          <option key={id} value={id}>{label(id)}</option>
         ))}
       </select>
       <small className="field-hint">
         {noReasoning
           ? L("This model has no thinking mode.", "Este modelo no tiene modo de razonamiento.")
+          : snapped
+            ? L(
+                `This model has no ${label(current)} level; it runs on ${label(shown)}, the closest one it offers.`,
+                `Este modelo no tiene el nivel ${label(current)}; usa ${label(shown)}, el más cercano que ofrece.`,
+              )
           : fromModel
             ? L("Levels the connected model offers.", "Niveles que ofrece el modelo conectado.")
             : modelPath

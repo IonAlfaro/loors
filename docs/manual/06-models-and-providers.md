@@ -7,6 +7,10 @@
 - **Tuning**: context size (0 = auto from RAM), KV cache, GPU layers, temperature, compaction per model; load and unload progress is shown in VRAM.
 - Runtimes already loaded are reused when the slot layout fits, instead of reloading the model.
 
+## Reasoning effort
+
+Nodes that call a model (agent, custom, judge, dispatcher, swarm workers) and the chats have a thinking level: Off, Minimal, Low, Medium, High, Extra high or Max. A node without one uses Medium. A local model offers the levels its own chat template defines, and the selectors list only those; a level the model lacks runs on the closest one it offers (the lower one on a tie), and the node's field says so. Qwen4, for example, defines Low, High and Extra high, so Medium runs on Low. Cloud models receive the level as it is.
+
 ## Several models at once
 
 Loors runs one local model at a time. The agent chat, the workflow designer and any number of harnesses share it: requests for the same model with the same load settings run on the one runtime together (it is always started with automatic slots and a shared context window, so concurrent requests are admitted only while the context has room). A request for another local model, or for the same one with different load settings, waits until the requests in progress finish, and the model is then swapped; nothing is refused. Cloud models never wait for the local runtime, so the chat on a cloud model and a harness on a local one (or the other way round) run side by side.
