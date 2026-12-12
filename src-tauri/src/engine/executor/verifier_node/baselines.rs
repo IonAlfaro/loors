@@ -92,6 +92,26 @@ pub(super) fn baseline_is_current(
         == store.run_id()
 }
 
+/// Files added, changed or removed between two locks (maps of path to hash), sorted.
+pub(super) fn relocked_changes(before: &Value, after: &Value) -> Vec<String> {
+    let empty = serde_json::Map::new();
+    let before = before.as_object().unwrap_or(&empty);
+    let after = after.as_object().unwrap_or(&empty);
+    let mut changed: Vec<String> = after
+        .iter()
+        .filter(|(path, hash)| before.get(*path) != Some(*hash))
+        .map(|(path, _)| path.clone())
+        .chain(
+            before
+                .keys()
+                .filter(|path| !after.contains_key(*path))
+                .map(|path| format!("{path} (removed)")),
+        )
+        .collect();
+    changed.sort();
+    changed
+}
+
 /// A folder name for a baseline group.
 pub(super) fn copy_name(group: &str) -> String {
     group
@@ -171,11 +191,15 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         if self.protected.is_empty() {
             return failed("A baseline needs protectedPaths.".into());
         }
-        let already = store
+        let previous = store
             .state()
             .get(Kind::Source, &self.baseline_key)
-            .is_some_and(|entry| baseline_is_current(store, entry));
-        if already {
+            .filter(|entry| baseline_is_current(store, entry))
+            .map(|entry| entry.data.get("hashes").cloned().unwrap_or_default());
+        // With `relock`, a flow that comes back here (the tests were corrected after the team
+        // escalated a problem) locks the files as they are now; otherwise the first lock stays.
+        let relock = self.config("relock").and_then(Value::as_bool) == Some(true);
+        if previous.is_some() && !relock {
             self.say(
                 LogStreamKind::System,
                 format!(
@@ -189,6 +213,17 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
             Ok(hashes) => hashes,
             Err(err) => return failed(err),
         };
+        if let Some(previous) = previous {
+            let changed = relocked_changes(&previous, &serde_json::json!(hashes));
+            self.say(
+                LogStreamKind::System,
+                if changed.is_empty() {
+                    "Locked again; the protected files did not change.".to_string()
+                } else {
+                    format!("Locked again with these changes: {}", changed.join(", "))
+                },
+            );
+        }
         let count = hashes.len();
         if let Ok(mut map) = remembered_baselines().lock() {
             map.insert(remembered_key(store, &self.baseline_key), hashes.clone());

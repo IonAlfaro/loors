@@ -59,8 +59,8 @@ test("software studio: a team that stops early is still checked by the tests", (
 });
 
 test("software studio: the design loop goes back before the tests are written and locked", () => {
-  // The tests are locked once per run; going back past the lock would make the
-  // QA engineer's new tests look like tampering.
+  // Going back past the lock re-locks the tests, so a design rejection goes back
+  // before QA, and the delivery loop stays after the lock.
   const order = ["architect", "design", "qa", "baseline", "team"];
   const retryTarget = from("redesign", "retry")[0].target;
   assert.ok(order.indexOf(retryTarget) < order.indexOf("qa"));
@@ -90,4 +90,29 @@ test("software studio: the tests are locked only once QA has written the runner"
   assert.equal(retry.target, "qa");
   assert.equal(retry.targetHandle, "feedback");
   assert.ok(from("qaRounds", "exhausted")[0].target);
+});
+
+test("software studio: the team's lead can send a problem back to its owner", () => {
+  const config = (id) => studio.nodes.find((node) => node.id === id).data.config;
+  assert.equal(from("check", "fail")[0].target, "toArchitect");
+  const routes = [
+    ["toArchitect", "ESCALATE: ARCHITECTURE", "archFix", "architect"],
+    ["toQa", "ESCALATE: TESTS", "qaFix", "qa"],
+    ["toAnalyst", "ESCALATE: REQUIREMENTS", "specFix", "analyst"],
+  ];
+  for (const [condition, tag, guard, owner] of routes) {
+    assert.ok(config(condition).expression.includes(tag), condition);
+    assert.ok(config("team").coordinatorPrompt.includes(tag), tag);
+    assert.equal(from(condition, "true")[0].target, guard);
+    const [retry] = from(guard, "retry");
+    assert.equal(retry.target, owner);
+    assert.equal(retry.targetHandle, "feedback");
+    assert.match(config(guard).feedbackTemplate, /\{\{swarm_output\}\}/);
+    assert.equal(from(guard, "exhausted")[0].target, "repair");
+  }
+  assert.equal(from("toArchitect", "false")[0].target, "toQa");
+  assert.equal(from("toQa", "false")[0].target, "toAnalyst");
+  assert.equal(from("toAnalyst", "false")[0].target, "repair");
+  // Corrected tests are locked again instead of being taken for tampering.
+  assert.equal(config("baseline").relock, true);
 });

@@ -22,6 +22,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 
+/// Output limit of one team turn when the model sets none: room for a whole file in a
+/// write_file call and its thinking, not for an answer that never ends.
+const TURN_MAX_TOKENS: u32 = 32_768;
+/// Output limit of the forced report after an agent spent all its steps.
+const WRAP_UP_MAX_TOKENS: u32 = 8_192;
 const CANCELLED: &str = "__CANCELLED__";
 const DEFAULT_SPAWN_PROMPT: &str =
     "Execute your assigned task accurately and report back to @coordinator.";
@@ -299,7 +304,14 @@ impl AgentTurn<'_> {
             tools,
             temperature: self.defaults.temperature,
             top_p: self.defaults.top_p,
-            max_tokens: self.defaults.max_tokens,
+            // A local model without its own limit still gets one: an answer that loops would
+            // otherwise run until the context is full and hold the whole team for an hour. Cloud
+            // providers stop on their own, and some refuse a limit above theirs.
+            max_tokens: match self.defaults.max_tokens {
+                Some(limit) => Some(limit),
+                None if !self.is_cloud => Some(TURN_MAX_TOKENS),
+                None => None,
+            },
             min_p: Some(0.05),
             repeat_penalty: self.defaults.repeat_penalty,
             seed: None,
@@ -681,10 +693,17 @@ impl AgentTurn<'_> {
             },
             None,
         ));
-        let req = self.build_request(swarm_tool_definitions(
+        let mut req = self.build_request(swarm_tool_definitions(
             self.is_coordinator,
             self.allow_spawn,
         ));
+        // A report, not a deliverable: keep it short even when the model has a larger limit.
+        if !self.is_cloud {
+            req.max_tokens = Some(
+                req.max_tokens
+                    .map_or(WRAP_UP_MAX_TOKENS, |n| n.min(WRAP_UP_MAX_TOKENS)),
+            );
+        }
         let Ok(resp) = self.infer(req).await? else {
             return Ok(());
         };

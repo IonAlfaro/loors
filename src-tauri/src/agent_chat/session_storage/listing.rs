@@ -204,6 +204,9 @@ pub fn load_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> {
     read_and_reconcile_session_locked(dir, &path)
 }
 
+/// How long a session read or write waits for another one on the same session to finish.
+const SESSION_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 // Keep the lock file stable: deleting it would allow another process to
 // lock a different inode while the original lock is still held.
 pub(in super::super) fn lock_session_storage(dir: &Path, id: &str) -> Result<fs::File, String> {
@@ -217,9 +220,18 @@ pub(in super::super) fn lock_session_storage(dir: &Path, id: &str) -> Result<fs:
         options.mode(0o600);
     }
     let file = open_session_storage_file(&path, options)?;
-    file.try_lock()
-        .map_err(|_| "Session storage is busy or cannot be locked")?;
-    Ok(file)
+    // Every holder keeps the lock for one read or write of the file, so wait for it briefly:
+    // a turn saving while the window reloads the list must not fail with "busy".
+    let deadline = std::time::Instant::now() + SESSION_LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(_) => return Err("Session storage is busy or cannot be locked".into()),
+        }
+    }
 }
 
 // One previous validated revision per session. The extension deliberately

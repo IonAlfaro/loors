@@ -6,7 +6,23 @@ use std::time::Duration;
 
 type Ptr = *mut c_void;
 type Text = *const c_char;
-type SchemaNew = unsafe extern "C" fn(Text, c_int, ...) -> Ptr;
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct RawAttribute {
+    name: Text,
+    kind: c_int,
+}
+
+/// Mirror of the C `SecretSchema` (a static, caller-owned schema).
+#[repr(C)]
+struct RawSchema {
+    name: Text,
+    flags: c_int,
+    attributes: [RawAttribute; 32],
+    reserved: [Ptr; 8],
+}
+
+unsafe extern "C" fn noop_free(_: Ptr) {}
 type Lookup = unsafe extern "C" fn(Ptr, Ptr, *mut Ptr, ...) -> *mut c_char;
 type Store = unsafe extern "C" fn(Ptr, Text, Text, Text, Ptr, *mut Ptr, ...) -> c_int;
 type Clear = unsafe extern "C" fn(Ptr, Ptr, *mut Ptr, ...) -> c_int;
@@ -75,8 +91,6 @@ pub(crate) fn operate(
         return Err("Invalid native credential size".into());
     }
     let lib = library()?;
-    let schema_new: SchemaNew = symbol(lib, b"secret_schema_new\0")?;
-    let schema_unref: Free = symbol(lib, b"secret_schema_unref\0")?;
     let lookup: Lookup = symbol(lib, b"secret_password_lookup_sync\0")?;
     let store: Store = symbol(lib, b"secret_password_store_sync\0")?;
     let clear: Clear = symbol(lib, b"secret_password_clear_sync\0")?;
@@ -97,27 +111,24 @@ pub(crate) fn operate(
     let purpose_attr = first.as_ptr().cast::<c_char>();
     let key_id = second.as_ptr().cast::<c_char>();
     let loors = c"loors".as_ptr();
-    // DONT_MATCH_NAME (1 << 1) preserves compatibility with secret-tool's
-    // existing attributes. Attribute type STRING is zero.
-    // SAFETY: `schema_new` is variadic; the name is a NUL-terminated string, the flags are a C
-    // int, and the attribute list is (name, type, name, type, NULL) with NUL-terminated names
-    // that outlive the call.
-    let schema = unsafe {
-        schema_new(
-            c"dev.loors.studio.session".as_ptr(),
-            2,
-            app,
-            0 as c_int,
-            purpose_attr,
-            0 as c_int,
-            key_id,
-            0 as c_int,
-            null,
-        )
+    // DONT_MATCH_NAME (1 << 1) preserves compatibility with secret-tool's existing attributes.
+    // The SecretSchema is laid out by hand instead of calling the variadic `secret_schema_new`:
+    // recent libsecret builds reject its attribute types when the enum class is not loaded yet,
+    // which silently dropped every attribute and made each lookup fail.
+    let mut attributes = [RawAttribute {
+        name: std::ptr::null(),
+        kind: 0,
+    }; 32];
+    attributes[0].name = app;
+    attributes[1].name = purpose_attr;
+    attributes[2].name = key_id;
+    let raw_schema = RawSchema {
+        name: c"dev.loors.studio.session".as_ptr(),
+        flags: 2,
+        attributes,
+        reserved: [std::ptr::null_mut(); 8],
     };
-    if schema.is_null() {
-        return Err("Cannot initialize native credential schema".into());
-    }
+    let schema = Guard(std::ptr::addr_of!(raw_schema) as Ptr, noop_free);
     struct Guard(Ptr, Free);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -126,7 +137,6 @@ pub(crate) fn operate(
             unsafe { (self.1)(self.0) };
         }
     }
-    let schema = Guard(schema, schema_unref);
     // SAFETY: `cancellable_new` takes no arguments and returns a new reference (or null, which
     // is checked next).
     let cancellable = unsafe { cancellable_new() };

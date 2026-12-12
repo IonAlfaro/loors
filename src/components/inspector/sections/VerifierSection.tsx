@@ -30,6 +30,19 @@ export function VerifierSection({ ctx }: { ctx: InspectorCtx }) {
               </label>
               {text("protectedPaths", L("Protected files or folders", "Ficheros o carpetas protegidos"), 2,
                 L("One per line or comma-separated, relative to the project. If the agent changes, deletes or adds anything there, the verdict is 'violation'.", "Uno por línea o separados por comas, relativos al proyecto. Si el agente cambia, borra o añade algo ahí, el veredicto es 'violation'."), "tests\nspec.md")}
+              {phase === "baseline" && (
+                <>
+                <label className="check-inline">
+                  <input type="checkbox" checked={cfg.relock === true}
+                    onChange={(e) => updateNodeConfig(node.id, { relock: e.target.checked })} />
+                  <span>{L("Lock again when the flow comes back", "Volver a bloquear cuando el flujo vuelva")}</span>
+                </label>
+                <small className="field-hint">{L(
+                    "For flows that loop back to whoever wrote these files (the tests go back to QA): the files are locked as they are each time the run passes here, and the log lists what changed. Off, the first lock stays for the whole run.",
+                    "Para flujos que vuelven a quien escribió estos ficheros (los tests vuelven a QA): cada vez que la ejecución pasa por aquí se bloquean tal como están, y el registro dice qué cambió. Desactivado, el primer bloqueo se mantiene toda la ejecución.",
+                  )}</small>
+                </>
+              )}
               {phase === "check" && (
                 <>
                   <label className="field">

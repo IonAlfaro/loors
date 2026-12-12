@@ -158,3 +158,16 @@ fn restricts_existing_session_directory_permissions() {
         0o700
     );
 }
+
+#[test]
+fn a_session_lock_held_for_a_moment_is_waited_for() {
+    let root = TestRoot::new();
+    let dir = root.path().join("sessions");
+    let held = lock_session_storage(&dir, "session-123").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(held);
+    });
+    assert!(lock_session_storage(&dir, "session-123").is_ok());
+    release.join().unwrap();
+}

@@ -286,6 +286,97 @@ mod verifier_node_tests {
         );
     }
 
+    /// in -> lock -> check; while the check fails, a QA step corrects the test and the flow goes
+    /// back through the lock. Returns the summary the run ended with.
+    #[cfg(unix)]
+    async fn run_with_qa_coming_back(ws: &Path, run_id: &str, relock: bool) -> String {
+        let nodes = vec![
+            node("in", "task_input", json!({"workspace": ws, "prompt": "go"})),
+            node(
+                "base",
+                "verifier",
+                json!({"phase": "baseline", "protectedPaths": "tests", "relock": relock}),
+            ),
+            node(
+                "check",
+                "verifier",
+                json!({"runner": "command", "command": "test -f fixed", "protectedPaths": "tests"}),
+            ),
+            node("guard", "loop_guard", json!({"maxIterations": 3})),
+            node(
+                "qa",
+                "shell",
+                json!({"command": "printf 'assert f(1) == 3' > tests/t.txt && touch fixed"}),
+            ),
+            node("ok", "output", json!({"label": "passed"})),
+            node("bad", "output", json!({"label": "gave up"})),
+            node("violated", "output", json!({"label": "violated"})),
+        ];
+        let edges = vec![
+            edge("in", "exec", "base"),
+            edge("base", "pass", "check"),
+            edge("check", "pass", "ok"),
+            edge("check", "fail", "guard"),
+            edge("check", "violation", "violated"),
+            edge("guard", "retry", "qa"),
+            edge("guard", "exhausted", "bad"),
+            edge("qa", "exec", "base"),
+        ];
+        let summary = Arc::new(Mutex::new(String::new()));
+        let sink = summary.clone();
+        execute_graph(
+            run_id.into(),
+            WorkflowGraph {
+                name: "relock".into(),
+                nodes,
+                edges,
+            },
+            RuntimeBackendKind::Cpu,
+            LlamaCppManager::new(),
+            Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(move |event| {
+                if let EngineEvent::RunFinished { summary, .. } = event {
+                    *sink.lock().unwrap() = summary;
+                }
+            }),
+        )
+        .await;
+        let text = summary.lock().unwrap().clone();
+        text
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_relock_baseline_takes_the_tests_qa_corrected() {
+        let ws = workspace();
+        let summary = run_with_qa_coming_back(ws.path(), "relock-on", true).await;
+        assert!(summary.starts_with("passed"), "{summary}");
+        assert_eq!(
+            std::fs::read_to_string(ws.path().join("tests/t.txt")).unwrap(),
+            "assert f(1) == 3",
+            "QA's correction stays"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_relock_the_first_lock_stays_for_the_whole_run() {
+        let ws = workspace();
+        let summary = run_with_qa_coming_back(ws.path(), "relock-off", false).await;
+        assert!(summary.starts_with("violated"), "{summary}");
+    }
+
+    #[test]
+    fn relocking_lists_what_changed() {
+        let before = json!({"tests/a.py": "1", "tests/b.py": "2", "tests/c.py": "3"});
+        let after = json!({"tests/a.py": "1", "tests/b.py": "9", "tests/d.py": "4"});
+        assert_eq!(
+            super::super::baselines::relocked_changes(&before, &after),
+            ["tests/b.py", "tests/c.py (removed)", "tests/d.py"]
+        );
+    }
+
     #[test]
     fn a_rewritten_notebook_does_not_change_what_a_check_compares_against() {
         use crate::engine::research_store::{Kind, Store};
