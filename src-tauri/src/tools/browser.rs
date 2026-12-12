@@ -324,6 +324,7 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
         .filter(|t| !t.is_empty());
     match action {
         "tabs" => {
+            adopt_pending_popups(session, agent_session_key).await;
             let tabs = agent_tabs(session, agent_session_key).await;
             return json!({ "ok": true, "tabs": tabs }).to_string();
         }

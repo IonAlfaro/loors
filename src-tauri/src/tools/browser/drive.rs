@@ -317,6 +317,8 @@ pub(super) async fn drive_cdp_action(
         cdp.open_dialog()
     };
     if let Some(dialog) = open_dialog {
+        // A popup the click opened before the dialog still belongs to this conversation.
+        adopt_pending_popups(session, session_id).await;
         let mut v = dialog_blocked(&session.current_url, &dialog);
         v["ok"] = json!(outcome.action_error.is_none());
         v["error"] = json!(outcome.action_error);
@@ -325,6 +327,10 @@ pub(super) async fn drive_cdp_action(
             outcome.action_note, dialog.kind, dialog.message
         ).trim().to_string());
         v["warning"] = json!("The page is blocked by a JavaScript dialog until you answer it.");
+        let tabs = agent_tabs(session, session_id).await;
+        if tabs.len() > 1 {
+            v["tabs"] = json!(tabs);
+        }
         return Ok(v);
     }
 

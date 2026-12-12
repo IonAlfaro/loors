@@ -764,3 +764,59 @@ async fn handoff_waits_for_the_user_and_leaves_the_browser_free() {
     ws.run(json!({ "action": "close" })).await;
     server.abort();
 }
+
+#[tokio::test]
+async fn answering_a_dialog_and_acting_in_the_same_call_does_not_hang() {
+    if skip_without_browser() {
+        return;
+    }
+    let _lock = V2_LOCK.lock().await;
+    let _loop = Loopback::on();
+    let page = r##"<!doctype html><title>Support</title><body>
+        <button onclick="window.open('/help','_blank'); document.title = confirm('Keep this page?') ? 'kept' : 'left'">Get help code</button></body>"##;
+    let (port, server) = serve(vec![html(page), ("/help", "text/html", "<!doctype html><title>Help</title><p>code HLP-8842</p>".to_string())]).await;
+    let ws = Workspace::new("dialog-click");
+    let url = format!("http://127.0.0.1:{port}/");
+    let first = ws.run(json!({ "action": "goto", "url": url })).await;
+    let target = first["snapshot"].as_str().unwrap().lines().find(|l| l.contains("Get help code")).unwrap().trim().split(']').next().unwrap().trim_start_matches('[').to_string();
+
+    let opened = ws.run(json!({ "action": "click", "selector": &target })).await;
+    assert!(opened["dialog"].is_object(), "{opened}");
+
+    let started = std::time::Instant::now();
+    let both = ws.run(json!({ "action": "click", "selector": &target, "dialog": "accept" })).await;
+    assert!(started.elapsed() < Duration::from_secs(15), "answering and acting together must not hang: {both}");
+    // The accepted confirm opened the help page, and the click that came with it opened another dialog.
+    assert!(both["dialog"].is_object(), "the second click asks again: {both}");
+    let after = ws.run(json!({ "action": "tabs" })).await;
+    assert!(after["tabs"].to_string().contains("/help"), "the popup must be listed: {after}");
+    let answered = ws.run(json!({ "action": "snapshot", "dialog": "dismiss" })).await;
+    assert_eq!(answered["ok"], true, "{answered}");
+    let title = ws.run(json!({ "action": "evaluate", "script": "document.title" })).await;
+    assert_eq!(title["eval_result"], "left", "the page must answer once the dialog is dismissed: {title}");
+    ws.run(json!({ "action": "close" })).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn window_open_from_a_click_leaves_the_page_responsive() {
+    if skip_without_browser() {
+        return;
+    }
+    let _lock = V2_LOCK.lock().await;
+    let _loop = Loopback::on();
+    let page = r##"<!doctype html><title>Opener</title><body>
+        <button onclick="window.open('/help','_blank')">Open help</button></body>"##;
+    let (port, server) = serve(vec![html(page), ("/help", "text/html", "<!doctype html><title>Help</title><p>code HLP-8842</p>".to_string())]).await;
+    let ws = Workspace::new("window-open");
+    let first = ws.run(json!({ "action": "goto", "url": format!("http://127.0.0.1:{port}/") })).await;
+    let target = first["snapshot"].as_str().unwrap().lines().find(|l| l.contains("Open help")).unwrap().trim().split(']').next().unwrap().trim_start_matches('[').to_string();
+    let clicked = ws.run(json!({ "action": "click", "selector": &target })).await;
+    eprintln!("OPEN click ok={} err={} tabs={} new={}", clicked["ok"], clicked["error"], clicked["tabs"], clicked["new_tabs"]);
+    let t0 = std::time::Instant::now();
+    let ev = ws.run(json!({ "action": "evaluate", "script": "1 + 1" })).await;
+    eprintln!("OPEN eval {:?} in {:?} err={}", ev["eval_result"], t0.elapsed(), ev["error"]);
+    assert!(t0.elapsed() < Duration::from_secs(10), "the opener hangs after window.open");
+    ws.run(json!({ "action": "close" })).await;
+    server.abort();
+}
