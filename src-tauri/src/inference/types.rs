@@ -212,6 +212,10 @@ pub struct ToolCallFunction {
     pub arguments: String,
 }
 
+/// Start of the error for a tool call whose arguments break its schema. Nothing from that
+/// response ran, and the model can correct the call, so the agent retries instead of failing.
+pub const INVALID_TOOL_ARGUMENTS: &str = "Invalid tool arguments";
+
 // Validate the complete batch before any tool call can reach an executor.
 pub(crate) fn validate_response_tools(calls: &[ToolCall], offered: &[Value]) -> Result<(), String> {
     if calls.len() > 64 {
@@ -236,14 +240,21 @@ pub(crate) fn validate_response_tools(calls: &[ToolCall], offered: &[Value]) -> 
         if call.function.name.is_empty() {
             return Err("Empty tool function name".into());
         }
+        let invalid = |reason: &str| {
+            format!(
+                "{INVALID_TOOL_ARGUMENTS} for '{}': {reason}",
+                call.function.name
+            )
+        };
         let arguments: Value = serde_json::from_str(&call.function.arguments)
-            .map_err(|_| "Invalid JSON in tool arguments")?;
+            .map_err(|_| invalid("the arguments are not valid JSON"))?;
         if !arguments.is_object() {
-            return Err("Tool arguments must be a JSON object".into());
+            return Err(invalid("the arguments must be a JSON object"));
         }
         if let Some(schema) = definition.pointer("/function/parameters") {
             let mut budget = 100_000usize;
-            validate_tool_schema(schema, &arguments, 0, &mut budget)?;
+            validate_tool_schema(schema, &arguments, 0, &mut budget)
+                .map_err(|reason| invalid(&reason))?;
         }
     }
     Ok(())
@@ -303,7 +314,17 @@ pub(super) fn validate_tool_schema(
             .and_then(Value::as_array)
             .is_some_and(|values| !values.contains(value))
     {
-        return Err("Tool argument violates const or enum".into());
+        let allowed = schema
+            .get("enum")
+            .and_then(Value::as_array)
+            .cloned()
+            .or_else(|| schema.get("const").map(|value| vec![value.clone()]))
+            .unwrap_or_default();
+        return Err(format!(
+            "Tool argument violates const or enum: got {}, allowed {}",
+            value.to_string().chars().take(80).collect::<String>(),
+            Value::Array(allowed)
+        ));
     }
     let check_count = |count: usize, minimum: &str, maximum: &str| -> Result<(), String> {
         let count = count as u64;
@@ -533,7 +554,7 @@ impl Default for ModelTuningProfile {
             top_p: 0.95,
             min_p: 0.05,
             repeat_penalty: 1.05,
-            max_tokens: 6144,
+            max_tokens: 0,
             seed: -1,
             mmproj_path: String::new(),
             effective_context_size: 0,

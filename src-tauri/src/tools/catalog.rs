@@ -243,11 +243,12 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "run_cmd",
-                "description": format!("Runs a command with {shell} from the workspace root. Returns exit_code, stdout and stderr; there is no need to change directory or redirect the output."),
+                "description": format!("Runs a command with {shell} from the workspace root and waits for it to exit. Returns exit_code, stdout and stderr; there is no need to change directory or redirect the output. A server, watcher or anything that keeps running never exits here: start it with run_bg_cmd instead."),
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "command": { "type": "string", "description": "If the user gave an exact command, use that text without adding wrappers." }
+                        "command": { "type": "string", "description": "If the user gave an exact command, use that text without adding wrappers." },
+                        "timeout": { "type": "integer", "description": "Seconds to wait before stopping the command (1-900, default 300)." }
                     },
                     "required": ["command"]
                 }

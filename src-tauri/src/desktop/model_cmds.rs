@@ -388,7 +388,7 @@ pub(super) async fn reload_model_with_profile(
         .ok_or_else(|| "No hay runtime llama.cpp instalado.".to_string())?;
     inference::llama_cpp::validate_model_files(
         &model_path,
-        Some(profile.mmproj_path.as_str()).filter(|p| !p.trim().is_empty()),
+        inference::selected_projector(&profile.mmproj_path, &model_path).as_deref(),
     )?;
     let (load_cfg, normalized) = inference::resolve_load_config_from_profile(
         rt.binary_path,

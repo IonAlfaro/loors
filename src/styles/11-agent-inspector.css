@@ -374,24 +374,10 @@
   background: transparent;
 }
 
-.inspector-width-toggle {
-  flex-shrink: 0;
-  margin-inline-end: 8px;
-}
-
-.inspector-width-toggle[aria-pressed="true"] {
-  color: var(--accent-fg);
-  background: color-mix(in srgb, var(--accent) 12.5%, transparent);
-}
-
 .loors-right-panel .loors-inspector {
   min-width: 0;
   padding: 16px;
   overflow-x: hidden;
-}
-
-.loors-right-panel.is-wide-inspector .loors-inspector {
-  padding: 22px 26px;
 }
 
 .loors-inspector .inspector-body {

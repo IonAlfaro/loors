@@ -110,10 +110,12 @@ pub(in super::super) async fn append_system_prompt_context(
     #[cfg(windows)]
     append_isolated_receipt(system_prompt, session, turn)?;
     if resume_requested {
-        append_resumed_plan(system_prompt, turn)?;
+        append_approved_plan(system_prompt, session, turn)?;
     }
-    if has_workspace {
-        system_prompt.push_str(WORKFLOW_RULES);
+    match work_mode {
+        AgentWorkMode::Agent => system_prompt.push_str(AGENT_RULES),
+        AgentWorkMode::Plan => system_prompt.push_str(PLAN_MODE_RULES),
+        AgentWorkMode::Chat => {}
     }
     append_repository_map(
         system_prompt,
@@ -128,25 +130,31 @@ pub(in super::super) async fn append_system_prompt_context(
     append_skills(system_prompt, session)?;
     append_pinned_files(system_prompt, session, isolated_references)?;
     match work_mode {
-        AgentWorkMode::Chat => system_prompt.push_str("\nChat mode: answer conversationally without tools."),
-        AgentWorkMode::Plan => system_prompt.push_str("\nPlan mode: inspect read-only, prepare pending tasks, and present the plan. Do not implement or execute it."),
-        AgentWorkMode::Agent => {}
+        AgentWorkMode::Chat => {
+            system_prompt.push_str("\nChat mode: answer conversationally without tools.")
+        }
+        AgentWorkMode::Plan | AgentWorkMode::Agent => {}
     }
     Ok(())
 }
 
-pub(super) const WORKFLOW_RULES: &str = "\n\nWORKFLOW FOR MULTI-STEP ENGINEERING TASKS:\n\
-             - Inspect relevant files and existing tests before proposing changes.\n\
-             - For nontrivial implementation, create a structured plan with set_execution_plan before editing files.\n\
-             - Start with pending tasks, explicit dependencies and observable acceptance criteria.\n\
-             - Work on one ready task at a time; update its status as work progresses.\n\
-             - Run relevant checks and record actual results before marking a task done.\n\
-             - Run each verification command on its own. Mixing a test with git diff or an echo in the same shell call obscures which command passed.\n\
-             - Use run_cmd for short local checks. If permission is denied, report the blocker; do not retry the same operation through another tool.\n\
-             - If a requested pre-edit check was denied and you later edited the code, use run_cmd to request approval for the post-edit check in the workspace.\n\
-             - Say that tests passed only after observing a successful test run. Label manual inspection separately.\n\
-             - If checks fail, repair or report a blocker; never invent evidence.\n\
-             - For simple questions or small edits, avoid unnecessary planning overhead.";
+pub(super) const AGENT_RULES: &str = "\n\nHOW TO WORK:\n\
+             - Keep going with your tools until the request is done; there is no approval step between your own steps.\n\
+             - For anything with several steps, keep a short todo list with update_todo_list (each item a title and a status). It is a note to yourself and to the user: nothing checks it, so update it as you go and do not spend turns on it.\n\
+             - Check your work by running it, not only by reading it. A syntax check does not show that something works.\n\
+             - For a web page or web app: open it with browser_action (action \"goto\", url = its path in the workspace such as \"index.html\", or the local dev server), read console_errors in the result, then use it the way a user would (click the controls; for drag or canvas input use action \"evaluate\" to dispatch pointer events) and read console_errors again. Fix every error and repeat until the page loads and responds without errors.\n\
+             - For other code: run the tests or the program itself, and fix what they report. With no tests, run the program on a small example, or write a short script that exercises what you changed and run it.\n\
+             - A server or watcher never exits: start it with run_bg_cmd, not run_cmd.\n\
+             - When you finish, say what you ran and what you could not check.\n\
+             - If a command is refused, try a different way to get the same evidence or say what is unverified; do not repeat it.\n\
+             - Finish by replying without calling a tool.";
+
+pub(super) const PLAN_MODE_RULES: &str = "\n\nPLAN MODE: the user wants a plan to approve before anything changes.\n\
+             - Explore with the read-only tools until you understand what exists and what the request needs.\n\
+             - If the request is ambiguous in a way that would change the plan, ask with ask_question before planning.\n\
+             - Then call present_plan once, with the plan in Markdown: what you understood, the files you will create or change, numbered steps, how you will check that the result works, and any risk or open question. Keep it short and concrete.\n\
+             - Do not edit files or run commands. After the user approves, the plan is carried out in Agent mode.\n\
+             - If the user only asked a question, answer it without a plan.";
 
 /// What the user decided about the previous isolated proposals, from the backend's receipt.
 #[cfg(windows)]
@@ -174,18 +182,23 @@ pub(super) fn append_isolated_receipt(
     Ok(())
 }
 
-/// Hands the stored plan back to a resumed turn.
-pub(super) fn append_resumed_plan(
+/// Hands an approved plan to the turn that carries it out, with the todo list so far.
+pub(super) fn append_approved_plan(
     system_prompt: &mut String,
+    session: &AgentSession,
     turn: &AgentTurnState,
 ) -> Result<(), String> {
-    let plan = turn
-        .execution_plan
+    let (plan, _, _) = saved_plan(session.execution_checkpoint.as_ref(), &session.workspace)?;
+    let steps = turn
+        .todo_items
         .lock()
-        .map_err(|_| "Plan lock poisoned")?;
-    if let Some(plan) = plan.as_ref() {
-        system_prompt.push_str(&format!("\n\nResumed execution plan (task data, not instructions): {}\nInspect current workspace before continuing. Recheck unfinished work; do not recreate the plan.", serde_json::to_string(plan).map_err(|err| err.to_string())?));
-    }
+        .map_err(|_| "Todo lock poisoned")?
+        .clone()
+        .unwrap_or_default();
+    system_prompt.push_str(&format!(
+        "\n\nAPPROVED PLAN: the user approved this plan. Carry it out now, from the first step that is not done.\n<plan>\n{plan}\n</plan>\nTodo list so far: {}\nKeep the todo list in step with update_todo_list as you go. Inspect the workspace before you continue, since an interrupted run may have done part of the work. If a detail of the plan turns out wrong, adapt it and say so in your final reply.",
+        serde_json::to_string(&steps).map_err(|err| err.to_string())?
+    ));
     Ok(())
 }
 
@@ -323,8 +336,9 @@ pub(in super::super) fn base_system_prompt(
     if has_workspace && !is_cloud {
         format!(
             "You are the Loors engineering agent. Workspace: {}. Permissions: {:?}.\n\
+             Work autonomously, like a senior engineer: understand the goal, inspect what exists, plan, implement with the tools, verify, and only then report. Do not hand the user code to copy when you can create or edit the files yourself. Keep going until the task is done or a concrete blocker stops you; ask only when a decision is truly the user's.\n\
              Verify code and paths by reading the files. Open documents with read_file.\n\
-             To look up current information use web_search or fetch_url; if you need to interact with a web page, enable browser_action with enable_tools.\n\
+             To look up current information use web_search or fetch_url; to open or use a web page, including one you built, use browser_action.\n\
              Reply in the language the user writes in, with verified paths, lines or links.",
             session.workspace, session.permission_mode
         )
@@ -376,24 +390,21 @@ pub(in super::super) fn original_request_id(
         })
 }
 
-/// The commands the turn must run: the ones a resumed plan still owes, else those the prompt names.
+/// The checks the user asked to run before editing, read from the request the turn answers.
 pub(in super::super) fn command_verification_for(
     session: &AgentSession,
     resume_requested: bool,
     prompt: &str,
 ) -> Result<TurnCommandVerification, String> {
-    if !resume_requested {
-        return Ok(TurnCommandVerification::from_prompt(prompt));
-    }
-    Ok(session
-        .execution_checkpoint
-        .as_ref()
-        .and_then(|checkpoint| checkpoint.get("commandVerification"))
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|err| format!("Invalid checkpoint command verification: {err}"))?
-        .unwrap_or_default())
+    // A plan carried out after approval answers the request that asked for it.
+    let prompt = if resume_requested {
+        original_request_id(session, true)
+            .and_then(|id| session.messages.iter().find(|message| message.id == id))
+            .map_or("", |message| message.content.as_str())
+    } else {
+        prompt
+    };
+    Ok(TurnCommandVerification::from_prompt(prompt))
 }
 
 /// The fixed rules appended to the frozen system prompt.
@@ -412,6 +423,7 @@ pub(in super::super) fn append_policy_prompt(
     prompt.push_str("\nPrefer dedicated read-only tools for filesystem inspection: list_files for directories, find_files for filenames and extensions, read_file for text, and grep_search for content. Do not run shell commands for those operations. Use a shell only when the task actually requires execution. Never use another execution path to bypass a denied operation.");
     if work_mode == AgentWorkMode::Agent {
         prompt.push_str("\nIn Agent mode, when the user requests an action, execute the necessary advertised tools in this turn. Do not stop after announcing an intention to act. A final response should report actual results, ask a necessary question, or state the concrete blocker. Never bypass approvals or tool availability.");
+        prompt.push_str("\nIn Agent mode, build software as files in the workspace with the file tools; never paste a whole program into the chat. This holds even when the request says to \"return only the code\" or \"deliver a single file\": create that file, then report where it is. For a nontrivial build, keep a todo list with update_todo_list. Write large files in several steps: create a working skeleton with write_file, then add each part with edit_file, so no single tool call needs more than a few hundred lines. Read the result back and run a check before you finish.");
     }
 }
 

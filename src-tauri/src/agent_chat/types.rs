@@ -449,8 +449,6 @@ impl AgentChatState {
 pub struct AgentLimits {
     pub(super) iterations: Option<usize>,
     pub(super) total_inferences: Option<usize>,
-    pub(super) verifier_steps: Option<usize>,
-    pub(super) review_attempts: Option<usize>,
     pub(super) identical_results: Option<usize>,
     pub(super) recovery_attempts: Option<usize>,
 }
@@ -458,9 +456,7 @@ pub struct AgentLimits {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct HarnessBudget {
     pub(super) iterations: usize,
-    pub(super) verifier_steps: usize,
     pub(super) total_inferences: usize,
-    pub(super) review_attempts: usize,
     pub(super) identical_results: usize,
     pub(super) recovery_attempts: usize,
 }
@@ -492,20 +488,6 @@ impl HarnessBudget {
                 1,
                 1000,
             ),
-            verifier_steps: read(
-                limits.verifier_steps,
-                "LOORS_AGENT_VERIFIER_STEPS",
-                6,
-                1,
-                20,
-            ),
-            review_attempts: read(
-                limits.review_attempts,
-                "LOORS_AGENT_REVIEW_ATTEMPTS",
-                3,
-                1,
-                10,
-            ),
             identical_results: read(
                 limits.identical_results,
                 "LOORS_AGENT_IDENTICAL_RESULTS",
@@ -531,11 +513,8 @@ pub(super) struct AgentTurnState {
     pub(super) subagent_parallelism: std::sync::atomic::AtomicUsize,
     pub(super) context_capacity: std::sync::atomic::AtomicU32,
     pub(super) reasoning_effort: Mutex<Option<String>>,
-    pub(super) execution_plan: Mutex<Option<ExecutionPlan>>,
-    pub(super) task_evidence: Mutex<HashMap<String, Vec<String>>>,
-    pub(super) task_failed_checks: Mutex<HashMap<String, std::collections::HashSet<String>>>,
-    pub(super) task_verification: Mutex<HashMap<String, bool>>,
-    pub(super) task_review_attempts: Mutex<HashMap<String, usize>>,
+    /// The latest todo list the model sent, kept with an approved plan so it can resume.
+    pub(super) todo_items: Mutex<Option<Vec<AgentTodoItem>>>,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) pending_permission: Mutex<Option<(String, oneshot::Sender<PermissionDecision>)>>,
     pub(super) pending_question: Mutex<Option<(String, oneshot::Sender<QuestionDecision>)>>,

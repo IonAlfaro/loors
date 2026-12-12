@@ -10,10 +10,6 @@ const fields = [
     help: ["Veces que el agente puede replantear su estrategia antes de pausar. Usa 0 para desactivarlo.", "Times the agent can change strategy before pausing. Set to 0 to disable."] },
   { key: "identicalResults", min: 2, max: 20, fallback: 4, label: ["Resultados idénticos", "Identical results"],
     help: ["Repeticiones de una misma llamada y resultado antes de activar la recuperación.", "Repeats of the same tool call and result before recovery is triggered."] },
-  { key: "reviewAttempts", min: 1, max: 10, fallback: 3, label: ["Revisiones por tarea", "Reviews per task"],
-    help: ["Máximo de intentos de revisión independiente por tarea del plan.", "Maximum independent review attempts per plan task."] },
-  { key: "verifierSteps", min: 1, max: 20, fallback: 6, label: ["Pasos por revisión", "Steps per review"],
-    help: ["Máximo de pasos del verificador en cada intento.", "Maximum verifier steps in each attempt."] },
 ] as const;
 
 type Props = {
