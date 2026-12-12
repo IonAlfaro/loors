@@ -19,7 +19,11 @@ struct Waiting(Arc<tokio::sync::Notify>);
 impl Drop for Waiting {
     fn drop(&mut self) {
         if let Ok(mut pending) = slot().lock() {
-            if pending.as_ref().map(|n| Arc::ptr_eq(n, &self.0)).unwrap_or(false) {
+            if pending
+                .as_ref()
+                .map(|n| Arc::ptr_eq(n, &self.0))
+                .unwrap_or(false)
+            {
                 *pending = None;
             }
         }
@@ -54,9 +58,13 @@ pub(super) async fn wait_for_person(
 ) -> Result<Ended, String> {
     let waiter = Arc::new(tokio::sync::Notify::new());
     {
-        let mut pending = slot().lock().map_err(|_| "handoff state unavailable".to_string())?;
+        let mut pending = slot()
+            .lock()
+            .map_err(|_| "handoff state unavailable".to_string())?;
         if pending.is_some() {
-            return Err("The browser is already handed to the user. Wait for them to finish.".to_string());
+            return Err(
+                "The browser is already handed to the user. Wait for them to finish.".to_string(),
+            );
         }
         *pending = Some(waiter.clone());
     }

@@ -569,32 +569,73 @@ async fn dblclick_drag_upload_and_scroll_on_a_ref() {
     let ws = Workspace::new("pr3");
     std::fs::write(ws.path.join("report.txt"), "hello").unwrap();
     let url = format!("http://127.0.0.1:{port}/");
-    assert_eq!(ws.run(json!({ "action": "goto", "url": url })).await["ok"], true);
+    assert_eq!(
+        ws.run(json!({ "action": "goto", "url": url })).await["ok"],
+        true
+    );
     let title = |r: Value| r["title"].as_str().unwrap_or("").to_string();
 
-    let dbl = ws.run(json!({ "action": "dblclick", "selector": "text=Double me" })).await;
+    let dbl = ws
+        .run(json!({ "action": "dblclick", "selector": "text=Double me" }))
+        .await;
     assert_eq!(dbl["ok"], true, "{dbl}");
     assert_eq!(title(dbl), "double");
 
-    let drag = ws.run(json!({ "action": "drag", "selector": "text=Piece", "to": "text=Drop here" })).await;
+    let drag = ws
+        .run(json!({ "action": "drag", "selector": "text=Piece", "to": "text=Drop here" }))
+        .await;
     assert_eq!(drag["ok"], true, "{drag}");
     assert_eq!(title(drag.clone()), "dropped", "{drag}");
 
-    let up = ws.run(json!({ "action": "set_files", "selector": "#up", "files": ["report.txt"] })).await;
+    let up = ws
+        .run(json!({ "action": "set_files", "selector": "#up", "files": ["report.txt"] }))
+        .await;
     assert_eq!(up["ok"], true, "{up}");
-    assert!(up["action_note"].as_str().unwrap().contains("Attached 1"), "{up}");
+    assert!(
+        up["action_note"].as_str().unwrap().contains("Attached 1"),
+        "{up}"
+    );
     let names = ws.run(json!({ "action": "evaluate", "script": "document.getElementById('names').textContent" })).await;
     assert_eq!(names["eval_result"], "report.txt");
-    let outside = ws.run(json!({ "action": "set_files", "selector": "#up", "files": ["../secret.txt"] })).await;
+    let outside = ws
+        .run(json!({ "action": "set_files", "selector": "#up", "files": ["../secret.txt"] }))
+        .await;
     assert_eq!(outside["ok"], false, "{outside}");
-    let not_input = ws.run(json!({ "action": "set_files", "selector": "text=Double me", "files": ["report.txt"] })).await;
-    assert!(not_input["error"].as_str().unwrap().contains("not a file input"), "{not_input}");
+    let not_input = ws
+        .run(
+            json!({ "action": "set_files", "selector": "text=Double me", "files": ["report.txt"] }),
+        )
+        .await;
+    assert!(
+        not_input["error"]
+            .as_str()
+            .unwrap()
+            .contains("not a file input"),
+        "{not_input}"
+    );
 
     // Scrolling "on" an element scrolls the panel that holds it, not the page.
-    let panel = ws.run(json!({ "action": "scroll", "selector": "#panel", "direction": "down", "amount": 400 })).await;
-    assert!(panel["action_note"].as_str().unwrap().contains("Scrolled down"), "{panel}");
-    let top = ws.run(json!({ "action": "evaluate", "script": "document.getElementById('panel').scrollTop" })).await;
-    assert!(top["eval_result"].as_str().unwrap().parse::<f64>().unwrap() > 100.0, "{top}");
+    let panel = ws
+        .run(
+            json!({ "action": "scroll", "selector": "#panel", "direction": "down", "amount": 400 }),
+        )
+        .await;
+    assert!(
+        panel["action_note"]
+            .as_str()
+            .unwrap()
+            .contains("Scrolled down"),
+        "{panel}"
+    );
+    let top = ws
+        .run(
+            json!({ "action": "evaluate", "script": "document.getElementById('panel').scrollTop" }),
+        )
+        .await;
+    assert!(
+        top["eval_result"].as_str().unwrap().parse::<f64>().unwrap() > 100.0,
+        "{top}"
+    );
 
     ws.run(json!({ "action": "close" })).await;
     server.abort();
@@ -611,34 +652,75 @@ async fn waits_are_driven_by_conditions_not_delays() {
         <button id="go" onclick="setTimeout(() => { const b = document.createElement('button'); b.textContent = 'Late button'; document.body.appendChild(b); document.getElementById('spin').remove(); }, 900)">Start</button>
         <p id="spin">Loading…</p>
         <button id="redir" onclick="setTimeout(() => location.href = '/done', 500)">Redirect</button></body>"##;
-    let (port, server) = serve(vec![html(page), ("/done", "text/html", "<!doctype html><title>Done</title><h1>All done</h1>".to_string())]).await;
+    let (port, server) = serve(vec![
+        html(page),
+        (
+            "/done",
+            "text/html",
+            "<!doctype html><title>Done</title><h1>All done</h1>".to_string(),
+        ),
+    ])
+    .await;
     let ws = Workspace::new("pr4");
     let url = format!("http://127.0.0.1:{port}/");
-    assert_eq!(ws.run(json!({ "action": "goto", "url": url })).await["ok"], true);
+    assert_eq!(
+        ws.run(json!({ "action": "goto", "url": url })).await["ok"],
+        true
+    );
 
     let started = std::time::Instant::now();
-    ws.run(json!({ "action": "click", "selector": "text=Start" })).await;
-    let appear = ws.run(json!({ "action": "wait", "selector": "text=Late button", "timeout": 8000 })).await;
+    ws.run(json!({ "action": "click", "selector": "text=Start" }))
+        .await;
+    let appear = ws
+        .run(json!({ "action": "wait", "selector": "text=Late button", "timeout": 8000 }))
+        .await;
     assert_eq!(appear["ok"], true, "{appear}");
-    assert!(appear["snapshot"].as_str().unwrap().contains("Late button"), "{appear}");
-    assert!(started.elapsed() < Duration::from_secs(6), "waited far too long");
+    assert!(
+        appear["snapshot"].as_str().unwrap().contains("Late button"),
+        "{appear}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "waited far too long"
+    );
 
-    let gone = ws.run(json!({ "action": "wait", "text": "Loading", "state": "hidden", "timeout": 3000 })).await;
+    let gone = ws
+        .run(json!({ "action": "wait", "text": "Loading", "state": "hidden", "timeout": 3000 }))
+        .await;
     assert_eq!(gone["ok"], true, "{gone}");
 
-    ws.run(json!({ "action": "click", "selector": "text=Redirect" })).await;
-    let moved = ws.run(json!({ "action": "wait", "until_url": "/done", "timeout": 8000 })).await;
+    ws.run(json!({ "action": "click", "selector": "text=Redirect" }))
+        .await;
+    let moved = ws
+        .run(json!({ "action": "wait", "until_url": "/done", "timeout": 8000 }))
+        .await;
     assert_eq!(moved["ok"], true, "{moved}");
-    assert!(moved["snapshot"].as_str().unwrap().contains("All done"), "{moved}");
+    assert!(
+        moved["snapshot"].as_str().unwrap().contains("All done"),
+        "{moved}"
+    );
 
-    let by_script = ws.run(json!({ "action": "wait", "script": "document.title === 'Done'" })).await;
+    let by_script = ws
+        .run(json!({ "action": "wait", "script": "document.title === 'Done'" }))
+        .await;
     assert_eq!(by_script["ok"], true, "{by_script}");
 
-    let timeout = ws.run(json!({ "action": "wait", "selector": "text=Never exists", "timeout": 700 })).await;
+    let timeout = ws
+        .run(json!({ "action": "wait", "selector": "text=Never exists", "timeout": 700 }))
+        .await;
     assert_eq!(timeout["ok"], false, "{timeout}");
-    assert!(timeout["error"].as_str().unwrap().contains("Timed out"), "{timeout}");
+    assert!(
+        timeout["error"].as_str().unwrap().contains("Timed out"),
+        "{timeout}"
+    );
     let none = ws.run(json!({ "action": "wait" })).await;
-    assert!(none["error"].as_str().unwrap().contains("exactly one condition"), "{none}");
+    assert!(
+        none["error"]
+            .as_str()
+            .unwrap()
+            .contains("exactly one condition"),
+        "{none}"
+    );
 
     ws.run(json!({ "action": "close" })).await;
     server.abort();
@@ -660,8 +742,16 @@ async fn a_batch_of_steps_runs_in_order_and_stops_at_the_first_failure() {
     let snap = ws.run(json!({ "action": "goto", "url": url })).await;
     let outline = snap["snapshot"].as_str().unwrap().to_string();
     let ref_of = |needle: &str| -> String {
-        let line = outline.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} in {outline}"));
-        line.trim().split(']').next().unwrap().trim_start_matches('[').to_string()
+        let line = outline
+            .lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} in {outline}"));
+        line.trim()
+            .split(']')
+            .next()
+            .unwrap()
+            .trim_start_matches('[')
+            .to_string()
     };
     let (email, send) = (ref_of("textbox"), ref_of("button \"Send\""));
 
@@ -676,7 +766,10 @@ async fn a_batch_of_steps_runs_in_order_and_stops_at_the_first_failure() {
     assert_eq!(batch["steps_done"], 2, "{batch}");
     assert_eq!(batch["title"], "sent:ana@example.com", "{batch}");
     assert_eq!(batch["steps"].as_array().unwrap().len(), 1, "{batch}");
-    assert!(batch["snapshot"].as_str().unwrap().contains("Send"), "{batch}");
+    assert!(
+        batch["snapshot"].as_str().unwrap().contains("Send"),
+        "{batch}"
+    );
 
     // A failing step stops the batch; the steps after it do not run.
     let failing = ws
@@ -688,10 +781,14 @@ async fn a_batch_of_steps_runs_in_order_and_stops_at_the_first_failure() {
     assert_eq!(failing["ok"], false, "{failing}");
     assert_eq!(failing["failed_step"], 1, "{failing}");
     assert_eq!(failing["steps_done"], 0, "{failing}");
-    let title = ws.run(json!({ "action": "evaluate", "script": "document.title" })).await;
+    let title = ws
+        .run(json!({ "action": "evaluate", "script": "document.title" }))
+        .await;
     assert_eq!(title["eval_result"], "sent:ana@example.com", "{title}");
 
-    let too_many = ws.run(json!({ "steps": vec![json!({ "action": "snapshot" }); 13] })).await;
+    let too_many = ws
+        .run(json!({ "steps": vec![json!({ "action": "snapshot" }); 13] }))
+        .await;
     assert_eq!(too_many["ok"], false);
     let nested = ws.run(json!({ "steps": [{ "steps": [] }] })).await;
     assert_eq!(nested["ok"], false);
@@ -712,14 +809,20 @@ async fn handoff_waits_for_the_user_and_leaves_the_browser_free() {
     let (port, server) = serve(vec![html(page)]).await;
     let ws = Workspace::new("pr6");
     let url = format!("http://127.0.0.1:{port}/");
-    assert_eq!(ws.run(json!({ "action": "goto", "url": url, "__session_id": "s-handoff" })).await["ok"], true);
+    assert_eq!(
+        ws.run(json!({ "action": "goto", "url": url, "__session_id": "s-handoff" }))
+            .await["ok"],
+        true
+    );
 
     type Seen = Vec<(String, Option<String>)>;
     let events: Arc<Mutex<Seen>> = Arc::new(Mutex::new(Vec::new()));
     let sink = events.clone();
     set_browser_frame_listener(move |ev| {
         if ev.action == "handoff" {
-            sink.lock().unwrap().push((ev.session_id.clone(), ev.target_label.clone()));
+            sink.lock()
+                .unwrap()
+                .push((ev.session_id.clone(), ev.target_label.clone()));
         }
     });
 
@@ -733,33 +836,79 @@ async fn handoff_waits_for_the_user_and_leaves_the_browser_free() {
     });
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(!waiting.is_finished(), "the call must wait for the user");
-    assert_eq!(events.lock().unwrap().as_slice(), &[("s-handoff".to_string(), Some("Please sign in".to_string()))]);
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        &[("s-handoff".to_string(), Some("Please sign in".to_string()))]
+    );
 
     // The user works in the panel meanwhile: the panel's own commands are not blocked.
     let ui = browser_interact(BrowserInteractRequest {
         action: "status".into(),
-        url: None, x: None, y: None, button: None, click_count: None, delta_x: None, delta_y: None,
-        text: None, key: None, code: None, modifiers: None, width: None, height: None,
-        device_scale_factor: None, tab_id: None, session_id: Some("s-handoff".into()),
+        url: None,
+        x: None,
+        y: None,
+        button: None,
+        click_count: None,
+        delta_x: None,
+        delta_y: None,
+        text: None,
+        key: None,
+        code: None,
+        modifiers: None,
+        width: None,
+        height: None,
+        device_scale_factor: None,
+        tab_id: None,
+        session_id: Some("s-handoff".into()),
     })
     .await;
-    assert!(ui.is_ok(), "the panel must stay usable during a handoff: {ui:?}");
+    assert!(
+        ui.is_ok(),
+        "the panel must stay usable during a handoff: {ui:?}"
+    );
 
     // A second handoff cannot be opened on top of the first.
-    let second = ws.run(json!({ "action": "handoff", "__session_id": "s-handoff" })).await;
+    let second = ws
+        .run(json!({ "action": "handoff", "__session_id": "s-handoff" }))
+        .await;
     assert_eq!(second["ok"], false, "{second}");
 
     let done = browser_interact(BrowserInteractRequest {
         action: "resume".into(),
-        url: None, x: None, y: None, button: None, click_count: None, delta_x: None, delta_y: None,
-        text: None, key: None, code: None, modifiers: None, width: None, height: None,
-        device_scale_factor: None, tab_id: None, session_id: Some("s-handoff".into()),
+        url: None,
+        x: None,
+        y: None,
+        button: None,
+        click_count: None,
+        delta_x: None,
+        delta_y: None,
+        text: None,
+        key: None,
+        code: None,
+        modifiers: None,
+        width: None,
+        height: None,
+        device_scale_factor: None,
+        tab_id: None,
+        session_id: Some("s-handoff".into()),
     })
     .await;
     assert!(done.is_ok());
-    let result: Value = serde_json::from_str(&tokio::time::timeout(Duration::from_secs(20), waiting).await.unwrap().unwrap()).unwrap();
+    let result: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(20), waiting)
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(result["handoff"], "resumed", "{result}");
-    assert!(result["snapshot"].as_str().unwrap().contains("Pretend sign in"), "{result}");
+    assert!(
+        result["snapshot"]
+            .as_str()
+            .unwrap()
+            .contains("Pretend sign in"),
+        "{result}"
+    );
 
     ws.run(json!({ "action": "close" })).await;
     server.abort();
@@ -774,26 +923,65 @@ async fn answering_a_dialog_and_acting_in_the_same_call_does_not_hang() {
     let _loop = Loopback::on();
     let page = r##"<!doctype html><title>Support</title><body>
         <button onclick="window.open('/help','_blank'); document.title = confirm('Keep this page?') ? 'kept' : 'left'">Get help code</button></body>"##;
-    let (port, server) = serve(vec![html(page), ("/help", "text/html", "<!doctype html><title>Help</title><p>code HLP-8842</p>".to_string())]).await;
+    let (port, server) = serve(vec![
+        html(page),
+        (
+            "/help",
+            "text/html",
+            "<!doctype html><title>Help</title><p>code HLP-8842</p>".to_string(),
+        ),
+    ])
+    .await;
     let ws = Workspace::new("dialog-click");
     let url = format!("http://127.0.0.1:{port}/");
     let first = ws.run(json!({ "action": "goto", "url": url })).await;
-    let target = first["snapshot"].as_str().unwrap().lines().find(|l| l.contains("Get help code")).unwrap().trim().split(']').next().unwrap().trim_start_matches('[').to_string();
+    let target = first["snapshot"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find(|l| l.contains("Get help code"))
+        .unwrap()
+        .trim()
+        .split(']')
+        .next()
+        .unwrap()
+        .trim_start_matches('[')
+        .to_string();
 
-    let opened = ws.run(json!({ "action": "click", "selector": &target })).await;
+    let opened = ws
+        .run(json!({ "action": "click", "selector": &target }))
+        .await;
     assert!(opened["dialog"].is_object(), "{opened}");
 
     let started = std::time::Instant::now();
-    let both = ws.run(json!({ "action": "click", "selector": &target, "dialog": "accept" })).await;
-    assert!(started.elapsed() < Duration::from_secs(15), "answering and acting together must not hang: {both}");
+    let both = ws
+        .run(json!({ "action": "click", "selector": &target, "dialog": "accept" }))
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "answering and acting together must not hang: {both}"
+    );
     // The accepted confirm opened the help page, and the click that came with it opened another dialog.
-    assert!(both["dialog"].is_object(), "the second click asks again: {both}");
+    assert!(
+        both["dialog"].is_object(),
+        "the second click asks again: {both}"
+    );
     let after = ws.run(json!({ "action": "tabs" })).await;
-    assert!(after["tabs"].to_string().contains("/help"), "the popup must be listed: {after}");
-    let answered = ws.run(json!({ "action": "snapshot", "dialog": "dismiss" })).await;
+    assert!(
+        after["tabs"].to_string().contains("/help"),
+        "the popup must be listed: {after}"
+    );
+    let answered = ws
+        .run(json!({ "action": "snapshot", "dialog": "dismiss" }))
+        .await;
     assert_eq!(answered["ok"], true, "{answered}");
-    let title = ws.run(json!({ "action": "evaluate", "script": "document.title" })).await;
-    assert_eq!(title["eval_result"], "left", "the page must answer once the dialog is dismissed: {title}");
+    let title = ws
+        .run(json!({ "action": "evaluate", "script": "document.title" }))
+        .await;
+    assert_eq!(
+        title["eval_result"], "left",
+        "the page must answer once the dialog is dismissed: {title}"
+    );
     ws.run(json!({ "action": "close" })).await;
     server.abort();
 }
@@ -807,16 +995,52 @@ async fn window_open_from_a_click_leaves_the_page_responsive() {
     let _loop = Loopback::on();
     let page = r##"<!doctype html><title>Opener</title><body>
         <button onclick="window.open('/help','_blank')">Open help</button></body>"##;
-    let (port, server) = serve(vec![html(page), ("/help", "text/html", "<!doctype html><title>Help</title><p>code HLP-8842</p>".to_string())]).await;
+    let (port, server) = serve(vec![
+        html(page),
+        (
+            "/help",
+            "text/html",
+            "<!doctype html><title>Help</title><p>code HLP-8842</p>".to_string(),
+        ),
+    ])
+    .await;
     let ws = Workspace::new("window-open");
-    let first = ws.run(json!({ "action": "goto", "url": format!("http://127.0.0.1:{port}/") })).await;
-    let target = first["snapshot"].as_str().unwrap().lines().find(|l| l.contains("Open help")).unwrap().trim().split(']').next().unwrap().trim_start_matches('[').to_string();
-    let clicked = ws.run(json!({ "action": "click", "selector": &target })).await;
-    eprintln!("OPEN click ok={} err={} tabs={} new={}", clicked["ok"], clicked["error"], clicked["tabs"], clicked["new_tabs"]);
+    let first = ws
+        .run(json!({ "action": "goto", "url": format!("http://127.0.0.1:{port}/") }))
+        .await;
+    let target = first["snapshot"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .find(|l| l.contains("Open help"))
+        .unwrap()
+        .trim()
+        .split(']')
+        .next()
+        .unwrap()
+        .trim_start_matches('[')
+        .to_string();
+    let clicked = ws
+        .run(json!({ "action": "click", "selector": &target }))
+        .await;
+    eprintln!(
+        "OPEN click ok={} err={} tabs={} new={}",
+        clicked["ok"], clicked["error"], clicked["tabs"], clicked["new_tabs"]
+    );
     let t0 = std::time::Instant::now();
-    let ev = ws.run(json!({ "action": "evaluate", "script": "1 + 1" })).await;
-    eprintln!("OPEN eval {:?} in {:?} err={}", ev["eval_result"], t0.elapsed(), ev["error"]);
-    assert!(t0.elapsed() < Duration::from_secs(10), "the opener hangs after window.open");
+    let ev = ws
+        .run(json!({ "action": "evaluate", "script": "1 + 1" }))
+        .await;
+    eprintln!(
+        "OPEN eval {:?} in {:?} err={}",
+        ev["eval_result"],
+        t0.elapsed(),
+        ev["error"]
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(10),
+        "the opener hangs after window.open"
+    );
     ws.run(json!({ "action": "close" })).await;
     server.abort();
 }
@@ -861,12 +1085,18 @@ async fn tab_status_limit_subtree_and_next_step_hints() {
         .run(json!({ "action": "click", "selector": "text=Place order" }))
         .await;
     let msg = disabled["error"].as_str().unwrap_or_default();
-    assert!(msg.contains("disabled") && msg.contains("fill"), "{disabled}");
+    assert!(
+        msg.contains("disabled") && msg.contains("fill"),
+        "{disabled}"
+    );
     let missing = ws
         .run(json!({ "action": "click", "selector": "text=Nothing like this" }))
         .await;
     assert!(
-        missing["error"].as_str().unwrap_or_default().contains("use wait"),
+        missing["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("use wait"),
         "{missing}"
     );
 
@@ -879,10 +1109,16 @@ async fn tab_status_limit_subtree_and_next_step_hints() {
         }
     }
     assert_eq!(last["ok"], false, "the limit must stop new tabs: {last}");
-    assert!(last["error"].as_str().unwrap().contains("Tab limit"), "{last}");
+    assert!(
+        last["error"].as_str().unwrap().contains("Tab limit"),
+        "{last}"
+    );
     let tabs = ws.run(json!({ "action": "tabs" })).await;
     let status = tabs["tabs_status"].as_str().unwrap();
-    assert!(status.contains("8 tabs open") && status.contains("close_tab"), "{status}");
+    assert!(
+        status.contains("8 tabs open") && status.contains("close_tab"),
+        "{status}"
+    );
 
     ws.run(json!({ "action": "close" })).await;
     server.abort();

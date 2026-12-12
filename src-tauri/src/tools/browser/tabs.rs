@@ -295,7 +295,9 @@ pub(super) fn tab_summary(tabs: &[Value]) -> String {
         })
         .unwrap_or_default();
     let advice = if tabs.len() >= MAX_TABS {
-        format!(" Limit is {MAX_TABS}: close tabs you are done with (close_tab) before opening more.")
+        format!(
+            " Limit is {MAX_TABS}: close tabs you are done with (close_tab) before opening more."
+        )
     } else if tabs.len() > 3 {
         " Close tabs you are done with (close_tab).".to_string()
     } else {
@@ -525,6 +527,9 @@ pub(super) async fn adopt_pending_popups(session: &mut PersistentBrowser, sessio
         .get(session_key)
         .cloned()
         .unwrap_or_default();
-    let popups: Vec<PopupInfo> = owned.iter().flat_map(|tab| view.popups_since(0, tab)).collect();
+    let popups: Vec<PopupInfo> = owned
+        .iter()
+        .flat_map(|tab| view.popups_since(0, tab))
+        .collect();
     adopt_popups(session, session_key, &popups).await;
 }
