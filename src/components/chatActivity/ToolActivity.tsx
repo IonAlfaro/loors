@@ -58,7 +58,7 @@ export function ToolCallGroup({
   }
 
   return (
-    <div className={`activity-tool-group ${groupOpen ? "is-open" : ""}`}>
+    <div className={`activity-tool-group ${groupOpen ? "is-open" : ""} ${running > 0 ? "is-running" : ""}`}>
       <button
         type="button"
         className="activity-tool-group-head"

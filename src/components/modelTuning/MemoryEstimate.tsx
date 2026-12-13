@@ -49,7 +49,7 @@ export function MemoryEstimate({ s }: { s: ModelTuningState }) {
                 {runtimeMemory.generationTotals != null && runtimeMemory.generationTotals.milliseconds > 0 && <> · {L("generation", "generación")} {(1000 * runtimeMemory.generationTotals.tokens / runtimeMemory.generationTotals.milliseconds).toFixed(1)} t/s</>}
               </p>
             )}
-            <details className="sheet-mem-details">
+            {runtimeMemory?.modelPath === activePath && <details className="sheet-mem-details">
               <summary>{L("Measurement details", "Detalles de las mediciones")}</summary>
             {runtimeMemory?.modelPath === activePath && (
               <p className="context-hint">
@@ -195,7 +195,7 @@ export function MemoryEstimate({ s }: { s: ModelTuningState }) {
                 {runtimeMemory.peaks.sampleCount.toLocaleString()} {L("samples. Independent maxima, not simultaneous or additive. Short spikes may be missed.", "muestras. Máximos independientes, no simultáneos ni sumables. Pueden omitirse picos breves.")}
               </div>
             )}
-            </details>
+            </details>}
             {hybridAttentionKvGb != null && (
               <p className="context-hint">{recurrentReservedGb != null
                 ? L("Hybrid model: the memory bar and context estimate include attention KV and reserved base recurrent state.", "Modelo híbrido: la barra y la estimación de contexto incluyen KV de atención y la reserva del estado recurrente base.")

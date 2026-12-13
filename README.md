@@ -66,7 +66,7 @@ For the desktop app, follow the steps below. For CI/CD or server deployments, se
 
 2. **Choose a model.** The welcome screen offers two paths:
    - **Local:** install `llama.cpp` in one click (your GPU is detected automatically), then download a GGUF model from the built-in Hugging Face browser or reuse one you already have.
-   - **API:** open **Settings → APIs / Cloud**, pick a provider, paste your key or server URL, and load its models.
+   - **API:** open **Settings → Providers**, pick a provider, paste your key or server URL, and load its models.
 3. **Start working.** Open **Agent Mode** (`Ctrl+1`) to work on a project, or **Workflow Studio** (`Ctrl+2`) and press **+** to create a workflow.
 
 > **Windows:** check the digital signature of the installer you download. Unsigned builds can trigger SmartScreen warnings or be blocked by Smart App Control on Windows 11.

@@ -48,7 +48,7 @@ test("the palette adds nodes to the canvas, including the research nodes", async
   expect(errors).toEqual([]);
 });
 
-test("Settings and Models & AI open and close", async ({ page }) => {
+test("Settings and Local models open and close", async ({ page }) => {
   const errors = collectPageErrors(page);
   await openApp(page);
   await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Settings" }).click();
@@ -56,8 +56,9 @@ test("Settings and Models & AI open and close", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(page.getByRole("heading", { name: "General & Language" })).toBeHidden();
   await expect(page.locator(".modal-backdrop")).toHaveCount(0);
-  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Models & AI" }).click();
-  await expect(page.getByRole("heading", { name: "Models & AI" })).toBeVisible();
+  await page.getByRole("navigation", { name: "Main navigation" }).getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("tab", { name: "Local models" }).click();
+  await expect(page.getByRole("heading", { name: "Local models" })).toBeVisible();
   await page.keyboard.press("Escape");
   expect(errors).toEqual([]);
 });

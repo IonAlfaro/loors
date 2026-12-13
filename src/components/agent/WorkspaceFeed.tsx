@@ -235,6 +235,7 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   <TurnSpinner />
                   <span className="agent-turn-status-label is-shimmer">{locale === "es" ? "Procesando prompt…" : "Processing prompt…"}</span>
                   <TurnElapsed />
+                  <span className="agent-prompt-progress-bar is-indeterminate" aria-hidden="true"><span /></span>
                 </div>
               )}
               {!isCurrentRunning && turnOutcomes[session.id] && turnOutcomes[session.id].status !== "completed" && (

@@ -117,7 +117,7 @@ export function ComposerMeta({ ctx }: { ctx: AgentWorkspaceCtx }) {
               </div>
               {effectiveMaxTokens > 0 && (
                 <div className="composer-ctx-meter tabular-nums" data-level={poolChats > 1 && poolPct >= 90 ? "high" : contextLevel}
-                  title={`${contextLabel}: ${usage ? formatTokens(usage.used_tokens) : "—"} / ${formatTokens(effectiveMaxTokens)} tokens\n${contextHint}${poolChats > 1 ? `\n\n${locale === "es"
+                  title={`${contextLabel}: ${formatTokens(usage?.used_tokens ?? 0)} / ${formatTokens(effectiveMaxTokens)} tokens\n${contextHint}${poolChats > 1 ? `\n\n${locale === "es"
                     ? `Hay ${poolChats} conversaciones generando a la vez con este modelo y comparten la misma ventana: ahora suman ${formatTokens(poolUsedTokens)} de ${formatTokens(effectiveMaxTokens)} tokens. Cada barra mide solo la última petición de su conversación.`
                     : `${poolChats} conversations are generating at once with this model and share one window: together they use ${formatTokens(poolUsedTokens)} of ${formatTokens(effectiveMaxTokens)} tokens. Each bar measures only that conversation's latest request.`}` : ""}`}>
                   <span className="composer-ctx-label">{contextLabel}</span>
@@ -125,7 +125,7 @@ export function ComposerMeta({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     <span className="context-fill" style={{ width: `${Math.min(100, usedPct)}%` }} />
                     <span className="context-marker" style={{ left: `${compactPct}%` }} />
                   </span>
-                  <span className="composer-ctx-num">{usage ? compactTokens(usage.used_tokens) : "—"} / {compactTokens(effectiveMaxTokens)}</span>
+                  <span className="composer-ctx-num">{compactTokens(usage?.used_tokens ?? 0)} / {compactTokens(effectiveMaxTokens)}</span>
                   {usage && <span className="composer-ctx-pct">{Math.round(usedPct)}%</span>}
                   {poolChats > 1 && (
                     <span className="composer-ctx-pool" data-level={poolPct >= 90 ? "high" : "ok"}>

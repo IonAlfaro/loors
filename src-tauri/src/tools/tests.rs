@@ -551,9 +551,38 @@ fn the_files_panel_scan_reaches_the_top_level_even_when_a_subfolder_is_huge() {
     std::fs::write(root.join("src/deep/lib.rs"), "x").unwrap();
     std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
     std::fs::write(root.join("node_modules/pkg/index.js"), "x").unwrap();
+    std::fs::create_dir_all(root.join(".git/objects")).unwrap();
+    std::fs::write(root.join(".git/objects/ab"), "x").unwrap();
 
     let all = super::scan_project_files(root.to_str().unwrap(), "").unwrap();
     assert_eq!(all, ["README.md", "android/app/Main.kt", "src/deep/lib.rs"]);
     let found = super::scan_project_files(root.to_str().unwrap(), "LIB").unwrap();
     assert_eq!(found, ["src/deep/lib.rs"]);
+}
+
+/// Hidden files and folders left in a project are listed, so a project that looks empty
+/// really is; only version control, Loors's state and tool caches stay out.
+#[test]
+fn the_files_panel_scan_lists_hidden_folders_but_not_caches() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    std::fs::write(root.join(".run_tests.py"), "x").unwrap();
+    std::fs::create_dir_all(root.join(".verify_a/tests")).unwrap();
+    std::fs::write(root.join(".verify_a/tests/test_a.py"), "x").unwrap();
+    std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+    std::fs::write(root.join(".github/workflows/ci.yml"), "x").unwrap();
+    for skipped in [".git", ".loors", ".venv", ".pytest_cache"] {
+        std::fs::create_dir_all(root.join(skipped)).unwrap();
+        std::fs::write(root.join(skipped).join("f"), "x").unwrap();
+    }
+
+    let all = super::scan_project_files(root.to_str().unwrap(), "").unwrap();
+    assert_eq!(
+        all,
+        [
+            ".github/workflows/ci.yml",
+            ".run_tests.py",
+            ".verify_a/tests/test_a.py"
+        ]
+    );
 }

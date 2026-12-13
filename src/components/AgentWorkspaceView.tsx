@@ -37,10 +37,9 @@ export function AgentWorkspaceView({ headerExtras }: { headerExtras?: ReactNode 
           }
         }}
       >
-      <WorkspaceHeader ctx={ctx} />
-
         <div className="agent-body-split">
           <div className="agent-chat-column">
+      <WorkspaceHeader ctx={ctx} />
       <WorkspaceFeed ctx={ctx} />
       <WorkspaceComposer ctx={ctx} />
           </div>

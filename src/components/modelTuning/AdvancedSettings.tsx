@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import type { ModelTuningState } from "./useModelTuningState";
+import { KV_TYPES, type ModelTuningState } from "./useModelTuningState";
 
 export function AdvancedSettings({ s }: { s: ModelTuningState }) {
   const {
@@ -21,13 +21,25 @@ export function AdvancedSettings({ s }: { s: ModelTuningState }) {
             onClick={() => setAdvancedOpen((v) => !v)}
           >
             {advancedOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            <span>{L("Advanced parameters", "Parámetros avanzados")}</span>
+            <span>{L("Advanced", "Avanzado")}</span>
           </button>
 
           {advancedOpen && (
             <div className="sheet-advanced-grid">
               <label className="sheet-field">
-                <span>{L("Max output tokens", "Max tokens salida")}</span>
+                <span>{L("KV cache K", "Caché KV: K")}</span>
+                <select value={profile.cacheTypeK} onChange={(e) => patch({ cacheTypeK: e.target.value })}>
+                  {KV_TYPES.map((k) => <option key={k} value={k}>{k.toUpperCase()}</option>)}
+                </select>
+              </label>
+              <label className="sheet-field">
+                <span>{L("KV cache V", "Caché KV: V")}</span>
+                <select value={profile.cacheTypeV} onChange={(e) => patch({ cacheTypeV: e.target.value })}>
+                  {KV_TYPES.map((k) => <option key={k} value={k}>{k.toUpperCase()}</option>)}
+                </select>
+              </label>
+              <label className="sheet-field">
+                <span>{L("Max output tokens", "Máx. tokens de salida")}</span>
                 <input
                   type="number"
                   step="512"
@@ -59,7 +71,7 @@ export function AdvancedSettings({ s }: { s: ModelTuningState }) {
                 />
               </label>
               <label className="sheet-field">
-                <span>Repeat Penalty</span>
+                <span>{L("Repeat penalty", "Penalización por repetición")}</span>
                 <input
                   type="number"
                   step="0.02"
@@ -80,7 +92,7 @@ export function AdvancedSettings({ s }: { s: ModelTuningState }) {
                 />
               </label>
               <label className="sheet-field">
-                <span>Micro-Batch (-ub)</span>
+                <span>Micro-batch (-ub)</span>
                 <input
                   type="number"
                   step="64"
@@ -108,7 +120,7 @@ export function AdvancedSettings({ s }: { s: ModelTuningState }) {
                 />
               </label>
               <label className="sheet-field sheet-span-2">
-                <span>{L("Vision projector (mmproj)", "Proyector Visión (mmproj)")}</span>
+                <span>{L("Vision projector (mmproj)", "Proyector de visión (mmproj)")}</span>
                 <select
                   value={profile.mmprojPath}
                   onChange={(e) => patch({ mmprojPath: e.target.value })}

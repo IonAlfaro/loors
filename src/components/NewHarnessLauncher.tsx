@@ -43,6 +43,8 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
 
   if (!open) return null;
 
+  const listed = welcome && invoiceDemo ? HARNESS_TEMPLATES.filter((template) => template.id !== invoiceDemo.id) : HARNESS_TEMPLATES;
+
   const submitDescription = () => {
     const text = description.trim();
     if (text) onDescribe(text);
@@ -75,15 +77,6 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
           </div>
         )}
 
-        <button type="button" className="harness-launcher-basic" onClick={onBasic}>
-          <SquarePlus size={16} aria-hidden="true" />
-          <span>
-            <strong>{L("Basic workflow", "Flujo de trabajo básico")}</strong>
-            <small>{L("Task → Agent → Output, ready to edit", "Tarea → Agente → Salida, listo para editar")}</small>
-          </span>
-          <ChevronRight size={16} aria-hidden="true" />
-        </button>
-
         <section className="harness-launcher-describe" aria-labelledby="launcher-describe-title">
           <div className="harness-launcher-section-title" id="launcher-describe-title">
             <Sparkles size={16} aria-hidden="true" />
@@ -114,13 +107,23 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
           <small className="harness-launcher-hint">{L("Ctrl + Enter to send", "Ctrl + Enter para enviar")}</small>
         </section>
 
+        <button type="button" className="harness-launcher-basic" onClick={onBasic}>
+          <SquarePlus size={16} aria-hidden="true" />
+          <span>
+            <strong>{L("Basic workflow", "Flujo de trabajo básico")}</strong>
+            <small>{L("Task → Agent → Output, ready to edit", "Tarea → Agente → Salida, listo para editar")}</small>
+          </span>
+          <ChevronRight size={16} aria-hidden="true" />
+        </button>
+
+
         <section aria-labelledby="launcher-templates-title">
           <div className="harness-launcher-section-title" id="launcher-templates-title">
             <LayoutTemplate size={16} aria-hidden="true" />
             {L("Start from a template", "Parte de una plantilla")}
           </div>
           <div className="harness-launcher-templates">
-            {(showAll ? HARNESS_TEMPLATES : HARNESS_TEMPLATES.slice(0, 4)).map((template) => {
+            {(showAll ? listed : listed.slice(0, 4)).map((template) => {
               const copy = template.copy[locale];
               return (
                 <div key={template.id} className="harness-template-card">
@@ -155,11 +158,11 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
               );
             })}
           </div>
-          {HARNESS_TEMPLATES.length > 4 && (
+          {listed.length > 4 && (
             <button type="button" className="harness-launcher-more" onClick={() => setShowAll((v) => !v)}>
               {showAll
                 ? L("Show fewer templates", "Mostrar menos plantillas")
-                : L(`Show all ${HARNESS_TEMPLATES.length} templates`, `Ver las ${HARNESS_TEMPLATES.length} plantillas`)}
+                : L(`Show all templates (${listed.length})`, `Ver todas las plantillas (${listed.length})`)}
             </button>
           )}
         </section>
