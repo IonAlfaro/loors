@@ -3,16 +3,16 @@
 # Quick start:
 #   export LOORS_TOKEN="$(openssl rand -hex 32)"
 #   export OPENAI_API_KEY="sk-..."
-#   docker compose up -d --build loors-server
+#   docker compose -f docker/docker-compose.yml up -d --build loors-server
 #
 # To also launch background workflows (cron / telegram / email / webhook) from ./workflows:
-#   docker compose --profile daemon up -d --build
+#   docker compose -f docker/docker-compose.yml --profile daemon up -d --build
 
 services:
   loors-server:
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: docker/Dockerfile
     container_name: loors-server
     restart: unless-stopped
     ports:
@@ -32,7 +32,7 @@ services:
     volumes:
       - loors-data:/data
       # Optional multi-token RBAC file:
-      # - ./tokens.json:/etc/loors/tokens.json:ro
+      # - ../tokens.json:/etc/loors/tokens.json:ro
     command:
       - serve
       - --host
@@ -51,8 +51,8 @@ services:
   loors-daemon:
     profiles: ["daemon"]
     build:
-      context: .
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: docker/Dockerfile
     container_name: loors-daemon
     restart: unless-stopped
     ports:
@@ -67,7 +67,7 @@ services:
       WEBHOOK_TOKEN: ${WEBHOOK_TOKEN:-}
     volumes:
       - loors-daemon-data:/data
-      - ./workflows:/etc/loors/workflows:ro
+      - ../workflows:/etc/loors/workflows:ro
     command:
       - daemon
       - --dir

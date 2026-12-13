@@ -5,10 +5,11 @@ import { defineConfig } from "@playwright/test";
 // the backend answers. Set PW_CHANNEL (for example `msedge` or `chrome`) to use an installed
 // browser instead of Playwright's own download.
 export default defineConfig({
-  testDir: "./e2e",
+  testDir: ".",
+  outputDir: "../test-results",
   timeout: 30_000,
   retries: process.env.CI ? 1 : 0,
-  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
+  reporter: process.env.CI ? [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]] : "list",
   use: {
     baseURL: "http://localhost:1420",
     channel: process.env.PW_CHANNEL || undefined,
@@ -16,6 +17,7 @@ export default defineConfig({
   },
   webServer: {
     command: "npm run dev",
+    cwd: "..",
     url: "http://localhost:1420",
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,

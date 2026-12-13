@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
 const host = process.env.TAURI_DEV_HOST;
@@ -6,6 +6,13 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  // Component tests only (`npm run test:components`); the store and contract tests run on node:test.
+  test: {
+    environment: "jsdom",
+    include: ["tests/components/**/*.test.tsx"],
+    setupFiles: ["tests/components/setup.ts"],
+    restoreMocks: true,
+  },
   build: {
     rollupOptions: {
       output: {

@@ -68,8 +68,8 @@ Roles and what each can do: [chapter 9](09-operators.md#roles). Hardening: [chap
 
 ```powershell
 $env:LOORS_TOKEN = (-join ((1..32) | ForEach-Object { '{0:x}' -f (Get-Random -Max 16) }))
-docker compose up -d --build loors-server
-docker compose --profile daemon up -d --build   # also run ./workflows/*.loors.json
+docker compose -f docker/docker-compose.yml up -d --build loors-server
+docker compose -f docker/docker-compose.yml --profile daemon up -d --build   # also run ./workflows/*.loors.json
 ```
 
 The image is non-root, keeps state in the `/data` volume, includes `poppler-utils` for PDF pages and a `/api/health` healthcheck. Shell nodes in `linux-standard` mode need unprivileged user namespaces; see the [deployment preflight](16-headless-deployment.md#container-deployment-docker--compose).

@@ -32,7 +32,7 @@ cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml
 ```
 
 ## Understanding the code
-Read [docs/architecture.md](docs/architecture.md) first: it maps the backend modules, the agent turn, the workflow run and the frontend.
+Read [docs/architecture.md](../docs/architecture.md) first: it maps the backend modules, the agent turn, the workflow run and the frontend.
 
 ## Extending Loors
 
@@ -63,7 +63,7 @@ Keep functions short. When one grows past a screen, split it into a struct that 
 7. Avoid adding unnecessary external dependencies when standard library or existing crates/APIs suffice.
 
 ## Reporting Issues
-Use the [Bug Report](.github/ISSUE_TEMPLATE/bug_report.md) or [Feature Request](.github/ISSUE_TEMPLATE/feature_request.md) templates and include your OS, GPU/backend (or API provider), and reproduction steps.
+Use the [Bug Report](ISSUE_TEMPLATE/bug_report.md) or [Feature Request](ISSUE_TEMPLATE/feature_request.md) templates and include your OS, GPU/backend (or API provider), and reproduction steps.
 
 ## License & Contributions
-Loors is licensed under the [FSL-1.1-MIT](LICENSE). By submitting a pull request or contribution, you agree that your contribution will be licensed under the project's license and that the project maintainer may distribute and relicense it (including under commercial licenses).
+Loors is licensed under the [FSL-1.1-MIT](../LICENSE). By submitting a pull request or contribution, you agree that your contribution will be licensed under the project's license and that the project maintainer may distribute and relicense it (including under commercial licenses).

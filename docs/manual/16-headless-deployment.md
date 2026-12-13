@@ -301,23 +301,23 @@ When strict tool isolation is enabled (`LOORS_REQUIRE_ISOLATED_TOOLS=1`), set `L
 
 ## Container Deployment (Docker & Compose)
 
-The repository includes a multi-stage [`Dockerfile`](../../Dockerfile) (building pure headless `loors-cli` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../../docker-compose.yml):
+The repository includes a multi-stage [`Dockerfile`](../../docker/Dockerfile) (building pure headless `loors-cli` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../../docker-compose.yml):
 
 ```bash
 export LOORS_TOKEN="$(openssl rand -hex 32)"
 export OPENAI_API_KEY="sk-..."
 
 # Start the headless server + Web Panel on 127.0.0.1:7700
-docker compose up -d --build loors-server
+docker compose -f docker/docker-compose.yml up -d --build loors-server
 
 # Also start the multi-workflow service daemon (reading ./workflows/*.loors.json) on 127.0.0.1:7701
-docker compose --profile daemon up -d --build
+docker compose -f docker/docker-compose.yml --profile daemon up -d --build
 ```
 
 The HTTP health check covers the server. Before deploying workflows that execute shell commands, verify that the container runtime permits Bubblewrap to create a user namespace as the service user:
 
 ```bash
-docker compose run --rm --no-deps --entrypoint bwrap loors-server --unshare-user --ro-bind / / /bin/true
+docker compose -f docker/docker-compose.yml run --rm --no-deps --entrypoint bwrap loors-server --unshare-user --ro-bind / / /bin/true
 ```
 
 If this check reports a namespace permission error, shell workflows using `linux-standard` require a host or container runtime configured to support unprivileged user namespaces. The web panel, metrics, and workflows without shell tools can still run.

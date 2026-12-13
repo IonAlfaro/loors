@@ -4,7 +4,7 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased] — Enterprise readiness
 
-Full documentation: the new [Loors Manual](docs/manual/README.md) (also built into the Workflow Designer through a `read_manual` tool).
+Full documentation: the new [Loors Manual](manual/README.md) (also built into the Workflow Designer through a `read_manual` tool).
 
 ### Added
 - **Reliability**: run history, checkpoints, resume and replay from the failed node, durable human gates, a durable trigger queue with a dead-letter queue, per-run usage and cost, spending budgets, OpenTelemetry trace export.
@@ -59,6 +59,7 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Research store**: shared, append-only research state per run or campaign (claims, evidence, sources, dead ends, questions, scores) that every node and parallel branch can read through `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}`. This is the foundation for research harnesses; nodes that write to it come next.
 
 ### Changed
+- **Repository layout**: the root keeps only the README, the licence and the build configuration. The contributing guide, security policy and code of conduct are in `.github/`, this changelog in `docs/`, the container files in `docker/` (`docker compose -f docker/docker-compose.yml …`), and the Playwright config in `e2e/`; the Vitest settings are part of `vite.config.ts`.
 - **Cleanup**: the local-model benchmarks (tests that needed private workspaces and the removed `scripts/eval` suite) and their hooks in the agent loop are gone, with a few unused commands and helpers.
 - **Agent node**: the tool presets are gone; tools are chosen one by one. The `scripts/` folder is gone too: the release notes are written by the release workflow itself.
 - **Settings**: Models & AI, APIs / Cloud and Local runtime are now Local models, Providers and Local engine, grouped under Models. The Models button left the navigation rail; Settings and the model menu open the same pages.
