@@ -39,6 +39,7 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Interface redesign**: chrome and sheet layout, one segmented-tab style, a collapsible sidebar in Agent Mode and a toggle for its right panel, live progress on running tools and prompt processing, bundled Roboto Flex font, settings as cards, studio nodes with accent strips, short motion on dialogs.
 
 ### Fixed
+- **Swarm**: once every worker had reported, the coordinator could no longer reach them, so work it reassigned was lost and the swarm closed unfinished (seen in the Software studio template). The coordinator can now always wake a worker, and is asked to close only when the goal is met and verified.
 - The Files panel shows dot folders (`.github`, `.vscode`…) again.
 - Light mode has enough contrast for text, borders and the workflow canvas.
 - Integrated AMD GPUs that Linux reports without a name (for example "AMD GPU (0x1586)") take the name from the CPU, and on shared-memory GPUs the free GPU memory and VRAM labels show the shared pool instead of 0 GiB.
