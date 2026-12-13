@@ -8,6 +8,9 @@ use self::synthesis::final_synthesis;
 use self::token_sink::TokenSink;
 use self::toolbox::AgentToolbox;
 
+/// How many times one agent node hands a schema-breaking tool call back to the model before failing.
+const MAX_INVALID_TOOL_ARGS_RETRIES: u32 = 3;
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_agent_node(
     run_id: &str,
@@ -217,6 +220,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
             let mut final_output = String::new();
             let mut last_call_sig = String::new();
             let mut repeat_call_count: u32 = 0;
+            let mut invalid_tool_args_retries: u32 = 0;
 
             let compact_budget = if port.is_some() {
                 local_compaction_threshold(
@@ -357,6 +361,32 @@ pub(in crate::engine::executor) async fn run_agent_node(
                             RunOutcomeKind::Cancelled,
                             "Run stopped immediately by the user.".to_string(),
                         );
+                    }
+                    Err(err)
+                        if err.starts_with(crate::inference::INVALID_TOOL_ARGUMENTS)
+                            && step < max_steps
+                            && invalid_tool_args_retries < MAX_INVALID_TOOL_ARGS_RETRIES =>
+                    {
+                        // A call that breaks its own schema is the model's to correct, like any
+                        // failed tool call; nothing from that response ran. Failing the whole run
+                        // here would throw away every step already spent.
+                        invalid_tool_args_retries += 1;
+                        sink.finish();
+                        log(
+                            iter,
+                            LogStreamKind::System,
+                            format!("{err}. Asking the model to resend the call ({invalid_tool_args_retries}/{MAX_INVALID_TOOL_ARGS_RETRIES})."),
+                        );
+                        messages.push(ChatMessage {
+                            role: "user".into(),
+                            content: Some(format!(
+                                "{err}. No tool from that response was executed. Send the call again with arguments that follow the tool's schema."
+                            )),
+                            tool_calls: None,
+                            tool_call_id: None,
+                            image_paths: Vec::new(),
+                        });
+                        continue;
                     }
                     Err(err) => {
                         log(iter, LogStreamKind::Stderr, err.clone());
