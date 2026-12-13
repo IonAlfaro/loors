@@ -1,6 +1,6 @@
 ﻿import { ModalBackdrop } from "./ModalBackdrop";
 import { useEffect, useState } from "react";
-import { CheckCircle2, Cpu, Download, FolderOpen, Gauge, MemoryStick, RefreshCw, Trash2, X } from "lucide-react";
+import { CheckCircle2, Cpu, Download, FolderOpen, Gauge, RefreshCw, Trash2, X } from "lucide-react";
 import { invoke, isTauriDesktop } from "../lib/bridge";
 import { listen } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
@@ -19,13 +19,13 @@ interface RuntimeModalProps {
   onClose: () => void;
 }
 
-const BACKEND_LABELS: Record<RuntimeBackendKind, string> = {
-  auto: "Auto (recommended)",
-  cuda: "NVIDIA CUDA (llama.cpp)",
-  vulkan: "Vulkan GPU (AMD / Intel / NVIDIA)",
-  rocm: "AMD ROCm (Linux, requires ROCm installed)",
-  metal: "Apple Metal",
-  cpu: "CPU (AVX2 / fallback)",
+const BACKENDS: Record<RuntimeBackendKind, { name: string; en: string; es: string }> = {
+  auto: { name: "Automatic", en: "Picks the best engine for this device", es: "Elige el mejor motor para este equipo" },
+  cuda: { name: "NVIDIA CUDA", en: "Fastest on NVIDIA graphics cards", es: "El más rápido en tarjetas gráficas NVIDIA" },
+  vulkan: { name: "Vulkan", en: "Graphics card acceleration on AMD, Intel and NVIDIA", es: "Aceleración con la gráfica en AMD, Intel y NVIDIA" },
+  rocm: { name: "AMD ROCm", en: "AMD graphics cards on Linux; needs ROCm installed", es: "Gráficas AMD en Linux; necesita ROCm instalado" },
+  metal: { name: "Apple Metal", en: "Macs with Apple silicon", es: "Macs con chip de Apple" },
+  cpu: { name: "CPU only", en: "Works on any computer, but it is the slowest", es: "Funciona en cualquier equipo, pero es el más lento" },
 };
 
 /** Trash icon that asks for a second click before deleting anything. */
@@ -243,12 +243,24 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   const L = (en: string, es: string) => locale === "es" ? es : en;
   const backendLabel = (backend: RuntimeBackendKind) => backend === "auto"
     ? status?.auto_backend
-      ? `${L("Automatic", "Automático")} · ${BACKEND_LABELS[status.auto_backend].split(" (")[0]}`
+      ? `${L("Automatic", "Automático")} · ${BACKENDS[status.auto_backend].name}`
       : L("Automatic", "Automático")
-    : BACKEND_LABELS[backend];
+    : BACKENDS[backend].name;
+  const backendDesc = (backend: RuntimeBackendKind) => L(BACKENDS[backend].en, BACKENDS[backend].es);
+  const deviceLine = hardware
+    ? [
+        hardware.gpus.length
+          ? hardware.gpus.map((gpu) => `${gpu.name}${hardware.shared_memory_likely
+            ? ` (${L("shared memory", "memoria compartida")})`
+            : gpu.vram_mb ? ` (${(gpu.vram_mb / 1024).toFixed(1)} GB VRAM)` : ""}`).join(", ")
+          : L("No graphics card detected", "Sin tarjeta gráfica detectada"),
+        `${hardware.cpu_brand} · ${hardware.cpu_cores} ${L("threads", "hilos")}`,
+        `${(hardware.total_ram_mb / 1024).toFixed(1)} GB RAM`,
+      ].join(" · ")
+    : null;
   const installed = status?.installed ?? [];
   const installable = backends.filter((b) => b !== "auto" && !installed.some((r) => r.backend === b));
-  const shortBackend = (backend: RuntimeBackendKind) => backendLabel(backend).split(" (")[0];
+  const shortBackend = (backend: RuntimeBackendKind) => BACKENDS[backend].name;
   // Updates every runtime that has one; the loaded model is reloaded by the backend after each.
   const handleUpdateAll = async () => {
     for (const runtime of installed) {
@@ -262,11 +274,14 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
           <span className="runtime-section-icon"><Gauge size={16} /></span>
           <div>
             <label className="runtime-section-title" htmlFor="runtime-backend">
-              {L("Inference engine", "Motor de inferencia")}
+              {L("Engine to use", "Motor que se usa")}
             </label>
-            {hardware && (
-              <p>{L("Recommended for this device", "Recomendado para este equipo")} · <strong>{backendLabel(hardware.recommended_backend)}</strong></p>
-            )}
+            {hardware ? (
+              <p>
+                {L("Recommended here", "Recomendado aquí")}: <strong>{backendLabel(hardware.recommended_backend)}</strong>
+                <span className="runtime-device-line">{deviceLine}</span>
+              </p>
+            ) : !error && !previewNote && <p>{L("Detecting this device…", "Detectando este equipo…")}</p>}
           </div>
         </div>
         <select id="runtime-backend" className="cloud-field-input" value={selectedBackend} disabled={downloading}
@@ -295,19 +310,20 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
 
       <section className="runtime-installed">
         <div className="runtime-section-head">
-          <h3 className="runtime-section-title">{L("Runtimes", "Runtimes")}</h3>
+          <h3 className="runtime-section-title">{L("Engines", "Motores")}</h3>
+          {installed.length > 0 && updateCheck !== "idle" && (
+            <span className="runtime-head-status" role="status">
+              {updateCheck === "checking" && L("Checking for updates…", "Buscando actualizaciones…")}
+              {updateCheck === "error" && L("Could not check for updates", "No se pudo buscar actualizaciones")}
+              {updateCheck === "done" && !Object.keys(updates).length && L("Up to date", "Al día")}
+            </span>
+          )}
           <button type="button" className="btn-secondary" disabled={updateCheck === "checking" || downloading || installed.length === 0}
             onClick={() => setCheckNonce((n) => n + 1)}>
             <RefreshCw size={14} className={updateCheck === "checking" ? "spin" : undefined} />
-            {updateCheck === "checking" ? L("Checking…", "Comprobando…") : L("Check for updates", "Buscar actualizaciones")}
+            {L("Check for updates", "Buscar actualizaciones")}
           </button>
         </div>
-        {installed.length > 0 && updateCheck !== "idle" && (
-          <p className="runtime-empty" role="status">
-            {updateCheck === "error" && L("Could not check for runtime updates.", "No se pudieron comprobar las actualizaciones del runtime.")}
-            {updateCheck === "done" && !Object.keys(updates).length && L("Everything is up to date.", "Todo está actualizado.")}
-          </p>
-        )}
         {reloadNote && (
           <p className={`runtime-reload-note is-${reloadNote.status}`} role="status">
             {reloadNote.status === "reloading" && `${L("Loading", "Cargando")} ${reloadNote.model} ${L("with the new runtime…", "con el nuevo runtime…")}`}
@@ -328,13 +344,15 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                     <CheckCircle2 size={16} className="installed-ok" aria-hidden="true" />
                     <div className="rt-meta">
                       <strong>
-                        {BACKEND_LABELS[runtime.backend]}
+                        {BACKENDS[runtime.backend].name}
                         {selected && <span className="runtime-badge">{L("In use", "En uso")}</span>}
                         {updates[runtime.backend] && <span className="runtime-badge is-update">{L("Update available", "Actualización disponible")}</span>}
                       </strong>
-                      <span className="runtime-installed-path truncate-text" title={runtime.binary_path}>{runtime.binary_path}</span>
+                      <span className="runtime-installed-path truncate-text" title={runtime.binary_path}>
+                        {backendDesc(runtime.backend)}
+                      </span>
                     </div>
-                    <span className="runtime-version">{runtime.version}</span>
+                    <span className="runtime-version" title={runtime.binary_path}>llama.cpp {runtime.version}</span>
                     <div className="rt-actions">
                       {updates[runtime.backend] && (
                         <button type="button" className="btn-primary" disabled={downloading}
@@ -350,7 +368,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                       )}
                       <TrashButton id={`rt:${runtime.backend}`} confirming={confirming} setConfirming={setConfirming}
                         disabled={downloading} title={L("Uninstall runtime", "Desinstalar runtime")}
-                        label={`${L("Uninstall", "Desinstalar")} ${BACKEND_LABELS[runtime.backend]}`}
+                        label={`${L("Uninstall", "Desinstalar")} ${BACKENDS[runtime.backend].name}`}
                         confirmLabel={L("Uninstall", "Desinstalar")}
                         onConfirm={() => void handleUninstall(runtime.backend)} />
                     </div>
@@ -385,23 +403,33 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
             })}
           </div>
         ) : status && (
-          <p className="runtime-empty">{L("No Loors-managed runtimes installed.", "No hay runtimes gestionados por Loors instalados.")}</p>
+          <p className="runtime-empty">{L("No engine installed yet. Install the recommended one to run local models.", "Aún no hay ningún motor instalado. Instala el recomendado para usar modelos locales.")}</p>
         )}
         {installable.length > 0 && (
-          <div className="rt-avail" role="group" aria-label={L("Available runtimes", "Runtimes disponibles")}>
-            <span className="rt-avail-title">{L("Available to install", "Disponibles para instalar")}</span>
-            {installable.map((backend) => (
-              <div key={backend} className="rt-avail-row">
-                <span className="runtime-available-name">
-                  {BACKEND_LABELS[backend]}
-                  {hardware?.recommended_backend === backend && <span className="runtime-badge">{L("Recommended", "Recomendado")}</span>}
-                </span>
-                <button type="button" className={hardware?.recommended_backend === backend ? "btn-primary" : "btn-secondary"}
-                  disabled={downloading || !hardware} onClick={() => void handleInstall(backend)}>
-                  <Download size={13} /> {installing === backend ? L("Downloading…", "Descargando…") : L("Install", "Instalar")}
-                </button>
-              </div>
-            ))}
+          <div className="rt-list" role="group" aria-label={L("Engines you can install", "Motores que puedes instalar")}>
+            {installable.map((backend) => {
+              const recommended = hardware?.recommended_backend === backend;
+              return (
+                <div key={backend} className="rt-card is-available">
+                  <div className="rt-main">
+                    <Download size={16} className="rt-avail-icon" aria-hidden="true" />
+                    <div className="rt-meta">
+                      <strong>
+                        {BACKENDS[backend].name}
+                        {recommended && <span className="runtime-badge">{L("Recommended", "Recomendado")}</span>}
+                      </strong>
+                      <span className="runtime-installed-path">{backendDesc(backend)}</span>
+                    </div>
+                    <div className="rt-actions">
+                      <button type="button" className={recommended ? "btn-primary" : "btn-secondary"}
+                        disabled={downloading || !hardware} onClick={() => void handleInstall(backend)}>
+                        {installing === backend ? L("Downloading…", "Descargando…") : L("Install", "Instalar")}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
         {progress && (
@@ -416,34 +444,9 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         )}
       </section>
 
-      {hardware ? (
-        <section className="runtime-device">
-          <h3 className="runtime-section-title">{L("This device", "Este equipo")}</h3>
-          <dl className="runtime-hardware-grid">
-            <div>
-              <dt><Cpu size={14} /> CPU</dt>
-              <dd>{hardware.cpu_brand}</dd>
-              <dd className="runtime-hardware-detail">{hardware.cpu_cores} {L("threads", "hilos")}</dd>
-            </div>
-            <div>
-              <dt><MemoryStick size={14} /> RAM</dt>
-              <dd>{(hardware.total_ram_mb / 1024).toFixed(1)} GB</dd>
-            </div>
-            <div>
-              <dt><Gauge size={14} /> GPU</dt>
-              {hardware.gpus.length ? hardware.gpus.map((gpu, index) => (
-                <dd key={index}>{gpu.name}{hardware.shared_memory_likely
-                  ? ` · ${L("shared memory", "memoria compartida")}`
-                  : gpu.vram_mb ? ` · ${(gpu.vram_mb / 1024).toFixed(1)} GB VRAM` : ""}</dd>
-              )) : <dd>{L("None detected", "No detectada")}</dd>}
-            </div>
-          </dl>
-        </section>
-      ) : !error && <p className="runtime-empty" role="status">{L("Detecting hardware…", "Detectando hardware…")}</p>}
-
       <details className="runtime-advanced">
         <summary>
-          <span>{L("Custom binary", "Binario personalizado")}</span>
+          <span>{L("Use my own llama-server", "Usar mi propio llama-server")}</span>
           {status?.custom_binary_path && <span className="runtime-version">{L("In use", "En uso")}</span>}
         </summary>
         <div className="runtime-custom-body">
