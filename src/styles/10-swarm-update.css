@@ -999,3 +999,14 @@
   opacity: 0.4;
 }
 .io-tabs-bar .io-search-box { margin-left: auto; }
+
+/* Selection focus: nodes outside the selected node's neighbourhood fade back. */
+.loors-canvas .react-flow__node {
+  transition: opacity 0.15s ease;
+}
+.loors-canvas .react-flow__node.is-faded {
+  opacity: 0.3;
+}
+.loors-canvas .react-flow__node.is-faded:hover {
+  opacity: 0.8;
+}

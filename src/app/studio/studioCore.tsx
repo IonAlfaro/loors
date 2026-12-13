@@ -348,6 +348,23 @@ export function useStudioCore() {
   };
 
   const showEdgeLabels = canvasZoom >= 0.7;
+  // Selecting a node keeps it and the nodes wired to it at full strength and
+  // fades everything else, so its neighbourhood reads at a glance.
+  const focusIds = useMemo(() => {
+    if (!selectedNodeId || !nodes.some((node) => node.id === selectedNodeId)) return null;
+    const ids = new Set([selectedNodeId]);
+    for (const edge of edges) {
+      if (edge.source === selectedNodeId) ids.add(edge.target);
+      else if (edge.target === selectedNodeId) ids.add(edge.source);
+    }
+    return ids;
+  }, [nodes, edges, selectedNodeId]);
+  const displayNodes = useMemo(() => {
+    if (!focusIds) return nodes;
+    return nodes.map((node) => focusIds.has(node.id)
+      ? node
+      : { ...node, className: [node.className, "is-faded"].filter(Boolean).join(" ") });
+  }, [nodes, focusIds]);
   const displayEdges = useMemo(() => {
     const kindById = new Map(nodes.map((node) => [node.id, node.data.kind]));
     return edges.map((edge) => {
@@ -373,12 +390,12 @@ export function useStudioCore() {
           ...edge.style,
           stroke,
           strokeDasharray: edge.style?.strokeDasharray ?? (resource ? "5 4" : undefined),
-          opacity: connected ? 1 : dimResourceEdges && resource ? 0.35 : edge.style?.opacity ?? 1,
+          opacity: connected ? 1 : focusIds ? 0.15 : dimResourceEdges && resource ? 0.35 : edge.style?.opacity ?? 1,
           strokeWidth: highlighted ? 4 : connected ? 3 : edge.style?.strokeWidth ?? (resource ? 1.4 : 2.4),
         },
       };
     });
-  }, [edges, nodes, dimResourceEdges, selectedNodeId, showEdgeLabels, locale, inspectorEdgeId, rightPanelTab, rightPanelCollapsed]);
+  }, [edges, nodes, focusIds, dimResourceEdges, selectedNodeId, showEdgeLabels, locale, inspectorEdgeId, rightPanelTab, rightPanelCollapsed]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -421,6 +438,7 @@ export function useStudioCore() {
     workflowName,
     setWorkflowName,
     nodes,
+    displayNodes,
     edges,
     onNodesChange,
     onEdgesChange,
