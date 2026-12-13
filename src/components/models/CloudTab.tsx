@@ -1,18 +1,14 @@
-﻿import {  } from "../ModalBackdrop";
-import {
+﻿import {
   Check,
   ChevronDown,
-  Cloud,
   ExternalLink,
   Eye,
   EyeOff,
-  HardDrive,
   KeyRound,
   Plus,
   RefreshCw,
   Save,
   Search,
-  Settings,
   Trash2,
 } from "lucide-react";
 import { PROVIDER_LOGOS } from "../../lib/providerLogos";
@@ -68,13 +64,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
               const isExpanded = expandedProviderId === prov.id;
               const isConnected = prov.enabled && prov.models.length > 0;
               const hasKey = prov.apiKey.trim().length > 0;
-              const brand = PROVIDER_BRAND[prov.id] ?? {
-                badge: (prov.name.trim().slice(0, 2) || "API").toUpperCase(),
-                color: "var(--pink)",
-                bg: "color-mix(in srgb, var(--pink) 14%, transparent)",
-                descEn: prov.baseUrl || "Custom OpenAI-compatible or Anthropic API",
-                descEs: prov.baseUrl || "API personalizada compatible con OpenAI o Anthropic",
-              };
+              const brand = brandFor(prov);
               const statusKind = isConnected ? "connected" : !prov.enabled && (hasKey || prov.models.length) ? "disabled" : hasKey ? "key" : "idle";
               const statusLabel = isConnected
                 ? (es ? `${prov.models.length} ${prov.models.length === 1 ? "modelo" : "modelos"}` : `${prov.models.length} ${prov.models.length === 1 ? "model" : "models"}`)
@@ -82,12 +72,11 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                   ? (es ? "Desactivado" : "Disabled")
                   : statusKind === "key"
                     ? (es ? "Clave guardada" : "Key saved")
-                    : (es ? "Sin conectar" : "Not connected");
+                    : (es ? "Sin configurar" : "Not set up");
               const searchFilter = (providerModelSearch[prov.id] ?? "").trim().toLowerCase();
               const matchingModels = prov.models.filter((m) => !searchFilter || m.toLowerCase().includes(searchFilter));
               const visibleModels = matchingModels.slice(0, 60);
               const displayName = prov.name.trim() || (es ? "Sin nombre" : "Untitled");
-              const logo = PROVIDER_LOGOS[prov.id];
 
               return (
                 <div
@@ -103,26 +92,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                       aria-controls={`provider-config-${prov.id}`}
                       onClick={() => setExpandedProviderId(isExpanded ? null : prov.id)}
                     >
-                      {logo ? (
-                        <span className={`cloud-brand-avatar has-logo is-${logo.mode}`} aria-hidden="true">
-                          {logo.mode === "color" ? (
-                            <img src={logo.src} alt="" draggable={false} />
-                          ) : (
-                            <span
-                              className="cloud-brand-mask"
-                              style={{ WebkitMaskImage: `url("${logo.src}")`, maskImage: `url("${logo.src}")` }}
-                            />
-                          )}
-                        </span>
-                      ) : (
-                        <span
-                          className="cloud-brand-avatar"
-                          aria-hidden="true"
-                          style={{ color: brand.color, background: brand.bg }}
-                        >
-                          {brand.badge}
-                        </span>
-                      )}
+                      {renderAvatar(prov, brand)}
                       <span className="cloud-row-text">
                         <span className="cloud-row-name">{displayName}</span>
                         <span className="cloud-row-sub">{es ? brand.descEs : brand.descEn}</span>
@@ -133,18 +103,6 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                       </span>
                       <ChevronDown size={16} className="cloud-row-chevron" aria-hidden="true" />
                     </button>
-                    {isCustom && (
-                      <button
-                        type="button"
-                        className="icon-btn cloud-row-delete"
-                        title={es ? "Eliminar proveedor" : "Remove provider"}
-                        aria-label={es ? `Eliminar ${displayName}` : `Remove ${displayName}`}
-                        disabled={savingCloud}
-                        onClick={() => void removeProvider(prov)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
                   </div>
 
                   <div id={`provider-config-${prov.id}`} className="cloud-row-drawer" hidden={!isExpanded} aria-labelledby={`provider-${prov.id}`}>
@@ -268,6 +226,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                                   : t("models.connectLoad")}
                             </span>
                           </button>
+                          {(prov.models.length > 0 || hasKey) && (
                           <label className="cloud-provider-enable">
                             <input
                               type="checkbox"
@@ -275,8 +234,9 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                               checked={prov.enabled}
                               onChange={() => updateProvider(idx, { enabled: !prov.enabled })}
                             />
-                            <span>{es ? "Habilitado" : "Enabled"}</span>
+                            <span>{es ? "Activado" : "Enabled"}</span>
                           </label>
+                          )}
                         </div>
                         {isCustom && (
                           <button
@@ -302,6 +262,9 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                               {es ? "Modelos" : "Models"}
                               <span className="cloud-models-count">
                                 {searchFilter ? `${matchingModels.length} / ${prov.models.length}` : prov.models.length}
+                              </span>
+                              <span className="cloud-models-hint">
+                                {es ? "Pulsa uno para usarlo por defecto" : "Click one to make it the default"}
                               </span>
                             </span>
                             {prov.models.length > 8 && (
@@ -356,86 +319,136 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
               );
             };
 
-            const cloudList = cloudProviders.filter((p) => BUILTIN_PROVIDER_IDS.includes(p.id) && !LOCAL_PROVIDER_IDS.includes(p.id));
-            const localList = cloudProviders.filter((p) => LOCAL_PROVIDER_IDS.includes(p.id));
-            const customList = cloudProviders.filter((p) => !BUILTIN_PROVIDER_IDS.includes(p.id));
+            const isConfigured = (p: CloudProviderConfig) =>
+              !BUILTIN_PROVIDER_IDS.includes(p.id) ||
+              p.models.length > 0 ||
+              p.apiKey.trim().length > 0 ||
+              p.id === expandedProviderId;
+            const yourList = cloudProviders.filter(isConfigured);
+            const cloudTiles = cloudProviders.filter(
+              (p) => !isConfigured(p) && BUILTIN_PROVIDER_IDS.includes(p.id) && !LOCAL_PROVIDER_IDS.includes(p.id),
+            );
+            const localTiles = cloudProviders.filter((p) => !isConfigured(p) && LOCAL_PROVIDER_IDS.includes(p.id));
+
+            const openProvider = (id: string) => {
+              setExpandedProviderId(id);
+              requestAnimationFrame(() =>
+                document.getElementById(`provider-${id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+              );
+            };
+
+            const renderTile = (prov: CloudProviderConfig) => {
+              const brand = brandFor(prov);
+              return (
+                <button key={prov.id} type="button" className="cloud-tile" onClick={() => openProvider(prov.id)}>
+                  {renderAvatar(prov, brand)}
+                  <span className="cloud-tile-text">
+                    <span className="cloud-tile-name">{prov.name}</span>
+                    <span className="cloud-tile-sub">{es ? brand.descEs : brand.descEn}</span>
+                  </span>
+                </button>
+              );
+            };
 
             return (
             <div className="hub-local-view cloud-view">
-              <div className="cloud-summary-bar">
-                <div className="cloud-summary-meta">
-                  <span className={`cloud-status-dot ${connectedCount > 0 ? "online" : ""}`} />
-                  <span>
-                    {connectedCount > 0
-                      ? es
-                        ? `${connectedCount} ${connectedCount === 1 ? "conectado" : "conectados"} · ${totalCloudModels} ${totalCloudModels === 1 ? "modelo disponible" : "modelos disponibles"}`
-                        : `${connectedCount} connected · ${totalCloudModels} ${totalCloudModels === 1 ? "model" : "models"} available`
-                      : es
-                        ? "Conecta un proveedor con tu clave API o un endpoint local"
-                        : "Connect a provider with your API key or a local endpoint"}
-                  </span>
-                  {isDirty && (
-                    <span className="cloud-unsaved-pill">{es ? "Cambios sin guardar" : "Unsaved changes"}</span>
-                  )}
-                </div>
-                <div className="cloud-summary-actions">
-                  {isDirty && (
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={savingCloud}
-                      onClick={() => setCloudProviders(savedCloudProviders)}
-                    >
-                      <span>{es ? "Descartar" : "Discard"}</span>
-                    </button>
-                  )}
-                  {isDirty && (
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      disabled={savingCloud}
-                      onClick={() => void saveCloudProviders(false)}
-                    >
-                      <Save size={14} />
-                      <span>{savingCloud ? t("models.saving") : t("models.save")}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
+              <p className="cloud-summary-line">
+                <span className={`cloud-status-dot ${connectedCount > 0 ? "online" : ""}`} />
+                {connectedCount > 0
+                  ? es
+                    ? `${connectedCount} ${connectedCount === 1 ? "proveedor conectado" : "proveedores conectados"} · ${totalCloudModels} ${totalCloudModels === 1 ? "modelo disponible" : "modelos disponibles"}`
+                    : `${connectedCount} ${connectedCount === 1 ? "provider" : "providers"} connected · ${totalCloudModels} ${totalCloudModels === 1 ? "model" : "models"} available`
+                  : es
+                    ? "Ningún proveedor conectado todavía. Elige uno abajo."
+                    : "No provider connected yet. Pick one below."}
+              </p>
 
               <div className="cloud-scroll">
-                <section className="cloud-section">
-                  <h4 className="cloud-section-title">
-                    <Cloud size={14} />
-                    <span>{es ? "Proveedores cloud" : "Cloud providers"}</span>
-                  </h4>
-                  <div className="cloud-provider-list">{cloudList.map(renderProviderRow)}</div>
-                </section>
-
-                {localList.length > 0 && <section className="cloud-section">
-                  <h4 className="cloud-section-title">
-                    <HardDrive size={14} />
-                    <span>{es ? "Servidores locales" : "Local servers"}</span>
-                  </h4>
-                  <div className="cloud-provider-list">{localList.map(renderProviderRow)}</div>
-                </section>}
+                {yourList.length > 0 && (
+                  <section className="cloud-section">
+                    <h4 className="cloud-section-title">{es ? "Tus proveedores" : "Your providers"}</h4>
+                    <div className="cloud-provider-list">{yourList.map(renderProviderRow)}</div>
+                  </section>
+                )}
 
                 <section className="cloud-section">
-                  <h4 className="cloud-section-title">
-                    <Settings size={14} />
-                    <span>{es ? "Personalizados" : "Custom"}</span>
-                    {customList.length > 0 && <span className="cloud-section-count">{customList.length}</span>}
-                  </h4>
-                  <div className="cloud-provider-list">
-                    {customList.map(renderProviderRow)}
-                    <button type="button" className="cloud-add-row" onClick={addCustomProvider}>
-                      <Plus size={14} />
-                      <span>{t("models.addCustom")}</span>
-                      <small>{es ? "Cualquier API compatible con OpenAI o Anthropic" : "Any OpenAI- or Anthropic-compatible API"}</small>
+                  <h4 className="cloud-section-title">{es ? "Añadir un proveedor" : "Add a provider"}</h4>
+                  <div className="cloud-tile-grid">
+                    {cloudTiles.map(renderTile)}
+                    <button type="button" className="cloud-tile is-custom" onClick={addCustomProvider}>
+                      <span className="cloud-brand-avatar cloud-tile-plus" aria-hidden="true"><Plus size={16} /></span>
+                      <span className="cloud-tile-text">
+                        <span className="cloud-tile-name">{es ? "Endpoint personalizado" : "Custom endpoint"}</span>
+                        <span className="cloud-tile-sub">{es ? "Cualquier API compatible con OpenAI o Anthropic" : "Any OpenAI- or Anthropic-compatible API"}</span>
+                      </span>
                     </button>
                   </div>
                 </section>
+
+                {localTiles.length > 0 && (
+                  <section className="cloud-section">
+                    <h4 className="cloud-section-title">{es ? "En este equipo" : "On this computer"}</h4>
+                    <div className="cloud-tile-grid">{localTiles.map(renderTile)}</div>
+                  </section>
+                )}
               </div>
+
+              {isDirty && (
+                <div className="cloud-save-bar" role="status">
+                  <span>{es ? "Tienes cambios sin guardar" : "You have unsaved changes"}</span>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={savingCloud}
+                    onClick={() => setCloudProviders(savedCloudProviders)}
+                  >
+                    {es ? "Descartar" : "Discard"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={savingCloud}
+                    onClick={() => void saveCloudProviders(false)}
+                  >
+                    <Save size={14} />
+                    <span>{savingCloud ? t("models.saving") : t("models.save")}</span>
+                  </button>
+                </div>
+              )}
             </div>
             );
+}
+
+type Brand = (typeof PROVIDER_BRAND)[string];
+
+function brandFor(prov: CloudProviderConfig): Brand {
+  return (
+    PROVIDER_BRAND[prov.id] ?? {
+      badge: (prov.name.trim().slice(0, 2) || "API").toUpperCase(),
+      color: "var(--pink)",
+      bg: "color-mix(in srgb, var(--pink) 14%, transparent)",
+      descEn: prov.baseUrl || "Custom OpenAI-compatible or Anthropic API",
+      descEs: prov.baseUrl || "API personalizada compatible con OpenAI o Anthropic",
+    }
+  );
+}
+
+function renderAvatar(prov: CloudProviderConfig, brand: Brand) {
+  const logo = PROVIDER_LOGOS[prov.id];
+  if (!logo) {
+    return (
+      <span className="cloud-brand-avatar" aria-hidden="true" style={{ color: brand.color, background: brand.bg }}>
+        {brand.badge}
+      </span>
+    );
+  }
+  return (
+    <span className={`cloud-brand-avatar has-logo is-${logo.mode}`} aria-hidden="true">
+      {logo.mode === "color" ? (
+        <img src={logo.src} alt="" draggable={false} />
+      ) : (
+        <span className="cloud-brand-mask" style={{ WebkitMaskImage: `url("${logo.src}")`, maskImage: `url("${logo.src}")` }} />
+      )}
+    </span>
+  );
 }

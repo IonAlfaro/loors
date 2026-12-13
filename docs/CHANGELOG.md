@@ -59,6 +59,7 @@ Full documentation: the new [Loors Manual](manual/README.md) (also built into th
 - **Research store**: shared, append-only research state per run or campaign (claims, evidence, sources, dead ends, questions, scores) that every node and parallel branch can read through `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}`. This is the foundation for research harnesses; nodes that write to it come next.
 
 ### Changed
+- **Providers and Local engine settings**: your providers are listed first and the rest are tiles you click to add; the provider panel is cleaner and Save/Discard sits at the bottom only when something changed. Local engine shows this device next to the recommendation and lists installed and installable engines together, each with what it is for.
 - **Repository layout**: the root keeps only the README, the licence and the build configuration. The contributing guide, security policy and code of conduct are in `.github/`, this changelog in `docs/`, the container files in `docker/` (`docker compose -f docker/docker-compose.yml …`), and the Playwright config in `e2e/`; the Vitest settings are part of `vite.config.ts`.
 - **Cleanup**: the local-model benchmarks (tests that needed private workspaces and the removed `scripts/eval` suite) and their hooks in the agent loop are gone, with a few unused commands and helpers.
 - **Agent node**: the tool presets are gone; tools are chosen one by one. The `scripts/` folder is gone too: the release notes are written by the release workflow itself.

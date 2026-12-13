@@ -52,14 +52,14 @@ export function ChatGptAccount({ es, onSignedIn }: { es: boolean; onSignedIn: ()
         </a>
       </div>
       {signedIn ? (
-        <p className="cloud-row-sub">
+        <p className="cloud-drawer-note">
           {es ? "Conectado como " : "Signed in as "}<strong>{status?.email || "ChatGPT"}</strong>
           {status && !status.plan_usage && (es
             ? ". No diste permiso para usar tu plan: cierra sesión y vuelve a entrar permitiéndolo."
             : ". Plan usage was not allowed: sign out and sign in again allowing it.")}
         </p>
       ) : (
-        <p className="cloud-row-sub">
+        <p className="cloud-drawer-note">
           {es
             ? "Usa tu plan Plus o Pro de ChatGPT, sin clave de API. Se abrirá el navegador para iniciar sesión en OpenAI; el uso cuenta en los límites de tu plan."
             : "Use your ChatGPT Plus or Pro plan, no API key. Your browser opens to sign in to OpenAI; usage counts against your plan's limits."}
