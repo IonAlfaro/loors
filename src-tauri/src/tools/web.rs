@@ -358,6 +358,50 @@ fn parse_rss_search_results(xml: &str, max_items: usize) -> Vec<String> {
     results
 }
 
+/// The results of a DuckDuckGo Lite page, as Markdown: the instant answer (when there is one) and
+/// the numbered results, without the region and date menus before them or the sponsored links.
+/// Empty when the page holds no numbered result.
+fn ddg_lite_results(page: &str) -> String {
+    let lines: Vec<&str> = page.lines().collect();
+    let is_number = |line: &str| {
+        let line = line.trim();
+        line.len() > 1
+            && line.ends_with('.')
+            && line[..line.len() - 1].chars().all(|c| c.is_ascii_digit())
+    };
+    let Some(first_result) = lines.iter().position(|l| is_number(l)) else {
+        return String::new();
+    };
+    let start = lines[..first_result]
+        .iter()
+        .position(|l| l.trim_start().starts_with("Zero-click info:"))
+        .unwrap_or(first_result);
+    let mut out: Vec<&str> = Vec::new();
+    let mut block: Vec<&str> = Vec::new();
+    fn flush<'a>(block: &mut Vec<&'a str>, out: &mut Vec<&'a str>) {
+        let sponsored = block
+            .iter()
+            .any(|l| l.contains("duckduckgo.com/y.js") || l.contains("(Sponsored link"));
+        if !sponsored {
+            out.append(block);
+        }
+        block.clear();
+    }
+    for line in &lines[start..] {
+        if is_number(line) {
+            flush(&mut block, &mut out);
+        }
+        if !line.trim().is_empty() {
+            block.push(line);
+        }
+    }
+    flush(&mut block, &mut out);
+    if !out.iter().any(|l| is_number(l)) {
+        return String::new();
+    }
+    out.join("\n")
+}
+
 pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
     let Ok(client) = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -377,13 +421,15 @@ pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
     {
         if resp.status().is_success() {
             let raw = bounded_web_text(resp).await.unwrap_or_default();
-            let cleaned = docs::html_to_clean_markdown(&raw);
-            let low = cleaned.to_lowercase();
-            let looks_valid = cleaned.len() >= 150
-                && cleaned.contains("http")
-                && !low.contains("bots use duckduckgo")
-                && !low.contains("anomaly.js");
-            if looks_valid {
+            let page = docs::html_to_clean_markdown(&raw);
+            let low = page.to_lowercase();
+            let blocked = low.contains("bots use duckduckgo") || low.contains("anomaly.js");
+            let cleaned = if blocked {
+                String::new()
+            } else {
+                ddg_lite_results(&page)
+            };
+            if cleaned.len() >= 150 && cleaned.contains("http") {
                 return Ok(if cleaned.len() > 10_000 {
                     let end = cleaned.floor_char_boundary(10_000);
                     format!("{}... [truncado]", &cleaned[..end])
@@ -449,6 +495,36 @@ pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ddg_lite_results_drop_the_menus_and_sponsored_links() {
+        let page = "Search at DuckDuckGo\nAll Regions\nArgentina\nAny Time\nPast Day\n\
+            Zero-click info: [Rust](https://en.wikipedia.org/wiki/Rust)\nA language.\n\
+            1.\n[Course](https://duckduckgo.com/y.js?ad_domain=x.com)\n(Sponsored link - [more info](https://duckduckgo.com/help))\nBuy it.\nx.com\n\
+            2.\n[Rust](https://rust-lang.org/)\nFast and reliable.\nrust-lang.org\n\
+            3.\n[Book](https://doc.rust-lang.org/book/)\nThe book.\ndoc.rust-lang.org/book/";
+        let out = ddg_lite_results(page);
+        assert!(out.starts_with("Zero-click info:"), "{out}");
+        assert!(
+            !out.contains("Argentina") && !out.contains("Past Day"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("y.js") && !out.contains("Sponsored") && !out.contains("Buy it"),
+            "{out}"
+        );
+        assert!(
+            out.contains("2.\n[Rust](https://rust-lang.org/)\nFast and reliable."),
+            "{out}"
+        );
+        assert!(
+            out.contains("[Book](https://doc.rust-lang.org/book/)"),
+            "{out}"
+        );
+        // A page without numbered results (a block page, a changed layout) yields nothing,
+        // so the search falls back to the next engine.
+        assert_eq!(ddg_lite_results("DuckDuckGo\nAll Regions\nArgentina"), "");
+    }
 
     #[test]
     fn only_reserved_blocks_of_192_0_are_non_public() {

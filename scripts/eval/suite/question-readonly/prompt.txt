@@ -1,1 +1,0 @@
-How does the retry logic for HTTP requests work in this project? How many attempts are made, how long does it wait between them, and which errors are retried? Do not change any file.

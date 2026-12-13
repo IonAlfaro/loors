@@ -156,53 +156,6 @@ export const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: strin
   },
 ];
 
-export const TOOL_PRESETS: Record<string, string[]> = {
-  Coder: [
-    "list_files",
-    "find_files",
-    "grep_search",
-    "code_symbols",
-    "read_file",
-    "edit_file",
-    "write_file",
-    "delete_file",
-    "run_cmd",
-    "git_diff",
-  ],
-  "Bug Hunter": [
-    "find_files",
-    "grep_search",
-    "code_symbols",
-    "binary_inspect",
-    "read_file",
-    "write_file",
-    "git_log",
-    "git_diff",
-    "debug_crash",
-    "differential_test",
-    "run_cmd",
-  ],
-  "Reverse / Ghidra": [
-    "binary_inspect",
-    "debug_crash",
-    "differential_test",
-    "code_symbols",
-    "grep_search",
-    "read_file",
-    "write_file",
-    "run_cmd",
-  ],
-  "QA / Browser": [
-    "read_file",
-    "run_cmd",
-    "browser_action",
-    "fetch_url",
-    "git_diff",
-  ],
-  Research: ["web_search", "fetch_url", "browser_action", "read_file", "write_file", "research_record", "research_recall", "python_exec"],
-  Full: TOOL_GROUPS.flatMap((g) => g.tools.map((t) => t.id)),
-};
-
 export const MCP_PRESETS: Record<
   string,
   { serverName: string; command: string; args: string; envJson: string; allowedTools: string }

@@ -2,7 +2,7 @@ import { ChevronRight, Plus } from "lucide-react";
 import type { ReactNode } from "react";
 
 
-import { VarInserter, TOOL_GROUPS, TOOL_PRESETS, WorkspaceField } from "../helpers";
+import { VarInserter, TOOL_GROUPS, WorkspaceField } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
 import { NodeEffortField } from "../NodeEffortField";
 
@@ -48,23 +48,6 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
               L={L}
             />
             <Group title={L("Tools", "Herramientas")} hint={Array.isArray(cfg.tools) ? String(cfg.tools.length) : "0"}>
-            <div className="field">
-              <span>{locale === "es" ? "Presets de herramientas" : "Tool presets"}</span>
-              <div className="tool-chips">
-                {Object.entries(TOOL_PRESETS).map(([presetName, presetTools]) => (
-                  <button
-                    key={presetName}
-                    type="button"
-                    className="btn-mini"
-                    onClick={() =>
-                      updateNodeConfig(node.id, { tools: presetTools })
-                    }
-                  >
-                    {presetName}
-                  </button>
-                ))}
-              </div>
-            </div>
             <div className="field">
               <span>{locale === "es" ? "Herramientas habilitadas" : "Enabled tools"}</span>
               <div className="tool-groups">
