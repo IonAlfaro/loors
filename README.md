@@ -241,17 +241,17 @@ loors-cli update
 
 ### Docker
 
-An optional multi-stage [Dockerfile](Dockerfile) (pure headless `loors-cli` + frontend `dist/`, non-root user `loors`, `/data` volume, healthcheck) and [docker-compose.yml](docker-compose.yml) are included for server deployments:
+An optional multi-stage [Dockerfile](docker/Dockerfile) (pure headless `loors-cli` + frontend `dist/`, non-root user `loors`, `/data` volume, healthcheck) and [docker-compose.yml](docker/docker-compose.yml) are included for server deployments:
 
 ```bash
 export LOORS_TOKEN="$(openssl rand -hex 32)"
 export OPENAI_API_KEY="sk-..."
 
 # Headless Web Panel + REST/RPC/SSE API + /metrics on 127.0.0.1:7700
-docker compose up -d --build loors-server
+docker compose -f docker/docker-compose.yml up -d --build loors-server
 
 # Also run all *.loors.json workflows in ./workflows/ asynchronously on 127.0.0.1:7701 (/health & /metrics)
-docker compose --profile daemon up -d --build
+docker compose -f docker/docker-compose.yml --profile daemon up -d --build
 ```
 
 For a shared deployment, use separate bearer tokens for each person or service and assign the minimum role they need. The `readonly` role can inspect status and metrics, `execute` can also stop runs and services, and `full` can start runs and access the full API. The server records protected requests in a JSONL audit log. See the [RBAC and audit setup](docs/manual/16-headless-deployment.md#multi-token-rbac---tokens-file).
@@ -294,7 +294,7 @@ cargo build --locked --release --no-default-features --bin loors-cli --manifest-
 cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cli_e2e
 ```
 
-The executable is written to `src-tauri/target/release/` (`loors-cli.exe` on Windows). See [CONTRIBUTING.md](CONTRIBUTING.md) for the full test suite.
+The executable is written to `src-tauri/target/release/` (`loors-cli.exe` on Windows). See [CONTRIBUTING.md](.github/CONTRIBUTING.md) for the full test suite.
 
 ## Project layout
 
@@ -326,17 +326,17 @@ loors/
 │   └── tests/cli_e2e.rs          Subprocess E2E tests for `loors-cli`
 ├── docs/manual/                  The Loors Manual (also built into the Workflow Designer)
 ├── docs/architecture.md          Code map for contributors
-├── Dockerfile                    Multi-stage pure headless container build
-├── docker-compose.yml            Reference headless server + daemon stack
-└── .github/workflows/            CI (desktop + headless) and signed multi-platform releases
+├── docs/CHANGELOG.md             What changed in each release
+├── docker/                       Headless container build and reference compose stack
+└── .github/                      CI and releases, contributing guide, security policy, code of conduct
 ```
 
 ## Contributing and security
 
 - Read the [Manual](docs/manual/README.md) for how everything works.
-- Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
-- Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
-- See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
+- Start with [CONTRIBUTING.md](.github/CONTRIBUTING.md) and the [Code of Conduct](.github/CODE_OF_CONDUCT.md).
+- Report vulnerabilities privately as described in [SECURITY.md](.github/SECURITY.md).
+- See [CHANGELOG](docs/CHANGELOG.md) for what changed in each release.
 
 ## Support Loors
 

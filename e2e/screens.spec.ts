@@ -5,7 +5,7 @@ import { test, type Page } from "@playwright/test";
  * change can be compared by eye (or with an image diff) against the previous run.
  *
  * Opt-in, because it writes images instead of asserting:
- *   SCREENS=1 PW_CHANNEL=msedge npx playwright test e2e/screens.spec.ts
+ *   SCREENS=1 PW_CHANNEL=msedge npx playwright test -c e2e/playwright.config.mjs e2e/screens.spec.ts
  * Output goes to test-results/screens/<theme>-<width>/<screen>.png (git-ignored).
  * The UI runs without a backend, so screens show their empty states.
  */
