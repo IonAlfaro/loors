@@ -1,1 +1,0 @@
-Change of plan: greet must answer in Spanish, `¡Hola, <name>!`, and the test must check exactly that.

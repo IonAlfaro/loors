@@ -1,7 +1,0 @@
-date,region,product,quantity,unit_price
-2026-02-01,Alpha,a,2,10
-2026-02-01,Beta,b,1,100.25
-2026-02-02,Alpha,c,3,0.5
-2026-02-02,Gamma,d,x,3
-2026-02-03,Gamma,e,1,7.125
-2026-02-03,Beta,f,,5

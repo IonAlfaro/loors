@@ -39,6 +39,9 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Interface redesign**: chrome and sheet layout, one segmented-tab style, a collapsible sidebar in Agent Mode and a toggle for its right panel, live progress on running tools and prompt processing, bundled Roboto Flex font, settings as cards, studio nodes with accent strips, short motion on dialogs.
 
 ### Fixed
+- **Studio**: the running node stands out again (primary outline with a soft pulse); failed, paused and finished nodes show their colours again. The new node styles had hidden them.
+- **web_search** returns the instant answer and the numbered results only: no more region and date menus from DuckDuckGo before them, and no sponsored links. A page without results falls back to Bing.
+- **Swarm**: once every worker had reported, the coordinator could no longer reach them, so work it reassigned was lost and the swarm closed unfinished (seen in the Software studio template). The coordinator can now always wake a worker, and is asked to close only when the goal is met and verified.
 - The Files panel shows dot folders (`.github`, `.vscode`…) again.
 - Light mode has enough contrast for text, borders and the workflow canvas.
 - Integrated AMD GPUs that Linux reports without a name (for example "AMD GPU (0x1586)") take the name from the CPU, and on shared-memory GPUs the free GPU memory and VRAM labels show the shared pool instead of 0 GiB.
@@ -56,6 +59,7 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Research store**: shared, append-only research state per run or campaign (claims, evidence, sources, dead ends, questions, scores) that every node and parallel branch can read through `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}`. This is the foundation for research harnesses; nodes that write to it come next.
 
 ### Changed
+- **Agent node**: the tool presets are gone; tools are chosen one by one. The `scripts/` folder is gone too: the release notes are written by the release workflow itself.
 - **Settings**: Models & AI, APIs / Cloud and Local runtime are now Local models, Providers and Local engine, grouped under Models. The Models button left the navigation rail; Settings and the model menu open the same pages.
 - **Model options**: memory, context, KV cache and performance in their own sections; one cache-precision choice instead of separate K and V lists (both stay in Advanced); GPU layers as Auto, All or Manual.
 - **New workflow and Workflow library** dialogs: describe-it first, fewer buttons, clearer import and export.
