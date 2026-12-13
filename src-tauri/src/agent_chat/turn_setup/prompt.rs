@@ -1,11 +1,9 @@
 use super::*;
 
-#[cfg_attr(not(test), allow(unused_variables))]
 #[allow(clippy::too_many_arguments)]
 pub(in super::super) async fn resolve_turn_runtime<'a>(
     llama: &'a LlamaCppManager,
     binary_path: String,
-    state: &AgentChatState,
     session: &AgentSession,
     override_ctx: Option<u32>,
     local_api: bool,
@@ -20,8 +18,6 @@ pub(in super::super) async fn resolve_turn_runtime<'a>(
     ),
     String,
 > {
-    #[cfg(test)]
-    let benchmark = state.benchmark.as_ref();
     Ok(if local_api {
         let profile = crate::inference::load_model_profile(&session.model_path);
         let ctx = crate::inference::cloud::local_api_context(override_ctx, profile.context_size);
@@ -43,40 +39,6 @@ pub(in super::super) async fn resolve_turn_runtime<'a>(
     } else {
         let (load_cfg, profile) =
             resolve_load_config_with_profile(binary_path, &session.model_path, override_ctx, None);
-        #[cfg(test)]
-        let load_cfg = match benchmark.and_then(|config| config.gpu_layers) {
-            Some(gpu_layers) => crate::inference::ModelLoadConfig {
-                gpu_layers,
-                ..load_cfg
-            },
-            None => load_cfg,
-        };
-        #[cfg(test)]
-        let load_cfg = if let Some(config) = benchmark.filter(|config| config.project) {
-            let mut extra_args = load_cfg.extra_args.clone();
-            if let Some(budget) = config.reasoning_budget {
-                extra_args.push_str(&format!(" --reasoning-budget {budget}"));
-            }
-            crate::inference::ModelLoadConfig {
-                flash_attn: true,
-                cache_type_k: "q8_0".into(),
-                cache_type_v: "q8_0".into(),
-                extra_args,
-                ..load_cfg
-            }
-        } else {
-            load_cfg
-        };
-        #[cfg(test)]
-        let profile = if benchmark.is_some_and(|config| config.project) {
-            crate::inference::ModelTuningProfile {
-                agent_parallelism: 1,
-                max_tokens: 4096,
-                ..profile
-            }
-        } else {
-            profile
-        };
         let ctx = load_cfg.context_size / profile.agent_parallelism.max(1);
         let mm = load_cfg.mmproj_path.is_some();
         let runtime = llama

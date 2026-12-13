@@ -296,28 +296,6 @@ cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml -
 
 The executable is written to `src-tauri/target/release/` (`loors-cli.exe` on Windows). See [CONTRIBUTING.md](CONTRIBUTING.md) for the full test suite.
 
-<details>
-<summary><strong>Local model tool benchmark</strong></summary>
-
-Measures how reliably a model uses the agent's tools. Set `LOORS_BENCH_MODEL` to an installed GGUF path, `cloud::ollama::<model-id>` or `cloud::lmstudio::<model-id>`, then run:
-
-```bash
-cargo test --manifest-path src-tauri/Cargo.toml --lib local_model_tool_benchmark -- --ignored --nocapture
-```
-
-Each trial uses a fresh temporary workspace and the same prompt and limits for the standard, reduced and adaptive catalogs. The agent must read a file, change one setting and read it again to verify. The benchmark prints a JSON result per trial with the verified outcome, agent-reported status, tool errors, input tokens for the main loop, inference count including final review, and elapsed time. Score trials by the `completed` field.
-
-| Variable | Purpose |
-| :--- | :--- |
-| `LOORS_BENCH_CONTEXT` | Context budget in tokens, to compare runtimes |
-| `LOORS_BENCH_REPEATS` | Trials per tool set (default `3`) |
-| `LOORS_BENCH_GPU_LAYERS` | Override GPU offload for GGUF runs |
-| `LOORS_BENCH_TOOLS` | Compare all three catalogs by default (`compare`), or run only the adaptive catalog (`adaptive`) |
-
-GGUF runs use the installed `llama.cpp` runtime; Ollama and LM Studio runs use the provider settings saved in Loors.
-
-</details>
-
 ## Project layout
 
 ```text

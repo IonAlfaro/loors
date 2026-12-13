@@ -266,8 +266,6 @@ pub struct AgentChatState {
     pub(super) reviewing_sessions: Mutex<HashSet<String>>,
     #[cfg(windows)]
     pub(super) desktop_isolated_enabled: bool,
-    #[cfg(test)]
-    pub(super) benchmark: Option<local_model_benchmark::BenchmarkConfig>,
 }
 
 impl AgentChatState {

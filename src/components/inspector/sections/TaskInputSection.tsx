@@ -12,7 +12,7 @@ export function TaskInputSection({ ctx }: { ctx: InspectorCtx }) {
             <WorkspaceField
               label={L("Project folder", "Carpeta del proyecto")}
               value={String(cfg.workspace ?? "")}
-              placeholder="Ej: C:\Users\...\mi-proyecto"
+              placeholder={L("e.g. ~/projects/my-app", "Ej: ~/proyectos/mi-app")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
             {fieldWarning("workspace", "Choose a valid project folder.")}

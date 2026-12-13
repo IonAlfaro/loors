@@ -317,20 +317,13 @@ pub(in super::super) fn prepare_retry(
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(unused_variables))]
 pub(in super::super) fn check_history_is_current(
-    state: &AgentChatState,
     session: &mut AgentSession,
     retry_message_id: &Option<String>,
 ) -> Result<(), String> {
     // Reject stale or unreadable history before any turn writes to disk.
     // Timestamp comparison is a preliminary guard, not a revision lock.
     let history_dir = sessions_dir();
-    #[cfg(test)]
-    let history_dir = state
-        .benchmark
-        .as_ref()
-        .map_or(history_dir, |config| config.sessions.clone());
     let history_path = session_file_path(&history_dir, &session.id)?;
     match fs::symlink_metadata(&history_path) {
         Ok(_) => {

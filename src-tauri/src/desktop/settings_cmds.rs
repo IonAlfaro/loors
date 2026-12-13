@@ -20,28 +20,6 @@ pub(super) async fn save_mcp_servers(servers: Vec<SavedMcpServer>) -> Result<(),
 }
 
 #[tauri::command]
-pub(super) async fn get_update_repo() -> Result<String, String> {
-    tokio::task::spawn_blocking(get_update_repo_blocking)
-        .await
-        .map_err(|e| format!("get_update_repo worker failed: {e}"))
-}
-
-pub(super) fn get_update_repo_blocking() -> String {
-    updater::configured_update_repo().unwrap_or_default()
-}
-
-#[tauri::command]
-pub(super) async fn set_update_repo(repo: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || set_update_repo_blocking(repo))
-        .await
-        .map_err(|e| format!("set_update_repo worker failed: {e}"))?
-}
-
-pub(super) fn set_update_repo_blocking(repo: String) -> Result<(), String> {
-    updater::save_update_repo(&repo)
-}
-
-#[tauri::command]
 pub(super) async fn check_app_update(
     repo: Option<String>,
 ) -> Result<updater::UpdateCheckResult, String> {
