@@ -47,7 +47,7 @@ Everything protected is in `audit.jsonl`; every gate outcome in `gate_decisions.
 9. Back up the data directory; set `LOORS_RUN_RETENTION_DAYS` to your policy.
 10. Verify release signatures before installing.
 
-Report vulnerabilities privately as described in `SECURITY.md`.
+Report vulnerabilities privately as described in `.github/SECURITY.md`.
 
 ## Known gaps
 
