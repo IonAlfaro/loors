@@ -83,9 +83,9 @@ Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-fil
 | `LOORS_PDFTOPPM` | Path to `pdftoppm` (Poppler) for PDF page rendering |
 | `LOORS_DELETION_MARKER_DAYS` | Days Windows deleted-session markers last (default 7, minimum 1) |
 
-### Development and benchmarks
+### Development
 
-`LOORS_BENCH_MODEL`, `LOORS_BENCH_CONTEXT`, `LOORS_BENCH_REPEATS`, `LOORS_BENCH_GPU_LAYERS`, `LOORS_BENCH_TOOLS` (local model tool benchmark). Tests against real services are ignored by default: `LOORS_REAL_MEILI_URL` / `LOORS_REAL_MEILI_KEY`, `LOORS_REAL_QDRANT_URL`, `LOORS_REAL_EMBED_URL`, `LOORS_REAL_OS_URL`, `LOORS_REAL_PDF`.
+Tests against real services are ignored by default: `LOORS_REAL_MEILI_URL` / `LOORS_REAL_MEILI_KEY`, `LOORS_REAL_QDRANT_URL`, `LOORS_REAL_EMBED_URL`, `LOORS_REAL_OS_URL`, `LOORS_REAL_PDF`.
 
 ## Ports
 

@@ -41,18 +41,6 @@ where
         } else {
             serde_json::from_str::<Value>(&tc.function.arguments)
         };
-        #[cfg(test)]
-        let benchmark_rejection = self
-            .benchmark
-            .filter(|config| {
-                parsed_res
-                    .as_ref()
-                    .is_ok_and(|args| !config.allows_tool(&tc.function.name, args))
-            })
-            .map(|_| local_model_benchmark::restriction(&tc.function.name));
-        #[cfg(not(test))]
-        let benchmark_rejection: Option<String> = None;
-
         let t0 = Instant::now();
         let mut denied = false;
 
@@ -60,7 +48,6 @@ where
             .run_tool_call(
                 ToolCallInput {
                     assistant_msg_id,
-                    benchmark_rejection,
                     call_id: &call_id,
                     needs_inspection: &needs_inspection,
                     parsed_res,

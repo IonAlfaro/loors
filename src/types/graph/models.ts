@@ -133,18 +133,6 @@ export function remoteCloudModelsInNodes(
   return [...found];
 }
 
-export function formatModelDisplayName(
-  modelPath: string,
-  providers?: CloudProviderConfig[]
-): string {
-  const parsed = parseCloudModelPath(modelPath);
-  if (parsed) {
-    const prov = providers?.find((p) => p.id === parsed.providerId);
-    return prov ? `${parsed.modelId} (${prov.name.split(" ")[0]})` : `${parsed.providerId}/${parsed.modelId}`;
-  }
-  return modelPath.split(/[\\/]/).pop() ?? modelPath;
-}
-
 export interface ModelTuningProfile {
   agentParallelism?: number;
   contextSize: number;

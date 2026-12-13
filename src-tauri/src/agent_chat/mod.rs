@@ -1,6 +1,4 @@
 pub(crate) mod context;
-#[cfg(test)]
-mod local_model_benchmark;
 mod loop_steps;
 mod no_tools;
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
@@ -139,36 +137,6 @@ fn build_ephemeral_turn_state(
     Ok(out)
 }
 
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub async fn run_agent_turn<F>(
-    llama: &LlamaCppManager,
-    binary_path: String,
-    state: &AgentChatState,
-    session: AgentSession,
-    user_prompt: String,
-    override_ctx: Option<u32>,
-    attachments: Vec<String>,
-    emit: F,
-) -> Result<AgentSession, String>
-where
-    F: Fn(AgentChatEvent) + Send + Sync + 'static,
-{
-    run_agent_turn_with_retry(
-        llama,
-        binary_path,
-        state,
-        session,
-        user_prompt,
-        override_ctx,
-        attachments,
-        None,
-        false,
-        emit,
-    )
-    .await
-}
-
 #[allow(clippy::too_many_arguments)]
 pub async fn run_agent_turn_with_retry<F>(
     llama: &LlamaCppManager,
@@ -207,8 +175,6 @@ where
     let cancel = turn.cancel.clone();
     let _owner = crate::inference::model_uses::name_owner(&cancel, "chat", &session.title);
     let bounded_context = !is_cloud || local_api;
-    #[cfg(test)]
-    let benchmark = state.benchmark.as_ref();
 
     let owner_state = state;
     let state = turn.as_ref();
@@ -216,7 +182,6 @@ where
     let (context_size, has_mmproj, profile, runtime) = resolve_turn_runtime(
         llama,
         binary_path,
-        owner_state,
         &session,
         override_ctx,
         local_api,
@@ -303,16 +268,12 @@ where
         strict_isolation,
         desktop_broker,
         cancel: &cancel,
-        #[cfg(test)]
-        benchmark,
     })
     .await;
     let max_steps = state.budget.iterations;
     let effective_compact_budget =
         turn_compact_budget(&session, &profile, bounded_context, context_size);
     let adaptive_tools = bounded_context && work_mode == AgentWorkMode::Agent;
-    #[cfg(test)]
-    let adaptive_tools = benchmark.map_or(adaptive_tools, |config| config.adaptive_tools);
     append_policy_prompt(
         &mut base_system_prompt,
         strict_isolation,
@@ -335,8 +296,6 @@ where
     }
 
     let mut lp = TurnLoop {
-        #[cfg(test)]
-        benchmark,
         _spanish,
         adaptive_tools,
         bounded_context,
@@ -501,14 +460,10 @@ fn begin_turn_session<'a>(
     let budget = HarnessBudget::resolve(session.agent_limits.unwrap_or_default());
     let turn = state.begin_turn(&session.id, budget)?;
     let _guard = TurnGuard(state, session.id.clone());
-    check_history_is_current(state, session, retry_message_id)?;
+    check_history_is_current(session, retry_message_id)?;
     let is_cloud = crate::inference::cloud::is_cloud_model(&session.model_path);
     let local_api = crate::inference::cloud::is_local_api_model(&session.model_path);
-    #[cfg(test)]
-    let benchmark = state.benchmark.as_ref();
     let dir = sessions_dir();
-    #[cfg(test)]
-    let dir = benchmark.map_or(dir, |config| config.sessions.clone());
     let (work_mode, prompt_body) = AgentWorkMode::from_prompt(user_prompt.trim());
     let trimmed_prompt = prompt_body.to_string();
     if let Some(ref id) = retry_message_id {
@@ -563,8 +518,6 @@ struct ToolSetupInput<'a> {
     strict_isolation: bool,
     desktop_broker: bool,
     cancel: &'a Arc<AtomicBool>,
-    #[cfg(test)]
-    benchmark: Option<&'a local_model_benchmark::BenchmarkConfig>,
 }
 
 /// The tools offered to the model and the MCP servers that back some of them.
@@ -585,8 +538,6 @@ async fn prepare_tools(input: ToolSetupInput<'_>) -> ToolSetup {
         strict_isolation,
         desktop_broker,
         cancel,
-        #[cfg(test)]
-        benchmark,
     } = input;
     let mut tool_defs = build_agent_tool_definitions(session, owner_state, work_mode, has_index);
 
@@ -599,8 +550,6 @@ async fn prepare_tools(input: ToolSetupInput<'_>) -> ToolSetup {
     let use_mcp = !strict_isolation
         && work_mode == AgentWorkMode::Agent
         && session.permission_mode != PermissionMode::ReadOnly;
-    #[cfg(test)]
-    let use_mcp = use_mcp && benchmark.is_none();
     if use_mcp {
         connect_mcp_servers(
             session,
@@ -617,15 +566,6 @@ async fn prepare_tools(input: ToolSetupInput<'_>) -> ToolSetup {
                 && (!strict_isolation || isolated_agent_tool_allowed(name, desktop_broker))
         })
     });
-    #[cfg(test)]
-    if benchmark.is_some_and(|config| config.reduced_tools) {
-        tool_defs.retain(|tool| {
-            matches!(
-                tool["function"]["name"].as_str(),
-                Some("read_file" | "edit_file")
-            )
-        });
-    }
     ToolSetup {
         tool_defs,
         mcp_sessions,

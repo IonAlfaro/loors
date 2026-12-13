@@ -3,7 +3,6 @@ use super::*;
 /// Per-call inputs of `TurnLoop::run_tool_call`.
 pub(super) struct ToolCallInput<'a> {
     pub(super) assistant_msg_id: &'a String,
-    pub(super) benchmark_rejection: Option<String>,
     pub(super) call_id: &'a String,
     pub(super) needs_inspection: &'a bool,
     pub(super) parsed_res: Result<Value, serde_json::Error>,
@@ -33,7 +32,6 @@ where
     ) -> String {
         let ToolCallInput {
             assistant_msg_id,
-            benchmark_rejection,
             call_id,
             needs_inspection,
             parsed_res,
@@ -75,9 +73,6 @@ where
                     message
                 }
             };
-        }
-        if let Some(message) = benchmark_rejection {
-            return deny(denied, record, message);
         }
         if let Some(message) = self.denial_after_routing(permission, session, tc) {
             return deny(denied, record, message);
