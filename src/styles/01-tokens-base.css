@@ -91,14 +91,14 @@
   --md-on-error-container: #410002;
   --md-surface: #ffffff;
   --md-surface-container-lowest: #ffffff;
-  --md-surface-container-low: #f8f9fa;
-  --md-surface-container: #f0f2f4;
-  --md-surface-container-high: #e9ebee;
-  --md-surface-container-highest: #e1e3e6;
+  --md-surface-container-low: #f0f2f5;
+  --md-surface-container: #e9ecf0;
+  --md-surface-container-high: #e3e6ea;
+  --md-surface-container-highest: #dce0e5;
   --md-on-surface: #1f1f1f;
   --md-on-surface-variant: #444746;
   --md-outline: #747775;
-  --md-outline-variant: #c4c7c5;
+  --md-outline-variant: #c3c7cc;
   --md-inverse-surface: #303030;
   --md-inverse-on-surface: #f2f2f2;
 
@@ -175,7 +175,7 @@
   --fs-md: 14px; /* M3 body-medium, label-large */
   --fs-lg: 15px;
   --fs-xl: 18px;
-  --sans: "Roboto Flex", Roboto, "Google Sans Text", "Google Sans", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Noto Sans", sans-serif;
+  --sans: "Roboto Flex Variable", "Roboto Flex", Roboto, "Google Sans Text", "Google Sans", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Noto Sans", sans-serif;
   --font-sans: var(--sans);
   --mono: "JetBrains Mono Variable", "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
   --font-mono: var(--mono);

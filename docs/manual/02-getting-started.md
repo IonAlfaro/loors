@@ -5,10 +5,10 @@
 1. Download the installer for your system from the GitHub Releases page (Windows `.exe`, Linux `.AppImage`/`.deb`/`.rpm`; macOS builds are not published yet). Verify the signature; unsigned builds can trigger SmartScreen on Windows.
 2. On the welcome screen choose a model:
    - **Local**: install `llama.cpp` in one click (the GPU is detected), then download a GGUF model or reuse one you have.
-   - **API**: **Settings → APIs / Cloud**, pick a provider, paste a key or server URL and load its models. A key can be `${ENV_VAR}`.
+   - **API**: **Settings → Providers**, pick a provider, paste a key or server URL and load its models. A key can be `${ENV_VAR}`.
 3. Open **Agent Mode** (`Ctrl+1`) or **Workflow Studio** (`Ctrl+2`).
 
-Language (English or Spanish) and theme are in **Settings → General**. Settings tabs: General, Models, APIs / Cloud, MCP, Runtime, Updates.
+Language (English or Spanish) and theme are in **Settings → General**. Settings tabs: General; under Models, Local models, Providers and Local engine; MCP Servers; Updates.
 
 ## Your first workflow
 

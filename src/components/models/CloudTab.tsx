@@ -77,7 +77,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
               };
               const statusKind = isConnected ? "connected" : !prov.enabled && (hasKey || prov.models.length) ? "disabled" : hasKey ? "key" : "idle";
               const statusLabel = isConnected
-                ? (es ? `${prov.models.length} modelos` : `${prov.models.length} models`)
+                ? (es ? `${prov.models.length} ${prov.models.length === 1 ? "modelo" : "modelos"}` : `${prov.models.length} ${prov.models.length === 1 ? "model" : "models"}`)
                 : statusKind === "disabled"
                   ? (es ? "Desactivado" : "Disabled")
                   : statusKind === "key"
@@ -368,8 +368,8 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                   <span>
                     {connectedCount > 0
                       ? es
-                        ? `${connectedCount} conectado(s) · ${totalCloudModels} modelos disponibles`
-                        : `${connectedCount} connected · ${totalCloudModels} models available`
+                        ? `${connectedCount} ${connectedCount === 1 ? "conectado" : "conectados"} · ${totalCloudModels} ${totalCloudModels === 1 ? "modelo disponible" : "modelos disponibles"}`
+                        : `${connectedCount} connected · ${totalCloudModels} ${totalCloudModels === 1 ? "model" : "models"} available`
                       : es
                         ? "Conecta un proveedor con tu clave API o un endpoint local"
                         : "Connect a provider with your API key or a local endpoint"}
@@ -412,13 +412,13 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                   <div className="cloud-provider-list">{cloudList.map(renderProviderRow)}</div>
                 </section>
 
-                <section className="cloud-section">
+                {localList.length > 0 && <section className="cloud-section">
                   <h4 className="cloud-section-title">
                     <HardDrive size={14} />
                     <span>{es ? "Servidores locales" : "Local servers"}</span>
                   </h4>
                   <div className="cloud-provider-list">{localList.map(renderProviderRow)}</div>
-                </section>
+                </section>}
 
                 <section className="cloud-section">
                   <h4 className="cloud-section-title">

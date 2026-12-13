@@ -7,14 +7,17 @@ import { saveAgentAuxMap, makeSessionId, normWs, displaySessionTitle, saveStored
 import { useAgentEventStream } from "../useAgentEventStream";
 import type { AgentWorkspaceCore } from "./workspaceCore";
 
+/** Loors's own folders inside a project: .work holds a workflow's scratch runs, .loors its state. */
+const LOORS_PROJECT_FOLDERS = new Set([".work", ".loors"]);
+
 /**
- * Files that should not be offered for browsing or pinning: anything inside a dot-folder (.work holds
- * a workflow's scratch runs, .loors its internal state) and real `.env` files, whose secrets must
- * not end up in a model's context by one stray click. `.env.example`-style templates stay.
+ * Files that should not be offered for browsing or pinning: Loors's own folders and real `.env`
+ * files, whose secrets must not end up in a model's context by one stray click. `.env.example`-style
+ * templates stay. Other hidden files and folders are shown, so nothing left in a project is invisible.
  */
 function isHiddenProjectFile(rel: string): boolean {
   const parts = rel.split(/[\\/]/);
-  if (parts.slice(0, -1).some((part) => part.startsWith("."))) return true;
+  if (parts.slice(0, -1).some((part) => LOORS_PROJECT_FOLDERS.has(part))) return true;
   const name = parts[parts.length - 1] ?? "";
   return /^\.env(\..+)?$/i.test(name) && !/\.(example|sample|template)$/i.test(name);
 }

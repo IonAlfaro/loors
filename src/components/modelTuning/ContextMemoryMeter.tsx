@@ -1,48 +1,58 @@
-import { cacheGibAt, memoryFit, rescaleForCacheTypes } from "./kvMemory";
-import { KV_TYPES, type ModelTuningState } from "./useModelTuningState";
+import { cacheGibAt, memoryFit, rescaleForCacheTypes, type CacheTypes } from "./kvMemory";
+import type { ModelTuningState } from "./useModelTuningState";
+
+export const fmtGib = (gib: number) => (gib >= 10 ? gib.toFixed(0) : gib.toFixed(1));
 
 /**
- * What the chosen context will cost, right under the slider: a bar of weights + cache against the machine's
- * memory, the price of the usual context sizes, and what each cache quantization would save.
+ * What the cache costs per token and the fixed state a hybrid model keeps, or null when the model has no
+ * estimate. Shared by the memory meter and the cache precision choice.
  */
-export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
-  const { L, profile, patch, memory, maxModelCtx, weightsGb, totalRamGb, freeVramGb, profileReady, saving } = s;
+export function cacheCost(s: ModelTuningState) {
+  const { profile, memory, weightsGb, profileReady } = s;
   const exact = memory?.kvBytesPerToken ?? memory?.hybridAttentionKvBytesPerToken ?? null;
   const perToken = exact ?? memory?.approxKvBytesPerToken ?? null;
-  // An architecture Loors has no exact layout for gets an upper bound, shown as a range.
-  const approximate = exact == null && perToken != null;
   if (!profileReady || perToken == null || weightsGb == null) return null;
-
+  // An architecture Loors has no exact layout for gets an upper bound, shown as a range.
+  const approximate = exact == null;
   // A hybrid model also keeps a fixed recurrent state, whatever the context.
   const fixedBytes = memory?.kvBytesPerToken != null ? 0
     : approximate ? memory?.approxRecurrentReservedBytes ?? 0
     : memory?.recurrentReservedBytes ?? 0;
   const current = { k: profile.cacheTypeK, v: profile.cacheTypeV };
-  const cacheGib = cacheGibAt(perToken, fixedBytes, maxModelCtx);
+  const gibFor = (types: CacheTypes, contextTokens: number) =>
+    cacheGibAt(rescaleForCacheTypes(perToken, current, types), fixedBytes, contextTokens);
+  return { perToken, fixedBytes, approximate, weightsGb, gibFor, cacheGib: cacheGibAt(perToken, fixedBytes, s.maxModelCtx) };
+}
+
+/** Weights + cache for the chosen context against the machine's memory: a total, a legend and one bar. */
+export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
+  const { L, totalRamGb, freeVramGb, sharedGpuMemory } = s;
+  const cost = cacheCost(s);
+  if (!cost) return null;
+  const { approximate, weightsGb, cacheGib } = cost;
   const totalGib = weightsGb + cacheGib;
   const budgetGib = totalRamGb ?? 0;
   const fit = memoryFit(totalGib, budgetGib);
   const weightsShare = budgetGib ? Math.min(100, (weightsGb / budgetGib) * 100) : 0;
   const cacheShare = budgetGib ? Math.min(100 - weightsShare, (cacheGib / budgetGib) * 100) : 0;
-  const fmt = (gib: number) => (gib >= 10 ? gib.toFixed(0) : gib.toFixed(1));
-  const asCache = (types: { k: string; v: string }) => rescaleForCacheTypes(perToken, current, types);
-  const savedVsF16 = cacheGib - cacheGibAt(asCache({ k: "f16", v: "f16" }), fixedBytes, maxModelCtx);
 
   return (
     <div className="ctx-mem" data-fit={fit}>
       <div className="ctx-mem-head tabular-nums">
-        <span className="ctx-mem-total">{approximate ? "≤" : "≈"} {fmt(totalGib)} GiB</span>
-        <span className="ctx-mem-split">
-          {fmt(weightsGb)} {L("model", "modelo")} + {fmt(cacheGib)} {L("context", "contexto")}
-          {budgetGib > 0 && <> · {L("of", "de")} {fmt(budgetGib)} GiB RAM</>}
-        </span>
+        <span className="ctx-mem-total">{approximate ? "≤" : "≈"} {fmtGib(totalGib)} GiB</span>
+        {budgetGib > 0 && <span className="ctx-mem-split">{L("of", "de")} {fmtGib(budgetGib)} GiB RAM</span>}
       </div>
       {budgetGib > 0 && (
-        <div className="ctx-mem-track" role="img" aria-label={`${fmt(totalGib)} GiB / ${fmt(budgetGib)} GiB`}>
+        <div className="ctx-mem-track" role="img" aria-label={`${fmtGib(totalGib)} GiB / ${fmtGib(budgetGib)} GiB`}>
           <div className="ctx-mem-weights" style={{ width: `${weightsShare}%` }} />
           <div className="ctx-mem-cache" style={{ width: `${cacheShare}%` }} />
         </div>
       )}
+      <div className="ctx-mem-legend tabular-nums">
+        <span><i className="ctx-mem-dot is-weights" />{L("Model", "Modelo")} {fmtGib(weightsGb)} GiB</span>
+        <span><i className="ctx-mem-dot is-cache" />{L("Context cache", "Caché de contexto")} {fmtGib(cacheGib)} GiB</span>
+        {freeVramGb != null && <span className="ctx-mem-legend-end">{sharedGpuMemory ? L("Shared GPU memory free", "Memoria GPU compartida libre") : L("GPU free", "GPU libre")} {fmtGib(freeVramGb)} GiB</span>}
+      </div>
       {approximate && (
         <p className="context-hint">
           {L(
@@ -57,37 +67,6 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
             ? L("This will not fit in RAM alone. Lower the context, use a lighter cache, or offload to the GPU.", "No cabrá solo en RAM. Baja el contexto, usa una caché más ligera o descarga capas a la GPU.")
             : L("Little room left for the system and other apps.", "Queda poco margen para el sistema y otras aplicaciones.")}
         </p>
-      )}
-
-      <div className="ctx-mem-row">
-        <span className="ctx-mem-row-label">{L("Cache precision", "Precisión de la caché")}</span>
-        <div className="ctx-mem-chips">
-          {KV_TYPES.filter((type) => type !== "q5_0" && type !== "iq4_nl").map((type) => {
-            const gib = cacheGibAt(asCache({ k: type, v: type }), fixedBytes, maxModelCtx);
-            const active = profile.cacheTypeK === type && profile.cacheTypeV === type;
-            return (
-              <button
-                key={type}
-                type="button"
-                className={`ctx-mem-chip${active ? " active" : ""}`}
-                disabled={saving}
-                title={L("Applies to K and V", "Se aplica a K y V")}
-                onClick={() => patch({ cacheTypeK: type, cacheTypeV: type })}
-              >
-                <b>{type.toUpperCase()}</b>
-                <span className="tabular-nums">{fmt(gib)} GiB</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-      {savedVsF16 < -0.05 && (
-        <p className="context-hint">
-          {L("This cache precision saves", "Esta precisión de caché ahorra")} {fmt(-savedVsF16)} GiB {L("against F16, with a small loss of quality.", "frente a F16, con una ligera pérdida de calidad.")}
-        </p>
-      )}
-      {freeVramGb != null && (
-        <p className="context-hint">{L("Free GPU memory now", "Memoria de GPU libre ahora")}: {fmt(freeVramGb)} GiB. {L("Estimates cover weights and cache only.", "Las estimaciones cubren solo pesos y caché.")}</p>
       )}
     </div>
   );

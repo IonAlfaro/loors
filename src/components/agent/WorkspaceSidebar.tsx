@@ -2,6 +2,7 @@ import { PanelResizer } from "../PanelResizer";
 import { useContextMenu, type ContextMenuItem } from "../ContextMenu";
 import {
   Check,
+  ChevronRight,
   Copy,
   Folder,
   FolderOpen,
@@ -251,8 +252,9 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 return (
                   <div key={key} className="project-group">
                     <div
-                      className={`project-group-header ${isActiveProj ? "is-active" : ""}`}
+                      className={`project-group-header ${isActiveProj ? "is-active" : ""} ${isProjCollapsed ? "is-collapsed" : ""}`}
                       title={projPath}
+                      aria-expanded={!isProjCollapsed}
                       onContextMenu={(event) => contextMenu.open(event, projectMenuItems(projPath, projName))}
                       onClick={() =>
                         setCollapsedProjects((prev) => ({
@@ -261,6 +263,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                         }))
                       }
                     >
+                      <ChevronRight size={12} className="project-chevron" aria-hidden="true" />
                       <span className="project-folder-icon">
                         {isActiveProj ? <FolderOpen size={14} /> : <Folder size={14} />}
                       </span>

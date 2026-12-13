@@ -34,8 +34,15 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Software studio template**: a built-in harness that runs a project as a development studio: analyst (asks you questions through a form gate), architect, design approval, tests written first and locked by a baseline verifier, a project-manager-led team of developers and a reviewer, a repair loop against the tests and a final delivery approval.
 - **Tray and splash**: closing the window keeps Loors running in the system tray (Open / Quit menu) so triggers and workflows continue; a loading screen replaces the white flash on start.
 - **Research loop template**: a built-in harness that wires the verifier, parallel attempts, selection, stagnation pause and notebook report together.
+- **Provider usage**: the model menu shows what is left of an API or ChatGPT plan's rate limits, when it refills, and the requests and tokens used in the last hours.
+- **New logo and app icon**: an open ring with the agent at its end; it turns while an agent or a workflow runs. New installer images, favicon and README screenshots.
+- **Interface redesign**: chrome and sheet layout, one segmented-tab style, a collapsible sidebar in Agent Mode and a toggle for its right panel, live progress on running tools and prompt processing, bundled Roboto Flex font, settings as cards, studio nodes with accent strips, short motion on dialogs.
 
 ### Fixed
+- The Files panel shows dot folders (`.github`, `.vscode`…) again.
+- Light mode has enough contrast for text, borders and the workflow canvas.
+- Integrated AMD GPUs that Linux reports without a name (for example "AMD GPU (0x1586)") take the name from the CPU, and on shared-memory GPUs the free GPU memory and VRAM labels show the shared pool instead of 0 GiB.
+- The downloaded-model count no longer counts vision projectors; the engine chosen by Automatic shows as in use.
 - Opening a harness from the library, or importing, pasting or dropping one, replaced the active tab instead of opening a new one. A harness that was running lost its tab while its Run button still showed it as running. Each one now opens in its own tab; only the Workflow Designer's own proposals still rewrite the open harness.
 - The Files panel in Agent Mode listed only a handful of entries in large projects: it used the agent's `find_files` tool, which stops at 100 results in disk order. It now scans the project level by level (up to 5000 files), skipping hidden, dependency and build folders.
 - Opening, creating or importing a workflow in a tab no longer keeps the Workflow Designer conversation of the previous one, so its "Apply" buttons cannot be used on a different workflow.
@@ -49,6 +56,9 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Research store**: shared, append-only research state per run or campaign (claims, evidence, sources, dead ends, questions, scores) that every node and parallel branch can read through `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}`. This is the foundation for research harnesses; nodes that write to it come next.
 
 ### Changed
+- **Settings**: Models & AI, APIs / Cloud and Local runtime are now Local models, Providers and Local engine, grouped under Models. The Models button left the navigation rail; Settings and the model menu open the same pages.
+- **Model options**: memory, context, KV cache and performance in their own sections; one cache-precision choice instead of separate K and V lists (both stay in Advanced); GPU layers as Auto, All or Manual.
+- **New workflow and Workflow library** dialogs: describe-it first, fewer buttons, clearer import and export.
 - **Terminology, second pass**: the remaining "harness" wording in code comments, error messages, the manual and the contribution guides now says "workflow", the manual chapter is `04-workflow-studio.md`, and the contribution guide and docs call the assistant the Workflow Designer.
 - **Screenshots**: the README images are named after the Workflow Studio, the new-workflow dialog and the Workflow Designer.
 - `operator` is now its own role; it used to be an alias of `execute`.

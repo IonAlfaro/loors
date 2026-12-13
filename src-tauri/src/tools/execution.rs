@@ -323,9 +323,29 @@ pub const PROJECT_SCAN_MAX_FILES: usize = 5000;
 /// Most directory entries one scan reads before it stops (a guard for huge trees).
 const PROJECT_SCAN_MAX_ENTRIES: usize = 60_000;
 
+/// Hidden folders the Files panel leaves out: version control, Loors's own folders and the
+/// caches tools rebuild by themselves. Every other hidden folder is listed, so files left
+/// behind in a project (by a run, a script, a person) are never invisible.
+const SCAN_SKIPPED_HIDDEN_DIRS: &[&str] = &[
+    ".hg",
+    ".svn",
+    ".loors",
+    ".work",
+    ".gradle",
+    ".venv",
+    ".cache",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tox",
+    ".nuxt",
+    ".turbo",
+    ".parcel-cache",
+];
+
 /// Lists a project's files for the Files panel, breadth first, so the top levels are always
-/// present however large a subfolder is. Hidden folders (`.git`, `.gradle`...), dependency and
-/// build folders and symbolic links are skipped. `query` keeps the paths that contain it.
+/// present however large a subfolder is. Version control, dependency, build and cache folders
+/// and symbolic links are skipped. `query` keeps the paths that contain it.
 pub fn scan_project_files(workspace: &str, query: &str) -> Result<Vec<String>, String> {
     let root = workspace_root(workspace)?;
     let needle = query.trim().to_lowercase();
@@ -351,7 +371,9 @@ pub fn scan_project_files(workspace: &str, query: &str) -> Result<Vec<String>, S
             let name = entry.file_name().to_string_lossy().to_string();
             let path = entry.path();
             if kind.is_dir() {
-                if name.starts_with('.') || IGNORED_DIRS.iter().any(|d| *d == name) {
+                if IGNORED_DIRS.iter().any(|d| *d == name)
+                    || SCAN_SKIPPED_HIDDEN_DIRS.iter().any(|d| *d == name)
+                {
                     continue;
                 }
                 if depth < 12 {

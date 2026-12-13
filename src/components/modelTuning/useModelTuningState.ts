@@ -349,7 +349,12 @@ export function useModelTuningState() {
     compactPct,
     hostContextEstimate,
     totalRamGb,
-    freeVramGb: hw?.largest_free_vram_mb ? hw.largest_free_vram_mb / 1024 : null,
+    // On shared-memory chips (Strix Halo, Apple) the dedicated VRAM is a tiny carve-out; what the GPU
+    // can really use is the GTT pool, so that is the free GPU memory worth showing.
+    freeVramGb: hw?.shared_memory_likely
+      ? (hw.largest_free_gtt_mb != null ? hw.largest_free_gtt_mb / 1024 : null)
+      : (hw?.largest_free_vram_mb ? hw.largest_free_vram_mb / 1024 : null),
+    sharedGpuMemory: hw?.shared_memory_likely ?? false,
     weightsGb,
     estimatedKvGb,
     hasContextMeter,

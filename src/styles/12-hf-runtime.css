@@ -942,7 +942,7 @@
 }
 
 /* Workbench toggles (Files / Diff / Browser) as one segmented control */
-.agent-session-header .workbench-tab-group {
+:is(.agent-session-header, .workbench-panel-heading) .workbench-tab-group {
   display: inline-flex;
   padding: 2px;
   gap: 2px;
@@ -951,7 +951,7 @@
   border: 1px solid var(--border);
 }
 
-.agent-session-header .workbench-tab-btn {
+:is(.agent-session-header, .workbench-panel-heading) .workbench-tab-btn {
   height: 26px;
   padding: 0 10px;
   border: none;
@@ -962,10 +962,10 @@
   font-weight: 500;
 }
 
-.agent-session-header .workbench-tab-btn:hover { color: var(--text); }
+:is(.agent-session-header, .workbench-panel-heading) .workbench-tab-btn:hover { color: var(--text); }
 
-.agent-session-header .workbench-tab-btn[aria-pressed="true"],
-.agent-session-header .workbench-tab-btn.active {
+:is(.agent-session-header, .workbench-panel-heading) .workbench-tab-btn[aria-pressed="true"],
+:is(.agent-session-header, .workbench-panel-heading) .workbench-tab-btn.active {
   background: var(--panel);
   color: var(--text);
   box-shadow: inset 0 -2px var(--accent-fg);
@@ -997,4 +997,16 @@
 /* ---- Harness header: tabs + actions + Run --------------------------- */
 .harness-header {
   padding-left: 8px;
+}
+
+/* The mark's loop turns while an agent or a workflow runs */
+.loors-mark-loop {
+  transform-box: view-box;
+  transform-origin: 32px 32px;
+}
+.loors-mark.is-running .loors-mark-loop {
+  animation: loors-spin 1.6s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .loors-mark.is-running .loors-mark-loop { animation: none; }
 }

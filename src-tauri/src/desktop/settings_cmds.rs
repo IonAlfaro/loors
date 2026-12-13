@@ -143,6 +143,12 @@ pub(super) fn get_model_uses() -> Vec<inference::model_uses::ModelUse> {
     inference::model_uses::snapshot()
 }
 
+/// What each cloud provider has been used for lately (tokens by hour, rate limits, limits hit).
+#[tauri::command]
+pub(super) fn get_provider_usage() -> Vec<inference::cloud::ProviderUsage> {
+    inference::cloud::provider_usage()
+}
+
 #[tauri::command]
 pub(super) fn chatgpt_status() -> inference::cloud::ChatGptStatus {
     inference::cloud::chatgpt_status()

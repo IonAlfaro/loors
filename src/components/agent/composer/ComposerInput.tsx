@@ -12,6 +12,8 @@ import { MessageQueueTray, ReasoningEffortSelect } from "../../ChatActivity";
 import { type RuntimeBackendKind } from "../../../types/graph";
 import { invoke } from "../../../lib/bridge";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
+import { ProviderUsageSection } from "./ProviderUsageSection";
+import { cloudProviderOf, useProviderUsage } from "./providerUsage";
 
 
 /** Short name of a runtime backend for the chips. */
@@ -107,6 +109,10 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     contextHint,
     compactLabel,
   } = ctx;
+  const usageProviderId = cloudProviderOf(session.modelPath);
+  const usageProvider = cloudProviders.find((provider) => provider.id === usageProviderId);
+  const providerUsage = useProviderUsage(usageProviderId, compactPopoverOpen ? 5000 : 30000);
+  const limitReached = Boolean(providerUsage?.limitReached);
   return (
     <>
             <div className="floating-composer">
@@ -357,13 +363,14 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 <div className="composer-model-wrap" ref={compactPopoverRef}>
                   <button
                     type="button"
-                    className={`ctx-trigger-btn tabular-nums ${compactPopoverOpen ? "active" : ""}`}
+                    className={`ctx-trigger-btn tabular-nums ${compactPopoverOpen ? "active" : ""} ${limitReached ? "has-limit" : ""}`}
                     aria-expanded={compactPopoverOpen}
                     aria-label={locale === "es" ? "Ajustes de la conversación" : "Conversation settings"}
                     title={usage ? `${contextLabel} · ≈ ${formatTokens(usage.used_tokens)} / ${formatTokens(effectiveMaxTokens)} tokens` : contextLabel}
                     onClick={() => setCompactPopoverOpen((v) => !v)}
                   >
                     <Settings size={14} aria-hidden="true" />
+                    {limitReached && <span className="ctx-limit-dot" aria-hidden="true" />}
                   </button>
 
                   {compactPopoverOpen && (
@@ -373,7 +380,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       <section className="cs-section" data-level={contextLevel} title={contextHint}>
                         <div className="cs-section-label">{contextLabel}</div>
                         <div className="cs-usage tabular-nums">
-                          <span className="cs-usage-num">{usage ? formatTokens(usage.used_tokens) : "—"}</span>
+                          <span className="cs-usage-num">{formatTokens(usage?.used_tokens ?? 0)}</span>
                           {effectiveMaxTokens > 0 && <span className="cs-usage-max">/ {formatTokens(effectiveMaxTokens)} tokens</span>}
                           {effectiveMaxTokens > 0 && usage && <span className="cs-usage-pct">{Math.round(usedPct)}%</span>}
                         </div>
@@ -422,6 +429,10 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                           </div>
                         )}
                       </section>
+
+                      {usageProviderId && (
+                        <ProviderUsageSection usage={providerUsage} provider={usageProvider} locale={locale} />
+                      )}
 
                       <section className="cs-section">
                         <label className="cs-row cs-switch-row">

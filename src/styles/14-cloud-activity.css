@@ -1046,3 +1046,45 @@
 .cs-switch:focus-visible { outline: 2px solid var(--accent-fg); outline-offset: 2px; }
 .cs-limits .context-hint { margin-bottom: 4px; }
 .cs-limits fieldset { margin-top: 6px; }
+
+/* Provider usage in the conversation settings */
+.usage-section { display: grid; gap: 8px; }
+.usage-today { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.usage-today .cs-desc { flex-basis: 100%; }
+.usage-limit { display: grid; gap: 4px; }
+.usage-limit .context-track[data-low] .context-fill { background: var(--danger, #d93025); }
+.usage-alert {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--danger, #d93025) 12%, transparent);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+.usage-alert svg { flex: 0 0 auto; margin-top: 2px; color: var(--danger, #d93025); }
+.usage-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  color: var(--accent-fg, var(--accent));
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  text-decoration: none;
+}
+.usage-link:hover { text-decoration: underline; }
+.ctx-trigger-btn { position: relative; }
+.ctx-limit-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger, #d93025);
+  box-shadow: 0 0 0 2px var(--panel);
+}
+.cs-limits:not([open]) { gap: 0; }

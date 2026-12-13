@@ -12,8 +12,7 @@ const TRANSLATIONS = {
     "nav.library": "Library",
     "nav.run": "Run",
     "nav.stop": "Stop",
-    "nav.runtimeTooltip": "Local runtime (llama.cpp)",
-    "nav.modelsTooltip": "Local GGUF models, Hugging Face & Cloud APIs",
+    "nav.runtimeTooltip": "Local engine (llama.cpp)",
     "nav.updatesTooltip": "Check for Loors updates",
     "nav.languageTooltip": "Switch language (EN / ES)",
 
@@ -103,11 +102,11 @@ const TRANSLATIONS = {
     "suggest.free2": "Help me design a script or technical architecture step by step",
     "suggest.free3": "Analyze a file, PDF, or screenshot I attach here",
 
-    // Models & AI Modal
-    "models.title": "Models & AI",
+    // Local models
+    "models.title": "Local models",
     "models.tabLocal": "Downloaded",
     "models.tabDiscover": "Explore Hugging Face",
-    "models.tabCloud": "APIs / Cloud",
+    "models.tabCloud": "Providers",
     "models.rescan": "Rescan",
     "models.searchLocal": "Search local models (name, family or quantization Q4, Q8…)",
     "models.emptyLocal": "No local .gguf files yet",
@@ -140,7 +139,7 @@ const TRANSLATIONS = {
     "architect.readTools": "6 read-only tools",
 
     // Runtime Modal
-    "runtime.title": "Local Runtime (llama.cpp)",
+    "runtime.title": "Local engine (llama.cpp)",
     "runtime.backend": "Inference backend",
     "runtime.auto": "Automatic (recommended)",
     "runtime.install": "Download / Update llama.cpp",
@@ -159,11 +158,11 @@ const TRANSLATIONS = {
     "updates.downloading": "Downloading update…",
 
     // Library Modal
-    "library.title": "Workflow Library (.loors.json)",
+    "library.title": "Workflow library",
     "library.save": "Save to library",
     "library.export": "Export",
     "library.copyJson": "Copy JSON",
-    "library.import": "Import",
+    "library.import": "Import file",
     "library.localHeader": "LOCAL WORKFLOW LIBRARY",
     "library.emptyLocal": "You haven't saved any workflows to your local library yet. You can also drag and drop a .loors.json file directly onto the canvas.",
     "library.templatesHeader": "EXAMPLE TEMPLATES",
@@ -179,8 +178,7 @@ const TRANSLATIONS = {
     "nav.library": "Biblioteca",
     "nav.run": "Ejecutar",
     "nav.stop": "Detener",
-    "nav.runtimeTooltip": "Runtime local (llama.cpp)",
-    "nav.modelsTooltip": "Modelos GGUF locales, Hugging Face y APIs Cloud",
+    "nav.runtimeTooltip": "Motor local (llama.cpp)",
     "nav.updatesTooltip": "Buscar actualizaciones de Loors",
     "nav.languageTooltip": "Cambiar idioma (EN / ES)",
 
@@ -270,11 +268,11 @@ const TRANSLATIONS = {
     "suggest.free2": "Ayúdame a diseñar un script o arquitectura técnica paso a paso",
     "suggest.free3": "Analiza un archivo, PDF o captura que te adjunte aquí",
 
-    // Models & AI Modal
-    "models.title": "Modelos e IA",
+    // Local models
+    "models.title": "Modelos locales",
     "models.tabLocal": "Descargados",
     "models.tabDiscover": "Explorar Hugging Face",
-    "models.tabCloud": "APIs / Cloud",
+    "models.tabCloud": "Proveedores",
     "models.rescan": "Reescanear",
     "models.searchLocal": "Buscar entre tus modelos locales (nombre, familia o cuantización Q4, Q8…)",
     "models.emptyLocal": "No hay archivos .gguf locales todavía",
@@ -307,7 +305,7 @@ const TRANSLATIONS = {
     "architect.readTools": "6 herramientas de solo lectura",
 
     // Runtime Modal
-    "runtime.title": "Runtime local (llama.cpp)",
+    "runtime.title": "Motor local (llama.cpp)",
     "runtime.backend": "Backend de inferencia",
     "runtime.auto": "Automático (recomendado)",
     "runtime.install": "Descargar / Actualizar llama.cpp",
@@ -326,11 +324,11 @@ const TRANSLATIONS = {
     "updates.downloading": "Descargando actualización…",
 
     // Library Modal
-    "library.title": "Biblioteca de flujos de trabajo (.loors.json)",
+    "library.title": "Biblioteca de flujos de trabajo",
     "library.save": "Guardar en biblioteca",
     "library.export": "Exportar",
     "library.copyJson": "Copiar JSON",
-    "library.import": "Importar",
+    "library.import": "Importar archivo",
     "library.localHeader": "BIBLIOTECA LOCAL DE FLUJOS DE TRABAJO",
     "library.emptyLocal": "Aún no has guardado flujos de trabajo en tu biblioteca local. También puedes arrastrar y soltar un archivo .loors.json directamente sobre el canvas.",
     "library.templatesHeader": "PLANTILLAS DE EJEMPLO",
