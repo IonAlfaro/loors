@@ -1,1 +1,0 @@
-/plan Add a `--json` flag to the CLI in cli.js. With it, the word count is printed as JSON: `{"words": N, "lines": N, "chars": N}` on one line. Without the flag the output must stay exactly as it is now. Add a test for the new flag.

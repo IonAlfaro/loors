@@ -24,12 +24,12 @@ impl SwarmRun<'_> {
                 self.cfg.max_rounds
             ));
 
-            let (coord_prompt, settle_only) = self.coordinator_turn_prompt(round);
+            let coord_prompt = self.coordinator_turn_prompt(round);
             let coord_mentions = if self.cfg.auto_start && round == 1 {
                 // Fixed assignment: workers start from their own task, the coordinator does not rewrite it.
                 Vec::new()
             } else {
-                self.coordinator_turn(round, &coord_system, &coord_prompt, settle_only)
+                self.coordinator_turn(round, &coord_system, &coord_prompt)
                     .await?
             };
             self.coord_last_seq = self.board.latest_seq();
@@ -166,8 +166,9 @@ impl SwarmRun<'_> {
         resolved && self.board.duplicate_url_report().is_none()
     }
 
-    /// The coordinator's prompt for this round, and whether it should only settle (close) the swarm.
-    pub(super) fn coordinator_turn_prompt(&self, round: usize) -> (String, bool) {
+    /// The coordinator's prompt for this round; once every worker has reported it is asked to close
+    /// the swarm unless work is still missing.
+    pub(super) fn coordinator_turn_prompt(&self, round: usize) -> String {
         let cfg = self.cfg;
         let delta = self.board.read_since(self.coord_last_seq);
         let dup_report = self.board.duplicate_url_report();
@@ -191,7 +192,7 @@ impl SwarmRun<'_> {
                     "Start coordinating now: assign the initial tasks to your workers with `swarm_post`."
                 }
             );
-            return (prompt, settle_only);
+            return prompt;
         }
         let delta_text = if delta.is_empty() {
             "(No new messages since your last turn)".to_string()
@@ -202,7 +203,7 @@ impl SwarmRun<'_> {
             .map(|d| format!("\n\n## ⚠ Possible duplicates between desks (same URL)\nAssign each story to a single desk; tell the others to pick another lead or abstain before finishing:\n{d}"))
             .unwrap_or_default();
         let settle_note = if settle_only {
-            "\n\n## Closing\nAll desks have delivered and there are no duplicates. Do NOT write to the desks (you would wake their turns and they would change their leads): call `swarm_finish` now with the summary."
+            "\n\n## Closing\nEvery worker has reported and there are no duplicates. Having reported is not the same as being done: if the reports show the goal is met and verified, call `swarm_finish` now with the summary. If work is still missing or wrong, assign it with `swarm_post` and mention only the workers who must act; leave the others alone so they do not redo finished work."
         } else {
             ""
         };
@@ -220,7 +221,7 @@ impl SwarmRun<'_> {
                 ""
             }
         );
-        (prompt, settle_only)
+        prompt
     }
 
     /// Runs the coordinator's turn and returns the agents it mentioned.
@@ -229,7 +230,6 @@ impl SwarmRun<'_> {
         round: usize,
         system_prompt: &str,
         turn_prompt: &str,
-        settle_only: bool,
     ) -> Result<Vec<String>, String> {
         let can_finish = self.pending_workers.is_empty()
             && self.failed_workers.is_empty()
@@ -258,7 +258,9 @@ impl SwarmRun<'_> {
             6,
             &[],
             None,
-            settle_only,
+            // The coordinator may always wake a worker: once everyone has reported it is told to
+            // close if the goal is met, but work that is still missing must be able to go out.
+            false,
             &self.roster,
             &self.board,
             self.backend,

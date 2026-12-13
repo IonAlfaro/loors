@@ -1,1 +1,0 @@
-Email validation is duplicated in users.js and orders.js. Move it into a single new module, validation.js, that exports `isValidEmail`, and make both files use it. Behaviour must not change, and the tests (`node --test`) must keep passing.

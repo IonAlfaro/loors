@@ -1615,3 +1615,37 @@
   background: transparent;
   --logo-core: var(--md-on-surface);
 }
+
+/* Studio nodes: run state. The card styles above set border and shadow, so the
+   states are restated here: the running node gets a primary outline with a
+   breathing glow, a failed one a red outline, a paused one amber, a finished
+   one a quiet green edge. */
+:root[data-ui="modern"] .react-flow .loors-node.status-running {
+  border-color: var(--md-primary);
+  box-shadow: 0 0 0 2px var(--md-primary), 0 0 0 6px color-mix(in srgb, var(--md-primary) 18%, transparent), var(--elev-2);
+  animation: loors-node-running 1.6s ease-in-out infinite;
+}
+@keyframes loors-node-running {
+  50% {
+    box-shadow: 0 0 0 2px var(--md-primary), 0 0 0 9px color-mix(in srgb, var(--md-primary) 8%, transparent), var(--elev-2);
+  }
+}
+:root[data-ui="modern"] .react-flow .loors-node.status-error {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px var(--danger), var(--elev-1);
+}
+:root[data-ui="modern"] .react-flow .loors-node.status-paused {
+  border-color: var(--warning);
+  box-shadow: 0 0 0 2px var(--warning), 0 0 0 6px color-mix(in srgb, var(--warning) 16%, transparent), var(--elev-1);
+}
+:root[data-ui="modern"] .react-flow .loors-node.status-success {
+  border-color: color-mix(in srgb, var(--success) 70%, var(--md-outline-variant));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--success) 45%, transparent), var(--elev-1);
+}
+/* The strip keeps the node's colour, whatever the state */
+:root[data-ui="modern"] .react-flow .loors-node:is(.status-running, .status-error, .status-paused, .status-success) {
+  border-top-color: var(--node-accent, var(--md-outline-variant));
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-ui="modern"] .react-flow .loors-node.status-running { animation: none; }
+}

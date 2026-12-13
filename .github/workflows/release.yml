@@ -308,7 +308,20 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --tags --force
-          bash scripts/release-notes.sh "$TAG" > notes.md
+          # Notes from the conventional-commit subjects since the previous tag.
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)
+          subjects=$(git log --no-merges --format=%s "${prev:+$prev..}$TAG" | grep -vE '^chore(\(.*\))?: release ' || true)
+          section() { # title, regex of commit types
+            local lines
+            lines=$(grep -E "^($2)(\(.*\))?!?: " <<<"$subjects" | sed -E 's/^[a-z]+(\([^)]*\))?!?: //' | sed -E 's/^(.)/\u\1/' | sed 's/^/- /' || true)
+            [ -n "$lines" ] && printf '### %s\n%s\n\n' "$1" "$lines"
+            return 0
+          }
+          {
+            section "New" "feat"
+            section "Fixed" "fix"
+            section "Improved" "perf|refactor|style"
+          } > notes.md
           if [ -s notes.md ]; then
             printf 'Installers for Windows and Linux, and standalone `loors-cli` binaries.\n' >> notes.md
             gh release edit "$TAG" --notes-file notes.md

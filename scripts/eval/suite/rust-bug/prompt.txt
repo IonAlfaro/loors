@@ -1,1 +1,0 @@
-`cargo test` fails in this crate. Fix the duration parser so the tests pass, without changing what the tests expect.

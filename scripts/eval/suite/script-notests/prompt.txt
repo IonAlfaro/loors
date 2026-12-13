@@ -1,1 +1,0 @@
-Write a Python script, report.py, that reads data/sales.csv and prints the total revenue (quantity × unit_price) per region, highest first, one line per region formatted exactly like `North: 1234.50`. Rows with a missing or non-numeric quantity or price must be skipped. Make sure it works on the data in the project.

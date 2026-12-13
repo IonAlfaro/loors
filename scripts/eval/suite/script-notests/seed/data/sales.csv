@@ -1,8 +1,0 @@
-date,region,product,quantity,unit_price
-2026-01-02,North,widget,3,9.99
-2026-01-02,South,gadget,1,24.50
-2026-01-03,North,gadget,2,24.50
-2026-01-04,East,widget,10,9.99
-2026-01-04,South,widget,,9.99
-2026-01-05,West,gizmo,4,n/a
-2026-01-06,East,gizmo,1,120.00
