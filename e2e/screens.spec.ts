@@ -66,7 +66,7 @@ for (const theme of THEMES) {
 
       // Settings tabs and the models dialog
       await nav.getByRole("button", { name: "Settings" }).click();
-      for (const [i, tab] of ["General & Language", "Models & AI", "APIs / Cloud", "MCP Servers", "Local runtime", "Updates"].entries()) {
+      for (const [i, tab] of ["General & Language", "Local models", "Providers", "Local engine", "MCP Servers", "Updates"].entries()) {
         await page.getByRole("tab", { name: tab }).click();
         await shot(page, theme, width, `${String(8 + i).padStart(2, "0")}-settings-${tab.toLowerCase().replace(/[^a-z]+/g, "-")}`);
       }

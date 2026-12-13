@@ -267,7 +267,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
         <div className="io-modal-toolbar">
           <div className="io-current" role="group" aria-label={L("Open workflow", "Flujo abierto")}>
             <div className="io-current-info">
-              <span className="io-current-label">{L("Open workflow", "Flujo abierto")}</span>
+              <span className="io-current-label">{L("Open now", "Abierto ahora")}</span>
               <span className="io-current-name truncate-text" title={workflowName}>
                 {hasHarness ? workflowName || L("Untitled", "Sin título") : L("None open", "Ninguno abierto")}
               </span>
@@ -277,21 +277,13 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                 <Save size={14} />
                 <span>{t("library.save")}</span>
               </button>
-              <button type="button" className="btn-secondary" onClick={handleDownloadFile} disabled={exporting || !hasHarness}>
-                <Upload size={14} />
-                <span>{t("library.export")}</span>
+              <button type="button" className="icon-btn" title={t("library.export")} aria-label={t("library.export")} onClick={handleDownloadFile} disabled={exporting || !hasHarness}>
+                <Download size={16} />
               </button>
-              <button type="button" className="btn-secondary" onClick={handleCopyJson} disabled={!hasHarness}>
-                <ClipboardCopy size={14} />
-                <span>{t("library.copyJson")}</span>
+              <button type="button" className="icon-btn" title={t("library.copyJson")} aria-label={t("library.copyJson")} onClick={handleCopyJson} disabled={!hasHarness}>
+                <ClipboardCopy size={16} />
               </button>
             </div>
-            <span className="io-current-sep" aria-hidden="true" />
-            <button type="button" className="btn-secondary" onClick={() => fileRef.current?.click()}>
-              <Download size={14} />
-              <span>{t("library.import")}</span>
-            </button>
-            <input ref={fileRef} type="file" accept=".json,.loors.json" hidden onChange={handleImportFile} />
           </div>
 
           <div className="io-tabs-bar">
@@ -303,7 +295,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                 className={`io-tab-btn ${tab === "library" ? "active" : ""}`}
                 onClick={() => setTab("library")}
               >
-                <span>{L("My Workflows", "Mis flujos de trabajo")}</span>
+                <span>{L("My workflows", "Mis flujos")}</span>
                 <span className="io-tab-count">{savedList.length}</span>
               </button>
               <button
@@ -342,6 +334,11 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                 />
               </div>
             )}
+            <button type="button" className="btn-secondary io-import-btn" onClick={() => fileRef.current?.click()}>
+              <Upload size={14} />
+              <span>{t("library.import")}</span>
+            </button>
+            <input ref={fileRef} type="file" accept=".json,.loors.json" hidden onChange={handleImportFile} />
           </div>
         </div>
 
@@ -385,7 +382,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                       disabled={exporting}
                       onClick={() => handleExportFromLibrary(entry)}
                     >
-                      <Upload size={14} />
+                      <Download size={14} />
                     </button>
                     <button
                       type="button"
@@ -469,7 +466,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                   disabled={!pasteJson.trim()}
                   onClick={handleImportPaste}
                 >
-                  <Download size={14} />
+                  <Upload size={14} />
                   <span>{L("Import pasted JSON", "Importar JSON pegado")}</span>
                 </button>
               </div>
@@ -477,11 +474,6 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
           )}
         </div>
 
-        <div className="modal-footer io-modal-footer">
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            {L("Close", "Cerrar")}
-          </button>
-        </div>
       </div>
     </ModalBackdrop>
   );

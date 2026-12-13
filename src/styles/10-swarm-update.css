@@ -998,3 +998,4 @@
 .loors-node.is-wiring .loors-handle:not(.is-compatible, .connectingfrom) {
   opacity: 0.4;
 }
+.io-tabs-bar .io-search-box { margin-left: auto; }

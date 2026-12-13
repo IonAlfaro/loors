@@ -318,7 +318,9 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         {installed.length > 0 ? (
           <div className="rt-list">
             {installed.map((runtime) => {
-              const selected = selectedBackend === runtime.backend;
+              // With "Automatic", the engine the automatic choice resolves to is the one in use.
+              const selected = selectedBackend === runtime.backend
+                || (selectedBackend === "auto" && status?.auto_backend === runtime.backend);
               const previous = versions.filter((v) => v.backend === runtime.backend && !v.active);
               return (
                 <div key={runtime.backend} className={`rt-card ${selected ? "is-selected" : ""}`}>
@@ -430,7 +432,9 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
             <div>
               <dt><Gauge size={14} /> GPU</dt>
               {hardware.gpus.length ? hardware.gpus.map((gpu, index) => (
-                <dd key={index}>{gpu.name}{gpu.vram_mb ? ` · ${(gpu.vram_mb / 1024).toFixed(1)} GB VRAM` : ""}</dd>
+                <dd key={index}>{gpu.name}{hardware.shared_memory_likely
+                  ? ` · ${L("shared memory", "memoria compartida")}`
+                  : gpu.vram_mb ? ` · ${(gpu.vram_mb / 1024).toFixed(1)} GB VRAM` : ""}</dd>
               )) : <dd>{L("None detected", "No detectada")}</dd>}
             </div>
           </dl>

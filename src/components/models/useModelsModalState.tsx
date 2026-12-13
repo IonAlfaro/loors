@@ -522,9 +522,11 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
     : null;
   const gpuLabel = hardware?.gpus[0]
     ? `${hardware.gpus[0].name}${
-        hardware.gpus[0].vram_mb
-          ? ` (${Math.round(hardware.gpus[0].vram_mb / 1024)} GB VRAM)`
-          : ""
+        hardware.shared_memory_likely
+          ? ` · ${locale === "es" ? "memoria compartida" : "shared memory"}`
+          : hardware.gpus[0].vram_mb
+            ? ` (${Math.round(hardware.gpus[0].vram_mb / 1024)} GB VRAM)`
+            : ""
       }`
     : null;
 

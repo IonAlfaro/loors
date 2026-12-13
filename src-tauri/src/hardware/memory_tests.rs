@@ -198,3 +198,26 @@ fn shared_memory_is_a_platform_hint_not_a_vram_limit() {
         "x86_64"
     ));
 }
+
+#[test]
+fn an_unnamed_amd_igpu_takes_the_graphics_name_from_the_cpu_brand() {
+    let gpu = |name: &str| GpuInfo {
+        name: name.into(),
+        vendor: "AMD".into(),
+        vram_mb: Some(512),
+    };
+    let mut gpus = vec![gpu("AMD GPU (0x1586)")];
+    name_integrated_gpus("AMD RYZEN AI MAX+ 392 w/ Radeon 8060S", &mut gpus);
+    assert_eq!(gpus[0].name, "AMD Radeon 8060S");
+
+    // A name the driver gave, another CPU, or a second GPU are left alone.
+    let mut named = vec![gpu("AMD Radeon RX 7900 XTX")];
+    name_integrated_gpus("AMD Ryzen 9 7950X3D", &mut named);
+    assert_eq!(named[0].name, "AMD Radeon RX 7900 XTX");
+    let mut plain = vec![gpu("AMD GPU (0x744c)")];
+    name_integrated_gpus("AMD Ryzen 9 7950X3D", &mut plain);
+    assert_eq!(plain[0].name, "AMD GPU (0x744c)");
+    let mut two = vec![gpu("AMD GPU (0x1586)"), gpu("AMD GPU (0x744c)")];
+    name_integrated_gpus("AMD RYZEN AI MAX+ 392 w/ Radeon 8060S", &mut two);
+    assert_eq!(two[0].name, "AMD GPU (0x1586)");
+}

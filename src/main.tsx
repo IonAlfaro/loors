@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { PanelRoot } from "./components/PanelRoot";
 import "@fontsource-variable/jetbrains-mono";
+import "@fontsource-variable/roboto-flex";
 import "./index.css";
 import { initTheme } from "./lib/theme";
 import { installPopoverFit } from "./lib/popoverFit";

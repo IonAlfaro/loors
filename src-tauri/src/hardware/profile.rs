@@ -169,7 +169,8 @@ pub(super) fn detect_hardware_profile_uncached() -> HardwareProfile {
     let cpu_cores = sys.cpus().len();
     let total_ram_mb = sys.total_memory() / (1024 * 1024);
 
-    let gpus = detect_gpus();
+    let mut gpus = detect_gpus();
+    name_integrated_gpus(&cpu_brand, &mut gpus);
     let shared_memory_likely = likely_shared_memory(
         &cpu_brand,
         &gpus,
@@ -295,6 +296,21 @@ pub(crate) fn macos_process_footprint(pid: u32) -> Option<u64> {
     {
         let _ = pid;
         None
+    }
+}
+
+/// Linux leaves the product name of many AMD integrated GPUs empty, so detection falls back to
+/// "AMD GPU (0x1586)". The CPU brand of those chips names the graphics ("... w/ Radeon 8060S"):
+/// use it, which also lets the shared-memory hints below recognise the chip.
+pub(super) fn name_integrated_gpus(cpu: &str, gpus: &mut [GpuInfo]) {
+    let Some(at) = cpu.find(" w/ ") else { return };
+    let graphics = cpu[at + 4..].trim();
+    if !graphics.to_ascii_lowercase().starts_with("radeon") || gpus.len() != 1 {
+        return;
+    }
+    let gpu = &mut gpus[0];
+    if gpu.vendor == "AMD" && gpu.name.starts_with("AMD GPU (") {
+        gpu.name = format!("AMD {graphics}");
     }
 }
 

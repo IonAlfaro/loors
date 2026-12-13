@@ -695,19 +695,5 @@ input[type="checkbox"][role="switch"],
   border: 1px solid var(--tui-dim);
   background: var(--tui-block);
 }
-.loors-mark.is-running .loors-mark-dot {
-  animation: loors-chase 1.2s ease-in-out infinite;
-  animation-delay: calc(var(--i) * 75ms);
-}
-.loors-mark.is-running .loors-mark-head {
-  animation: loors-head 1.2s steps(2, end) infinite;
-}
-@keyframes loors-chase {
-  0%, 100% { opacity: 0.25; }
-  40% { opacity: 1; }
-}
-@keyframes loors-head {
-  50% { opacity: 0.45; }
-}
 
 

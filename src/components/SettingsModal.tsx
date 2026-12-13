@@ -1,5 +1,5 @@
 import { ModalBackdrop } from "./ModalBackdrop";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import {
   ArrowDownToLine,
   Boxes,
@@ -155,12 +155,15 @@ export function SettingsModal({
 
   if (!open) return null;
 
+  const modelsGroup = locale === "es" ? "Modelos" : "Models";
   const navItems: {
     id: SettingsTab;
     label: string;
     icon: React.ReactNode;
     badge?: string;
     menuLabel?: string;
+    /** Items of one group sit together under a small heading. */
+    group?: string;
   }[] = [
     {
       id: "general",
@@ -171,22 +174,25 @@ export function SettingsModal({
       id: "models",
       label: t("models.title"),
       icon: <Boxes size={16} />,
+      group: modelsGroup,
     },
     {
       id: "cloud",
       label: t("models.tabCloud"),
       icon: <Cloud size={16} />,
+      group: modelsGroup,
+    },
+    {
+      id: "runtime",
+      label: t("runtime.title"),
+      menuLabel: locale === "es" ? "Motor local" : "Local engine",
+      icon: <Cpu size={16} />,
+      group: modelsGroup,
     },
     {
       id: "mcp",
       label: locale === "es" ? "Servidores MCP" : "MCP Servers",
       icon: <PlugZap size={16} />,
-    },
-    {
-      id: "runtime",
-      label: t("runtime.title"),
-      menuLabel: locale === "es" ? "Runtime local" : "Local runtime",
-      icon: <Cpu size={16} />,
     },
     {
       id: "updates",
@@ -273,11 +279,14 @@ export function SettingsModal({
             setTab(target);
             event.currentTarget.querySelector<HTMLButtonElement>(`#settings-tab-${target}`)?.focus();
           }}>
-            {navItems.map((item) => {
+            {navItems.map((item, index) => {
               const active = tab === item.id;
+              const groupStarts = item.group && navItems[index - 1]?.group !== item.group;
+              const groupEnds = item.group && navItems[index + 1]?.group !== item.group;
               return (
+                <Fragment key={item.id}>
+                {groupStarts && <div className="settings-nav-group" role="presentation">{item.group}</div>}
                 <button
-                  key={item.id}
                   type="button"
                   role="tab"
                   id={`settings-tab-${item.id}`}
@@ -295,6 +304,8 @@ export function SettingsModal({
                     <span className="settings-nav-badge">{item.badge}</span>
                   )}
                 </button>
+                {groupEnds && <div className="settings-nav-sep" role="presentation" />}
+                </Fragment>
               );
             })}
           </nav>
@@ -329,9 +340,8 @@ export function SettingsModal({
 
                 <div className="settings-group settings-preference-row">
                   <div id="settings-theme-label" className="settings-group-title">
-                    {locale === "es" ? "Apariencia" : "Appearance"}
+                    {locale === "es" ? "Tema" : "Theme"}
                   </div>
-                  <div className="settings-choice-stack">
                   <div className="settings-lang-grid settings-theme-grid" role="group" aria-labelledby="settings-theme-label">
                     {themes.map((theme) => {
                       const active = themePreference === theme.id;
@@ -349,8 +359,13 @@ export function SettingsModal({
                       );
                     })}
                   </div>
-                  <div className="settings-lang-grid" role="group"
-                    aria-label={locale === "es" ? "Estilo" : "Style"}>
+                </div>
+
+                <div className="settings-group settings-preference-row">
+                  <div id="settings-style-label" className="settings-group-title">
+                    {locale === "es" ? "Estilo" : "Style"}
+                  </div>
+                  <div className="settings-lang-grid" role="group" aria-labelledby="settings-style-label">
                     {([
                       { id: "modern", label: locale === "es" ? "Moderno" : "Modern", icon: <Sparkles size={14} /> },
                       { id: "terminal", label: locale === "es" ? "Terminal" : "Terminal", icon: <SquareTerminal size={14} /> },
@@ -369,7 +384,6 @@ export function SettingsModal({
                         </button>
                       );
                     })}
-                  </div>
                   </div>
                 </div>
 

@@ -997,3 +997,54 @@
   font-size: var(--fs-xs);
   color: var(--muted);
 }
+
+/* Model options: sections */
+.sheet-modal:has(.tune-section) { width: min(600px, 94vw); }
+.sheet-body:has(.tune-section) { gap: 12px; }
+.tune-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px 16px;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+.tune-section-title {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--muted);
+}
+.tune-section .context-tuning-card { padding: 0; border: 0; background: none; box-shadow: none; }
+.tune-section .ctx-mem { margin: 0; padding: 0; border: 0; background: none; }
+.tune-section .sheet-mem:empty { display: none; }
+.tune-field { display: flex; flex-direction: column; gap: 8px; }
+.tune-slider-row { display: flex; align-items: center; gap: 12px; }
+.tune-slider-row .clean-slider { flex: 1; }
+.tune-choice-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.tune-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  text-align: left;
+  cursor: pointer;
+}
+.tune-choice b { color: var(--text); font-size: var(--fs-md); }
+.tune-choice:hover:not(:disabled) { border-color: var(--border-strong); }
+.tune-choice.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.tune-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
+.tune-switch-row > span { display: flex; flex-direction: column; gap: 2px; }
+.ctx-mem-track { background: color-mix(in srgb, var(--text) 10%, transparent); border: 0; }
+.ctx-mem-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: var(--fs-xs); color: var(--muted); }
+.ctx-mem-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.ctx-mem-legend-end { margin-left: auto; }
+.ctx-mem-dot { width: 8px; height: 8px; border-radius: 50%; }
+.ctx-mem-dot.is-weights { background: var(--accent); }
+.ctx-mem-dot.is-cache { background: var(--info); }

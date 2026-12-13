@@ -266,6 +266,7 @@ impl ResponsesStreamState {
             self.input_tokens.unwrap_or(0),
             output,
         );
+        super::usage::record_tokens(self.input_tokens.unwrap_or(0), output);
         let finish_reason = if self.truncated {
             "length"
         } else if self.tool_calls.is_empty() {

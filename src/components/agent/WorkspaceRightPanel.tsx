@@ -1,6 +1,6 @@
 import { AgentDiff } from "../AgentDiff";
 import { PanelResizer } from "../PanelResizer";
-import { Folder, GitBranch, Pin, RefreshCw, Search } from "lucide-react";
+import { Folder, GitBranch, Globe, Pin, RefreshCw, Search } from "lucide-react";
 import { InteractiveBrowserPane } from "../InteractiveBrowserPane";
 import { WorkspaceFileTree } from "../ChatActivity";
 import { useEffect, useState } from "react";
@@ -32,7 +32,7 @@ function useAgentUsingBrowser(running: boolean, browserCallRunning: boolean, fra
 }
 
 export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
-  const { locale, setRightPanelWidth, setDiffPanelWidth, setBrowserPanelWidth, session, rightPanelTab, workspaceFiles, fileScanState, setFileScanRevision, fileFilter, setFileFilter, selectedPreviewFile, setSelectedPreviewFile, selectedPreviewContent, gitDiffText, liveBrowserFrame, browserExpanded, setBrowserExpanded, rightPanelOpen, setRightPanelOpen, running, browserPanel, diffPanel, activePanelWidth, refreshWorkspaceDiff, activeSessionIdRef, sessionRef, togglePinFile, handlePreviewWorkspaceFile, activeWsShort } = ctx;
+  const { locale, t, handleOpenRightTab, setRightPanelWidth, setDiffPanelWidth, setBrowserPanelWidth, session, rightPanelTab, workspaceFiles, fileScanState, setFileScanRevision, fileFilter, setFileFilter, selectedPreviewFile, setSelectedPreviewFile, selectedPreviewContent, gitDiffText, liveBrowserFrame, browserExpanded, setBrowserExpanded, rightPanelOpen, setRightPanelOpen, running, browserPanel, diffPanel, activePanelWidth, refreshWorkspaceDiff, activeSessionIdRef, sessionRef, togglePinFile, handlePreviewWorkspaceFile, activeWsShort } = ctx;
   const lastCalls = session.messages[session.messages.length - 1]?.toolCalls ?? [];
   const agentUsingBrowser = useAgentUsingBrowser(
     running,
@@ -63,6 +63,29 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   minWidth: 0,
                 }}
               >
+              <div className="workbench-panel-heading">
+                <div className="workbench-tab-group" role="tablist" aria-label={locale === "es" ? "Panel del proyecto" : "Project panel"}>
+                  {([
+                    ["files", Folder, t("agent.files")],
+                    ["diff", GitBranch, t("agent.diff")],
+                    ["browser", Globe, t("agent.browser")],
+                  ] as const).map(([tab, Icon, label]) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      className={`workbench-tab-btn ${rightPanelTab === tab ? "active" : ""}`}
+                      aria-selected={rightPanelTab === tab}
+                      title={label}
+                      onClick={() => { if (rightPanelTab !== tab) void handleOpenRightTab(tab); }}
+                    >
+                      <Icon size={14} />
+                      <span>{label}</span>
+                      {tab === "browser" && liveBrowserFrame && <span className="mode-live-dot" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
               {rightPanelTab !== "browser" && (
               <div className="workbench-drawer-head">
                 <div className="workbench-drawer-title">
@@ -77,14 +100,19 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   {rightPanelTab === "diff" && (
                     <>
                       <GitBranch size={14} />
-                      <span>Git Diff · {activeWsShort}</span>
+                      <span>{locale === "es" ? "Cambios" : "Changes"} · {activeWsShort}</span>
                     </>
                   )}
                 </div>
                 {rightPanelTab === "files" && session.workspace && session.workspace !== "." && (
                   <div className="workbench-file-controls">
-                    {fileScanState === "ready" && <span>{workspaceFiles.length >= 5000 ? "5000+" : workspaceFiles.length}</span>}
-                    <button type="button" className="btn-mini"
+                    {fileScanState === "ready" && (
+                      <span className="workbench-file-count tabular-nums">
+                        {workspaceFiles.length >= 5000 ? "5000+" : workspaceFiles.length.toLocaleString(locale)}{" "}
+                        {locale === "es" ? (workspaceFiles.length === 1 ? "archivo" : "archivos") : (workspaceFiles.length === 1 ? "file" : "files")}
+                      </span>
+                    )}
+                    <button type="button" className="icon-btn"
                       aria-label={locale === "es" ? "Actualizar archivos" : "Refresh files"}
                       title={locale === "es" ? "Actualizar archivos" : "Refresh files"}
                       onClick={() => setFileScanRevision(value => value + 1)}>

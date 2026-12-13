@@ -6,6 +6,7 @@ import { LocalTab } from "./models/LocalTab";
 import { DiscoverTab } from "./models/DiscoverTab";
 import type { ModelsModalProps } from "./models/modelsHelpers";
 import { Notice } from "./Notice";
+import { parseGgufMetadata } from "../types/graph";
 
 export function ModelsModal({
   open,
@@ -33,6 +34,8 @@ export function ModelsModal({
     fmtBudget,
     dxgiDetails,
   } = state;
+  // Vision projectors are add-ons of a model, not models: they do not count.
+  const modelCount = localModels.filter((m) => !parseGgufMetadata(m.path, undefined, m.architecture, m.is_projector).isMmproj).length;
 
   const content = (
     <>
@@ -67,7 +70,7 @@ export function ModelsModal({
             >
               <HardDrive size={14} />
               <span>{t("models.tabLocal")}</span>
-              <span className="hub-tab-count">{hasScannedLocal ? localModels.length : "…"}</span>
+              <span className="hub-tab-count">{hasScannedLocal ? modelCount : "…"}</span>
             </button>
             <button
               type="button"
@@ -110,7 +113,7 @@ export function ModelsModal({
             >
               <HardDrive size={14} />
               <span>{t("models.tabLocal")}</span>
-              <span className="hub-tab-count">{hasScannedLocal ? localModels.length : "…"}</span>
+              <span className="hub-tab-count">{hasScannedLocal ? modelCount : "…"}</span>
             </button>
             <button
               type="button"
@@ -149,7 +152,7 @@ export function ModelsModal({
   }
 
   return (
-    <ModalBackdrop label={locale === "es" ? "Modelos e IA" : "Models & AI"} onClose={onClose}>
+    <ModalBackdrop label={t("models.title")} onClose={onClose}>
       <div
         className="modal-card modal-hub"
         onClick={(e) => e.stopPropagation()}

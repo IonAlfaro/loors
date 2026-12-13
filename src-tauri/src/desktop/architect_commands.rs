@@ -469,6 +469,7 @@ pub(crate) fn run() {
             save_cloud_providers,
             fetch_cloud_provider_models,
             chatgpt_status,
+            get_provider_usage,
             chatgpt_sign_in,
             chatgpt_cancel_sign_in,
             chatgpt_sign_out,

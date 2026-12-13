@@ -1,6 +1,4 @@
 import type { ModelTuningState } from "./useModelTuningState";
-import { KV_TYPES } from "./useModelTuningState";
-import { ContextMemoryMeter } from "./ContextMemoryMeter";
 
 export function ContextCard({ s }: { s: ModelTuningState }) {
   const {
@@ -15,7 +13,6 @@ export function ContextCard({ s }: { s: ModelTuningState }) {
     profileReady,
     compactTokens,
     compactPct,
-    vForcedFa,
   } = s;
   return (
     <>
@@ -49,8 +46,7 @@ export function ContextCard({ s }: { s: ModelTuningState }) {
                 disabled={!profileReady || saving}
                 onChange={(e) => patch({ contextSize: Number(e.target.value) })}
               />
-              <p className="context-hint">{L("Total llama.cpp capacity for input and output. Auto sets the size based on RAM.", "Capacidad total de entrada y respuesta de llama.cpp. Auto ajusta el tamaño según la RAM.")}</p>
-              <ContextMemoryMeter s={s} />
+              <p className="context-hint">{L("Room for the conversation and the reply. Auto sizes it to the memory you have.", "Espacio para la conversación y la respuesta. Auto lo ajusta a la memoria disponible.")}</p>
             </div>
 
             <div className="sheet-row-stack">
@@ -121,109 +117,6 @@ export function ContextCard({ s }: { s: ModelTuningState }) {
             </div>
           </div>
 
-          {/* KV Cache K / V */}
-          <div className="sheet-row">
-            <span className="sheet-label">KV Cache K</span>
-            <div className="seg-group">
-              {KV_TYPES.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`seg-item ${profile.cacheTypeK === k ? "active" : ""}`}
-                  onClick={() => patch({ cacheTypeK: k })}
-                >
-                  {k.toUpperCase()}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="sheet-row">
-            <span className="sheet-label">KV Cache V</span>
-            <div className="seg-group">
-              {KV_TYPES.map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`seg-item ${profile.cacheTypeV === k ? "active" : ""}`}
-                  onClick={() => patch({ cacheTypeV: k })}
-                >
-                  {k.toUpperCase()}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Flash Attention */}
-          <div className="sheet-row">
-            <div>
-              <span className="sheet-label">Flash Attention</span>
-              {vForcedFa && (
-                <span className="sheet-hint">{L("Required with quantized V cache", "Necesario con Cache V cuantizado")}</span>
-              )}
-            </div>
-            <input
-              type="checkbox"
-              className="clean-checkbox"
-              aria-label="Flash Attention"
-              checked={profile.flashAttn}
-              disabled={vForcedFa}
-              onChange={(e) => patch({ flashAttn: e.target.checked })}
-            />
-          </div>
-
-          {/* GPU Layers */}
-          <div className="sheet-row-stack">
-            <div className="sheet-row-top">
-              <label className="sheet-label" htmlFor="model-gpu-layers">{L("GPU layers (-ngl)", "Capas en GPU (-ngl)")}</label>
-              <div className="sheet-inline-val">
-                <button type="button"
-                  className={`sheet-pill-toggle ${profile.gpuLayers === -2 ? "active" : ""}`}
-                  onClick={() => patch({ gpuLayers: -2 })}>
-                  {L("Auto", "Auto")}
-                </button>
-                <button type="button"
-                  className={`sheet-pill-toggle ${profile.gpuLayers === -1 ? "active" : ""}`}
-                  onClick={() => patch({ gpuLayers: -1 })}>
-                  {L("All", "Todas")}
-                </button>
-                <span className="sheet-readout tabular-nums">
-                  {profile.gpuLayers === -2 ? "Auto" : profile.gpuLayers === -1 ? L("All", "Todas") : profile.gpuLayers}
-                </span>
-              </div>
-            </div>
-            <input
-              type="range"
-              id="model-gpu-layers"
-              className="clean-slider"
-              min="0"
-              max="128"
-              step="1"
-              value={profile.gpuLayers < 0 ? 128 : profile.gpuLayers}
-              onChange={(e) => patch({ gpuLayers: Number(e.target.value) })}
-            />
-            <p className="context-hint">{L("Auto uses llama.cpp memory fitting when supported. Older runtimes use the legacy GPU setting. Manual layer counts and explicit context are preserved.", "Auto utiliza el ajuste de memoria de llama.cpp cuando está disponible. Los runtimes antiguos usan el ajuste anterior. Se conservan las capas manuales y el contexto explícito.")}</p>
-          </div>
-
-          {/* Temperature */}
-          <div className="sheet-row-stack">
-            <div className="sheet-row-top">
-              <label className="sheet-label" htmlFor="model-temperature">{L("Temperature", "Temperatura")}</label>
-              <span className="sheet-readout tabular-nums">
-                {profile.temperature.toFixed(2)}
-              </span>
-            </div>
-            <input
-              type="range"
-              id="model-temperature"
-              className="clean-slider"
-              min="0"
-              max="1.5"
-              step="0.05"
-              value={profile.temperature}
-              onChange={(e) => patch({ temperature: Number(e.target.value) })}
-            />
-          </div>
     </>
   );
 }

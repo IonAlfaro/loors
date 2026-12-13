@@ -207,28 +207,39 @@ where
                 }
             }
         };
-        if plan {
-            stream_chatgpt_plan(&api_key, &model_id, request, cancel, &mut restoring).await?
-        } else if provider.kind == "anthropic" {
-            stream_anthropic(
-                &base_url,
-                &api_key,
-                &model_id,
-                request,
-                cancel,
-                &mut restoring,
-            )
-            .await?
-        } else {
-            stream_openai_compat(
-                &base_url,
-                &api_key,
-                &model_id,
-                request,
-                cancel,
-                &mut restoring,
-            )
-            .await?
+        let call = async {
+            if plan {
+                stream_chatgpt_plan(&api_key, &model_id, request, cancel, &mut restoring).await
+            } else if provider.kind == "anthropic" {
+                stream_anthropic(
+                    &base_url,
+                    &api_key,
+                    &model_id,
+                    request,
+                    cancel,
+                    &mut restoring,
+                )
+                .await
+            } else {
+                stream_openai_compat(
+                    &base_url,
+                    &api_key,
+                    &model_id,
+                    request,
+                    cancel,
+                    &mut restoring,
+                )
+                .await
+            }
+        };
+        match super::usage::with_provider(&provider.id, call).await {
+            Ok(response) => response,
+            Err(error) => {
+                if super::usage::is_limit_error(&error) {
+                    super::usage::record_limit_reached(&provider.id, &error);
+                }
+                return Err(error);
+            }
         }
     };
     if !pii_map.is_empty() {

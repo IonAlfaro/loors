@@ -32,6 +32,7 @@ mod retry;
 mod stream;
 #[cfg(test)]
 mod tests;
+mod usage;
 #[cfg_attr(not(feature = "desktop"), allow(unused_imports))]
 pub use self::chatgpt_auth::{
     cancel_chatgpt_sign_in, chatgpt_access_token, chatgpt_sign_in, chatgpt_sign_out,
@@ -40,3 +41,5 @@ pub use self::chatgpt_auth::{
 use self::responses::*;
 pub use self::retry::*;
 pub use self::stream::*;
+#[cfg_attr(not(feature = "desktop"), allow(unused_imports))]
+pub use self::usage::{provider_usage, ProviderUsage};

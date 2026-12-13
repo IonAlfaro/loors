@@ -1,8 +1,11 @@
 import { ModalBackdrop } from "./ModalBackdrop";
 import { Trash2, X } from "lucide-react";
-import { isCloudModelPath } from "../types/graph";
+import { isCloudModelPath, parseGgufMetadata } from "../types/graph";
 import { MemoryEstimate } from "./modelTuning/MemoryEstimate";
 import { ContextCard } from "./modelTuning/ContextCard";
+import { ContextMemoryMeter } from "./modelTuning/ContextMemoryMeter";
+import { CacheSection } from "./modelTuning/CacheSection";
+import { PerformanceSection } from "./modelTuning/PerformanceSection";
 import { AdvancedSettings } from "./modelTuning/AdvancedSettings";
 import { useModelTuningState } from "./modelTuning/useModelTuningState";
 
@@ -117,24 +120,42 @@ export function ModelTuningModal() {
                 disabled={saving}
                 onChange={(e) => setActivePath(e.target.value)}
               >
-                {mainModels.map((m) => (
-                  <option key={m.path} value={m.path}>
-                    {m.name} ({(m.size_mb / 1024).toFixed(1)} GB)
-                  </option>
-                ))}
+                {mainModels.map((m) => {
+                  const meta = parseGgufMetadata(m.path, undefined, m.architecture, m.is_projector);
+                  return (
+                    <option key={m.path} value={m.path}>
+                      {meta.baseName} · {meta.quant} · {(m.size_mb / 1024).toFixed(1)} GB
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}
 
-          {/* Slim Memory Estimate */}
-          <MemoryEstimate s={state} />
-          <div className="sheet-divider" />
+          <section className="tune-section" aria-label={L("Memory", "Memoria")}>
+            <h4 className="tune-section-title">{L("Memory", "Memoria")}</h4>
+            <ContextMemoryMeter s={state} />
+            <MemoryEstimate s={state} />
+          </section>
 
-          <ContextCard s={state} />
+          <section className="tune-section" aria-label={L("Context", "Contexto")}>
+            <h4 className="tune-section-title">{L("Context", "Contexto")}</h4>
+            <ContextCard s={state} />
+          </section>
+
+          <section className="tune-section" aria-label={L("KV cache", "Caché KV")}>
+            <h4 className="tune-section-title">{L("KV cache", "Caché KV")}</h4>
+            <CacheSection s={state} />
+          </section>
+
+          <section className="tune-section" aria-label={L("Performance", "Rendimiento")}>
+            <h4 className="tune-section-title">{L("Performance", "Rendimiento")}</h4>
+            <PerformanceSection s={state} />
+          </section>
 
           <AdvancedSettings s={state} />
 
-              {statusMsg && <div className="sheet-status" role="status">{statusMsg}</div>}
+          {statusMsg && <div className="sheet-status" role="status">{statusMsg}</div>}
         </div>
 
         <div className="sheet-footer">
@@ -152,17 +173,10 @@ export function ModelTuningModal() {
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => openTuningModal(null)}
-            >
-              {L("Close", "Cerrar")}
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
               disabled={saving || !profileReady}
               onClick={() => void handleSave(false)}
             >
-              {L("Save profile", "Guardar")}
+              {L("Save", "Guardar")}
             </button>
             <button
               type="button"

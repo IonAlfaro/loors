@@ -343,42 +343,41 @@
   justify-content: flex-end;
 }
 
-/* ---- Tabs: Inspector / Workflow designer, Studio tabs --------------------- */
+/* ---- Inspector / Workflow designer: the same segmented buttons as
+   Files / Diff / Browser, so both side panels switch views alike ---------- */
 :root[data-ui="modern"] .right-panel-tabs {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  display: inline-flex;
+  align-self: center;
+  gap: 0;
   padding: 0;
-  gap: 4px;
-  align-self: stretch;
+  border: 1px solid var(--md-outline);
+  border-radius: var(--r-pill);
+  background: transparent;
+  overflow: hidden;
 }
 :root[data-ui="modern"] .right-panel-tab {
   position: relative;
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--md-on-surface-variant);
+  color: var(--md-on-surface);
   font-weight: 500;
   box-shadow: none;
 }
-:root[data-ui="modern"] .right-panel-tab:hover {
+:root[data-ui="modern"] .right-panel-tab + .right-panel-tab {
+  border-left: 1px solid var(--md-outline);
+}
+:root[data-ui="modern"] .right-panel-tab:hover:not(:disabled) {
   background: var(--state-hover);
   color: var(--md-on-surface);
 }
 :root[data-ui="modern"] .right-panel-tab.active {
-  background: transparent;
-  color: var(--md-primary);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
   box-shadow: none;
 }
 :root[data-ui="modern"] .right-panel-tab.active::after {
-  content: "";
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 0;
-  height: 3px;
-  border-radius: 3px 3px 0 0;
-  background: var(--md-primary);
+  content: none;
 }
 :root[data-ui="modern"] .hub-tab-btn {
   border-radius: var(--r-pill);
@@ -895,4 +894,724 @@
 /* Headers sit on the surface of the area they head */
 :root[data-ui="modern"] :is(.agent-session-header, .harness-header) {
   background: var(--md-surface);
+}
+
+/* Light theme: a soft grey page and white things on it (nodes, panels,
+   fields), so the canvas and cards do not melt into one white sheet */
+:root[data-theme="light"][data-ui="modern"] .loors-canvas {
+  background: var(--md-surface-container-low);
+  --xy-background-pattern-color: var(--md-outline-variant);
+  --xy-background-pattern-dots-color-default: var(--md-outline-variant);
+}
+:root[data-theme="light"][data-ui="modern"] .loors-node {
+  background: var(--md-surface-container-lowest);
+}
+
+/* =====================================================================
+   Layout: a chrome and sheets. The rail and the sidebars share one tone
+   (the chrome); what you work on (the conversation, the canvas, the side
+   panel) sits on rounded sheets above it. Structure without lines.
+   ===================================================================== */
+:root[data-ui="modern"] {
+  --chrome: var(--md-surface-container-low);
+  --sheet: var(--md-surface);
+  --sheet-r: 16px;
+  --sheet-gap: 8px;
+  --canvas-bg: var(--md-surface);
+}
+:root[data-theme="light"][data-ui="modern"] {
+  --chrome: #eef1f5;
+  --sheet: #ffffff;
+  --canvas-bg: #f7f8fa;
+}
+:root[data-ui="modern"] :is(.loors-shell, .agent-mode-shell, .agent-workspace-root, .loors-workspace) {
+  background: var(--chrome);
+}
+:root[data-ui="modern"] :is(.app-rail, .agent-sidebar, .loors-sidebar) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+:root[data-ui="modern"] :is(.agent-main-col, .loors-center, .loors-right-panel) {
+  margin: var(--sheet-gap) var(--sheet-gap) var(--sheet-gap) 0;
+  border-radius: var(--sheet-r);
+  background: var(--sheet);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  overflow: hidden;
+  min-height: 0;
+}
+:root[data-ui="modern"] .loors-right-panel {
+  border-left: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+}
+:root[data-ui="modern"] :is(.agent-session-header, .harness-header, .right-panel-heading, .console-panel, .console-bar) {
+  background: transparent;
+}
+:root[data-ui="modern"] .loors-canvas,
+:root[data-theme="light"][data-ui="modern"] .loors-canvas {
+  background: var(--canvas-bg);
+}
+:root[data-ui="modern"] .loors-inspector {
+  background: transparent;
+}
+
+/* Sheets in a grid or a full-height column: their margin must not push them
+   past the window */
+:root[data-ui="modern"] :is(.loors-center, .loors-right-panel) {
+  height: auto;
+  align-self: stretch;
+}
+/* Studio sidebar search: a pill field on the chrome, no white strip */
+:root[data-ui="modern"] .loors-sidebar .sidebar-search {
+  background: var(--chrome);
+  border-bottom: 0;
+}
+:root[data-ui="modern"] .loors-sidebar .sidebar-search input {
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--md-surface-container-high);
+}
+:root[data-theme="light"][data-ui="modern"] .loors-sidebar .sidebar-search input {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px var(--md-outline-variant);
+}
+:root[data-ui="modern"] .loors-sidebar .sidebar-search input:focus {
+  box-shadow: inset 0 0 0 2px var(--md-primary);
+}
+
+/* Composer: a card that floats over the conversation; the controls inside are
+   quiet text chips, so the text you write is what stands out */
+:root[data-theme="light"][data-ui="modern"] .floating-composer {
+  background: #ffffff;
+  box-shadow: 0 0 0 1px var(--md-outline-variant), 0 4px 16px rgb(16 24 40 / 0.08);
+}
+:root[data-theme="light"][data-ui="modern"] .floating-composer:focus-within {
+  box-shadow: 0 0 0 1px var(--md-outline), 0 6px 20px rgb(16 24 40 / 0.10);
+}
+:root[data-ui="modern"] :is(.composer-model-btn, .effort-pill-btn) {
+  border-color: transparent;
+  border-radius: var(--r-pill);
+}
+:root[data-ui="modern"] .composer-bar :is(.composer-model-btn, .effort-pill-btn):hover:not(:disabled) {
+  border-color: transparent;
+}
+:root[data-ui="modern"] .composer-env-pill {
+  border-color: transparent;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font-weight: 500;
+}
+:root[data-ui="modern"] .composer-env-pill:hover:not(:disabled) {
+  background: var(--state-hover);
+  border-color: transparent;
+  color: var(--md-on-surface);
+}
+/* The rail is focused by code when switching modes: show the ring only to
+   keyboard users on a button that is not already marked as current */
+:root[data-ui="modern"] .app-rail-btn.active:focus-visible {
+  outline: none;
+}
+
+/* Dark theme: a calmer bubble for your messages (a hint of the primary over
+   the raised surface), so long conversations are not a wall of saturated blue */
+:root[data-theme="dark"][data-ui="modern"] .agent-user-bubble {
+  background: color-mix(in srgb, var(--md-primary) 16%, var(--md-surface-container-high));
+  color: var(--md-on-surface);
+}
+/* Starting points in an empty conversation: filled tonal cards, no outline */
+:root[data-ui="modern"] .zero-suggestion-btn {
+  border-color: transparent;
+  border-radius: var(--r-md);
+  background: var(--chrome);
+  color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .zero-suggestion-btn:hover {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--md-on-surface) 6%, var(--chrome));
+}
+
+/* Agent: the conversation (with its header) and the Files / Diff / Browser
+   panel are two sheets side by side, like the canvas and the inspector */
+:root[data-ui="modern"] .agent-main-col {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+:root[data-ui="modern"] .agent-body-split {
+  padding: var(--sheet-gap) var(--sheet-gap) var(--sheet-gap) 0;
+  gap: 0;
+  min-height: 0;
+  height: 100%;
+}
+:root[data-ui="modern"] :is(.agent-workspace-root .agent-chat-column, .agent-workspace-root .agent-workbench-drawer) {
+  border-radius: var(--sheet-r);
+  background: var(--sheet);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  overflow: hidden;
+  min-height: 0;
+}
+:root[data-ui="modern"] .agent-workspace-root .agent-workbench-drawer {
+  margin-left: 2px;
+}
+:root[data-ui="modern"] .workbench-drawer-head {
+  height: var(--header-h);
+  min-height: var(--header-h);
+  border-bottom: 0;
+  background: transparent;
+  padding: 0 12px 0 16px;
+}
+/* The panel's filter: one pill field, the input inside it borderless */
+:root[data-ui="modern"] .workbench-search-bar {
+  margin: 0 12px 8px;
+  padding: 0 12px;
+  height: 34px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--chrome);
+}
+:root[data-ui="modern"] .workbench-search-bar:focus-within {
+  box-shadow: inset 0 0 0 2px var(--md-primary);
+}
+:root[data-ui="modern"] .workbench-search-bar input,
+:root[data-ui="modern"] .workbench-search-bar input:focus {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  height: auto;
+}
+/* The panel's own heading holds its views, as the Inspector does in Studio */
+.workbench-panel-heading {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: var(--header-h);
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+:root[data-ui="modern"] .workbench-panel-heading {
+  border-bottom: 0;
+}
+:root[data-ui="modern"] .workbench-drawer-head {
+  height: 34px;
+  min-height: 34px;
+}
+/* Files / Diff / Browser span the panel, buttons of equal width, as the
+   Inspector / Workflow designer tabs do in Studio */
+.workbench-panel-heading .workbench-tab-group {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.workbench-panel-heading .workbench-tab-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  justify-content: center;
+}
+
+/* =====================================================================
+   Work in progress: the agent must look alive while it works
+   ===================================================================== */
+/* M3 linear progress: a rounded track and indicator in the primary colour */
+:root[data-ui="modern"] .agent-workspace-root .agent-prompt-progress-bar {
+  align-self: center;
+  background: color-mix(in srgb, var(--md-primary) 18%, transparent);
+}
+:root[data-ui="modern"] .agent-workspace-root .agent-prompt-progress-bar > span {
+  background: var(--md-primary);
+}
+.agent-workspace-root .agent-prompt-progress-bar.is-indeterminate {
+  position: relative;
+}
+.agent-workspace-root .agent-prompt-progress-bar.is-indeterminate > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
+  animation: loors-indeterminate 1.4s var(--ease-emphasized, ease-in-out) infinite;
+}
+@keyframes loors-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(260%); }
+}
+/* A running activity card: a thin progress line along its top edge */
+:root[data-ui="modern"] .activity-tool-group.is-running {
+  position: relative;
+  border-color: color-mix(in srgb, var(--md-primary) 45%, var(--md-outline-variant));
+}
+:root[data-ui="modern"] .activity-tool-group.is-running::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 30%;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--md-primary);
+  animation: loors-indeterminate 1.6s var(--ease-emphasized, ease-in-out) infinite;
+}
+:root[data-ui="modern"] .activity-tool-group.is-running {
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-workspace-root .agent-prompt-progress-bar.is-indeterminate > span,
+  :root[data-ui="modern"] .activity-tool-group.is-running::before {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}
+
+/* =====================================================================
+   Agent sidebar: quiet until you point at it
+   ===================================================================== */
+/* Project actions (new chat, remove) only on hover or keyboard focus, even for
+   the active project; while a removal waits for confirmation they stay */
+:root[data-ui="modern"] .project-group-header.is-active .project-group-actions {
+  opacity: 0;
+}
+:root[data-ui="modern"] :is(.project-group-header:hover, .project-group-header:focus-within) .project-group-actions,
+:root[data-ui="modern"] .project-group-actions:has(.u-danger) {
+  opacity: 1;
+}
+/* A chevron shows whether the project is folded */
+.project-chevron {
+  flex: 0 0 auto;
+  color: var(--muted);
+  transform: rotate(90deg);
+  transition: transform 0.15s var(--ease-emphasized, ease);
+}
+.project-group-header.is-collapsed .project-chevron {
+  transform: rotate(0deg);
+}
+
+/* =====================================================================
+   Studio nodes: the kind at a glance
+   ===================================================================== */
+/* A strip of the node's colour along the top tells agent, command and control
+   steps apart before reading the title */
+:root[data-ui="modern"] .react-flow .loors-node {
+  border-top: 3px solid var(--node-accent, var(--md-outline-variant));
+}
+:root[data-ui="modern"] .react-flow .loors-node .loors-node-icon {
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--node-accent, var(--md-primary)) 14%, transparent);
+}
+/* Ports: a larger dot with a ring of the node's background, easy to aim at */
+:root[data-ui="modern"] .loors-node .loors-handle::after {
+  width: 10px;
+  height: 10px;
+  box-shadow: 0 0 0 2px var(--sheet, var(--md-surface));
+}
+:root[data-ui="modern"] .loors-node .loors-handle:hover::after {
+  transform: scale(1.25);
+}
+/* Edge labels as small pills */
+:root[data-ui="modern"] .loors-canvas .react-flow__edge-textbg {
+  rx: 9px;
+  ry: 9px;
+  fill: var(--md-surface-container-highest);
+  stroke: none;
+}
+:root[data-ui="modern"] .loors-canvas .react-flow__edge-text {
+  font-size: 12px;
+  font-weight: 500;
+  fill: var(--md-on-surface-variant);
+}
+
+/* =====================================================================
+   Settings: options grouped in cards, no line under every row
+   ===================================================================== */
+:root[data-ui="modern"] .settings-section-stack {
+  display: grid;
+  gap: 12px;
+}
+:root[data-ui="modern"] .settings-main .settings-group {
+  padding: 4px 16px;
+  border: 0;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--md-on-surface) 4%, transparent);
+}
+:root[data-ui="modern"] .settings-main .settings-group.settings-preference-row {
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+:root[data-ui="modern"] .settings-main :is(.settings-toggle-row, .settings-shortcut-row) {
+  border-bottom: 0;
+}
+:root[data-ui="modern"] .settings-main :is(.settings-toggle-row + .settings-toggle-row, .settings-shortcut-row + .settings-shortcut-row) {
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 60%, transparent);
+}
+:root[data-ui="modern"] .settings-main .settings-section-label {
+  padding: 10px 0 2px;
+  border: 0;
+}
+:root[data-ui="modern"] .settings-main .settings-shortcuts-list {
+  border: 0;
+}
+:root[data-ui="modern"] .settings-main details.settings-group > summary {
+  padding: 10px 0;
+}
+
+/* =====================================================================
+   Motion: short, purposeful transitions (M3 emphasized easing)
+   ===================================================================== */
+@keyframes loors-sheet-in {
+  from { opacity: 0; translate: 12px 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes loors-pop-in {
+  from { opacity: 0; translate: 0 4px; scale: 0.98; }
+  to { opacity: 1; translate: 0 0; scale: 1; }
+}
+@keyframes loors-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+/* A side panel slides in from its edge when it opens */
+:root[data-ui="modern"] :is(.agent-workspace-root .agent-workbench-drawer, .loors-right-panel) {
+  animation: loors-sheet-in 220ms var(--ease-emphasized, ease-out) both;
+}
+/* Menus and popovers rise a little as they appear */
+:root[data-ui="modern"] :is(.cs-popover, .model-popover, .effort-popover, .composer-pin-popover, .ctx-menu) {
+  animation: loors-pop-in 160ms var(--ease-emphasized, ease-out) both;
+  transform-origin: bottom center;
+}
+/* Switching between Agent and Studio cross-fades the work area */
+:root[data-ui="modern"] .loors-main > * {
+  animation: loors-fade-in 160ms ease-out both;
+}
+/* Dialogs */
+:root[data-ui="modern"] .loors-dialog > .modal-card {
+  animation: loors-pop-in 200ms var(--ease-emphasized, ease-out) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-ui="modern"] :is(.agent-workspace-root .agent-workbench-drawer, .loors-right-panel, .cs-popover, .model-popover, .effort-popover, .composer-pin-popover, .ctx-menu, .loors-main > *, .loors-dialog > .modal-card) {
+    animation: none;
+  }
+}
+
+/* Settings, second pass */
+/* One surface: the title bar is not a separate grey band */
+:root[data-ui="modern"] .settings-window-head {
+  background: transparent;
+  border-bottom: 0;
+}
+/* Section titles sit above their card, in sentence case and the primary colour */
+:root[data-ui="modern"] .settings-main .settings-group:has(> .settings-section-label) {
+  padding-top: 0;
+  margin-top: 30px;
+  overflow: visible;
+}
+:root[data-ui="modern"] .settings-main .settings-section-label {
+  position: relative;
+  margin: -30px -16px 4px;
+  padding: 0 16px 10px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: var(--fs-md);
+  font-weight: 500;
+  color: var(--md-primary);
+}
+/* Comfortable reading width on wide windows */
+:root[data-ui="modern"] .settings-main-body {
+  max-width: 760px;
+}
+:root[data-ui="modern"] .settings-main-title {
+  font-size: 22px;
+  font-weight: 400;
+}
+/* Same pattern as the main window: title and navigation on the chrome,
+   the content on a rounded sheet */
+:root[data-ui="modern"] .settings-modal-shell {
+  background: var(--chrome, var(--md-surface-container-low));
+}
+:root[data-ui="modern"] .settings-sidebar {
+  border-right: 0;
+  background: transparent;
+}
+:root[data-ui="modern"] .settings-main {
+  margin: 0 8px 8px 0;
+  border-radius: var(--sheet-r, 16px);
+  background: var(--sheet, var(--md-surface));
+}
+/* A card that starts with its section title has no extra top padding */
+:root[data-ui="modern"] .settings-main .settings-group:has(> .settings-section-label) > .settings-section-label + * {
+  margin-top: 0;
+}
+:root[data-ui="modern"] .settings-main .settings-group:has(> .settings-section-label) {
+  padding-top: 0;
+}
+:root[data-ui="modern"] .settings-main .settings-section-label {
+  margin-bottom: 0;
+  padding-bottom: 6px;
+  height: 30px;
+  box-sizing: border-box;
+}
+
+/* Settings tabs: Models, APIs, Runtime, Updates */
+/* The empty models box borrowed the modal scrim: a dark slab in light mode */
+:root[data-ui="modern"] .hub-empty-box {
+  background: transparent;
+}
+:root[data-ui="modern"] .hub-empty-box p {
+  color: var(--md-on-surface-variant);
+}
+/* The search field is the box; the input inside has no second border */
+:root[data-ui="modern"] .hub-search-box input {
+  border: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: none;
+}
+:root[data-ui="modern"] .hub-search-box {
+  border-radius: var(--r-pill);
+}
+:root[data-ui="modern"] .hub-search-box:focus-within {
+  border-color: var(--md-primary);
+  box-shadow: 0 0 0 1px var(--md-primary);
+}
+/* Section titles like in General: sentence case, primary colour */
+:root[data-ui="modern"] .settings-main :is(.cloud-section-title, .rt-avail-title, .update-eyebrow) {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: var(--fs-md);
+  font-weight: 500;
+  color: var(--md-primary);
+}
+:root[data-ui="modern"] .settings-main .cloud-section-title svg {
+  display: none;
+}
+:root[data-ui="modern"] .cloud-summary-bar {
+  border: 0;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--md-on-surface) 4%, transparent);
+}
+/* Selects as M3 outlined fields with our own chevron */
+:root[data-ui="modern"] .settings-main select {
+  appearance: none;
+  height: 40px;
+  padding: 0 36px 0 14px;
+  border: 1px solid var(--md-outline);
+  border-radius: var(--r-sm);
+  background: var(--sheet, var(--md-surface)) no-repeat right 12px center / 16px
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23747775' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  color: var(--md-on-surface);
+  font: inherit;
+  cursor: pointer;
+}
+:root[data-ui="modern"] .settings-main select:hover {
+  border-color: var(--md-on-surface);
+}
+:root[data-ui="modern"] .settings-main select:focus-visible {
+  outline: 0;
+  border-color: var(--md-primary);
+  box-shadow: 0 0 0 1px var(--md-primary);
+}
+/* Runtime: the preference, installed and available engines share one card style */
+:root[data-ui="modern"] .runtime-preference,
+:root[data-ui="modern"] .update-version-row {
+  border: 0;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--md-on-surface) 4%, transparent);
+}
+:root[data-ui="modern"] .rt-card {
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--md-on-surface) 4%, transparent);
+}
+:root[data-ui="modern"] .rt-avail {
+  padding: 4px 16px 4px;
+  border: 0;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--md-on-surface) 4%, transparent);
+}
+:root[data-ui="modern"] .rt-avail-title {
+  display: block;
+  padding: 10px 0 4px;
+}
+:root[data-ui="modern"] .rt-avail-row {
+  padding-left: 0;
+  padding-right: 0;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 60%, transparent);
+}
+:root[data-ui="modern"] .runtime-advanced {
+  border: 0;
+}
+:root[data-ui="modern"] .update-ver-badge {
+  border: 0;
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+/* Model options */
+:root[data-ui="modern"] .tune-section-title { color: var(--md-primary); font-weight: 500; font-size: var(--fs-md); }
+:root[data-ui="modern"] .tune-choice { border-color: var(--md-outline-variant); border-radius: var(--r-md); }
+:root[data-ui="modern"] .tune-choice.active {
+  border-color: transparent;
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+:root[data-ui="modern"] .tune-choice.active b { color: var(--md-on-secondary-container); }
+:root[data-ui="modern"] .ctx-mem-weights, :root[data-ui="modern"] .ctx-mem-dot.is-weights { background: var(--md-primary); }
+:root[data-ui="modern"] .ctx-mem-track { height: 10px; gap: 2px; background: color-mix(in srgb, var(--md-on-surface) 10%, transparent); }
+:root[data-ui="modern"] .sheet-modal :is(select, input[type="number"], input[type="text"]) {
+  border-radius: var(--r-sm);
+}
+:root[data-ui="modern"] .sheet-modal select {
+  appearance: none;
+  padding-right: 32px;
+  background: transparent no-repeat right 10px center / 14px
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23747775' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+:root[data-ui="modern"] .ctx-mem:not([data-fit="tight"], [data-fit="over"]) :is(.ctx-mem-cache, .ctx-mem-dot.is-cache) {
+  background: var(--mem-cache, #146c2e);
+}
+[data-theme="dark"] { --mem-cache: #6dd58c; }
+[data-theme="light"] { --mem-cache: #146c2e; }
+
+/* New workflow launcher */
+:root[data-ui="modern"] .harness-launcher-prompt {
+  background: var(--sheet, var(--md-surface));
+  box-shadow: inset 0 0 0 1px var(--md-outline-variant);
+}
+:root[data-ui="modern"] .harness-launcher-prompt:focus-within {
+  box-shadow: inset 0 0 0 2px var(--md-primary);
+}
+:root[data-ui="modern"] .harness-launcher-more {
+  align-self: center;
+  margin-top: 12px;
+  padding: 8px 16px;
+  border-radius: var(--r-pill);
+  text-decoration: none;
+  font-weight: 500;
+  color: var(--md-primary);
+}
+:root[data-ui="modern"] .harness-launcher-more:hover {
+  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
+}
+:root[data-ui="modern"] .harness-template-demo {
+  border-top: 0;
+  padding-top: 0;
+  text-align: left;
+}
+:root[data-ui="modern"] .harness-template-demo:hover {
+  text-decoration: underline;
+  background: transparent;
+}
+:root[data-ui="modern"] .harness-launcher-section-title svg {
+  color: var(--md-primary);
+}
+
+/* Workflow library */
+:root[data-ui="modern"] .io-current {
+  border: 0;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--md-on-surface) 4%, transparent);
+  padding: 10px 12px 10px 16px;
+  justify-content: space-between;
+}
+:root[data-ui="modern"] .io-current-label {
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--md-on-surface-variant);
+}
+:root[data-ui="modern"] .io-current-name {
+  font-weight: 500;
+}
+:root[data-ui="modern"] .io-search-box input {
+  border: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: none;
+}
+:root[data-ui="modern"] .io-search-box {
+  border-radius: var(--r-pill);
+}
+:root[data-ui="modern"] .io-search-box:focus-within {
+  border-color: var(--md-primary);
+}
+:root[data-ui="modern"] .workflow-library-dialog .modal-body {
+  background: transparent;
+}
+:root[data-ui="modern"] .workflow-library-dialog .installed-item {
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--md-outline-variant);
+}
+:root[data-ui="modern"] .workflow-library-dialog .installed-item:hover {
+  background: var(--state-hover);
+}
+
+/* Light dialogs sit on white like the main sheets; their inner cards carry the tint */
+:root[data-ui="modern"][data-theme="light"] :is(.modal-card:not(.settings-modal-shell), .sheet-modal) {
+  background: var(--sheet, #fff);
+}
+:root[data-ui="modern"] .io-modal-toolbar {
+  background: transparent;
+}
+:root[data-ui="modern"] .harness-launcher-more {
+  display: block;
+  margin: 12px auto 0;
+}
+
+/* Conversation settings popover: titles like the rest, a real chevron */
+:root[data-ui="modern"] :is(.cs-section-label, .cs-limits > summary) {
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--md-primary);
+}
+:root[data-ui="modern"] .cs-limits > summary::after {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  color: var(--md-on-surface-variant);
+}
+:root[data-ui="modern"] .cs-popover .cs-section {
+  border: 0;
+  background: color-mix(in srgb, var(--md-on-surface) 5%, transparent);
+}
+/* Every select in the modern style is an outlined field with our chevron */
+:root[data-ui="modern"] select:not([multiple]):not([size]) {
+  appearance: none;
+  padding-right: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23747775' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px;
+}
+.workbench-file-count {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+/* Settings navigation groups */
+.settings-nav-group {
+  padding: 14px 14px 4px;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--muted);
+}
+.settings-nav-sep {
+  height: 1px;
+  margin: 8px 14px;
+  background: var(--border);
+}
+:root[data-ui="modern"] .settings-nav-sep {
+  background: var(--md-outline-variant);
+}
+
+/* Brand mark in the rail: primary ring, neutral core, ember agent */
+:root[data-ui="modern"] .app-rail-brand {
+  color: var(--md-primary);
+  background: transparent;
+  --logo-core: var(--md-on-surface);
 }

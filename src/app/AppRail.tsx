@@ -1,6 +1,5 @@
 import { isTauriDesktop } from "../lib/bridge";
 import {
-  Boxes,
   Inbox,
   MessageSquare,
   Settings,
@@ -62,18 +61,6 @@ export function AppRail({ ctx }: { ctx: StudioCtx }) {
           <Inbox size={18} />
         </button>
         )}
-        <button
-          type="button"
-          className="app-rail-btn"
-          aria-label={t("models.title")}
-          title={t("nav.modelsTooltip")}
-          onClick={() => {
-            setSettingsTab("models");
-            setSettingsOpen(true);
-          }}
-        >
-          <Boxes size={18} />
-        </button>
         <button
           type="button"
           className="app-rail-btn"

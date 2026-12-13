@@ -1,41 +1,32 @@
-const N = 16;
+/** The ring: an open loop from -60° round to 240°, so the gap sits at the top right. */
+const R = 19;
+const C = 32;
+const polar = (deg: number) => {
+  const a = (deg * Math.PI) / 180;
+  return { x: +(C + R * Math.cos(a)).toFixed(2), y: +(C + R * Math.sin(a)).toFixed(2) };
+};
+const START = polar(-60);
+const HEAD = polar(240);
+const RING = `M ${START.x} ${START.y} A ${R} ${R} 0 1 1 ${HEAD.x} ${HEAD.y}`;
 
-/** Points of a lemniscate (the ∞ of the loop), one node per step. */
-const DOTS = Array.from({ length: N }, (_, i) => {
-  const t = (i / N) * 2 * Math.PI;
-  const d = 1 + Math.sin(t) ** 2;
-  const last = i === N - 1;
-  return {
-    x: +(32 + (26 * Math.cos(t)) / d).toFixed(1),
-    y: +(32 + (26 * Math.sin(t) * Math.cos(t)) / d).toFixed(1),
-    r: last ? 5.2 : +(2.6 + (2 * i) / N).toFixed(1),
-    o: last ? 1 : +(0.3 + (0.7 * i) / N).toFixed(2),
-    last,
-  };
-});
-
-/** Loors mark: an infinity of nodes. The ember node is the agent running the loop. */
+/**
+ * Loors mark: the agent loop. An open ring, the task at its centre, and the ember node at the
+ * ring's end is the agent running round it; while something runs, the loop turns.
+ */
 export function LoorsMark({ size = 20, running = false, className = "" }: { size?: number; running?: boolean; className?: string }) {
   return (
     <svg
       className={`loors-mark ${running ? "is-running" : ""} ${className}`.trim()}
-      width={size * 1.5}
-      height={size * 0.8}
-      viewBox="3 19 58 26"
+      width={size}
+      height={size}
+      viewBox="4 4 56 56"
       aria-hidden="true"
     >
-      {DOTS.map((p, i) => (
-        <circle
-          key={i}
-          className={p.last ? "loors-mark-head" : "loors-mark-dot"}
-          cx={p.x}
-          cy={p.y}
-          r={p.r}
-          fill={p.last ? "var(--ember)" : "currentColor"}
-          opacity={p.o}
-          style={{ ["--i" as string]: i }}
-        />
-      ))}
+      <circle className="loors-mark-core" cx={C} cy={C} r="5" fill="var(--logo-core, currentColor)" />
+      <g className="loors-mark-loop">
+        <path d={RING} fill="none" stroke="currentColor" strokeWidth="7.5" strokeLinecap="round" />
+        <circle className="loors-mark-head" cx={HEAD.x} cy={HEAD.y} r="6.5" fill="var(--logo-ember, #ff8a3d)" />
+      </g>
     </svg>
   );
 }

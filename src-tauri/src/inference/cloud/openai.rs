@@ -215,6 +215,7 @@ impl OpenAiStreamState {
             self.prompt_tokens.unwrap_or(0),
             recorded_completion,
         );
+        super::usage::record_tokens(self.prompt_tokens.unwrap_or(0), recorded_completion);
         Ok(ChatResponse {
             tokens_per_second: None,
             prefill_ms: None,
@@ -267,6 +268,7 @@ where
             retry_after_note(resp.headers())
         ));
     }
+    super::usage::record_rate_limits(resp.headers());
 
     let mut stream = resp.bytes_stream();
     let mut sse_buf = Vec::new();

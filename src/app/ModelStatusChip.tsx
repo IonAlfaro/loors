@@ -277,7 +277,7 @@ export function CloudModelsChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
               }}
             >
               <Cloud size={13} />
-              <span>APIs / Cloud</span>
+              <span>{es ? "Proveedores" : "Providers"}</span>
             </button>
           </div>
         </div>
