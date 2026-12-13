@@ -208,9 +208,3 @@ export interface BrowserFrameEvent {
   network_errors: string[];
 }
 
-export interface WorkspaceMemoryFileInfo {
-  name: string;
-  relPath: string;
-  content: string;
-  sizeBytes: number;
-}

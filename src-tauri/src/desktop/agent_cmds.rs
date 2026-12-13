@@ -245,21 +245,6 @@ pub(super) fn get_engine_busy_state(
 }
 
 #[tauri::command]
-pub(super) async fn read_workspace_memory_files(
-    workspace: String,
-) -> Result<Vec<WorkspaceMemoryFileInfo>, String> {
-    tokio::task::spawn_blocking(move || read_workspace_memory_files_blocking(workspace))
-        .await
-        .map_err(|e| format!("read_workspace_memory_files worker failed: {e}"))
-}
-
-pub(super) fn read_workspace_memory_files_blocking(
-    workspace: String,
-) -> Vec<WorkspaceMemoryFileInfo> {
-    do_read_workspace_memory_files(&workspace)
-}
-
-#[tauri::command]
 pub(super) async fn clear_workspace_memory_file(
     workspace: String,
     rel_path: String,

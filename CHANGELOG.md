@@ -59,6 +59,7 @@ Full documentation: the new [Loors Manual](docs/manual/README.md) (also built in
 - **Research store**: shared, append-only research state per run or campaign (claims, evidence, sources, dead ends, questions, scores) that every node and parallel branch can read through `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}`. This is the foundation for research harnesses; nodes that write to it come next.
 
 ### Changed
+- **Cleanup**: the local-model benchmarks (tests that needed private workspaces and the removed `scripts/eval` suite) and their hooks in the agent loop are gone, with a few unused commands and helpers.
 - **Agent node**: the tool presets are gone; tools are chosen one by one. The `scripts/` folder is gone too: the release notes are written by the release workflow itself.
 - **Settings**: Models & AI, APIs / Cloud and Local runtime are now Local models, Providers and Local engine, grouped under Models. The Models button left the navigation rail; Settings and the model menu open the same pages.
 - **Model options**: memory, context, KV cache and performance in their own sections; one cache-precision choice instead of separate K and V lists (both stay in Advanced); GPU layers as Auto, All or Manual.
