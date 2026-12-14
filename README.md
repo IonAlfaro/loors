@@ -62,12 +62,14 @@ For the desktop app, follow the steps below. For CI/CD or server deployments, se
    | Windows | `Loors_*_x64-setup.exe` |
    | Linux | `Loors_*.AppImage`, `.deb` or `.rpm` |
 
-   macOS builds are not published yet: they have not been tested and are not notarized. You can [build from source](#build-from-source) in the meantime.
+   macOS builds are not published on the Releases page: Loors is not signed or notarized by Apple (there is no Apple Developer account behind the project). You can [build from source](#build-from-source), or try the unsigned Apple Silicon `.dmg` that each release run keeps for 14 days as an artifact of the **Release Installers** workflow (GitHub → Actions; signing in is required). See the macOS note below.
 
 2. **Choose a model.** The welcome screen offers two paths:
    - **Local:** install `llama.cpp` in one click (your GPU is detected automatically), then download a GGUF model from the built-in Hugging Face browser or reuse one you already have.
    - **API:** open **Settings → Providers**, pick a provider, paste your key or server URL, and load its models.
 3. **Start working.** Open **Agent Mode** (`Ctrl+1`) to work on a project, or **Workflow Studio** (`Ctrl+2`) and press **+** to create a workflow.
+
+> **macOS:** the app is unsigned, so macOS reports *"Loors is damaged and can't be opened"*. The file is fine: Gatekeeper blocks any download that Apple has not notarized. After copying `Loors.app` to Applications, run `xattr -cr /Applications/Loors.app` in Terminal and open it again. If it still refuses, also run `codesign --force --deep --sign - /Applications/Loors.app` and repeat the `xattr` command. Only Apple Silicon (M1 or later) builds exist, and macOS support is less tested than Windows and Linux.
 
 > **Windows:** check the digital signature of the installer you download. Unsigned builds can trigger SmartScreen warnings or be blocked by Smart App Control on Windows 11.
 
