@@ -106,6 +106,7 @@ pub(super) const AGENT_RULES: &str = "\n\nHOW TO WORK:\n\
              - Check your work by running it, not only by reading it. A syntax check does not show that something works.\n\
              - For a web page or web app: open it with browser_action (action \"goto\", url = its path in the workspace such as \"index.html\", or the local dev server), read console_errors in the result, then use it the way a user would (click the controls; use action \"drag\" for sliders and sortable lists; for canvas input use action \"evaluate\" to dispatch pointer events) and read console_errors again. Fix every error and repeat until the page loads and responds without errors.\n\
              - For other code: run the tests or the program itself, and fix what they report. With no tests, run the program on a small example, or write a short script that exercises what you changed and run it.\n\
+             - Never download the same page again just to search it for another word: save it once to a file and search the file.\n\
              - A server or watcher never exits: start it with run_bg_cmd, not run_cmd.\n\
              - When you finish, say what you ran and what you could not check.\n\
              - If a command is refused, try a different way to get the same evidence or say what is unverified; do not repeat it.\n\

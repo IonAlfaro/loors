@@ -66,6 +66,13 @@ where
             }
         }
 
+        if !denied && record.name == "run_cmd" {
+            if let Some(note) = self.repeated_download_note(&record.args_json) {
+                tool_output.push_str("\n\n");
+                tool_output.push_str(&note);
+            }
+        }
+
         self.settle_tool_record(
             &ToolRunInfo {
                 step: _step,
@@ -255,6 +262,27 @@ where
             }
             _ => {}
         }
+    }
+
+    /// After the same page has been downloaded and filtered on the fly a third time, tells the
+    /// model to keep one copy and search that instead.
+    fn repeated_download_note(&mut self, args_json: &str) -> Option<String> {
+        let command = serde_json::from_str::<Value>(args_json)
+            .ok()?
+            .get("command")?
+            .as_str()?
+            .to_owned();
+        let mut note = None;
+        for url in command_tracking::streamed_download_urls(&command) {
+            let count = self.streamed_downloads.entry(url.clone()).or_default();
+            *count += 1;
+            if *count >= 3 && note.is_none() {
+                note = Some(format!(
+                    "Note: this turn you have downloaded {url} {count} times just to read part of it. Save it once (curl -sL '{url}' -o /tmp/page.html) and search that file, or use fetch_url; each download costs a round and gives you nothing new."
+                ));
+            }
+        }
+        note
     }
 
     /// Detects repeated identical results and resets the counters when real progress happened.

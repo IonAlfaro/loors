@@ -311,6 +311,7 @@ where
         emit,
         execution,
         failed_commands: HashSet::new(),
+        streamed_downloads: HashMap::new(),
         final_summary,
         has_mmproj,
         has_workspace,
