@@ -5,6 +5,7 @@ pub(super) struct RuntimeCapabilities {
     pub(super) unified_context: bool,
     pub(super) auto_gpu_layers: bool,
     pub(super) fit: bool,
+    pub(super) fit_target: bool,
     pub(super) mtp: bool,
     pub(super) cpu_moe: bool,
     pub(super) n_cpu_moe: bool,
@@ -271,6 +272,7 @@ pub(super) fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
             };
             caps.unified_context |= has_flag("--kv-unified");
             caps.fit |= has_flag("--fit");
+            caps.fit_target |= has_flag("--fit-target");
             caps.cpu_moe |= has_flag("--cpu-moe");
             caps.n_cpu_moe |= has_flag("--n-cpu-moe");
             caps.model_alias |= has_flag("--alias");
@@ -459,6 +461,32 @@ pub(super) fn gpu_args_for_placement(
         return gpu_layer_args(-1, caps);
     }
     gpu_layer_args(layers, caps)
+}
+
+/// Memory to leave free when the GPU shares its pool with the system (an APU). The desktop and
+/// the webview draw from that same pool, and llama.cpp's own margin of 1 GiB leaves them too
+/// little: the pool fills up and the compositor or the webview aborts. Only Linux needs this,
+/// where the GPU allocation limit is a fixed share of RAM.
+pub(super) fn shared_gpu_fit_margin_mb(h: &crate::hardware::HardwareProfile) -> Option<u64> {
+    if !h.shared_memory_likely || h.os != "linux" || h.gpus.len() != 1 {
+        return None;
+    }
+    Some((h.total_ram_mb / 16).max(3072))
+}
+
+/// Adds the margin to automatic GPU fitting; explicit GPU settings are left as the user chose.
+pub(super) fn with_fit_margin(
+    mut gpu_args: Vec<String>,
+    caps: &RuntimeCapabilities,
+    margin_mb: Option<u64>,
+) -> Vec<String> {
+    let fitting = gpu_args
+        .windows(2)
+        .any(|pair| pair[0] == "--fit" && pair[1] == "on");
+    if let (true, true, Some(margin)) = (fitting, caps.fit_target, margin_mb) {
+        gpu_args.extend(["--fit-target".to_owned(), margin.to_string()]);
+    }
+    gpu_args
 }
 
 pub(super) fn gpu_layer_args(
