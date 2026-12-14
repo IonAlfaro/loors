@@ -255,7 +255,10 @@ mod download_tests {
     #[test]
     fn piped_downloads_are_counted_once_per_url() {
         let cmd = "cd /w && curl -s https://docs.example.org/wsi.html | python3 -c \"print(1)\"";
-        assert_eq!(streamed_download_urls(cmd), vec!["https://docs.example.org/wsi.html"]);
+        assert_eq!(
+            streamed_download_urls(cmd),
+            vec!["https://docs.example.org/wsi.html"]
+        );
     }
 
     #[test]

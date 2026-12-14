@@ -620,7 +620,9 @@ pub(in super::super) async fn read_file_result(
         }
     } else {
         let path = if candidate.is_absolute() {
-            candidate.canonicalize().map_err(|e| unreadable_path(rel, &e))?
+            candidate
+                .canonicalize()
+                .map_err(|e| unreadable_path(rel, &e))?
         } else {
             resolve_safe_path(workspace, rel)?
                 .canonicalize()
