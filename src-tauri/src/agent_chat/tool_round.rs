@@ -66,6 +66,11 @@ where
             }
         }
 
+        if !denied && record.status_hides_failure(&tool_output) {
+            tool_output.push_str(
+                "\n\nNote: this command ends in a pipe to tail/head/tee, so its exit status is theirs, not your program's. The output above shows failures, so it did not pass. Run it without the pipe (or redirect to a file and read the file) to get the real status.",
+            );
+        }
         if !denied && record.name == "run_cmd" {
             if let Some(note) = self.repeated_download_note(&record.args_json) {
                 tool_output.push_str("\n\n");
