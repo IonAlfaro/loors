@@ -472,6 +472,13 @@ impl LlamaCppManager {
         }
         let shared_context = slots == Some(0) && capabilities.unified_context;
         let gpu_args = gpu_args_for_placement(config.gpu_layers, &capabilities, cpu_moe_retry)?;
+        let margin = tokio::task::spawn_blocking(|| {
+            shared_gpu_fit_margin_mb(&crate::hardware::detect_hardware_profile())
+        })
+        .await
+        .ok()
+        .flatten();
+        let gpu_args = with_fit_margin(gpu_args, &capabilities, margin);
         let moe_args = if cpu_moe_retry == MoeOffload::None {
             Vec::new()
         } else {

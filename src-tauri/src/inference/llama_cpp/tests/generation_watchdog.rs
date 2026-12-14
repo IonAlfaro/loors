@@ -61,6 +61,35 @@ pub(super) fn gpu_layer_modes_preserve_explicit_settings_and_legacy_compatibilit
 }
 
 #[test]
+pub(super) fn shared_memory_gpus_keep_a_margin_for_the_desktop() {
+    let caps = parse_runtime_capabilities(
+        "-ngl, --n-gpu-layers N  exact number, 'auto', or 'all'\n-fit, --fit [on|off]\n-fitt, --fit-target MiB0,MiB1",
+    );
+    assert!(caps.fit_target);
+    let auto = gpu_layer_args(-2, &caps).unwrap();
+    assert_eq!(
+        with_fit_margin(auto.clone(), &caps, Some(3840)),
+        vec![
+            "--n-gpu-layers",
+            "auto",
+            "--fit",
+            "on",
+            "--fit-target",
+            "3840"
+        ]
+    );
+    assert_eq!(with_fit_margin(auto.clone(), &caps, None), auto);
+    let explicit = gpu_layer_args(24, &caps).unwrap();
+    assert_eq!(
+        with_fit_margin(explicit.clone(), &caps, Some(3840)),
+        explicit
+    );
+    let old = parse_runtime_capabilities("--n-gpu-layers N\n-fit, --fit [on|off]");
+    let auto = gpu_layer_args(-2, &old).unwrap();
+    assert_eq!(with_fit_margin(auto.clone(), &old, Some(3840)), auto);
+}
+
+#[test]
 pub(super) fn runtime_capabilities_handle_wrapped_help_and_ignore_unrelated_options() {
     let wrapped = parse_runtime_capabilities(
             "-ngl, --gpu-layers, --n-gpu-layers N\n    maximum GPU layers: 'auto',\n    or 'all'\n-fit, --fit [on|off]\n--kv-unified");
