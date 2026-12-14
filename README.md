@@ -33,7 +33,7 @@
 </p>
 
 > [!IMPORTANT]
-> **Loors is in alpha.** Expect rough edges, and behaviour that changes between releases. It is developed mostly on Windows, so reports from **macOS, Linux and other setups** (different GPUs, drivers, local models and providers) are especially valuable. If something fails or feels wrong, please [open an issue](https://github.com/IonAlfaro/loors/issues/new/choose) with your operating system, Loors version (**Settings → Updates**), the model or provider you used, and the steps to reproduce it. Logs and screenshots help, but remove any API keys or private data first. Ideas and questions are welcome too.
+> **Loors is in alpha.** Expect rough edges, and behaviour that changes between releases. Reports from **macOS, Linux and other setups** (different GPUs, drivers, local models and providers) are especially valuable. If something fails or feels wrong, please [open an issue](https://github.com/IonAlfaro/loors/issues/new/choose) with your operating system, Loors version (**Settings → Updates**), the model or provider you used, and the steps to reproduce it. Logs and screenshots help, but remove any API keys or private data first. Ideas and questions are welcome too.
 
 ## What Loors does
 
