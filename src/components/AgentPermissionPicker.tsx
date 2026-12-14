@@ -2,37 +2,41 @@ import { Check, ChevronUp, Eye, Lock, Shield, Zap } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { PermissionMode } from "../types/graph";
 
-export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }: {
+export function AgentPermissionPicker({ mode, pendingMode, permMenuOpen, onToggle, onSelect }: {
   mode: PermissionMode;
+  /** Chosen while a response runs; shown in place of `mode` until it is applied. */
+  pendingMode?: PermissionMode | null;
   permMenuOpen: boolean;
   onToggle: () => void;
   onSelect: (mode: PermissionMode) => void;
 }) {
   const { t } = useI18n();
+  const shown = pendingMode ?? mode;
   return <><button
                     type="button"
                     className={`composer-env-pill ${permMenuOpen ? "is-open" : ""}`}
-                    title={t("agent.localPermissions")} aria-expanded={permMenuOpen}
+                    title={pendingMode ? t("agent.permPendingTip") : t("agent.localPermissions")} aria-expanded={permMenuOpen}
                     onClick={() => onToggle()}
                   >
-                    {mode === "read_only" ? (
+                    {shown === "read_only" ? (
                       <Eye size={12} />
-                    ) : mode === "ask" ? (
+                    ) : shown === "ask" ? (
                       <Lock size={12} />
-                    ) : mode === "auto_review" ? (
+                    ) : shown === "auto_review" ? (
                       <Shield size={12} className="u-accent-fg" />
                     ) : (
                       <Zap size={12} className="u-warning" />
                     )}
                     <span>
-                      {mode === "read_only"
+                      {shown === "read_only"
                         ? t("agent.permReadOnly")
-                        : mode === "ask"
+                        : shown === "ask"
                           ? t("agent.permAsk")
-                          : mode === "auto_review"
+                          : shown === "auto_review"
                             ? t("agent.permAuto")
                             : t("agent.permTurbo")}
                     </span>
+                    {pendingMode && <span style={{ opacity: 0.7 }}>({t("agent.permPendingShort")})</span>}
                     <ChevronUp size={12} className="effort-pill-chev" />
                   </button>
 
@@ -71,7 +75,7 @@ export function AgentPermissionPicker({ mode, permMenuOpen, onToggle, onSelect }
                           },
                         ]
                       ).map((opt) => {
-                        const active = mode === opt.id;
+                        const active = shown === opt.id;
                         return (
                           <button
                             key={opt.id}
