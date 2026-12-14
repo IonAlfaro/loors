@@ -42,6 +42,10 @@ function applyStyle() {
   if (uiStyle === "terminal" && !existing) {
     const style = document.createElement("style");
     style.id = id;
+    // The packaged app puts a nonce on the page's own <style> and in the CSP, and a CSP with a nonce
+    // ignores 'unsafe-inline': without the same nonce this sheet is blocked (it works in `tauri dev`).
+    const nonce = document.querySelector<HTMLStyleElement>("style[nonce]")?.nonce;
+    if (nonce) style.nonce = nonce;
     style.textContent = terminalCss;
     document.head.appendChild(style);
   } else if (uiStyle !== "terminal") {
