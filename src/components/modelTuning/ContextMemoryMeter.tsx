@@ -56,8 +56,8 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
       {approximate && (
         <p className="context-hint">
           {L(
-            "This model's architecture is new to Loors, so the context cost is an upper bound taken from its attention layout; the real cache may be smaller.",
-            "La arquitectura de este modelo es nueva para Loors, así que el coste del contexto es un máximo calculado con su capa de atención; el real puede ser menor.",
+            "Loors has no exact layout for this model (a new architecture, or one with an MTP head), so the context cost is an upper bound taken from its attention layout; the real cache may be smaller.",
+            "Loors no tiene un esquema exacto para este modelo (arquitectura nueva o con cabeza MTP), así que el coste del contexto es un máximo calculado con su capa de atención; el real puede ser menor.",
           )}
         </p>
       )}

@@ -330,6 +330,12 @@ fn hybrid_attention_layout_prefers_explicit_flags_and_rejects_mtp() {
         None
     );
     assert_eq!(read(None, 1).hybrid_attention_layers, None);
+    // With an MTP head the exact estimate stays unknown, but the upper bound is still given.
+    assert_eq!(meta.approx_attention_layers, None);
+    let bound = read(None, 1);
+    assert_eq!(bound.approx_attention_layers, Some(2));
+    assert_eq!(bound.approx_kv_bytes_per_token("f16", "f16"), Some(8192));
+    assert!(bound.approx_recurrent_bytes_per_sequence.is_some());
 }
 
 #[test]
