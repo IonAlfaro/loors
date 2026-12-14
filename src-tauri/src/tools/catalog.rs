@@ -277,11 +277,11 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Searches the Internet for technical information, documentation or errors.",
+                "description": "Searches the Internet for technical information, documentation or errors. The engine does not understand search operators: write plain keywords, without quotes, OR or site:. To read a specific page, use fetch_url on its address instead.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "query": { "type": "string", "description": "Search query" }
+                        "query": { "type": "string", "description": "Plain keywords (no quotes, OR or site: operators)" }
                     },
                     "required": ["query"]
                 }

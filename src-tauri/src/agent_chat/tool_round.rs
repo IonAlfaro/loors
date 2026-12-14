@@ -290,7 +290,7 @@ where
             let mut hash = std::collections::hash_map::DefaultHasher::new();
             record.task_id.hash(&mut hash);
             record.name.hash(&mut hash);
-            record.args_json.hash(&mut hash);
+            stagnation_args(&record.name, &record.args_json).hash(&mut hash);
             record.status.hash(&mut hash);
             tool_output.hash(&mut hash);
             let count = self.observed_results.entry(hash.finish()).or_default();
@@ -366,9 +366,46 @@ fn is_journaled_tool(name: &str) -> bool {
 }
 
 /// Planning and tool-discovery calls do not count as work toward the task.
+/// The arguments that identify a call when looking for repetition. A page address is compared
+/// without its query and fragment, so `?_=1`, `?_=2`... count as the same request.
+fn stagnation_args(name: &str, args_json: &str) -> String {
+    if name == "fetch_url" {
+        if let Some(url) = serde_json::from_str::<Value>(args_json)
+            .ok()
+            .and_then(|v| v.get("url").and_then(Value::as_str).map(str::to_owned))
+        {
+            let end = url.find(['?', '#']).unwrap_or(url.len());
+            return url[..end].to_owned();
+        }
+    }
+    args_json.to_owned()
+}
+
 fn is_work_tool(name: &str) -> bool {
     !matches!(
         name,
         "present_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL
     )
+}
+
+#[cfg(test)]
+mod stagnation_key_tests {
+    use super::stagnation_args;
+
+    #[test]
+    fn cache_busting_queries_count_as_the_same_fetch() {
+        let a = r#"{"url":"https://example.com/x.c?_=1"}"#;
+        let b = r#"{"url":"https://example.com/x.c?_=2#top"}"#;
+        assert_eq!(stagnation_args("fetch_url", a), stagnation_args("fetch_url", b));
+        assert_ne!(
+            stagnation_args("fetch_url", a),
+            stagnation_args("fetch_url", r#"{"url":"https://example.com/y.c"}"#)
+        );
+    }
+
+    #[test]
+    fn other_tools_keep_their_exact_arguments() {
+        let args = r#"{"path":"a.rs"}"#;
+        assert_eq!(stagnation_args("read_file", args), args);
+    }
 }

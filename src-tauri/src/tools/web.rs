@@ -221,11 +221,7 @@ pub(super) async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
     if !resp.status().is_success() {
         let status = resp.status();
         // Tell the model not to burn rounds retrying a site that refuses automated reads.
-        let hint = if matches!(status.as_u16(), 401 | 403 | 429) {
-            " - the site blocks automated fetches; do not retry fetch_url on this URL. Open it with the browser if it is essential (enable it with enable_tools {\"names\":[\"browser_action\"]} if it is not loaded, then browser_action navigate and read the page), otherwise use another source or web_search"
-        } else {
-            ""
-        };
+        let hint = status_hint(status.as_u16());
         return Err(format!("Error: HTTP {status}{hint}"));
     }
     let raw = match bounded_web_text(resp).await {
@@ -492,8 +488,26 @@ pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
     Ok(format!("No web results available for '{query}'."))
 }
 
+/// What the model should do differently after a refused or missing page, so it does not burn
+/// rounds retrying or guessing variants of the same address.
+fn status_hint(status: u16) -> &'static str {
+    match status {
+        401 | 403 | 429 => " - the site blocks automated fetches; do not retry fetch_url on this URL. Open it with the browser if it is essential (enable it with enable_tools {\"names\":[\"browser_action\"]} if it is not loaded, then browser_action navigate and read the page), otherwise use another source or web_search",
+        404 | 410 => " - this address does not exist; do not guess variants of it or add query strings. Find the real address first: open the parent page or the repository's file listing, or use web_search with plain keywords",
+        _ => "",
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_pages_tell_the_model_not_to_guess_variants() {
+        assert!(super::status_hint(404).contains("does not exist"));
+        assert!(super::status_hint(410).contains("do not guess"));
+        assert!(super::status_hint(403).contains("blocks automated fetches"));
+        assert_eq!(super::status_hint(500), "");
+    }
+
     use super::*;
 
     #[test]

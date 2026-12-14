@@ -569,6 +569,15 @@ pub(super) fn isolated_read_rejects_symlinks_hardlinks_and_parent_paths() {
     assert!(isolated_read_text(&root, Path::new("alias")).is_err());
 }
 
+/// Names the path that could not be opened; a bare OS message gives the model nothing to fix.
+fn unreadable_path(rel: &str, error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!("'{rel}' does not exist in the workspace. Do not guess paths: use list_files or find_files to see what is there.")
+    } else {
+        format!("Could not open '{rel}': {error}")
+    }
+}
+
 pub(in super::super) async fn read_file_result(
     workspace: &str,
     args: &Value,
@@ -611,11 +620,11 @@ pub(in super::super) async fn read_file_result(
         }
     } else {
         let path = if candidate.is_absolute() {
-            candidate.canonicalize().map_err(|e| e.to_string())?
+            candidate.canonicalize().map_err(|e| unreadable_path(rel, &e))?
         } else {
             resolve_safe_path(workspace, rel)?
                 .canonicalize()
-                .map_err(|e| e.to_string())?
+                .map_err(|e| unreadable_path(rel, &e))?
         };
         if !path.starts_with(&root) || !path.is_file() {
             return Err(
