@@ -502,11 +502,11 @@ impl HarnessBudget {
                 .clamp(min, max)
         }
         Self {
-            iterations: read(limits.iterations, "LOORS_AGENT_ITERATIONS", 40, 1, 200),
+            iterations: read(limits.iterations, "LOORS_AGENT_ITERATIONS", 100, 1, 200),
             total_inferences: read(
                 limits.total_inferences,
                 "LOORS_AGENT_TOTAL_INFERENCES",
-                100,
+                300,
                 1,
                 1000,
             ),

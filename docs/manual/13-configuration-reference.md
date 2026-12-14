@@ -61,8 +61,8 @@ Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-fil
 | :--- | :--- |
 | `LOORS_MODEL` | Default model for `loors-cli agent` (path or `cloud::provider::model`) |
 | `LOORS_MODEL_FALLBACKS` | Fallback chains, `a>b;c>d` |
-| `LOORS_AGENT_ITERATIONS` | Agent steps per turn (default 40, range 1–200) |
-| `LOORS_AGENT_TOTAL_INFERENCES` | Model calls per turn (default 100, range 1–1000) |
+| `LOORS_AGENT_ITERATIONS` | Agent steps per turn (default 100, range 1–200) |
+| `LOORS_AGENT_TOTAL_INFERENCES` | Model calls per turn (default 300, range 1–1000) |
 | `LOORS_AGENT_IDENTICAL_RESULTS` | Identical tool results in a row before the loop treats the agent as stuck (default 4, range 2–20) |
 | `LOORS_AGENT_RECOVERY_ATTEMPTS` | Recovery attempts after the agent repeats the same tool results (default 2, range 0–10) |
 | `LOORS_PII_POLICY`, `LOORS_PII_CATEGORIES`, `LOORS_PII_ALLOW_PROVIDERS` | Personal-data redaction |
