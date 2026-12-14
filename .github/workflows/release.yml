@@ -160,6 +160,15 @@ jobs:
           LOORS_UPDATE_PUBKEY: ${{ vars.LOORS_UPDATE_PUBKEY }}
         run: npm run tauri build -- ${{ matrix.args }}
 
+      - name: Keep the unpublished installer for testing
+        if: ${{ !matrix.publish }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: loors-${{ matrix.cli_target }}-unpublished
+          path: src-tauri/target/${{ matrix.cli_target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Build and publish installers
         if: ${{ matrix.publish }}
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
