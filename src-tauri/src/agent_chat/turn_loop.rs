@@ -17,6 +17,7 @@ where
     pub(super) emit: F,
     pub(super) execution: ExecutionState,
     pub(super) failed_commands: HashSet<(Option<String>, String)>,
+    pub(super) streamed_downloads: HashMap<String, u32>,
     pub(super) final_summary: String,
     pub(super) has_mmproj: bool,
     pub(super) has_workspace: bool,

@@ -78,6 +78,30 @@ pub(super) fn workspace_command(command: &str) -> &str {
         .trim()
 }
 
+/// Addresses a command downloads with `curl` or `wget` and pipes straight into another program,
+/// so the page is thrown away after each look. Commands that save to a file are the right
+/// pattern and are not counted.
+pub(super) fn streamed_download_urls(command: &str) -> Vec<String> {
+    let saves = command.split_whitespace().any(|word| {
+        matches!(word, "-o" | "-O" | "--output" | "-P" | "--remote-name")
+            || word.starts_with("--output=")
+    }) || command.contains("> ");
+    let fetches = command.contains("curl") || command.contains("wget");
+    if saves || !fetches || !command.contains('|') {
+        return Vec::new();
+    }
+    let mut urls: Vec<String> = Vec::new();
+    for word in command.split_whitespace() {
+        let word = word.trim_matches(|c| matches!(c, '\'' | '"' | '(' | ')' | ';'));
+        if (word.starts_with("http://") || word.starts_with("https://"))
+            && !urls.iter().any(|seen| seen == word)
+        {
+            urls.push(word.to_owned());
+        }
+    }
+    urls
+}
+
 pub(super) fn command_identity(args: &str) -> String {
     serde_json::from_str::<Value>(args)
         .ok()
@@ -222,4 +246,22 @@ pub(super) fn command_exit_code(output: &str) -> Option<i32> {
         .trim()
         .parse()
         .ok()
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::streamed_download_urls;
+
+    #[test]
+    fn piped_downloads_are_counted_once_per_url() {
+        let cmd = "cd /w && curl -s https://docs.example.org/wsi.html | python3 -c \"print(1)\"";
+        assert_eq!(streamed_download_urls(cmd), vec!["https://docs.example.org/wsi.html"]);
+    }
+
+    #[test]
+    fn saving_to_a_file_is_not_counted() {
+        assert!(streamed_download_urls("curl -sL https://a.org/x -o /tmp/x.html").is_empty());
+        assert!(streamed_download_urls("curl -s https://a.org/x > /tmp/x.html").is_empty());
+        assert!(streamed_download_urls("curl -s https://a.org/x").is_empty());
+    }
 }
