@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { AgentExecutionCheckpoint } from "../../AgentExecutionCheckpoint";
 import { AgentLimitSettings } from "../../AgentLimitSettings";
 import { AgentPermissionPicker } from "../../AgentPermissionPicker";
@@ -12,6 +13,7 @@ import { MessageQueueTray, ReasoningEffortSelect } from "../../ChatActivity";
 import { type RuntimeBackendKind } from "../../../types/graph";
 import { invoke } from "../../../lib/bridge";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
+import type { PermissionMode } from "../../../types/graph";
 import { ProviderUsageSection } from "./ProviderUsageSection";
 import { cloudProviderOf, useProviderUsage } from "./providerUsage";
 
@@ -109,6 +111,18 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     contextHint,
     compactLabel,
   } = ctx;
+  // A mode picked while a response runs cannot be saved yet (the session is locked until the turn
+  // ends), so it waits here and is saved the moment the turn finishes.
+  const [pendingMode, setPendingMode] = useState<{ sessionId: string; mode: PermissionMode } | null>(null);
+  const pendingForSession = pendingMode?.sessionId === session.id ? pendingMode.mode : null;
+  useEffect(() => {
+    if (!pendingMode || pendingMode.sessionId !== session.id || isCurrentRunning) return;
+    const { mode } = pendingMode;
+    void persistSession({ ...sessionRef.current, permissionMode: mode }).then((saved) => {
+      // A queued message may have started the next turn already; keep waiting for that one.
+      if (saved) setPendingMode((current) => (current === pendingMode ? null : current));
+    });
+  }, [pendingMode, session.id, isCurrentRunning, persistSession, sessionRef]);
   const usageProviderId = cloudProviderOf(session.modelPath);
   const usageProvider = cloudProviders.find((provider) => provider.id === usageProviderId);
   const providerUsage = useProviderUsage(usageProviderId, compactPopoverOpen ? 5000 : 30000);
@@ -357,7 +371,15 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   )}
                 </div>
                 <div className="effort-pop-wrap" ref={permMenuRef}>
-                  <AgentPermissionPicker mode={session.permissionMode} permMenuOpen={permMenuOpen} onToggle={() => { setWorkModeMenuOpen(false); setPermMenuOpen(v => !v); }} onSelect={mode => { setPermMenuOpen(false); void persistSession({ ...sessionRef.current, permissionMode: mode }); }} />
+                  <AgentPermissionPicker mode={session.permissionMode} pendingMode={pendingForSession} permMenuOpen={permMenuOpen} onToggle={() => { setWorkModeMenuOpen(false); setPermMenuOpen(v => !v); }} onSelect={mode => {
+                    setPermMenuOpen(false);
+                    if (isCurrentRunning) {
+                      setPendingMode(mode === session.permissionMode ? null : { sessionId: session.id, mode });
+                      return;
+                    }
+                    setPendingMode(null);
+                    void persistSession({ ...sessionRef.current, permissionMode: mode });
+                  }} />
                 </div>
                 </div>
                 <div className="composer-model-wrap" ref={compactPopoverRef}>
