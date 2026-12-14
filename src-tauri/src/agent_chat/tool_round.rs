@@ -424,7 +424,10 @@ mod stagnation_key_tests {
     fn cache_busting_queries_count_as_the_same_fetch() {
         let a = r#"{"url":"https://example.com/x.c?_=1"}"#;
         let b = r#"{"url":"https://example.com/x.c?_=2#top"}"#;
-        assert_eq!(stagnation_args("fetch_url", a), stagnation_args("fetch_url", b));
+        assert_eq!(
+            stagnation_args("fetch_url", a),
+            stagnation_args("fetch_url", b)
+        );
         assert_ne!(
             stagnation_args("fetch_url", a),
             stagnation_args("fetch_url", r#"{"url":"https://example.com/y.c"}"#)
