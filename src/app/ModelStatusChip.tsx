@@ -208,7 +208,7 @@ export function ModelStatusChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
   );
 }
 
-/** The cloud/API models in use and who uses each one; they take no memory on this computer. */
+/** The cloud/API models in use and who uses each one. */
 export function CloudModelsChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[] }) {
   const { locale, setSettingsTab, setSettingsOpen } = ctx;
   const es = locale === "es";
@@ -265,7 +265,6 @@ export function CloudModelsChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
               );
             })}
           </ul>
-          <div className="model-chip-pop-meta">{es ? "No ocupan memoria en este equipo." : "They take no memory on this computer."}</div>
           <div className="model-chip-pop-actions">
             <button
               type="button"

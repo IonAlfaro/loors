@@ -591,7 +591,7 @@ where
         if !self.state.reserve_inference() {
             self.execution.finish(TurnOutcome::Incomplete);
             self.final_summary = format!(
-                "Total model call budget exhausted ({}); work may be incomplete.",
+                "Total model call budget exhausted ({}); work may be incomplete. Send a follow-up to continue, or raise the limit in the conversation settings under \"Agent limits\" (CLI: --max-inferences).",
                 self.state.budget.total_inferences,
             );
             return Ok(StepFlow::Break);

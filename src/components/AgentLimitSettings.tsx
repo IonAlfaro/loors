@@ -2,9 +2,9 @@ import { useI18n } from "../i18n";
 import type { AgentLimits } from "../types/graph";
 
 const fields = [
-  { key: "iterations", min: 1, max: 200, fallback: 40, label: ["Iteraciones del agente", "Agent iterations"],
+  { key: "iterations", min: 1, max: 200, fallback: 100, label: ["Iteraciones del agente", "Agent iterations"],
     help: ["Rondas en las que el agente decide qué hacer a continuación.", "Rounds in which the agent decides what to do next."] },
-  { key: "totalInferences", min: 1, max: 1000, fallback: 100, label: ["Llamadas totales al modelo", "Total model calls"],
+  { key: "totalInferences", min: 1, max: 1000, fallback: 300, label: ["Llamadas totales al modelo", "Total model calls"],
     help: ["Incluye al agente, a los subagentes y la revisión automática.", "Includes the agent, subagents, and automatic review."] },
   { key: "recoveryAttempts", min: 0, max: 10, fallback: 2, label: ["Intentos de recuperación", "Recovery attempts"],
     help: ["Veces que el agente puede replantear su estrategia antes de pausar. Usa 0 para desactivarlo.", "Times the agent can change strategy before pausing. Set to 0 to disable."] },
