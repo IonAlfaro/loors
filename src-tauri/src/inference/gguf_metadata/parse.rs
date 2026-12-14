@@ -280,8 +280,8 @@ pub(super) fn read_metadata_inner(
             get("ssm.group_count")?,
         )
     })();
-    let known_layout = matches!(architecture.as_str(), "qwen3next" | "qwen35" | "qwen35moe");
-    let approx_attention_layers = if known_layout {
+    // A known layout the exact estimate declined (an MTP head, say) still gets the upper bound.
+    let approx_attention_layers = if hybrid_attention_layers.is_some() {
         None
     } else {
         (|| {
