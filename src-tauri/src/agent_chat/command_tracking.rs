@@ -102,6 +102,48 @@ pub(super) fn streamed_download_urls(command: &str) -> Vec<String> {
     urls
 }
 
+/// Whether the exit status of a shell command is that of a pager at the end of a pipeline
+/// (`... | tail -30`), not of the program that did the work.
+pub(super) fn exit_status_masked(command: &str) -> bool {
+    let (mut quote, mut last, mut previous) = (None::<char>, None::<usize>, ' ');
+    let chars: Vec<(usize, char)> = command.char_indices().collect();
+    for (at, &(offset, c)) in chars.iter().enumerate() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '|') => {
+                let next = chars.get(at + 1).map(|&(_, n)| n);
+                if previous != '|' && next != Some('|') {
+                    last = Some(offset + 1);
+                }
+            }
+            _ => {}
+        }
+        previous = c;
+    }
+    let Some(start) = last else { return false };
+    let stage = command[start..].split(['\n', ';']).next().unwrap_or("");
+    let stage = stage.split("&&").next().unwrap_or("");
+    stage
+        .split_whitespace()
+        .find(|word| !word.contains('='))
+        .is_some_and(|word| matches!(word, "tail" | "head" | "tee" | "cat" | "less" | "more"))
+}
+
+/// Output that reads as a failed run: a test runner's FAIL lines, a traceback, a panic.
+pub(super) fn output_shows_failure(output: &str) -> bool {
+    [
+        "FAIL",
+        "Traceback (most recent call last)",
+        "AssertionError",
+        "npm ERR!",
+        "panicked at",
+        "error[E",
+    ]
+    .iter()
+    .any(|marker| output.contains(marker))
+}
+
 pub(super) fn command_identity(args: &str) -> String {
     serde_json::from_str::<Value>(args)
         .ok()
@@ -266,5 +308,32 @@ mod download_tests {
         assert!(streamed_download_urls("curl -sL https://a.org/x -o /tmp/x.html").is_empty());
         assert!(streamed_download_urls("curl -s https://a.org/x > /tmp/x.html").is_empty());
         assert!(streamed_download_urls("curl -s https://a.org/x").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod masked_status_tests {
+    use super::{exit_status_masked, output_shows_failure};
+
+    #[test]
+    fn a_pager_at_the_end_of_a_pipeline_masks_the_exit_status() {
+        assert!(exit_status_masked(
+            "cd test && node run-test.js 2>&1 | tail -30"
+        ));
+        assert!(exit_status_masked("make | tee build.log"));
+        assert!(exit_status_masked("pytest 2>&1 | head -40"));
+        assert!(!exit_status_masked("node run-test.js"));
+        assert!(!exit_status_masked("a || b"));
+        assert!(!exit_status_masked("cat x | python3 -c 'print(1)'"));
+        assert!(!exit_status_masked("echo 'a | tail' && ls"));
+        // The status is `echo`'s here, which hides the test run just the same.
+        assert!(exit_status_masked("npm test | tail -5 && echo done"));
+    }
+
+    #[test]
+    fn only_output_that_reads_as_a_failure_counts() {
+        assert!(output_shows_failure("PASS - a\nFAIL - b"));
+        assert!(output_shows_failure("Traceback (most recent call last):\n"));
+        assert!(!output_shows_failure("5 passed, 0 failed"));
     }
 }

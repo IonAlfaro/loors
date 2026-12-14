@@ -73,7 +73,18 @@ impl AgentToolCallRecord {
     }
 
     pub(super) fn successful_command(&self) -> bool {
-        self.name == "run_cmd" && self.status == "success" && self.exit_code == Some(0)
+        self.name == "run_cmd"
+            && self.status == "success"
+            && self.exit_code == Some(0)
+            && !self.status_hides_failure(&self.output_preview)
+    }
+
+    /// An exit code of 0 that only belongs to `tail` or `head`, while the output shows failures.
+    pub(super) fn status_hides_failure(&self, output: &str) -> bool {
+        self.name == "run_cmd"
+            && self.exit_code == Some(0)
+            && exit_status_masked(&command_identity(&self.args_json))
+            && output_shows_failure(output)
     }
 }
 
