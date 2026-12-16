@@ -241,15 +241,23 @@ pub(super) async fn handle_request(
                     .map(|mut f| f.record(ip, std::time::Instant::now()))
                     .unwrap_or(false)
             });
+        let mut new_access = None;
         let (status, body) = match redeemed {
-            Ok(Some((token, role))) => (200, json!({"ok":true,"token":token,"role":role})),
+            Ok(Some(paired)) => {
+                eprintln!("[pairing] new access: {} role {}", paired.who, paired.role);
+                new_access = Some((paired.who, paired.role.clone()));
+                (
+                    200,
+                    json!({"ok":true,"token":paired.token,"role":paired.role}),
+                )
+            }
             Ok(None) if allowed => (401, json!({"ok":false,"error":"Unknown or expired code"})),
             Ok(None) => (429, json!({"ok":false,"error":"Too many attempts"})),
             Err(error) => (500, json!({"ok":false,"error":error})),
         };
         append_audit_event(&AuditRecord {
-            principal: "enrollment",
-            role: "none",
+            principal: new_access.as_ref().map_or("enrollment", |a| &a.0),
+            role: new_access.as_ref().map_or("none", |a| &a.1),
             peer: &peer_str,
             method: &req.method,
             path: &req.path,

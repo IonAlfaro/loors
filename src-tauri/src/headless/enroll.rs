@@ -186,7 +186,24 @@ fn create_in(
     Ok(code)
 }
 
-fn redeem_in(path: &Path, code: &str, device: &str) -> Result<Option<(String, String)>, String> {
+/// A new access: the secret, its role and how the audit log will name it.
+pub(super) struct Paired {
+    pub token: String,
+    pub role: String,
+    pub who: String,
+}
+
+/// What the audit log and the publishing history show.
+fn principal(t: &Enrolled) -> String {
+    let device = if t.device.is_empty() {
+        String::new()
+    } else {
+        format!("@{}", t.device)
+    };
+    format!("{}{device} ({})", t.name, t.id)
+}
+
+fn redeem_in(path: &Path, code: &str, device: &str) -> Result<Option<Paired>, String> {
     let wanted = hash(&code.trim().to_ascii_uppercase().replace('-', ""));
     if !load(path)?.codes.iter().any(|c| c.hash == wanted) {
         return Ok(None);
@@ -195,7 +212,7 @@ fn redeem_in(path: &Path, code: &str, device: &str) -> Result<Option<(String, St
     change(path, |book| {
         let index = book.codes.iter().position(|c| c.hash == wanted)?;
         let code = book.codes.remove(index);
-        book.tokens.push(Enrolled {
+        let entry = Enrolled {
             id: format!("app-{}", &hash(&token)[..8]),
             hash: hash(&token),
             role: code.role.clone(),
@@ -204,18 +221,36 @@ fn redeem_in(path: &Path, code: &str, device: &str) -> Result<Option<(String, St
             created: now(),
             expires: now() + code.days * 86_400,
             last_used: None,
-        });
-        Some((token.clone(), code.role))
+        };
+        let paired = Paired {
+            token: token.clone(),
+            role: code.role,
+            who: principal(&entry),
+        };
+        book.tokens.push(entry);
+        Some(paired)
     })
 }
 
 /// A one-time code for `name`, whose client will have `role` for `days` days.
 pub fn create_code(role: RpcAccess, name: &str, minutes: u64, days: u64) -> Result<String, String> {
-    create_in(&path(), role, name, minutes, days)
+    let code = create_in(&path(), role, name, minutes, days)?;
+    append_audit_event(&AuditRecord {
+        principal: &label(name),
+        role: role.as_str(),
+        peer: "local",
+        method: "CLI",
+        path: "server enroll",
+        cmd: Some("pairing_code"),
+        status: 200,
+        duration_ms: 0,
+        ok: true,
+    });
+    Ok(code)
 }
 
 /// `(token, role)` when the code is one of ours and still good; it stops working at once.
-pub(super) fn redeem(code: &str, device: &str) -> Result<Option<(String, String)>, String> {
+pub(super) fn redeem(code: &str, device: &str) -> Result<Option<Paired>, String> {
     redeem_in(&path(), code, device)
 }
 
@@ -249,14 +284,8 @@ pub(super) fn authenticate(
     let path = path();
     let found = valid_in(&path, candidate)?;
     note_use(&path, &found.id);
-    let device = if found.device.is_empty() {
-        String::new()
-    } else {
-        format!("@{}", found.device)
-    };
     let entry = TokenEntry {
-        // What the audit log and the publishing history show.
-        id: format!("{}{device} ({})", found.name, found.id),
+        id: principal(&found),
         secret: candidate.to_string(),
         role: RpcAccess::parse(&found.role).ok()?,
     };
@@ -286,9 +315,10 @@ mod tests {
         let code = create_in(&book, RpcAccess::Operator, "Ana", 10, 90).unwrap();
         assert!(redeem_in(&book, "WRONGCODE234", "pc").unwrap().is_none());
         let typed = format!("{}-{}", &code[..6], code[6..].to_lowercase());
-        let (token, role) = redeem_in(&book, &typed, "laptop\u{1b}[2J")
+        let new = redeem_in(&book, &typed, "laptop\u{1b}[2J")
             .unwrap()
             .unwrap();
+        let (token, role) = (new.token, new.role);
         assert_eq!(role, "operator");
         assert!(redeem_in(&book, &code, "pc").unwrap().is_none());
         let paired = valid_in(&book, &token).unwrap();

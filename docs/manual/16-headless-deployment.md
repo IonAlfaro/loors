@@ -727,6 +727,8 @@ A deployment is a workflow the server keeps running with its `trigger` node, and
 | `activate_deployment` | `{"id": "…", "version": 2}` | Resumes; with `version`, goes back to that one |
 | `pause_deployment` / `delete_deployment` | `{"id": "…"}` | Stops it; delete also forgets its versions |
 
-All but the list need the `deploy` or `full` role. `deploy` adds these to `execute`: it cannot run a graph or an agent of its own, but what it publishes does run on the server, shell steps included, so give it only to people who may do that.
+All but the list need the `deploy` or `full` role. A client without `full` can only publish steps that do not run programs or write files (triggers, inputs, models, judges, conditions, loops, data transforms, HTTP, notifications, e-mail without an `.eml` path, human gates, outputs), so that publishing cannot be turned into more permissions on the server, and cannot name the server's own tokens (`${LOORS_…}`). With `LOORS_REQUIRE_ISOLATED_TOOLS=1`, and the data directory outside `LOORS_ISOLATED_WORKSPACE`, it can also publish Run Command and Agent steps, which then run sandboxed. A publisher can still use the server's other secrets and environment variables in what it publishes.
+
+Each new pairing is written to the audit log and to the server's output.
 
 Publishing is refused while the server lacks a secret, environment variable, signed-in account, absolute workspace folder or sub-workflow file the graph names. The last 20 versions are kept in `deployments.json` in the data directory, readable only by the service user. The graph is stored as published, so write credentials as `${secret:name}` or `${ENV_VAR}`, not as literal values.
