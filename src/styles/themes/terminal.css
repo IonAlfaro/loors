@@ -453,27 +453,6 @@ hr {
    ===================================================================== */
 
 /* ---- Empty state: shell prompt headline -------------------------------- */
-.agent-zero-minimal h2 {
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  font-size: 26px;
-  white-space: nowrap;
-}
-.agent-zero-minimal h2::before {
-  content: "❯";
-  color: var(--ember);
-  display: inline-block;
-  margin-right: 0.4em;
-  font-size: 0.8em;
-}
-.zero-suggestion-btn {
-  border-radius: var(--r-sm);
-  border-color: var(--tui-rule);
-}
-.zero-suggestion-btn:hover {
-  border-color: var(--accent);
-  background: var(--tui-block);
-}
 
 /* ---- Sidebar -------------------------------------------------------------- */
 .projects-title {

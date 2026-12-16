@@ -56,7 +56,6 @@ const TRANSLATIONS = {
     "agent.liveBrowser": "Live browser",
     "agent.noBrowserSession": "No active browser session",
     "agent.noBrowserDesc": "The live view will appear here when the agent browses or interacts with a web page.",
-    "agent.heroTitle": "What are we working on?",
     "agent.chooseOtherFolder": "+ Choose another folder…",
     "agent.composerPlaceholder": "Write a message…",
     "agent.composerQueuePlaceholder": "Tell the agent something while it works…",
@@ -98,12 +97,6 @@ const TRANSLATIONS = {
     "onboarding.cloudDesc": "OpenAI, Anthropic, Gemini, LM Studio, Ollama, or custom endpoints",
 
     // Suggestions
-    "suggest.ws1": "Explore this project's architecture and summarize the key files",
-    "suggest.ws2": "Review recent changes (git diff) and spot potential bugs",
-    "suggest.ws3": "Find top performance improvements or technical debt",
-    "suggest.free1": "Research a topic on the web and give me a structured summary with sources",
-    "suggest.free2": "Help me design a script or technical architecture step by step",
-    "suggest.free3": "Analyze a file, PDF, or screenshot I attach here",
 
     // Local models
     "models.title": "Local models",
@@ -225,7 +218,6 @@ const TRANSLATIONS = {
     "agent.liveBrowser": "Navegador en vivo",
     "agent.noBrowserSession": "Sin sesión de navegador activa",
     "agent.noBrowserDesc": "La vista en vivo se mostrará aquí cuando el agente navegue o interactúe con una página web.",
-    "agent.heroTitle": "¿En qué trabajamos?",
     "agent.chooseOtherFolder": "+ Elegir otra carpeta…",
     "agent.composerPlaceholder": "Escribe un mensaje…",
     "agent.composerQueuePlaceholder": "Dile algo al agente mientras trabaja…",
@@ -267,12 +259,6 @@ const TRANSLATIONS = {
     "onboarding.cloudDesc": "OpenAI, Anthropic, Gemini, LM Studio, Ollama o endpoints personalizados",
 
     // Suggestions
-    "suggest.ws1": "Explora la arquitectura de este proyecto y resúmeme los archivos clave",
-    "suggest.ws2": "Revisa los cambios recientes (git diff) y detecta posibles bugs",
-    "suggest.ws3": "Busca mejoras de rendimiento o deuda técnica prioritaria",
-    "suggest.free1": "Investiga un tema en internet y dame un resumen estructurado con fuentes",
-    "suggest.free2": "Ayúdame a diseñar un script o arquitectura técnica paso a paso",
-    "suggest.free3": "Analiza un archivo, PDF o captura que te adjunte aquí",
 
     // Local models
     "models.title": "Modelos locales",
