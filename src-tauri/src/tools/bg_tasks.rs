@@ -24,6 +24,8 @@ struct BgTaskRecord {
     ended_at: Arc<Mutex<Option<Instant>>>,
     /// The agent still has to be told how the task ended.
     notify: Arc<AtomicBool>,
+    /// Removed from the list by the user; the agent can still read it.
+    dismissed: bool,
     running: Arc<AtomicBool>,
     exit_code: Arc<Mutex<Option<i32>>>,
     logs: Arc<Mutex<VecDeque<String>>>,
@@ -289,6 +291,7 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
                 started_at: Instant::now(),
                 ended_at,
                 notify: Arc::new(AtomicBool::new(true)),
+                dismissed: false,
                 running,
                 exit_code,
                 logs,
@@ -443,7 +446,10 @@ pub fn list_bg_tasks(owner: &str) -> Vec<BgTaskView> {
     let Ok(map) = registry().lock() else {
         return Vec::new();
     };
-    let mut records: Vec<_> = map.values().filter(|rec| rec.owner == owner).collect();
+    let mut records: Vec<_> = map
+        .values()
+        .filter(|rec| rec.owner == owner && !rec.dismissed)
+        .collect();
     records.sort_by_key(|rec| rec.started_at);
     records
         .into_iter()
@@ -486,6 +492,20 @@ pub fn take_bg_notices(only: Option<&str>) -> Vec<BgNotice> {
             }
         })
         .collect()
+}
+
+/// Takes finished tasks off a session's list: the one given, or all of them.
+pub fn dismiss_bg_tasks(owner: &str, task_id: Option<&str>) {
+    let Ok(mut map) = registry().lock() else {
+        return;
+    };
+    for rec in map.values_mut().filter(|rec| {
+        rec.owner == owner
+            && task_id.is_none_or(|id| rec.id == id)
+            && !rec.running.load(Ordering::SeqCst)
+    }) {
+        rec.dismissed = true;
+    }
 }
 
 /// Stops everything a session is running, without notices; the output stays visible.
@@ -555,6 +575,8 @@ mod tests {
         wait_until_done(owner).await;
         assert!(take_bg_notices(Some(owner)).is_empty());
         assert_eq!(list_bg_tasks(owner).len(), 1);
+        dismiss_bg_tasks(owner, None);
+        assert!(list_bg_tasks(owner).is_empty());
     }
 
     #[tokio::test]

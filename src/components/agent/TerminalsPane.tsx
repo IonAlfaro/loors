@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Square } from "lucide-react";
+import { Square, X } from "lucide-react";
 import { invoke } from "../../lib/bridge";
 import type { BgTask } from "./backgroundTasks";
 
@@ -25,6 +25,11 @@ export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale
     };
   }, [sessionId]);
 
+  const dismiss = (taskId: string | null) => {
+    void invoke("dismiss_bg_tasks", { sessionId, taskId });
+    setTasks((current) => current.filter((task) => task.running || (taskId !== null && task.id !== taskId)));
+  };
+
   if (tasks.length === 0) {
     return (
       <div className="workbench-pane terminals-empty">
@@ -34,6 +39,11 @@ export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale
   }
   return (
     <div className="workbench-pane terminals-pane">
+      {tasks.some((task) => !task.running) && (
+        <button type="button" className="btn-mini terminals-clear" onClick={() => dismiss(null)}>
+          {es ? "Limpiar terminados" : "Clear finished"}
+        </button>
+      )}
       {[...tasks].reverse().map((task) => (
         <details key={task.id} className="terminal-card" open={task.running || undefined}>
           <summary>
@@ -42,6 +52,20 @@ export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale
             </span>
             <code className="truncate-text" title={task.command}>{task.command}</code>
             <span className="terminal-elapsed tabular-nums">{task.elapsedSecs}s</span>
+            {!task.running && (
+              <button
+                type="button"
+                className="icon-btn"
+                title={es ? "Quitar de la lista" : "Remove from the list"}
+                aria-label={es ? "Quitar de la lista" : "Remove from the list"}
+                onClick={(event) => {
+                  event.preventDefault();
+                  dismiss(task.id);
+                }}
+              >
+                <X size={12} />
+              </button>
+            )}
             {task.running && (
               <button
                 type="button"

@@ -195,6 +195,11 @@ pub(super) fn stop_bg_task(session_id: String, task_id: String) {
     tools::kill_bg_task(&session_id, &task_id);
 }
 
+#[tauri::command]
+pub(super) fn dismiss_bg_tasks(session_id: String, task_id: Option<String>) {
+    tools::dismiss_bg_tasks(&session_id, task_id.as_deref());
+}
+
 /// Notices of tasks that ended, each handed out once.
 #[tauri::command]
 pub(super) fn take_bg_notices() -> Vec<tools::BgNotice> {

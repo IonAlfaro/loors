@@ -1111,3 +1111,8 @@
   padding: 6px 10px;
   cursor: pointer;
 }
+
+.terminals-clear {
+  align-self: flex-end;
+  flex-shrink: 0;
+}

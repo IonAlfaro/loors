@@ -513,6 +513,7 @@ pub(crate) fn run() {
             unsteer_agent_turn,
             list_bg_tasks,
             stop_bg_task,
+            dismiss_bg_tasks,
             take_bg_notices,
             resolve_agent_permission,
             resolve_agent_question,
