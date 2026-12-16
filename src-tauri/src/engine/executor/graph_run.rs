@@ -174,7 +174,8 @@ pub(super) fn node_output_preview(
 ) -> (Option<String>, Option<String>, bool) {
     let value = match node.data.kind.as_str() {
         "agent" => Some(("response", ctx.last_agent_output.as_str())),
-        "shell" => Some(("stderr", ctx.last_stderr.as_str())),
+        "shell" if ctx.last_stdout.is_empty() => Some(("stderr", ctx.last_stderr.as_str())),
+        "shell" => Some(("stdout", ctx.last_stdout.as_str())),
         "email" => Some((out_port, ctx.last_email_output.as_str())),
         "data_transform" | "llm_dispatcher" | "compare_documents" => ctx
             .node_outputs
@@ -184,15 +185,75 @@ pub(super) fn node_output_preview(
             .node_outputs
             .get(&node.id)
             .map(|value| ("exec", value.as_str())),
-        _ => None,
+        // Any other step that leaves an output, so history can show what it produced.
+        _ => ctx
+            .node_outputs
+            .get(&node.id)
+            .map(|value| (out_port, value.as_str())),
     };
     const PREVIEW_CHARS: usize = 2000;
     let (preview, truncated) = value.map_or((None, false), |(_, text)| {
+        let text = mask_secrets(text);
         let mut chars = text.chars();
         let preview = chars.by_ref().take(PREVIEW_CHARS).collect();
         (Some(preview), chars.next().is_some())
     });
     (value.map(|(port, _)| port.into()), preview, truncated)
+}
+
+/// Hides the values of fields that hold credentials in a JSON output before it is stored.
+fn mask_secrets(text: &str) -> std::borrow::Cow<'_, str> {
+    fn mask(value: &mut serde_json::Value) -> bool {
+        let mut found = false;
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    let key = key.to_ascii_lowercase().replace('-', "_");
+                    if [
+                        "password",
+                        "secret",
+                        "client_secret",
+                        "access_token",
+                        "refresh_token",
+                        "id_token",
+                        "api_key",
+                        "apikey",
+                        "authorization",
+                    ]
+                    .contains(&key.as_str())
+                    {
+                        *value = "***".into();
+                        found = true;
+                    } else {
+                        found |= mask(value);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    found |= mask(item);
+                }
+            }
+            _ => {}
+        }
+        found
+    }
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return text.into();
+    };
+    if mask(&mut value) {
+        value.to_string().into()
+    } else {
+        text.into()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stored_previews_hide_credentials() {
+    let masked = mask_secrets(r#"{"data":[{"Access-Token":"abc","total":5}]}"#);
+    assert!(!masked.contains("abc") && masked.contains("\"total\":5"));
+    assert_eq!(mask_secrets("plain text"), "plain text");
 }
 
 /// Remembers the state after a step so "run from here" can start from it. Too big a state

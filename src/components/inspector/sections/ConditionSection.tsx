@@ -1,42 +1,50 @@
-
-
 import type { InspectorCtx } from "../nodeView";
 
+const OPERATORS = ["==", "!=", ">", ">=", "<", "<=", "contains", "is empty", "is not empty"];
+const DATA_CONDITION = /^\{\{([^{}]*)\}\}\s*(==|!=|>=|<=|>|<|contains|is not empty|is empty)?\s*([\s\S]*)$/;
+const VARIABLES = ["exit_code", "stdout", "agent_output", "http_status", "http_response", "db_row_count", "email_from", "email_subject"];
+
 export function ConditionSection({ ctx }: { ctx: InspectorCtx }) {
-  const { locale, updateNodeConfig, cfg, branches, node } = ctx;
+  const { locale, updateNodeConfig, cfg, branches, node, nodes } = ctx;
+  const es = locale === "es";
+  const expression = String(cfg.expression ?? "");
+  const [, data = "", operator = "==", value = ""] = DATA_CONDITION.exec(expression.trim()) ?? [];
+  const listId = `condition-data-${node.id}`;
+  const write = (nextData: string, nextOperator: string, nextValue: string) => {
+    const name = nextData.replace(/[{}]/g, "");
+    const tail = nextOperator.startsWith("is ") ? "" : ` ${nextValue}`;
+    updateNodeConfig(node.id, { expression: `{{${name}}} ${nextOperator}${tail}` });
+  };
   return (
     <>
-          <>
-          <div className="field">
-            <span>{locale === "es" ? "Expresión condicional" : "Condition expression"}</span>
-            <input
-              type="text"
-              placeholder="exit_code == 0"
-              value={String(cfg.expression ?? "")}
-              onChange={(e) =>
-                updateNodeConfig(node.id, { expression: e.target.value })
-              }
-            />
-            <div className="tool-chips" style={{ marginTop: 4 }}>
-              {[
-                { label: "exit_code == 0", expr: "exit_code == 0" },
-                { label: "exit_code != 0", expr: "exit_code != 0" },
-                { label: "contains:PASS", expr: "contains:PASS" },
-                { label: "iteration < 5", expr: "iteration < 5" },
-              ].map((p) => (
-                <button
-                  key={p.expr}
-                  type="button"
-                  className={`btn-mini ${String(cfg.expression ?? "").trim() === p.expr ? "active-select" : ""}`}
-                  onClick={() => updateNodeConfig(node.id, { expression: p.expr })}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          {branches}
-          </>
+      <div className="field">
+        <span>{es ? "Dato" : "Data"}</span>
+        <input type="text" list={listId} placeholder="node:Extract.total" value={data} onChange={(e) => write(e.target.value, operator, value)} />
+        <datalist id={listId}>
+          {nodes
+            .filter((item) => item.id !== node.id)
+            .map((item) => <option key={item.id} value={`node:${item.data.title}`} />)}
+          {VARIABLES.map((name) => <option key={name} value={name} />)}
+        </datalist>
+        <select aria-label={es ? "Operador" : "Operator"} value={operator} onChange={(e) => write(data, e.target.value, value)}>
+          {OPERATORS.map((op) => <option key={op} value={op}>{op}</option>)}
+        </select>
+        {!operator.startsWith("is ") && (
+          <input type="text" aria-label={es ? "Valor" : "Value"} placeholder="1000" value={value} onChange={(e) => write(data, operator, e.target.value)} />
+        )}
+      </div>
+      <div className="field">
+        <span>{es ? "Expresión condicional" : "Condition expression"}</span>
+        <input type="text" placeholder="exit_code == 0" value={expression} onChange={(e) => updateNodeConfig(node.id, { expression: e.target.value })} />
+        <div className="tool-chips" style={{ marginTop: 4 }}>
+          {["exit_code == 0", "exit_code != 0", "iteration < 5"].map((preset) => (
+            <button key={preset} type="button" className={`btn-mini ${expression.trim() === preset ? "active-select" : ""}`} onClick={() => updateNodeConfig(node.id, { expression: preset })}>
+              {preset}
+            </button>
+          ))}
+        </div>
+      </div>
+      {branches}
     </>
   );
 }

@@ -125,7 +125,7 @@ Model-calling nodes (`agent`, `llm_judge`, custom nodes in Prompt mode) can vali
 | `http_request` | `exec` → `ok`, `error` | `method` (default `GET`), `url`, `headersJson`, `bodyTemplate`, `connection`, `allowPrivateNetwork` |
 | `database` | `exec` → `ok`, `error` | `engine` (`sqlite`, `postgres`, `mysql`, `oracle`, `mssql`), `connectionUrl` (`${ENV}`), `mode`, `query`, `paramsTemplate`, `maxRows`, `timeoutSeconds`; see [Integrations](07-integrations.md#databases) |
 | `email` | `exec`, `workspace_ref` → `ok`, `error` | `action` (`send` default, `fetch`, `draft`), IMAP/SMTP hosts and users, `connection` (OAuth), `subject`, `to`, `bodyTemplate`, attachments |
-| `notify` | `exec` → `exec` | `channel` (`telegram` default, `discord`, `slack`, `webhook`), tokens/ids, `messageTemplate` |
+| `notify` | `exec` → `exec` | `channel` (`telegram` default, `discord`, `slack`, `webhook`, `email`), tokens/ids, `messageTemplate`; `email` takes `to`, `subject` and the SMTP settings of the `email` node; `onFailure` sends it when the run fails |
 | `human_gate` | `exec` → `approved`, `rejected` | See [chapter 8](08-human-gates.md); the output text of a gate node is its message |
 
 ## Documents and data

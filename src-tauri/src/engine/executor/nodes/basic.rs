@@ -103,7 +103,18 @@ pub(in crate::engine::executor) fn run_condition_node(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let expr = crate::engine::control_flow_nodes::condition_expression(node);
-    let passed = crate::engine::control_flow_nodes::evaluate_condition(&expr, ctx);
+    use crate::engine::{conditions, control_flow_nodes};
+    let passed = if expr.trim().starts_with("{{") {
+        let result = conditions::parse(&expr)
+            .ok_or_else(|| format!("The condition '{expr}' is not understood."))
+            .and_then(|condition| conditions::evaluate(&condition, ctx));
+        match result {
+            Ok(passed) => passed,
+            Err(message) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, message),
+        }
+    } else {
+        control_flow_nodes::evaluate_condition(&expr, ctx)
+    };
     log(
         ctx.iteration,
         LogStreamKind::System,
