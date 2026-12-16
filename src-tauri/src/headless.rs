@@ -1,5 +1,6 @@
 mod audit;
 mod auth;
+mod enroll;
 mod http;
 mod http_routes;
 mod metrics;
@@ -11,6 +12,7 @@ mod service;
 mod status;
 use self::audit::*;
 pub use self::auth::*;
+pub use self::enroll::{create_code, enrolled, revoke, Enrolled};
 use self::http::*;
 use self::http_routes::*;
 pub use self::metrics::*;

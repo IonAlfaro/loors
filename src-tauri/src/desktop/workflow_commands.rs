@@ -123,6 +123,29 @@ pub(super) async fn test_connection(id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub(super) async fn list_servers() -> Result<Vec<crate::servers::Server>, String> {
+    crate::servers::list()
+}
+
+#[tauri::command]
+pub(super) async fn add_server(
+    server: crate::servers::Server,
+    token: String,
+) -> Result<crate::servers::ServerCheck, String> {
+    crate::servers::add(server, token).await
+}
+
+#[tauri::command]
+pub(super) async fn test_server(id: String) -> Result<crate::servers::ServerCheck, String> {
+    crate::servers::test(&id).await
+}
+
+#[tauri::command]
+pub(super) async fn delete_server(id: String) -> Result<(), String> {
+    crate::servers::delete(&id)
+}
+
+#[tauri::command]
 pub(super) async fn list_secrets() -> Vec<String> {
     crate::secrets::list()
 }

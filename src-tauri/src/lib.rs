@@ -36,6 +36,9 @@ mod runstore;
 mod runtime;
 mod schema_check;
 mod secrets;
+// The list of servers belongs to the app; a server does not keep one.
+#[cfg(feature = "desktop")]
+mod servers;
 mod skills;
 mod tools;
 mod triggers;
