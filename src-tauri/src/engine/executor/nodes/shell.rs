@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::command_template::Dialect;
 
 pub(in crate::engine::executor) async fn run_shell_node(
     node: &GraphNode,
@@ -8,9 +9,16 @@ pub(in crate::engine::executor) async fn run_shell_node(
     cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let command_str = ctx.render_template(&config_str(node, "command", ""));
     let timeout_sec = config_u64(node, "timeoutSec", 120);
     let docker_image = config_str(node, "dockerImage", "");
+    let command_str = match ctx.render_command(
+        &config_str(node, "command", ""),
+        Dialect::of(&docker_image),
+        |_| None,
+    ) {
+        Ok(command) => command,
+        Err(message) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, message),
+    };
 
     if command_str.trim().is_empty() {
         return NodeStepOutcome::Finish(

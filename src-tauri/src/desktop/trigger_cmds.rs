@@ -141,6 +141,24 @@ pub(super) fn stop_telegram_trigger(triggers: State<'_, TriggerManager>) -> Resu
 }
 
 #[tauri::command]
+pub(super) async fn start_slack_trigger(
+    app: AppHandle,
+    engine: State<'_, EngineManager>,
+    triggers: State<'_, TriggerManager>,
+    graph: WorkflowGraph,
+    backend: Option<RuntimeBackendKind>,
+) -> Result<triggers::TriggerServiceStatus, String> {
+    triggers
+        .start_slack(
+            engine.inner().clone(),
+            make_tauri_trigger_sink(app),
+            graph,
+            backend.unwrap_or(RuntimeBackendKind::Auto),
+        )
+        .await
+}
+
+#[tauri::command]
 pub(super) async fn start_email_trigger(
     app: AppHandle,
     engine: State<'_, EngineManager>,

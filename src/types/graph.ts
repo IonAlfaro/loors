@@ -77,6 +77,12 @@ export interface GraphValidationIssue {
   message: string;
   port?: { direction: "input" | "output"; id: string };
   field?:
+    | "url"
+    | "workflowPath"
+    | "sources"
+    | "code"
+    | "customNodeId"
+    | "expression"
     | "botToken"
     | "allowedChatId"
     | "slackAppToken"

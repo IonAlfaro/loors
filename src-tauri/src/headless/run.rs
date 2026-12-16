@@ -197,6 +197,7 @@ pub fn validate_workflow_headless(
 ) -> Result<Value, String> {
     let graph = load_workflow_graph(workflow_ref)?;
     validate_workflow_graph(&graph)?;
+    missing_required_settings(&graph)?;
 
     let has_trigger = graph.nodes.iter().any(|n| n.data.kind == "trigger");
     let trigger_info = if has_trigger {

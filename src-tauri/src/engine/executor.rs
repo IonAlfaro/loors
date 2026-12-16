@@ -67,11 +67,11 @@ use self::node_config::{
     mcp_config_from_node, node_reasoning_effort, opt_config_str,
 };
 mod graph_helpers;
-pub(crate) use self::graph_helpers::validate_workflow_graph;
 use self::graph_helpers::{
     find_connected_model_node, find_connected_nodes_by_handle, find_next_node,
     validate_graph_connections,
 };
+pub(crate) use self::graph_helpers::{missing_required_settings, validate_workflow_graph};
 mod isolated_policy;
 use self::isolated_policy::{
     isolated_agent_tool_allowed, isolated_workflow_node_policy, isolated_workflow_workspace,

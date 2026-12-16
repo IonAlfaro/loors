@@ -1,5 +1,6 @@
 pub mod approval_links;
 pub mod artifacts;
+pub(crate) mod command_template;
 mod control_flow_nodes;
 pub mod data_rules;
 mod delivery;

@@ -998,3 +998,43 @@
   line-height: 1.55;
   gap: 8px;
 }
+
+/* Run state has to read at a glance; these outrank the base card rules above. */
+.react-flow .loors-node.status-running {
+  border-color: var(--accent-fg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent), 0 0 22px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.react-flow .loors-node.status-success {
+  border-color: var(--success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 55%, transparent);
+}
+
+.react-flow .loors-node.status-error {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 55%, transparent);
+}
+
+.loors-node-duration {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--fs-sm, 11px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---- Run history --------------------------------------------------- */
+.run-history { display: flex; gap: 12px; height: 100%; min-height: 0; padding: 8px 12px; }
+.run-history-list { display: flex; flex-direction: column; gap: 4px; width: 210px; flex-shrink: 0; overflow-y: auto; }
+.run-history-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 8px; border: 1px solid var(--border); border-left: 3px solid var(--muted); border-radius: var(--r-sm); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.run-history-item.active { border-color: var(--accent); background: var(--panel-2); }
+.run-history-item.is-completed { border-left-color: var(--success); }
+.run-history-item.is-failed { border-left-color: var(--danger); }
+.run-history-item.is-exhausted { border-left-color: var(--warning); }
+.run-history-item small, .run-history-step small, .run-history-total { color: var(--muted); }
+.run-history-detail { flex: 1; min-width: 0; overflow-y: auto; }
+.run-history-step { border-bottom: 1px solid var(--border); padding: 4px 0; }
+.run-history-step summary { display: flex; justify-content: space-between; gap: 12px; cursor: pointer; }
+.run-history-step.is-error summary { color: var(--danger-fg); }
+.run-history-step h5 { margin: 8px 0 4px; }
+.run-history-step pre { max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }

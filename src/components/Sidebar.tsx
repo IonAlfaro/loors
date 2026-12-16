@@ -105,6 +105,8 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
   const [createOpen, setCreateOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({
+    flow: true,
+    research: true,
     advanced: true,
     documents: true,
     context: true,

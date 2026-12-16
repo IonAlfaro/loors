@@ -155,17 +155,18 @@ pub(super) fn render_with_node_fields(
     ctx: &ExecutionContext,
     node: &GraphNode,
 ) -> String {
-    let mut out = ctx.render_template(template);
-    for (k, v) in &node.data.config {
-        let replacement = match v {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Number(n) => n.to_string(),
-            serde_json::Value::Bool(b) => b.to_string(),
-            _ => continue,
-        };
-        out = out.replace(&format!("{{{{{k}}}}}"), &replacement);
+    // One pass: a value that arrived from outside cannot ask for one of the node's settings.
+    ctx.render_template_with(template, |name| node_field(node, name))
+}
+
+/// A custom node's own setting, usable as a variable in its templates.
+pub(super) fn node_field(node: &GraphNode, name: &str) -> Option<String> {
+    match node.data.config.get(name)? {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
     }
-    out
 }
 
 pub(super) fn record_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {

@@ -15,6 +15,7 @@ import { invoke } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import { AgentDiff } from "./AgentDiff";
+import { RunHistory } from "./RunHistory";
 import { hasTextSelection, useContextMenu } from "./ContextMenu";
 
 const STATUS_LABELS: Record<string, { en: string; es: string }> = {
@@ -48,7 +49,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
   const clearLogs = useGraphStore((s) => s.clearLogs);
   const contextMenu = useContextMenu();
 
-  const [tab, setTab] = useState<"logs" | "diff" | "swarm">("logs");
+  const [tab, setTab] = useState<"logs" | "diff" | "swarm" | "history">("logs");
   // The Swarm board only exists when the workflow has a Swarm node.
   const hasSwarm = nodes.some((node) => node.data.kind === "swarm");
   useEffect(() => {
@@ -275,6 +276,18 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                 <span>Diff</span>
               </button>
             )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "history"}
+              className={`console-tab ${tab === "history" ? "active" : ""}`}
+              onClick={() => {
+                setTab("history");
+                setConsoleOpen(true);
+              }}
+            >
+              <span>{L("History", "Historial")}</span>
+            </button>
             {hasSwarm && (
               <button
                 type="button"
@@ -419,6 +432,8 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                       : "(No changes in current workspace)")}
               </pre>
             )
+          ) : tab === "history" ? (
+            <RunHistory onFocusNode={onFocusNode} />
           ) : tab === "swarm" ? (
             (() => {
               const agentsList = Object.values(swarmAgents);

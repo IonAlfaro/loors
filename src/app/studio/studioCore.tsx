@@ -21,7 +21,7 @@ export function useStudioCore() {
     const bounds = getNodesBounds(graphNodes);
     const pad = 56;
     const fitZoom = Math.min((width - pad * 2) / bounds.width, (height - pad * 2) / bounds.height);
-    const zoom = Math.min(1, Math.max(0.85, fitZoom));
+    const zoom = Math.min(1, Math.max(0.55, fitZoom));
     const x = bounds.width * zoom <= width - pad * 2
       ? (width - bounds.width * zoom) / 2 - bounds.x * zoom
       : pad - bounds.x * zoom;
@@ -365,19 +365,35 @@ export function useStudioCore() {
       ? node
       : { ...node, className: [node.className, "is-faded"].filter(Boolean).join(" ") });
   }, [nodes, focusIds]);
+  const nodeResults = useGraphStore((s) => s.nodeResults);
   const displayEdges = useMemo(() => {
     const kindById = new Map(nodes.map((node) => [node.id, node.data.kind]));
+    const nodeById = new Map(nodes.map((node) => [node.id, node]));
+    let loopbacks = 0;
     return edges.map((edge) => {
       const sourceKind = kindById.get(edge.source);
       const resource = Boolean(edge.sourceHandle?.endsWith("_ref")
         || (sourceKind && isResourceKind(sourceKind) && edge.sourceHandle !== "exec"));
       const connected = edge.source === selectedNodeId || edge.target === selectedNodeId;
       const highlighted = connected && edge.id === inspectorEdgeId && rightPanelTab === "inspector" && !rightPanelCollapsed;
-      const stroke = highlighted ? "var(--accent-fg)" : edge.style?.stroke ?? (resource ? "var(--muted)" : "var(--text)");
+      const source = nodeById.get(edge.source);
+      const target = nodeById.get(edge.target);
+      const loopback = !resource && source && target && target.position.x <= source.position.x;
+      // Below every node between both ends; each further loop gets its own lane.
+      const laneY = loopback
+        ? Math.max(...nodes
+          .filter((node) => node.position.x >= target.position.x - 240 && node.position.x <= source.position.x + 240)
+          .map((node) => node.position.y + (node.measured?.height ?? 160))) + 28 + 16 * loopbacks++
+        : 0;
+      const taken = !resource && nodeResults[edge.source]?.out_port === (edge.sourceHandle ?? "exec");
+      const stroke = highlighted ? "var(--accent-fg)"
+        : taken ? "var(--success)"
+        : edge.style?.stroke ?? (resource ? "var(--muted)" : "var(--text)");
       const retryLabel = edge.sourceHandle === "retry" && (!edge.label || edge.label === "loop retry");
       return {
         ...edge,
-        markerEnd: edge.markerEnd ?? (resource ? undefined : {
+        ...(loopback ? { type: "loopback", data: { ...edge.data, laneY } } : {}),
+        markerEnd: (taken ? undefined : edge.markerEnd) ?? (resource ? undefined : {
           type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15,
         }),
         label: retryLabel
@@ -389,13 +405,13 @@ export function useStudioCore() {
         style: {
           ...edge.style,
           stroke,
-          strokeDasharray: edge.style?.strokeDasharray ?? (resource ? "5 4" : undefined),
-          opacity: connected ? 1 : focusIds ? 0.15 : dimResourceEdges && resource ? 0.35 : edge.style?.opacity ?? 1,
-          strokeWidth: highlighted ? 4 : connected ? 3 : edge.style?.strokeWidth ?? (resource ? 1.4 : 2.4),
+          strokeDasharray: edge.style?.strokeDasharray ?? (resource ? "5 4" : loopback && !taken ? "7 5" : undefined),
+          opacity: connected ? 1 : focusIds ? 0.15 : dimResourceEdges && resource ? 0.35 : loopback && !taken ? 0.6 : edge.style?.opacity ?? 1,
+          strokeWidth: highlighted ? 4 : connected || taken ? 3 : loopback ? 1.6 : edge.style?.strokeWidth ?? (resource ? 1.4 : 2.4),
         },
       };
     });
-  }, [edges, nodes, focusIds, dimResourceEdges, selectedNodeId, showEdgeLabels, locale, inspectorEdgeId, rightPanelTab, rightPanelCollapsed]);
+  }, [edges, nodes, focusIds, dimResourceEdges, selectedNodeId, showEdgeLabels, locale, inspectorEdgeId, rightPanelTab, rightPanelCollapsed, nodeResults]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

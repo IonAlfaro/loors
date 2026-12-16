@@ -67,6 +67,45 @@ pub(super) async fn open_workflow_document(
     .map_err(|error| error.to_string())?
 }
 
+fn history<T>(
+    read: impl FnOnce(&crate::runstore::RunStore) -> Result<T, String>,
+) -> Result<T, String> {
+    let store = crate::runstore::global()
+        .ok_or_else(|| "Run history is disabled (LOORS_RUN_STORE=off).".to_string())?;
+    read(store)
+}
+
+#[tauri::command]
+pub(super) async fn list_runs(
+    limit: Option<usize>,
+) -> Result<Vec<crate::runstore::RunRow>, String> {
+    tokio::task::spawn_blocking(move || {
+        history(|store| store.list_runs(limit.unwrap_or(50), 0, None))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn get_run_events(
+    run_id: String,
+    after_seq: Option<u64>,
+    limit: Option<usize>,
+) -> Result<Vec<serde_json::Value>, String> {
+    tokio::task::spawn_blocking(move || {
+        history(|store| store.run_events(&run_id, after_seq.unwrap_or(0), limit.unwrap_or(1000)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn get_run_usage(run_id: String) -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(move || history(|store| store.run_usage(&run_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub(super) async fn get_workspace_diff(workspace: String) -> String {
     capture_git_diff(&workspace).await

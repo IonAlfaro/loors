@@ -64,6 +64,25 @@ impl TriggerManager {
         Ok(())
     }
 
+    /// Slack reads its tokens and allow lists from the graph's trigger node.
+    pub async fn start_slack(
+        &self,
+        engine: EngineManager,
+        emit: TriggerEventSink,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+    ) -> Result<TriggerServiceStatus, String> {
+        self.start_workflow_service(
+            DESKTOP_SLACK_ID.to_string(),
+            graph,
+            backend,
+            engine,
+            emit,
+            ServiceOverrides::default(),
+        )
+        .await
+    }
+
     pub async fn start_cron(
         &self,
         engine: EngineManager,

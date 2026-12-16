@@ -36,7 +36,9 @@ Control flow uses `exec` ports; branching nodes expose named outputs (`pass`/`fa
 
 ## Variables
 
-Templates inside settings use `{{name}}`:
+Templates inside settings use `{{name}}`. Each template is read once: a variable written inside an inserted value stays as text.
+
+In commands (`shell`, `verifier` and custom shell nodes) a value is never run as code. Plain words (numbers, paths, identifiers) are inserted as they are; anything else reaches the command as a quoted shell variable, so `echo {{email_subject}}` prints the subject whatever it contains. `{{raw:name}}` inserts the text itself, for a command you mean to build from a value. A program you hand the value to for interpreting (`sh -c`, `eval`, `python -c`) still interprets it. In a here-document with a quoted delimiter (`<<'EOF'`) and in arithmetic (`$(( ))`) only plain words and whole numbers are accepted.
 
 | Variable | Meaning |
 | :--- | :--- |
@@ -57,11 +59,13 @@ Templates inside settings use `{{name}}`:
 | `{{variant}}`, `{{branch_index}}`, `{{branch_total}}` | Inside an attempt of a [Parallel Map](05-node-reference.md#parallel-attempts): its variant text, its number (from 1) and how many attempts there are. Empty outside one |
 | `{{research:digest}}`, `{{research:open_claims}}`, `{{research:dead_ends}}` | The run's research store: a summary (open work first; `{{research:digest\|chars=2000}}` sets the size), the claims still open, the approaches already dropped. Empty until something is recorded. The store lives in `.loors/research/<campaign>/events.jsonl` in the entry node's workspace; set `researchCampaign` on the entry node to share one store between runs, otherwise each run has its own. Parallel branches share their run's store. |
 
-Conditions (`condition.expression`) accept `exit_code == 0`, `exit_code != 0`, `iteration <= 5` (also `<` and `>=`; there is no `>`), and `stdout|stderr|agent_output contains "TEXT"`. An expression that is not recognised behaves like `exit_code == 0`, so check the spelling.
+Conditions (`condition.expression`) accept `exit_code == 0`, `exit_code != 0`, `iteration <= 5` (also `<`, `>`, `>=` and `==`), and `stdout|stderr|agent_output contains "TEXT"`. A blank expression means `exit_code == 0`. Any other text is rejected before the run starts.
 
 ## Running
 
 - **Run**, **Run from here**, **Stop**. Several tabs may run at once; each run has its own id and history.
+- A workflow with a trigger shows **Activate** (wait for events; it does not run now) and **Test now** (run once without arming the trigger).
+- The console's **History** tab lists earlier runs of the open workflow: each step's output, the previous step's output, duration, tokens and cost.
 - **Budgets**: workflow-level `maxLlmCalls` and time limit; money budgets are set on the server ([chapter 11](11-testing-and-operations.md#budgets)).
 - **Loop Guard** bounds cycles (`maxIterations`, 0 = unbounded) and feeds feedback back into the loop.
 - **Human Gate** pauses for a decision; see [chapter 8](08-human-gates.md).

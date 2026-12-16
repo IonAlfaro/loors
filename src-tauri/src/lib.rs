@@ -39,6 +39,10 @@ mod skills;
 mod tools;
 mod triggers;
 pub mod updater;
+
+/// Stack of the async worker threads. A workflow nests deep futures (a Parallel Map attempt running
+/// an agent that calls a tool), which overflowed Tokio's 2 MiB default and aborted the process.
+pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 mod work_calendar;
 
 // One-shot native broker protocol. The request is a single bounded argument,
