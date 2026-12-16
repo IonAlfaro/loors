@@ -152,6 +152,7 @@ impl RpcAccess {
                     | "activate_deployment"
                     | "pause_deployment"
                     | "delete_deployment"
+                    | "compare_deployment"
                     | "list_secrets"
                     | "set_secret"
                     | "delete_secret"
@@ -484,6 +485,7 @@ pub async fn dispatch_rpc_as(
     }
     match cmd {
         "list_deployments" => super::deployments::list().await,
+        "compare_deployment" => super::deployments::compare(&args).await,
         // Names only, and write only: a value never leaves the server.
         "list_secrets" => Ok(json!(crate::secrets::list())),
         "set_secret" | "delete_secret" => {

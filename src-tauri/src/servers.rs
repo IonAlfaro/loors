@@ -213,6 +213,7 @@ pub async fn call(id: &str, command: &str, mut args: Value) -> Result<Value, Str
             | "activate_deployment"
             | "pause_deployment"
             | "delete_deployment"
+            | "compare_deployment"
             | "list_runs"
             | "get_run_events"
             | "list_pending_gates"
