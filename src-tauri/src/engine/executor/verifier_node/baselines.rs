@@ -306,7 +306,14 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
     ) -> Result<(), NodeStepOutcome> {
         use crate::engine::verifier as v;
         let node = self.node;
-        let command = ctx.render_template(&config_str(node, "command", ""));
+        let image = config_str(node, "dockerImage", "");
+        let command = ctx
+            .render_command(
+                &config_str(node, "command", ""),
+                crate::engine::command_template::Dialect::of(&image),
+                |_| None,
+            )
+            .map_err(failed)?;
         if command.trim().is_empty() {
             return Err(failed("The verifier has no command to run.".into()));
         }
@@ -316,7 +323,6 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
             1
         };
         let seed = config_u64(node, "seed", 1);
-        let image = config_str(node, "dockerImage", "");
         // Running the tests refills these, and a planted one must not stand in for a test.
         v::clear_caches(&self.root, &self.protected);
         for n in 0..times {

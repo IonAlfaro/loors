@@ -1,133 +1,143 @@
 use super::*;
 
 impl ExecutionContext {
+    /// Fills in the `{{name}}` variables of a template written by the workflow's author.
+    ///
+    /// It reads the template once: whatever a variable brings in (an e-mail, a web page, a model's
+    /// answer) is inserted as it is, never read again for more variables.
     pub fn render_template(&self, template: &str) -> String {
-        let mut out = template
-            .replace("{{prompt}}", &self.initial_prompt)
-            .replace("{{current_prompt}}", &self.current_prompt)
-            .replace("{{stdout}}", &self.last_stdout)
-            .replace("{{stderr}}", &self.last_stderr)
-            .replace("{{agent_output}}", &self.last_agent_output)
-            .replace("{{git_diff}}", &self.last_git_diff)
-            .replace("{{memory}}", &self.last_memory)
-            .replace("{{judge_reason}}", &self.last_judge_reason)
-            .replace("{{http_response}}", &self.last_http_response)
-            .replace("{{db_result}}", &self.last_db_result)
-            .replace("{{db_row_count}}", &self.last_db_row_count.to_string())
-            .replace("{{gate_code}}", &self.last_gate_code)
-            .replace("{{gate_request_id}}", &self.last_gate_request_id)
-            .replace("{{gate_recipients}}", &self.last_gate_recipients)
-            .replace("{{gate_sent_at}}", &self.last_gate_sent_at)
-            .replace("{{gate_outcome}}", &self.last_gate_outcome)
-            .replace("{{gate_channel}}", &self.last_gate_channel)
-            .replace("{{gate_decided_by}}", &self.last_gate_decided_by)
-            .replace("{{gate_feedback}}", &self.last_gate_feedback)
-            .replace("{{gate_data}}", &self.last_gate_data)
-            .replace("{{gate_diff}}", &self.last_gate_diff)
-            .replace("{{custom_output}}", &self.last_custom_output)
-            .replace("{{rag_context}}", &self.last_rag_context)
-            .replace("{{swarm_output}}", &self.last_swarm_output)
-            .replace("{{swarm_board}}", &self.last_swarm_board)
-            .replace("{{dispatch_route}}", &self.last_dispatch_route)
-            .replace("{{dispatch_reason}}", &self.last_dispatch_reason)
-            .replace("{{email_output}}", &self.last_email_output)
-            .replace("{{email_from}}", &self.last_email_from)
-            .replace("{{email_subject}}", &self.last_email_subject)
-            .replace("{{email_message_id}}", &self.last_email_message_id)
-            .replace("{{email_attachments}}", &self.last_email_attachments)
-            .replace("{{variant}}", &self.variant)
-            .replace("{{branch_index}}", &self.branch_index.to_string())
-            .replace("{{branch_total}}", &self.branch_total.to_string())
-            .replace("{{item}}", &self.current_item)
-            .replace("{{item_index}}", &self.current_item_index.to_string())
-            .replace("{{item_total}}", &self.current_item_total.to_string())
-            .replace("{{loop_ledger}}", &self.loop_ledger.join("\n"))
-            .replace(
-                "{{http_status}}",
-                &self
-                    .last_http_status
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "none".to_string()),
-            )
-            .replace("{{iteration}}", &self.iteration.to_string())
-            .replace(
-                "{{exit_code}}",
-                &self
-                    .last_exit_code
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "none".to_string()),
-            );
+        self.render_template_with(template, |_| None)
+    }
 
-        // `{{node:ID|section:NAME}}` inserts only the block of that node's output that
-        // sits under a `--- ... NAME ---` heading, so each consumer gets just its slice.
-        for (k, v) in &self.node_outputs {
-            let prefix = format!("{{{{node:{k}|section:");
-            let mut from = 0;
-            while let Some(rel) = out[from..].find(&prefix) {
-                let start = from + rel;
-                let after = start + prefix.len();
-                let Some(len) = out[after..].find("}}") else {
-                    break;
-                };
-                let marker = out[after..after + len].trim().to_string();
-                let replacement = extract_output_section(v, &marker);
-                out.replace_range(start..after + len + 2, &replacement);
-                from = start + replacement.len();
+    /// `render_template` with further names, resolved in the same pass. Built-in names win.
+    pub(crate) fn render_template_with(
+        &self,
+        template: &str,
+        extra: impl Fn(&str) -> Option<String>,
+    ) -> String {
+        let mut out = String::with_capacity(template.len());
+        let mut rest = template;
+        while let Some(open) = rest.find("{{") {
+            out.push_str(&rest[..open]);
+            let tail = &rest[open..];
+            let Some(len) = tail[2..].find("}}") else {
+                rest = tail;
+                break;
+            };
+            let name = &tail[2..2 + len];
+            match self.lookup(name).or_else(|| extra(name)) {
+                Some(value) => {
+                    out.push_str(&value);
+                    rest = &tail[len + 4..];
+                }
+                // Not a variable: keep one brace and look again, as in `{{ {{prompt}}`.
+                None => {
+                    out.push('{');
+                    rest = &tail[1..];
+                }
             }
         }
-        for (k, v) in &self.node_outputs {
-            let pat = format!("{{{{node:{k}}}}}");
-            if out.contains(&pat) {
-                out = out.replace(&pat, v);
+        out.push_str(rest);
+        out
+    }
+
+    /// The value of the variable `name`, if there is one by that name.
+    pub(crate) fn lookup(&self, name: &str) -> Option<String> {
+        let value = match name {
+            "prompt" => &self.initial_prompt,
+            "current_prompt" => &self.current_prompt,
+            "stdout" => &self.last_stdout,
+            "stderr" => &self.last_stderr,
+            "agent_output" => &self.last_agent_output,
+            "git_diff" => &self.last_git_diff,
+            "memory" => &self.last_memory,
+            "judge_reason" => &self.last_judge_reason,
+            "http_response" => &self.last_http_response,
+            "db_result" => &self.last_db_result,
+            "db_row_count" => return Some(self.last_db_row_count.to_string()),
+            "gate_code" => &self.last_gate_code,
+            "gate_request_id" => &self.last_gate_request_id,
+            "gate_recipients" => &self.last_gate_recipients,
+            "gate_sent_at" => &self.last_gate_sent_at,
+            "gate_outcome" => &self.last_gate_outcome,
+            "gate_channel" => &self.last_gate_channel,
+            "gate_decided_by" => &self.last_gate_decided_by,
+            "gate_feedback" => &self.last_gate_feedback,
+            "gate_data" => &self.last_gate_data,
+            "gate_diff" => &self.last_gate_diff,
+            "custom_output" => &self.last_custom_output,
+            "rag_context" => &self.last_rag_context,
+            "swarm_output" => &self.last_swarm_output,
+            "swarm_board" => &self.last_swarm_board,
+            "dispatch_route" => &self.last_dispatch_route,
+            "dispatch_reason" => &self.last_dispatch_reason,
+            "email_output" => &self.last_email_output,
+            "email_from" => &self.last_email_from,
+            "email_subject" => &self.last_email_subject,
+            "email_message_id" => &self.last_email_message_id,
+            "email_attachments" => &self.last_email_attachments,
+            "variant" => &self.variant,
+            "branch_index" => return Some(self.branch_index.to_string()),
+            "branch_total" => return Some(self.branch_total.to_string()),
+            "item" => &self.current_item,
+            "item_index" => return Some(self.current_item_index.to_string()),
+            "item_total" => return Some(self.current_item_total.to_string()),
+            "loop_ledger" => return Some(self.loop_ledger.join("\n")),
+            "iteration" => return Some(self.iteration.to_string()),
+            "http_status" => {
+                return Some(
+                    self.last_http_status
+                        .map_or_else(|| "none".to_string(), |c| c.to_string()),
+                )
             }
+            "exit_code" => {
+                return Some(
+                    self.last_exit_code
+                        .map_or_else(|| "none".to_string(), |c| c.to_string()),
+                )
+            }
+            _ => return self.reference(name),
+        };
+        Some(value.clone())
+    }
+
+    /// `node:ID`, `node:ID|section:NAME` and `research:…`.
+    fn reference(&self, name: &str) -> Option<String> {
+        if let Some(id) = name.strip_prefix("node:") {
+            if let Some(output) = self.node_outputs.get(id) {
+                return Some(output.clone());
+            }
+            let (id, section) = id.split_once("|section:")?;
+            let output = self.node_outputs.get(id)?;
+            return Some(extract_output_section(output, section.trim()));
         }
-        expand_research(out)
+        research_variable(name.strip_prefix("research:")?)
     }
 }
 
 /// `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}` read the run's
 /// research store (see `engine::research_store`). Outside a run, or before anything was
 /// recorded, they are empty. `digest` takes a size: `{{research:digest|chars=2000}}`.
-pub(super) fn expand_research(mut text: String) -> String {
+fn research_variable(spec: &str) -> Option<String> {
     use super::super::research_store::{current, DEFAULT_DIGEST_CHARS};
-    const PREFIX: &str = "{{research:";
-    if !text.contains(PREFIX) {
-        return text;
+    let (name, option) = spec.split_once('|').unwrap_or((spec, ""));
+    let name = name.trim();
+    if !matches!(name, "digest" | "open_claims" | "dead_ends") {
+        return None;
     }
-    let store = current();
-    let mut from = 0;
-    while let Some(rel) = text[from..].find(PREFIX) {
-        let start = from + rel;
-        let after = start + PREFIX.len();
-        let Some(len) = text[after..].find("}}") else {
-            break;
-        };
-        let spec = text[after..after + len].to_string();
-        let (name, option) = spec
-            .split_once('|')
-            .map_or((spec.as_str(), ""), |(n, o)| (n, o));
-        let chars = option
-            .trim()
-            .strip_prefix("chars=")
-            .and_then(|n| n.trim().parse::<usize>().ok())
-            .unwrap_or(DEFAULT_DIGEST_CHARS);
-        let replacement = match (name.trim(), &store) {
-            ("digest", Some(s)) => Some(s.digest(chars)),
-            ("open_claims", Some(s)) => Some(s.open_claims()),
-            ("dead_ends", Some(s)) => Some(s.dead_ends()),
-            ("digest" | "open_claims" | "dead_ends", None) => Some(String::new()),
-            _ => None,
-        };
-        match replacement {
-            Some(value) => {
-                text.replace_range(start..after + len + 2, &value);
-                from = start + value.len();
-            }
-            // Not one of ours: leave it and keep looking after it.
-            None => from = after + len + 2,
-        }
-    }
-    text
+    let Some(store) = current() else {
+        return Some(String::new());
+    };
+    let chars = option
+        .trim()
+        .strip_prefix("chars=")
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_DIGEST_CHARS);
+    Some(match name {
+        "digest" => store.digest(chars),
+        "open_claims" => store.open_claims(),
+        _ => store.dead_ends(),
+    })
 }
 
 /// Name a `---` heading refers to: the text after `topic:` up to `|`
@@ -450,6 +460,57 @@ mod research_template_tests {
         assert!(
             digest.chars().count() <= 40,
             "chars= limits the digest: {digest:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn inserted_values_are_never_read_as_variables() {
+        let mut ctx = ExecutionContext {
+            last_email_subject: "{{gate_data}} {{node:secret}} {{agent_output}}".into(),
+            last_agent_output: "{{email_subject}}".into(),
+            last_gate_data: "PRIVATE".into(),
+            ..Default::default()
+        };
+        ctx.node_outputs.insert("secret".into(), "PRIVATE".into());
+        ctx.node_outputs
+            .insert("mail".into(), "{{gate_data}}".into());
+        assert_eq!(
+            ctx.render_template("{{email_subject}} | {{agent_output}} | {{node:mail}}"),
+            "{{gate_data}} {{node:secret}} {{agent_output}} | {{email_subject}} | {{gate_data}}"
+        );
+    }
+
+    #[test]
+    fn unknown_names_and_stray_braces_are_left_as_written() {
+        let ctx = ExecutionContext {
+            initial_prompt: "P".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            ctx.render_template("{{nope}} {{ {{prompt}} }} {{{prompt}}} {{node:none}} {{"),
+            "{{nope}} {{ P }} {P} {{node:none}} {{"
+        );
+    }
+
+    #[test]
+    fn extra_names_resolve_in_the_same_pass_and_built_ins_win() {
+        let ctx = ExecutionContext {
+            initial_prompt: "{{token}}".into(),
+            ..Default::default()
+        };
+        let extra = |name: &str| match name {
+            "token" => Some("T".to_string()),
+            "prompt" => Some("shadowed".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            ctx.render_template_with("{{prompt}} {{token}}", extra),
+            "{{token}} T"
         );
     }
 }

@@ -26,6 +26,11 @@ async function openStudio(page: Page) {
   await expect(newWorkflow).toBeHidden();
 }
 
+/** Only Essentials is open in a fresh palette. */
+async function openResearchNodes(page: Page) {
+  await page.getByRole("button", { name: /^Research & Computation/ }).click();
+}
+
 test("the app opens on Agent Mode and switches to Workflow Studio", async ({ page }) => {
   const errors = collectPageErrors(page);
   await openApp(page);
@@ -41,6 +46,7 @@ test("the palette adds nodes to the canvas, including the research nodes", async
   const errors = collectPageErrors(page);
   await openApp(page);
   await openStudio(page);
+  await openResearchNodes(page);
   for (const label of ["Knowledge Ingest", "Python Kernel", "Verifier"]) {
     await page.getByRole("button", { name: new RegExp(`^${label}`) }).first().click();
     await expect(page.locator(".react-flow__node", { hasText: label }).first()).toBeVisible();
@@ -74,6 +80,7 @@ test("selecting a node opens the Inspector and renaming it updates the canvas", 
   const errors = collectPageErrors(page);
   await openApp(page);
   await openStudio(page);
+  await openResearchNodes(page);
   await page.getByRole("button", { name: /^Verifier/ }).first().click();
   const node = page.locator(".react-flow__node", { hasText: "Verifier" }).first();
   await node.click();
@@ -88,6 +95,7 @@ test("a node can be deleted from the canvas with the keyboard", async ({ page })
   const errors = collectPageErrors(page);
   await openApp(page);
   await openStudio(page);
+  await openResearchNodes(page);
   await page.getByRole("button", { name: /^Python Kernel/ }).first().click();
   const node = page.locator(".react-flow__node", { hasText: "Python Kernel" }).first();
   await expect(node).toBeVisible();

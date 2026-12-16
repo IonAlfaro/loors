@@ -381,6 +381,21 @@ pub(in super::super) async fn rpc_group_6(
             state.triggers.stop_cron();
             Ok(json!(null))
         }
+        "start_slack_trigger" => {
+            let graph: WorkflowGraph =
+                serde_json::from_value(args.get("graph").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("Invalid workflow graph: {e}"))?;
+            let status = state
+                .triggers
+                .start_slack(
+                    state.engine.clone(),
+                    make_headless_trigger_sink(state.clone()),
+                    graph,
+                    parse_backend(args),
+                )
+                .await?;
+            Ok(json!(status))
+        }
         "start_telegram_trigger" => {
             let bot_token = get_str(args, &["botToken", "bot_token"]);
             let allowed_chat_id = get_str(args, &["allowedChatId", "allowed_chat_id"]);

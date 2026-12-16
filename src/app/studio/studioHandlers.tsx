@@ -84,7 +84,7 @@ export function useStudioHandlers(prev: StudioCore) {
     },
   };
 
-  const handleRun = async (startNodeId?: string) => {
+  const handleRun = async (startNodeId?: string, testOnly = false) => {
     if (!useGraphStore.getState().activeHarnessTabId) return;
     setBanner(null);
 
@@ -152,7 +152,8 @@ export function useStudioHandlers(prev: StudioCore) {
 
     try {
       const trigNode = graph.nodes.find((n) => n.data.kind === "trigger");
-      if (trigNode) {
+      // A trigger workflow is armed by Run; "Test now" and "Run from here" run it once instead.
+      if (trigNode && !testOnly && !startNodeId) {
         const tType = String(trigNode.data.config.triggerType ?? "webhook");
         const port = Number(trigNode.data.config.webhookPort ?? 14290);
         const mins = Math.max(1, Number(trigNode.data.config.intervalMinutes ?? 30));
@@ -198,6 +199,15 @@ export function useStudioHandlers(prev: StudioCore) {
             : "Email trigger active and listening for incoming emails.");
           return;
         }
+        if (tType === "slack") {
+          await invoke("start_slack_trigger", { graph, backend: selectedBackend });
+          setTriggerArmed(true);
+          setConsoleOpen(true);
+          setBanner(locale === "es"
+            ? "Trigger de Slack activo y escuchando mensajes."
+            : "Slack trigger active and listening for messages.");
+          return;
+        }
         if (tType === "interval") {
           await invoke("start_interval_trigger", {
             minutes: mins,
@@ -205,6 +215,10 @@ export function useStudioHandlers(prev: StudioCore) {
             backend: selectedBackend,
           });
           setTriggerArmed(true);
+          setConsoleOpen(true);
+          setBanner(locale === "es"
+            ? `Trigger activo: se ejecutará cada ${mins} min.`
+            : `Trigger active: it will run every ${mins} min.`);
         } else {
           const authToken = String(trigNode.data.config.webhookToken ?? "").trim();
           await invoke("start_webhook_trigger", {
@@ -214,7 +228,12 @@ export function useStudioHandlers(prev: StudioCore) {
             authToken,
           });
           setTriggerArmed(true);
+          setConsoleOpen(true);
+          setBanner(locale === "es"
+            ? `Webhook activo en el puerto ${port}.`
+            : `Webhook active on port ${port}.`);
         }
+        return;
       }
 
       prepareRun();

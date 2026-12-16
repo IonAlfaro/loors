@@ -1,4 +1,18 @@
 import type { GraphValidationIssue, LoorsFlowEdge, LoorsFlowNode } from "../graph";
+import workflowContract from "../workflow-contract.json" with { type: "json" };
+
+const REQUIRED_CONFIG = Object.fromEntries(
+  Object.entries(workflowContract.nodes).flatMap(([kind, spec]) =>
+    "requiredConfig" in spec ? [[kind, spec.requiredConfig as string[]]] : []),
+);
+
+/** Same grammar as `is_valid_condition` in the engine. Blank means `exit_code == 0`. */
+export function isValidCondition(expression: string) {
+  const expr = expression.trim();
+  return expr === ""
+    || /^(stdout|stderr|agent_output) contains/.test(expr)
+    || /^(exit_code (==|!=)\s*-?\d+|iteration (<=|>=|==|<|>)\s*\d+)$/.test(expr);
+}
 
 export function validateGraphBeforeRun(
   nodes: LoorsFlowNode[],
@@ -182,6 +196,27 @@ export function validateGraphBeforeRun(
   }
 
   for (const n of nodes) {
+    for (const key of REQUIRED_CONFIG[n.data.kind] ?? []) {
+      if (!String(n.data.config[key] ?? "").trim()) {
+        issues.push({
+          nodeId: n.id,
+          title: n.data.title,
+          field: key as GraphValidationIssue["field"],
+          message: L(`Fill in the required setting '${key}'.`, `Rellena el ajuste obligatorio '${key}'.`),
+        });
+      }
+    }
+    if (n.data.kind === "condition" && !isValidCondition(String(n.data.config.expression ?? ""))) {
+      issues.push({
+        nodeId: n.id,
+        title: n.data.title,
+        field: "expression",
+        message: L(
+          "This condition is not understood. Use exit_code == 0, iteration < 3 or stdout contains \"text\".",
+          "No se entiende esta condición. Usa exit_code == 0, iteration < 3 o stdout contains \"texto\".",
+        ),
+      });
+    }
     if (n.data.kind === "local_model") {
       const mp = String(n.data.config.modelPath ?? "").trim();
       if (!mp || mp === "models/qwen2.5-coder-7b-instruct-q4_k_m.gguf") {

@@ -16,6 +16,7 @@ import {
   Minus,
   Pencil,
   Play,
+  Radio,
   Plus,
   Save,
   Sliders,
@@ -32,7 +33,7 @@ import { NODE_BLUEPRINTS, isResourceKind, type LoorsNodeKind } from "../types/gr
 import { useContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { TabAddMenu } from "./TabAddMenu";
 import { PanelToggle } from "../components/PanelToggle";
-import { Inspector, ArchitectChat, nodeTypes } from "./appShared";
+import { Inspector, ArchitectChat, edgeTypes, nodeTypes } from "./appShared";
 import type { StudioCtx } from "./useStudioState";
 
 /** Below these widths the side panels float over the canvas instead of squeezing it. */
@@ -305,6 +306,17 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                       : readiness.missing === 1 ? "1 step left" : `${readiness.missing} steps left`}
                   </span>
                 </button>
+              ) : nodes.some((node) => node.data.kind === "trigger") ? (
+                <>
+                  <button type="button" className="btn-secondary" onClick={() => handleRun(undefined, true)}>
+                    <Play size={14} />
+                    <span>{locale === "es" ? "Probar ahora" : "Test now"}</span>
+                  </button>
+                  <button type="button" className="btn-primary" onClick={() => handleRun()}>
+                    <Radio size={14} />
+                    <span>{locale === "es" ? "Activar" : "Activate"}</span>
+                  </button>
+                </>
               ) : (
                 <button type="button" className="btn-primary" onClick={() => handleRun()}>
                   <Play size={14} />
@@ -357,6 +369,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
               nodes={displayNodes}
               edges={displayEdges}
               nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onConnect={onConnect}

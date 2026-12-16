@@ -23,6 +23,8 @@ export interface NodeExecutionResult {
   value_port: string | null;
   value_preview: string | null;
   value_truncated: boolean;
+  /** Measured by the Studio from the node's "running" event; not sent by the engine. */
+  durationMs?: number;
 }
 
 export type EngineEvent =

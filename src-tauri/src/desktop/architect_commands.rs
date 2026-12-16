@@ -386,6 +386,16 @@ pub(crate) fn run() {
 
     let _ = record("INFO", "desktop", "Loors starting");
     install_panic_hook();
+    // Before Tauri creates its own runtime, whose threads are too small for nested workflows.
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(crate::WORKER_STACK_BYTES)
+        .build()
+    {
+        // Leaked on purpose: it has to live as long as the process.
+        Ok(runtime) => tauri::async_runtime::set(Box::leak(Box::new(runtime)).handle().clone()),
+        Err(err) => eprintln!("warning: using the default async runtime: {err}"),
+    }
     let app = tauri::Builder::default()
         // Must be the first plugin: launching Loors again while it runs (often
         // hidden in the tray) brings the existing window forward and exits,
@@ -500,6 +510,10 @@ pub(crate) fn run() {
             start_telegram_trigger,
             stop_telegram_trigger,
             start_email_trigger,
+            start_slack_trigger,
+            list_runs,
+            get_run_events,
+            get_run_usage,
             stop_email_trigger,
             stop_trigger_service,
             list_agent_sessions,

@@ -32,6 +32,21 @@ pub(crate) fn ports(kind: &str, direction: &str) -> Vec<&'static str> {
         .unwrap_or_default()
 }
 
+/// Settings a node cannot run without; blank text counts as missing.
+pub(crate) fn missing_config<'a>(
+    kind: &str,
+    config: impl Fn(&str) -> Option<&'a Value>,
+) -> Option<&'static str> {
+    node(kind)?
+        .get("requiredConfig")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|key| {
+            config(key).is_none_or(|value| value.as_str().is_some_and(|s| s.trim().is_empty()))
+        })
+}
+
 pub(crate) fn known_node(kind: &str) -> bool {
     node(kind).is_some()
 }

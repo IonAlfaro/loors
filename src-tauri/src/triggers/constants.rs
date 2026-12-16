@@ -22,6 +22,7 @@ pub(super) const DESKTOP_INTERVAL_ID: &str = "desktop-interval";
 pub(super) const DESKTOP_CRON_ID: &str = "desktop-cron";
 pub(super) const DESKTOP_TELEGRAM_ID: &str = "desktop-telegram";
 pub(super) const DESKTOP_EMAIL_ID: &str = "desktop-email";
+pub(super) const DESKTOP_SLACK_ID: &str = "desktop-slack";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

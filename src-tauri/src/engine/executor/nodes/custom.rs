@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::command_template::Dialect;
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_custom_node(
@@ -267,7 +268,15 @@ pub(in crate::engine::executor) async fn run_custom_node(
 
         _ => {
             let cmd_tpl = config_str(node, "commandTemplate", "");
-            let cmd_str = render_with_node_fields(&cmd_tpl, ctx, node);
+            let rendered =
+                ctx.render_command(&cmd_tpl, Dialect::of(""), |name| node_field(node, name));
+            let cmd_str = match rendered {
+                Ok(command) => command,
+                Err(message) => {
+                    log(iter, LogStreamKind::Stderr, message);
+                    return NodeStepOutcome::Continue("error".to_string());
+                }
+            };
             if cmd_str.trim().is_empty() {
                 log(
                     iter,

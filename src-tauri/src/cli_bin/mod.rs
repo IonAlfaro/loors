@@ -33,6 +33,7 @@ pub fn run(raw_args: Vec<String>) -> i32 {
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .thread_stack_size(loors_lib::WORKER_STACK_BYTES)
         .build()
         .expect("Failed to initialize Tokio runtime");
     let code = runtime.block_on(async_main(args));

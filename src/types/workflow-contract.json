@@ -192,6 +192,7 @@
       "resumeReason": "An email could be sent or collected twice."
     },
     "http_request": {
+      "requiredConfig": ["url"],
       "inputs": [
         "exec"
       ],
@@ -241,6 +242,7 @@
       "resumeReason": "This node runs other nodes whose effects are not tracked."
     },
     "subgraph": {
+      "requiredConfig": ["workflowPath"],
       "inputs": [
         "exec"
       ],
@@ -252,6 +254,7 @@
       "resumeReason": "This node runs other nodes whose effects are not tracked."
     },
     "custom": {
+      "requiredConfig": ["customNodeId"],
       "inputs": [
         "exec",
         "model_ref"
@@ -382,6 +385,7 @@
       "resumePolicy": "conditional"
     },
     "knowledge_ingest": {
+      "requiredConfig": ["sources"],
       "inputs": [
         "exec"
       ],
@@ -392,6 +396,7 @@
       "resumePolicy": "repeatable"
     },
     "kernel": {
+      "requiredConfig": ["code"],
       "inputs": [
         "exec"
       ],

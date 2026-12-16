@@ -6,6 +6,22 @@ pub(crate) fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), Strin
     validate_graph_connections(graph, &nodes)
 }
 
+/// Nodes that would fail as soon as they ran. Not part of `validate_workflow_graph`: at run time
+/// such a failure can be caught by an `error` edge, so only `loors validate` and Studio block it.
+pub(crate) fn missing_required_settings(graph: &WorkflowGraph) -> Result<(), String> {
+    for node in &graph.nodes {
+        if let Some(key) =
+            workflow_contract::missing_config(&node.data.kind, |key| node.data.config.get(key))
+        {
+            return Err(format!(
+                "Node '{}' is missing the required setting '{key}'.",
+                node.data.title
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn contract_port_exists(
     kind: &str,
     direction: &str,
@@ -40,6 +56,15 @@ pub(super) fn validate_graph_connections(
             ));
         }
         isolated_workflow_node_policy(node)?;
+        if node.data.kind == "condition" {
+            let expr = crate::engine::control_flow_nodes::condition_expression(node);
+            if !crate::engine::control_flow_nodes::is_valid_condition(&expr) {
+                return Err(format!(
+                    "Node '{}' has a condition that is not understood: '{expr}'.",
+                    node.data.title
+                ));
+            }
+        }
         if node.data.kind == "database"
             && crate::db::query_has_template(&config_str(node, "query", ""))
         {

@@ -70,6 +70,9 @@ function adoptRunInProgress(tab: HarnessTabState, event: EngineEvent): HarnessTa
   return live ? { ...tab, activeRunId: event.run_id, runStatus: "running" } : tab;
 }
 
+/** When each node of a live run started, keyed by run and node. */
+const nodeStartedAt = new Map<string, number>();
+
 export function applyEventToTabState(initial: HarnessTabState, event: EngineEvent): HarnessTabState {
   const tab = adoptRunInProgress(initial, event);
   switch (event.type) {
@@ -85,9 +88,18 @@ export function applyEventToTabState(initial: HarnessTabState, event: EngineEven
     case "node_result": {
       if (tab.activeRunId !== event.run_id || !tab.nodes.some((node) => node.id === event.node_id)
         || (tab.nodeResults[event.node_id]?.step ?? 0) >= event.step) return tab;
-      return { ...tab, nodeResults: { ...tab.nodeResults, [event.node_id]: event } };
+      const started = nodeStartedAt.get(`${event.run_id}/${event.node_id}`);
+      const result = started === undefined ? event : { ...event, durationMs: Date.now() - started };
+      return { ...tab, nodeResults: { ...tab.nodeResults, [event.node_id]: result } };
     }
     case "node_status": {
+      if (event.status === "running") {
+        const key = `${event.run_id}/${event.node_id}`;
+        // Repeated "running" events report progress; only the first one starts the clock.
+        if (tab.nodes.find((node) => node.id === event.node_id)?.data.status !== "running") {
+          nodeStartedAt.set(key, Date.now());
+        }
+      }
       const targetNode = tab.nodes.find((node) => node.id === event.node_id);
       const activity = event.status === "running"
         ? `${targetNode?.data.title ?? event.node_id}${event.message ? ` · ${event.message}` : ""}`
