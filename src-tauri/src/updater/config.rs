@@ -100,19 +100,13 @@ pub(super) fn is_newer_version(current: &str, latest: &str) -> Result<bool, Stri
 }
 
 pub(super) fn select_platform_asset(assets: &[Value]) -> Option<(String, String, Option<u64>)> {
-    select_asset(
-        assets,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        std::env::var_os("APPIMAGE").is_some_and(|path| !path.is_empty()),
-    )
+    select_asset(assets, std::env::consts::OS, std::env::consts::ARCH)
 }
 
 pub(super) fn select_asset(
     assets: &[Value],
     os: &str,
     arch: &str,
-    running_appimage: bool,
 ) -> Option<(String, String, Option<u64>)> {
     let items: Vec<(String, String, Option<u64>)> = assets
         .iter()
@@ -140,10 +134,9 @@ pub(super) fn select_asset(
             })
             .cloned()
     } else {
-        let extension = match (os, running_appimage) {
-            ("macos", _) => ".dmg",
-            ("linux", true) => ".appimage",
-            ("linux", false) => ".deb",
+        let extension = match os {
+            "macos" => ".app.tar.gz",
+            "linux" => ".appimage",
             _ => return None,
         };
         let arch_aliases: &[&str] = match arch {

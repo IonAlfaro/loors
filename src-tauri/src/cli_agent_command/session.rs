@@ -97,7 +97,7 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
             res = &mut turn => res.map(|_| 0),
             _ = &mut timeout_fut => {
                 if !jsonl {
-                    eprintln!("\n[loors-cli] Turn timeout reached — cancelling...");
+                    eprintln!("\n[loors] Turn timeout reached — cancelling...");
                 }
                 state.agent.stop_turn(Some(&id));
                 let _ = tokio::time::timeout(Duration::from_secs(5), &mut turn).await;
@@ -229,7 +229,7 @@ pub(super) fn print_usage(
         println!();
         if !quiet && calls > 0 {
             eprintln!(
-                "[loors-cli] Usage: {} LLM call(s), {} prompt + {} completion tokens (est. ${:.4})",
+                "[loors] Usage: {} LLM call(s), {} prompt + {} completion tokens (est. ${:.4})",
                 calls, prompt_tokens, completion_tokens, cost_usd
             );
         }

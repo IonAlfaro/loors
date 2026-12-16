@@ -4,6 +4,12 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased] — Enterprise readiness
 
+### Breaking
+
+- `loors-cli` no longer exists: `loors <command>` does what it did, and `loors` alone opens the app. The standalone CLI archives are no longer published.
+- Linux is published as an AppImage only and installed with `install.sh`; `.deb` and `.rpm` are gone. **Installations made from those packages will not update themselves**: remove the package and run the script.
+- macOS (Apple Silicon) is published as `.app.tar.gz` instead of `.dmg`.
+
 Full documentation: the new [Loors Manual](manual/README.md) (also built into the Workflow Designer through a `read_manual` tool).
 
 ### Added

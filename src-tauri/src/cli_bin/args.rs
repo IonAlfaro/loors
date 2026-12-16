@@ -6,10 +6,11 @@ use std::path::PathBuf;
 
 pub(super) fn print_help() {
     println!(
-        r#"loors-cli v{} — Headless AI Agent & Self-Contained Workflow Runner
+        r#"loors v{} — AI agents and workflows, as a desktop app or from the command line
 
 USAGE:
-  loors-cli [--data-dir <dir>] <COMMAND> [OPTIONS]
+  loors                                   Open the desktop app
+  loors [--data-dir <dir>] <COMMAND> [OPTIONS]
 
 COMMANDS:
   agent [OPTIONS] <prompt>         Run an interactive or automated agent turn
@@ -191,7 +192,7 @@ pub(super) fn parse_json_only_command(cmd: &str, args: &[String]) -> Result<bool
         match arg.as_str() {
             "--json" => json_mode = true,
             "-h" | "--help" => {
-                println!("Usage: loors-cli {cmd} [--json]");
+                println!("Usage: loors {cmd} [--json]");
                 std::process::exit(0);
             }
             other => return Err(format!("Unknown option '{other}' for '{cmd}'")),
@@ -316,10 +317,10 @@ pub(super) fn parse_service_args(
 
     if !multi {
         if targets.is_empty() {
-            return Err("Missing workflow path or library name.\nUsage: loors-cli up <workflow.loors.json|name> [options]".into());
+            return Err("Missing workflow path or library name.\nUsage: loors up <workflow.loors.json|name> [options]".into());
         }
         if targets.len() > 1 {
-            return Err("`loors-cli up` runs a single workflow. Use `loors-cli daemon <wf1> <wf2>...` for multiple workflows.".into());
+            return Err("`loors up` runs a single workflow. Use `loors daemon <wf1> <wf2>...` for multiple workflows.".into());
         }
         targets[0].service_id = explicit_id;
     }

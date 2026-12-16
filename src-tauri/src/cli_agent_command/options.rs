@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 
-pub const HELP: &str = "Usage: loors-cli agent [OPTIONS] <prompt>
+pub const HELP: &str = "Usage: loors agent [OPTIONS] <prompt>
 
 OPTIONS:
   -w, --workspace <dir>         Workspace directory (default: current directory)
@@ -254,9 +254,7 @@ impl Options {
 
         if self.session_id.is_none() || self.model_explicit {
             if self.model.trim().is_empty() {
-                return Err(
-                    "Select a model with --model or LOORS_MODEL. See loors-cli models.".into(),
-                );
+                return Err("Select a model with --model or LOORS_MODEL. See loors models.".into());
             }
             if !self.model.starts_with("cloud::") {
                 let path = cwd.join(&self.model);

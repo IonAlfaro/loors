@@ -7,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const CLI_BIN: &str = env!("CARGO_BIN_EXE_loors-cli");
+const CLI_BIN: &str = env!("CARGO_BIN_EXE_loors");
 
 struct ChildGuard(Child);
 
@@ -68,8 +68,7 @@ fn http_request(
     bearer: Option<&str>,
     body: Option<&str>,
 ) -> (u16, String, String) {
-    let mut stream =
-        TcpStream::connect(("127.0.0.1", port)).expect("connect to loors-cli HTTP server");
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to loors HTTP server");
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .expect("set read timeout");
@@ -118,7 +117,7 @@ fn wait_for_health(port: u16, path: &str) -> Value {
         }
         thread::sleep(Duration::from_millis(80));
     }
-    panic!("loors-cli server did not become healthy on port {port} ({path}) within timeout");
+    panic!("loors server did not become healthy on port {port} ({path}) within timeout");
 }
 
 fn write_json(path: &Path, val: &Value) {
@@ -243,7 +242,7 @@ fn sample_webhook_workflow(name: &str, port: u16) -> Value {
 fn cli_version_help_and_validate_work() {
     let ver = Command::new(CLI_BIN).arg("--version").output().unwrap();
     assert!(ver.status.success());
-    assert!(String::from_utf8_lossy(&ver.stdout).starts_with("loors-cli "));
+    assert!(String::from_utf8_lossy(&ver.stdout).starts_with("loors "));
 
     let help = Command::new(CLI_BIN).arg("help").output().unwrap();
     assert!(help.status.success());
@@ -404,7 +403,7 @@ fn cli_up_exposes_health_and_prometheus_metrics() {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn loors-cli up"),
+            .expect("spawn loors up"),
     );
 
     let health = wait_for_health(health_port, "/health");
@@ -457,7 +456,7 @@ fn cli_serve_enforces_multi_token_rbac_keep_alive_and_audit_log() {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn loors-cli serve"),
+            .expect("spawn loors serve"),
     );
 
     let health = wait_for_health(port, "/api/health");

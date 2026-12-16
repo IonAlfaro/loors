@@ -24,7 +24,7 @@ All paths are inside the data directory (`--data-dir`, `LOORS_DATA_DIR`, or the 
 
 ## Command line
 
-Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-file`, `--tokens-file`, `--no-auth` (loopback only), `--dist`. `up`/`daemon`: `--id`, `--dir`, `--concurrency`, `--max-concurrent`, `--run-now` (one immediate run at startup), `--health-host`, `--health-port`, `--jsonl`. `run`, `agent`, `validate`, `test`, `dry-run`: see [chapter 2](02-getting-started.md#the-cli) and `loors-cli help`.
+Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-file`, `--tokens-file`, `--no-auth` (loopback only), `--dist`. `up`/`daemon`: `--id`, `--dir`, `--concurrency`, `--max-concurrent`, `--run-now` (one immediate run at startup), `--health-host`, `--health-port`, `--jsonl`. `run`, `agent`, `validate`, `test`, `dry-run`: see [chapter 2](02-getting-started.md#the-cli) and `loors help`.
 
 ## Environment variables
 
@@ -59,7 +59,7 @@ Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-fil
 
 | Variable | Purpose |
 | :--- | :--- |
-| `LOORS_MODEL` | Default model for `loors-cli agent` (path or `cloud::provider::model`) |
+| `LOORS_MODEL` | Default model for `loors agent` (path or `cloud::provider::model`) |
 | `LOORS_MODEL_FALLBACKS` | Fallback chains, `a>b;c>d` |
 | `LOORS_AGENT_ITERATIONS` | Agent steps per turn (default 100, range 1–200) |
 | `LOORS_AGENT_TOTAL_INFERENCES` | Model calls per turn (default 300, range 1–1000) |
