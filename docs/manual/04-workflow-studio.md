@@ -16,7 +16,7 @@ Built-in templates: **Fix a failing check** (Git project + verification command 
 
 **Research loop** wires the research pieces together: a baseline verifier protects the checks (`tests` by default), a Parallel Map runs three attempts at once (each agent reads and writes the shared notebook and works in its own `attempt-N/` folder), a verifier checks every attempt, and Select keeps the best verified one. If none passes, a Loop Guard starts another round with the notebook's dead ends in the prompt; when the scores stop improving it pauses at a Human Gate for you to decide; at the end a Research Notes node turns the notebook into a PDF report. Before running it, set the command of the *Check the result* verifier (a test command, or a script that prints `SCORE: n`) and the protected folder if yours is not `tests`.
 
-**Node contract.** The ports of every node and whether a node can be repeated safely when a run is resumed come from one shared file, `src/types/workflow-contract.json`. Studio, workflow import, `loors-cli` validation and the engine all read it, so a workflow that names a port or node kind that does not exist is rejected with the name of the node. Custom nodes you create are not affected.
+**Node contract.** The ports of every node and whether a node can be repeated safely when a run is resumed come from one shared file, `src/types/workflow-contract.json`. Studio, workflow import, `loors` validation and the engine all read it, so a workflow that names a port or node kind that does not exist is rejected with the name of the node. Custom nodes you create are not affected.
 
 **Stopping and continuing.** *Stop* ends the run at once and loses only the work of the node in progress. Pressing *Run* again continues the research: the notebook (hypotheses, evidence, sources, dead ends, scores) belongs to the workflow, not to a run, and lives in `.loors/research/<workflow name>/` inside the project folder; the agents get it in their prompt and find their earlier `attempt-N/` files. The protected-files baseline is kept from the first run, so a file edited by hand between sessions counts as tampering: to start the research over (or after changing the protected files on purpose) delete that folder or give the entry node a different `researchCampaign`. You can close Studio and come back later.
 
@@ -69,7 +69,7 @@ Conditions (`condition.expression`) accept `exit_code == 0`, `exit_code != 0`, `
 
 ## Triggers and services
 
-A `trigger` node makes a workflow start on its own (cron, interval, webhook, Telegram, e-mail, Slack). Use `loors-cli up` for one service or `daemon` for a folder of them. Overlap policy per trigger: `skip`, `queue` or `parallel` (`maxConcurrent` 1–32). Run `loors-cli validate <file> --service` before deploying. Events are stored before dispatch, so a restart loses none; repeated failures go to a dead-letter queue ([chapter 11](11-testing-and-operations.md)).
+A `trigger` node makes a workflow start on its own (cron, interval, webhook, Telegram, e-mail, Slack). Use `loors up` for one service or `daemon` for a folder of them. Overlap policy per trigger: `skip`, `queue` or `parallel` (`maxConcurrent` 1–32). Run `loors validate <file> --service` before deploying. Events are stored before dispatch, so a restart loses none; repeated failures go to a dead-letter queue ([chapter 11](11-testing-and-operations.md)).
 
 ## Subgraphs, swarms and custom nodes
 

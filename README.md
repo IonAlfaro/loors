@@ -43,7 +43,7 @@
 | **Workflow Studio** | Build workflows on a visual canvas — *Coder → Tests → Judge → Loop Guard → Done* — that retry until a check passes, then run them again with one click. |
 | **Workflow Designer** | Describe a workflow in plain language and get the graph, or ask for a review of the one you have. You see every proposed change before it is applied. |
 | **Your models** | Local GGUF models on an embedded `llama.cpp` (CUDA, Vulkan, Metal or CPU), or OpenAI, Anthropic, Gemini, GitHub Models, OpenRouter, LM Studio, Ollama and custom endpoints. |
-| **Headless** | `loors-cli` runs agents, one-shot CI workflows and background services triggered by cron, intervals, webhooks, Telegram or email. The self-hosted web panel includes per-token roles, JSONL audit logs and Prometheus metrics. |
+| **Headless** | `loors` runs agents, one-shot CI workflows and background services triggered by cron, intervals, webhooks, Telegram or email. The self-hosted web panel includes per-token roles, JSONL audit logs and Prometheus metrics. |
 
 With a local model, inference happens on your machine. Cloud inference and tools that access external services can send data to those services.
 
@@ -55,21 +55,26 @@ The **[Loors Manual](docs/manual/README.md)** explains how every part works and 
 
 For the desktop app, follow the steps below. For CI/CD or server deployments, see [Headless CLI and web server](#headless-cli-and-web-server).
 
-1. **Install** the latest desktop release for your system from [GitHub Releases](https://github.com/IonAlfaro/loors/releases/latest).
+1. **Install** the latest release.
 
-   | System | File |
-   | :--- | :--- |
-   | Windows | `Loors_*_x64-setup.exe` |
-   | Linux | `Loors_*.AppImage`, `.deb` or `.rpm` |
+   **Linux (x86_64) and macOS (Apple Silicon):**
 
-   macOS builds are not published on the Releases page: Loors is not signed or notarized by Apple (there is no Apple Developer account behind the project). You can [build from source](#build-from-source), or try the unsigned Apple Silicon `.dmg` that each release run keeps for 14 days as an artifact of the **Release Installers** workflow (GitHub → Actions; signing in is required). See the macOS note below.
+   ```bash
+   curl -fsSL https://github.com/IonAlfaro/loors/releases/latest/download/install.sh | sh
+   ```
+
+   It installs under your home folder without root: the AppImage in `~/.local/opt/loors` on Linux, `Loors.app` in `~/Applications` on macOS, and a `loors` command in `~/.local/bin`. It checks the download against the release's `SHA256SUMS.txt`. Run it again to update, or add `| sh -s -- --uninstall` to remove the app (your data is kept).
+
+   On Linux, also install `bubblewrap`, `libsecret` (`libsecret-tools`), `python3`, `util-linux` and FUSE; the script tells you which are missing.
+
+   **Windows:** download and run `Loors_*_x64-setup.exe` from [GitHub Releases](https://github.com/IonAlfaro/loors/releases/latest). Open a new terminal afterwards to use the `loors` command.
 
 2. **Choose a model.** The welcome screen offers two paths:
    - **Local:** install `llama.cpp` in one click (your GPU is detected automatically), then download a GGUF model from the built-in Hugging Face browser or reuse one you already have.
    - **API:** open **Settings → Providers**, pick a provider, paste your key or server URL, and load its models.
 3. **Start working.** Open **Agent Mode** (`Ctrl+1`) to work on a project, or **Workflow Studio** (`Ctrl+2`) and press **+** to create a workflow.
 
-> **macOS:** the app is unsigned, so macOS reports *"Loors is damaged and can't be opened"*. The file is fine: Gatekeeper blocks any download that Apple has not notarized. After copying `Loors.app` to Applications, run `xattr -cr /Applications/Loors.app` in Terminal and open it again. If it still refuses, also run `codesign --force --deep --sign - /Applications/Loors.app` and repeat the `xattr` command. Only Apple Silicon (M1 or later) builds exist, and macOS support is less tested than Windows and Linux.
+> **macOS:** the app is not signed or notarized by Apple. A download made by `install.sh` is not quarantined, so it opens normally; one made with a browser is reported as damaged until you run `xattr -cr` on it. Only Apple Silicon builds exist, and they have not been tested on real hardware.
 
 > **Windows:** check the digital signature of the installer you download. Unsigned builds can trigger SmartScreen warnings or be blocked by Smart App Control on Windows 11.
 
@@ -185,7 +190,7 @@ Streaming support for **OpenAI**, **Anthropic** (including extended thinking and
 
 ## Headless CLI and web server
 
-`loors-cli` shares the desktop app's Rust engine. Build it with `--no-default-features` to run it without Tauri, GTK or WebKitGTK. The capabilities below are listed under **Unreleased** in the [changelog](CHANGELOG.md). Build from this checkout or use Docker to try them. The [Headless and Enterprise Guide](docs/manual/16-headless-deployment.md) covers standalone release archives, signature verification and deployment.
+`loors` shares the desktop app's Rust engine. Build it with `--no-default-features` to run it without Tauri, GTK or WebKitGTK. The capabilities below are listed under **Unreleased** in the [changelog](CHANGELOG.md). Build from this checkout or use Docker to try them. The [Headless and Enterprise Guide](docs/manual/16-headless-deployment.md) covers standalone release archives, signature verification and deployment.
 
 | Use case | Command |
 | :--- | :--- |
@@ -200,39 +205,39 @@ Use the Trigger node to set the schedule or event source and choose whether over
 
 ```bash
 # Run an agent in an isolated Git worktree with explicit loop/inference budgets
-loors-cli agent --worktree --model /path/to/model.gguf --backend vulkan \
+loors agent --worktree --model /path/to/model.gguf --backend vulkan \
   --context 16384 --max-iterations 25 --max-inferences 60 "Fix the failing test"
 
 # Validate a workflow (and its embedded trigger) in CI/CD before deploying
-loors-cli validate ./hourly-audit.loors.json --service --json
+loors validate ./hourly-audit.loors.json --service --json
 
 # Run a workflow once, save output to a file, or stream JSONL events + token/cost usage
-loors-cli run ./my-workflow.loors.json --workspace ./repo --prompt "Fix failing tests" --output ./report.md --quiet
-loors-cli run ./my-workflow.loors.json --jsonl
+loors run ./my-workflow.loors.json --workspace ./repo --prompt "Fix failing tests" --output ./report.md --quiet
+loors run ./my-workflow.loors.json --jsonl
 
 # Keep a single self-contained workflow running via its embedded Trigger node (cron, webhook, Telegram, email)
-loors-cli --data-dir /var/lib/loors up ./telegram-bot.loors.json --id tg-bot --health-port 7701
+loors --data-dir /var/lib/loors up ./telegram-bot.loors.json --id tg-bot --health-port 7701
 
 # Run multiple independent workflows asynchronously in one process (with /health and Prometheus /metrics)
-loors-cli --data-dir /var/lib/loors daemon --dir ./workflows --health-host 127.0.0.1 --health-port 7701 --jsonl
+loors --data-dir /var/lib/loors daemon --dir ./workflows --health-host 127.0.0.1 --health-port 7701 --jsonl
 
 # Serve the web panel, REST/RPC API, SSE stream, and /metrics with multi-token RBAC & JSONL audit logs
-loors-cli serve --host 127.0.0.1 --port 7700 --tokens-file ./tokens.json --dist ./dist
+loors serve --host 127.0.0.1 --port 7700 --tokens-file ./tokens.json --dist ./dist
 
 # Inspect the installation
-loors-cli status
-loors-cli workflows
-loors-cli models
+loors status
+loors workflows
+loors models
 
 # Check for a newer release, or download, verify and install it
-loors-cli update --check
-loors-cli update
+loors update --check
+loors update
 ```
 
 - `agent` supports `--permission-mode <read_only|ask|auto_review|full_auto>`, `--session <id>` resume, `--reasoning`, `--max-iterations`, `--max-inferences`, `--timeout`, `--jsonl`, and `--worktree`.
 - `--data-dir <dir>` (or `LOORS_DATA_DIR`) isolates workflows, sessions, trigger checkpoints, model profiles, and `audit.jsonl` per instance.
 - `--backend` accepts `auto`, `cuda`, `vulkan`, `rocm`, `metal` or `cpu`. Use `cloud::provider::model` with `--model` (or `LOORS_MODEL`); standard provider env vars (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, etc.) are auto-detected.
-- `run` also accepts `--model`, `--timeout <secs>`, `--max-llm-calls <n>`, `--on-human-gate <fail|approve|reject>`, and `-o/--output <file>`. `loors-cli help` lists every command and option.
+- `run` also accepts `--model`, `--timeout <secs>`, `--max-llm-calls <n>`, `--on-human-gate <fail|approve|reject>`, and `-o/--output <file>`. `loors help` lists every command and option.
 
 | Exit code | Meaning |
 | :--- | :--- |
@@ -243,7 +248,7 @@ loors-cli update
 
 ### Docker
 
-An optional multi-stage [Dockerfile](docker/Dockerfile) (pure headless `loors-cli` + frontend `dist/`, non-root user `loors`, `/data` volume, healthcheck) and [docker-compose.yml](docker/docker-compose.yml) are included for server deployments:
+An optional multi-stage [Dockerfile](docker/Dockerfile) (pure headless `loors` + frontend `dist/`, non-root user `loors`, `/data` volume, healthcheck) and [docker-compose.yml](docker/docker-compose.yml) are included for server deployments:
 
 ```bash
 export LOORS_TOKEN="$(openssl rand -hex 32)"
@@ -292,11 +297,11 @@ npm run tauri build        # native installer for your platform
 Use stable **Rust** and a C compiler. On Debian or Ubuntu, install `pkg-config`, `libssl-dev` and `libdbus-1-dev`. Build the frontend separately with `npm run build` if you want to serve the web panel.
 
 ```bash
-cargo build --locked --release --no-default-features --bin loors-cli --manifest-path src-tauri/Cargo.toml
+cargo build --locked --release --no-default-features --bin loors --manifest-path src-tauri/Cargo.toml
 cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cli_e2e
 ```
 
-The executable is written to `src-tauri/target/release/` (`loors-cli.exe` on Windows). See [CONTRIBUTING.md](.github/CONTRIBUTING.md) for the full test suite.
+The executable is written to `src-tauri/target/release/` (`loors.exe` on Windows). See [CONTRIBUTING.md](.github/CONTRIBUTING.md) for the full test suite.
 
 ## Project layout
 
@@ -324,8 +329,8 @@ loors/
 │   │   ├── runstore/             SQLite run history, checkpoints, gates, trigger events
 │   │   ├── headless/             CLI commands, HTTP/SSE server, RPC, RBAC, audit, Prometheus metrics
 │   │   ├── desktop.rs            Desktop Tauri commands & window setup (`desktop` feature)
-│   │   └── bin/loors-cli.rs      Headless CLI entry point
-│   └── tests/cli_e2e.rs          Subprocess E2E tests for `loors-cli`
+│   │   └── bin/loors.rs      Headless CLI entry point
+│   └── tests/cli_e2e.rs          Subprocess E2E tests for `loors`
 ├── docs/manual/                  The Loors Manual (also built into the Workflow Designer)
 ├── docs/architecture.md          Code map for contributors
 ├── docs/CHANGELOG.md             What changed in each release

@@ -158,10 +158,10 @@ export function UpdateModal({
       const assetName = result.assetName.toLowerCase();
       if (restarting) {
         setStatusMsg(L("Loors will restart to apply the update.", "Loors se reiniciará para aplicar la actualización."));
-      } else if (assetName.endsWith(".dmg")) {
+      } else if (assetName.endsWith(".app.tar.gz")) {
         setStatusMsg(L(
-          "The disk image is open. Close Loors, then drag the new Loors app into Applications.",
-          "La imagen de disco está abierta. Cierra Loors y arrastra la nueva aplicación a Aplicaciones.",
+          "The download folder is open. Run the install script again, or unpack it over your current Loors.app.",
+          "Se ha abierto la carpeta de descarga. Vuelve a ejecutar el script de instalación o descomprímelo sobre tu Loors.app actual.",
         ));
       } else if (assetName.endsWith(".appimage")) {
         setStatusMsg(L(

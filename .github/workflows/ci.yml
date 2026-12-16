@@ -74,8 +74,8 @@ jobs:
           components: clippy, rustfmt
       - name: Verify Rust lockfile
         run: cargo metadata --locked --no-deps --manifest-path src-tauri/Cargo.toml > /dev/null
-      - name: Check loors-cli binary
-        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --bin loors-cli
+      - name: Check the loors binary
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --bin loors
       - name: Run Rust unit & headless tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
       - name: Check formatting
@@ -102,8 +102,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - name: Clippy pure headless loors-cli
-        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
+      - name: Clippy pure headless loors
+        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors -- -D warnings
       - name: Run CLI E2E integration tests (pure headless)
         if: ${{ !cancelled() }}
         run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cli_e2e -- --test-threads=1
@@ -119,8 +119,8 @@ jobs:
           components: clippy
       # The release builds this binary on macOS; without this job a platform-only
       # compile error is first seen when a release is already being cut.
-      - name: Clippy pure headless loors-cli
-        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
+      - name: Clippy pure headless loors
+        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors -- -D warnings
 
   container:
     name: Headless container smoke test
@@ -157,9 +157,9 @@ jobs:
           components: clippy, rustfmt
       - name: Run Clippy
         run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-      - name: Run Clippy (pure headless loors-cli)
+      - name: Run Clippy (pure headless loors)
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
+        run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors -- -D warnings
       - name: Run Rust unit & CLI E2E tests
         if: ${{ !cancelled() }}
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1

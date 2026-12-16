@@ -31,5 +31,5 @@
 2. `audit.jsonl` for who did what and which call was refused (`status` 401/403/429).
 3. `gate_decisions.jsonl` for gate history.
 4. `GET /metrics` and, if configured, your OTLP traces.
-5. `loors-cli validate <file> --service --json` for configuration problems before deploying.
-6. `loors-cli dry-run <file>` to see what a workflow would do without doing it.
+5. `loors validate <file> --service --json` for configuration problems before deploying.
+6. `loors dry-run <file>` to see what a workflow would do without doing it.

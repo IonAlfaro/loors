@@ -183,7 +183,7 @@ impl HeadlessState {
         Self::init_with_policy(auth_tokens, dist_dir, rpc_access)
     }
 
-    /// Creates an in-process state for local CLI commands (`loors-cli agent`),
+    /// Creates an in-process state for local CLI commands (`loors agent`),
     /// unaffected by network server `LOORS_HEADLESS_RPC_ACCESS` restrictions.
     pub fn new_local() -> Arc<Self> {
         Self::init_with_policy(Vec::new(), None, RpcAccess::Full)

@@ -34,7 +34,7 @@ Loors is a local-first platform for AI agents and repeatable workflows (agent ha
 
 - **Settings** are written as they appear in the workflow file (`camelCase`), for example `timeoutMinutes`. The Inspector shows a friendly label for each; the chapter tells you which.
 - `${NAME}` in a setting means "read this from the environment variable `NAME`". Secrets belong there, never in a workflow file.
-- "Desktop" means the Tauri app; "server" means `loors-cli serve` plus the web panel; "headless" means any run without the desktop window.
+- "Desktop" means the Tauri app; "server" means `loors serve` plus the web panel; "headless" means any run without the desktop window.
 - Roles, from lowest to highest: `readonly`, `approver`, `operator`, `execute`, `full`.
 
 ## Getting help from the Workflow Designer

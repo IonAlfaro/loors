@@ -285,7 +285,7 @@ pub fn flush_run_history() {
     }
 }
 
-/// `loors-cli test`: runs every case of a suite with effects answered by fixtures and prints the
+/// `loors test`: runs every case of a suite with effects answered by fixtures and prints the
 /// verdicts. Returns 0 when all pass, 1 otherwise. `only` keeps the cases whose name contains it.
 pub async fn run_test_suite(suite_path: &str, junit_path: Option<&str>, only: Option<&str>) -> i32 {
     use crate::engine::suite;
@@ -355,7 +355,7 @@ pub async fn run_test_suite(suite_path: &str, junit_path: Option<&str>, only: Op
     i32::from(failed > 0)
 }
 
-/// `loors-cli eval`: runs a workflow for real, several times per task and model, and reports pass
+/// `loors eval`: runs a workflow for real, several times per task and model, and reports pass
 /// rate, pass@k, cost and time. Returns 1 for a bad spec or when the overall pass rate is below
 /// `min_pass_rate` (so a CI job can gate on it), 0 otherwise.
 pub async fn run_eval(spec_path: &str, out_path: Option<&str>, min_pass_rate: Option<f64>) -> i32 {
@@ -433,7 +433,7 @@ pub async fn run_eval(spec_path: &str, out_path: Option<&str>, min_pass_rate: Op
     }
 }
 
-/// `loors-cli dry-run`: walks a workflow with nothing executed (every effectful node answers with
+/// `loors dry-run`: walks a workflow with nothing executed (every effectful node answers with
 /// an empty result or the given mocks) and prints what it would have done.
 pub async fn run_dry_run(workflow_ref: &str, prompt: Option<&str>, workspace: Option<&str>) -> i32 {
     use crate::engine::{effects, suite};
@@ -502,7 +502,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
 
     if !jsonl && !quiet {
         eprintln!(
-            "[loors-cli] Starting workflow '{}' ({} nodes, backend={:?})",
+            "[loors] Starting workflow '{}' ({} nodes, backend={:?})",
             graph.name,
             graph.nodes.len(),
             opts.backend
@@ -550,7 +550,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
             } if !external_channels.is_empty() => {
                 if !jsonl && !quiet {
                     eprintln!(
-                        "[loors-cli] Human gate '{node_title}' waiting for a reply via {}",
+                        "[loors] Human gate '{node_title}' waiting for a reply via {}",
                         external_channels.join(", ")
                     );
                 }
@@ -592,7 +592,7 @@ pub async fn run_workflow_headless(opts: HeadlessRunOptions) -> i32 {
         }
         _ = shutdown_signal() => {
             if !jsonl {
-                eprintln!("\n[loors-cli] Shutdown signal received — stopping workflow and cleaning up...");
+                eprintln!("\n[loors] Shutdown signal received — stopping workflow and cleaning up...");
             }
             let _ = engine.stop_run();
             let _ = tokio::time::timeout(Duration::from_secs(5), done_rx.recv()).await;
@@ -623,14 +623,14 @@ fn answer_human_gate(
             failed.store(true, Ordering::SeqCst);
             if !jsonl {
                 eprintln!(
-                "[loors-cli] Human gate '{node_title}' requires interactive approval (--on-human-gate=fail); stopping run."
+                "[loors] Human gate '{node_title}' requires interactive approval (--on-human-gate=fail); stopping run."
             );
             }
             let _ = engine.stop_run();
         }
         HumanGatePolicy::Approve => {
             if !jsonl && !quiet {
-                eprintln!("[loors-cli] Auto-approving human gate '{node_title}'");
+                eprintln!("[loors] Auto-approving human gate '{node_title}'");
             }
             let _ = engine.resolve_human_gate(HumanDecision {
                 request_id: request_id.to_string(),
@@ -643,7 +643,7 @@ fn answer_human_gate(
         }
         HumanGatePolicy::Reject => {
             if !jsonl && !quiet {
-                eprintln!("[loors-cli] Auto-rejecting human gate '{node_title}'");
+                eprintln!("[loors] Auto-rejecting human gate '{node_title}'");
             }
             let _ = engine.resolve_human_gate(HumanDecision {
                 request_id: request_id.to_string(),
@@ -704,19 +704,19 @@ fn exit_code_for(
         }
         Some((RunOutcomeKind::Exhausted, summary)) => {
             if !jsonl {
-                eprintln!("[loors-cli] Exhausted: {summary}");
+                eprintln!("[loors] Exhausted: {summary}");
             }
             2
         }
         Some((RunOutcomeKind::Cancelled, summary)) => {
             if !jsonl {
-                eprintln!("[loors-cli] Cancelled: {summary}");
+                eprintln!("[loors] Cancelled: {summary}");
             }
             130
         }
         Some((RunOutcomeKind::Failed, summary)) => {
             if !jsonl {
-                eprintln!("[loors-cli] Failed: {summary}");
+                eprintln!("[loors] Failed: {summary}");
             }
             1
         }
@@ -739,7 +739,7 @@ fn print_run_usage(usage: &inference::InferenceUsageSnapshot, jsonl: bool, quiet
         );
     } else if !quiet && usage.calls > 0 {
         eprintln!(
-            "[loors-cli] Usage: {} LLM call(s), {} prompt + {} completion tokens (est. ${:.4})",
+            "[loors] Usage: {} LLM call(s), {} prompt + {} completion tokens (est. ${:.4})",
             usage.calls,
             usage.prompt_tokens,
             usage.completion_tokens,

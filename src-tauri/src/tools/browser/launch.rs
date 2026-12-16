@@ -176,7 +176,9 @@ pub(super) fn linux_browser_dependency_hint(stderr: &str) -> Option<String> {
         "libnss3.so" | "libnssutil3.so" => "libnss3",
         _ => return Some(format!("Missing shared library {library}. Install the package that provides it, or use the Loors distribution package.")),
     };
-    Some(format!("Missing shared library {library}. On Ubuntu/Debian, install {package} and retry. The Loors .deb declares this dependency."))
+    Some(format!(
+        "Missing shared library {library}. On Ubuntu/Debian, install {package} and retry."
+    ))
 }
 
 #[cfg(test)]

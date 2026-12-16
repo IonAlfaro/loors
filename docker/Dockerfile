@@ -10,7 +10,7 @@ COPY src ./src
 COPY public ./public
 RUN npm run build
 
-# Stage 2: Build pure headless loors-cli (--no-default-features: ZERO Tauri/WebKitGTK/GTK)
+# Stage 2: Build pure headless loors (--no-default-features: ZERO Tauri/WebKitGTK/GTK)
 FROM rust:1-bookworm AS builder
 WORKDIR /app
 RUN apt-get update \
@@ -24,7 +24,7 @@ COPY docs/manual ./docs/manual
 ARG CARGO_BUILD_JOBS=2
 RUN cargo build --locked --release --no-default-features \
     --manifest-path src-tauri/Cargo.toml \
-    --bin loors-cli
+    --bin loors
 
 # Stage 3: Minimal hardened runtime image (non-root user + bubblewrap sandbox)
 FROM debian:bookworm-slim AS runtime
@@ -41,7 +41,7 @@ RUN apt-get update \
     && mkdir -p /data /opt/loors \
     && chown -R loors:loors /data /opt/loors
 
-COPY --from=builder /app/src-tauri/target/release/loors-cli /usr/local/bin/loors-cli
+COPY --from=builder /app/src-tauri/target/release/loors /usr/local/bin/loors
 COPY --from=frontend /app/dist /opt/loors/dist
 
 ENV LOORS_DATA_DIR=/data
@@ -55,5 +55,5 @@ EXPOSE 7700 7701
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:7700/api/health || exit 1
 
-ENTRYPOINT ["/usr/local/bin/loors-cli"]
+ENTRYPOINT ["/usr/local/bin/loors"]
 CMD ["serve", "--host", "0.0.0.0", "--port", "7700", "--dist", "/opt/loors/dist"]

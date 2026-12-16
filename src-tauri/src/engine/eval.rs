@@ -1,6 +1,6 @@
-//! `loors-cli eval`: measures how well a workflow does its job, for real.
+//! `loors eval`: measures how well a workflow does its job, for real.
 //!
-//! Where `loors-cli test` answers every model call with a fixture to check the wiring, an eval
+//! Where `loors test` answers every model call with a fixture to check the wiring, an eval
 //! runs the workflow live, several times for every task and model, and reports how often it
 //! succeeded (pass rate and pass@k), what it cost and how long it took. That is how you compare
 //! two models or two versions of a workflow: one run says little, a dozen say something.

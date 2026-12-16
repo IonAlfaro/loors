@@ -10,10 +10,10 @@ React UI (src/)
    ├── desktop  ── Tauri command ───────────────► src-tauri/src/desktop.rs
    └── browser  ── POST /api/rpc/<cmd> (+ SSE) ─► src-tauri/src/headless/ (rpc.rs, http.rs)
 
-loors-cli (src-tauri/src/bin/loors-cli.rs) ─────► loors_lib::headless
+loors (src-tauri/src/bin/loors.rs) ─────► loors_lib::headless
 ```
 
-- `src-tauri` is one crate (`loors_lib`) with two binaries: the desktop app (`feature = "desktop"`, on by default) and `loors-cli`, which builds without Tauri (`--no-default-features`) and also serves the web panel and the HTTP API.
+- `src-tauri` is one crate (`loors_lib`) with two binaries: the desktop app (`feature = "desktop"`, on by default) and `loors`, which builds without Tauri (`--no-default-features`) and also serves the web panel and the HTTP API.
 - `desktop.rs` registers Tauri commands. `headless/rpc.rs` (`dispatch_rpc_as`) does the same for the network, split into command groups in `headless/rpc_commands.rs`. Access to the network surface is filtered by `RpcAccess`.
 - `src/lib/bridge.ts` hides the difference from the UI: the same `invoke` goes through Tauri or through HTTP. Add a command to both doors, or the web panel and the CLI will not have it.
 - Code that only makes sense on the desktop is behind `#[cfg(feature = "desktop")]`; platform code uses `cfg(windows)`, `cfg(target_os = "linux")` and so on. Keep these attributes when moving code: only the matching CI job compiles them.

@@ -7,14 +7,11 @@ edition = "2021"
 default-run = "loors"
 autobins = false
 
+# One program: without arguments it opens the app, with arguments it runs a command. Built
+# without the `desktop` feature (servers, containers) it is the command line only.
 [[bin]]
 name = "loors"
 path = "src/main.rs"
-required-features = ["desktop"]
-
-[[bin]]
-name = "loors-cli"
-path = "src/bin/loors-cli.rs"
 
 [lib]
 name = "loors_lib"
@@ -103,7 +100,7 @@ objc2 = "0.6.5"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Com", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Com", "Win32_System_Console", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Security_Isolation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

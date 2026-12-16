@@ -122,7 +122,52 @@ pub(super) fn verify_update_signature(
         .map_err(|_| "Update signature verification failed; the installer was not produced by the Loors release key".into())
 }
 
-pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
+/// What became of a downloaded update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOutcome {
+    /// Loors must exit: the installer is waiting for it, or the new version is starting.
+    Restarting,
+    /// The new version is in place and nothing was started.
+    Replaced,
+    /// The download was left for the user to install.
+    Manual,
+}
+
+/// Unpacks `archive` (a `.app.tar.gz`) and puts it where `bundle` is. The old bundle is only
+/// removed once the new one is in place.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn replace_app_bundle(archive: &Path, bundle: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let parent = bundle
+        .parent()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "the app has no parent folder"))?;
+    // Next to the bundle, so the final moves stay on one file system.
+    let staging = tempfile::Builder::new()
+        .prefix(".loors-update-")
+        .tempdir_in(parent)?;
+    let status = crate::host_env::host(std::process::Command::new("tar"))
+        .arg("-xzf")
+        .arg(archive)
+        .arg("-C")
+        .arg(staging.path())
+        .status()?;
+    let unpacked = staging.path().join("Loors.app");
+    if !status.success() || !unpacked.join("Contents").is_dir() {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "the download does not contain Loors.app",
+        ));
+    }
+    let previous = staging.path().join("previous.app");
+    fs::rename(bundle, &previous)?;
+    if let Err(error) = fs::rename(&unpacked, bundle) {
+        let _ = fs::rename(&previous, bundle);
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub fn launch_installer(installer_path: &Path, relaunch: bool) -> Result<InstallOutcome, String> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -150,7 +195,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
                 Remove-Item -LiteralPath $installer -ErrorAction SilentlyContinue
                 Remove-Item -LiteralPath ([IO.Path]::GetDirectoryName($installer)) -ErrorAction SilentlyContinue
                 if (-not (Get-Process -Id ([int]$env:LOORS_UPDATE_PID) -ErrorAction SilentlyContinue) -and
-                    (Test-Path -LiteralPath $env:LOORS_UPDATE_EXECUTABLE)) {
+                    $env:LOORS_UPDATE_EXECUTABLE -and (Test-Path -LiteralPath $env:LOORS_UPDATE_EXECUTABLE)) {
                     Start-Process -FilePath $env:LOORS_UPDATE_EXECUTABLE
                 }
             }
@@ -166,23 +211,48 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
             ])
             .env("LOORS_UPDATE_PID", std::process::id().to_string())
             .env("LOORS_UPDATE_INSTALLER", installer_path)
-            .env("LOORS_UPDATE_EXECUTABLE", executable)
+            .env(
+                "LOORS_UPDATE_EXECUTABLE",
+                if relaunch {
+                    executable.as_os_str()
+                } else {
+                    std::ffi::OsStr::new("")
+                },
+            )
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Could not launch the silent updater: {e}"))?;
-        Ok(true)
+        Ok(InstallOutcome::Restarting)
     }
 
     #[cfg(target_os = "macos")]
     {
-        let status = crate::host_env::host(std::process::Command::new("open"))
-            .arg(installer_path)
-            .status()
-            .map_err(|e| format!("Could not open the DMG: {e}"))?;
-        if !status.success() {
-            return Err(format!("Could not open the DMG: {status}"));
+        let executable = std::env::current_exe()
+            .map_err(|e| format!("Could not locate Loors to replace it: {e}"))?;
+        let bundle = executable
+            .ancestors()
+            .find(|path| path.extension().is_some_and(|ext| ext == "app"));
+        if let Some(bundle) = bundle {
+            replace_app_bundle(installer_path, bundle)
+                .map_err(|e| format!("Could not replace {}: {e}", bundle.display()))?;
+            if !relaunch {
+                return Ok(InstallOutcome::Replaced);
+            }
+            // The delay lets this instance exit, or the new one would only focus it.
+            crate::host_env::host(std::process::Command::new("sh"))
+                .args(["-c", "sleep 2; open \"$1\"", "sh"])
+                .arg(bundle)
+                .spawn()
+                .map_err(|e| format!("Updated, but Loors could not be restarted: {e}"))?;
+            return Ok(InstallOutcome::Restarting);
         }
-        Ok(false)
+        if let Some(parent) = installer_path.parent() {
+            crate::host_env::host(std::process::Command::new("open"))
+                .arg(parent)
+                .spawn()
+                .map_err(|e| format!("Could not open the download folder: {e}"))?;
+        }
+        Ok(InstallOutcome::Manual)
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -208,12 +278,16 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
                 };
                 // The new AppImage must start from a clean environment, not
                 // with this one's bundled library paths.
-                if replace().is_ok()
-                    && crate::host_env::host(std::process::Command::new(&current_path))
+                if replace().is_ok() {
+                    if !relaunch {
+                        return Ok(InstallOutcome::Replaced);
+                    }
+                    if crate::host_env::host(std::process::Command::new(&current_path))
                         .spawn()
                         .is_ok()
-                {
-                    return Ok(true);
+                    {
+                        return Ok(InstallOutcome::Restarting);
+                    }
                 }
             }
         }
@@ -223,7 +297,7 @@ pub fn launch_installer(installer_path: &Path) -> Result<bool, String> {
                 .spawn()
                 .map_err(|e| format!("Could not open the installer folder: {e}"))?;
         }
-        Ok(false)
+        Ok(InstallOutcome::Manual)
     }
 }
 
@@ -252,7 +326,6 @@ pub fn compute_sha256(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
 
     #[test]
     fn update_signatures_must_match_the_release_key_and_installer() {
@@ -286,39 +359,59 @@ mod tests {
     #[test]
     fn selects_unix_installers_by_format_and_architecture() {
         let assets = [
-            "Loors_1.2.3_aarch64.dmg",
-            "Loors_1.2.3_x64.dmg",
-            "Loors_1.2.3_aarch64.AppImage",
+            "loors-v1.2.3-aarch64-apple-darwin.tar.gz",
+            "Loors_1.2.3_aarch64.app.tar.gz",
+            "Loors_1.2.3_amd64.AppImage.sig",
             "Loors_1.2.3_amd64.AppImage",
-            "Loors_1.2.3_amd64.deb",
-            "Loors_1.2.3_universal.dmg",
         ].map(|name| serde_json::json!({
             "name": name,
             "browser_download_url": format!("https://github.com/owner/repo/releases/download/v1.2.3/{name}"),
         }));
-        let selected = |assets: &[Value], os, arch, appimage| {
-            select_asset(assets, os, arch, appimage).map(|(name, _, _)| name)
-        };
+        let selected = |os, arch| select_asset(&assets, os, arch).map(|(name, _, _)| name);
 
         assert_eq!(
-            selected(&assets, "macos", "x86_64", false).as_deref(),
-            Some("Loors_1.2.3_x64.dmg")
+            selected("macos", "aarch64").as_deref(),
+            Some("Loors_1.2.3_aarch64.app.tar.gz")
         );
+        assert_eq!(selected("macos", "x86_64"), None);
         assert_eq!(
-            selected(&assets[5..], "macos", "x86_64", false).as_deref(),
-            Some("Loors_1.2.3_universal.dmg")
-        );
-        assert!(selected(&assets[..1], "macos", "x86_64", false).is_none());
-        assert_eq!(
-            selected(&assets, "linux", "x86_64", true).as_deref(),
+            selected("linux", "x86_64").as_deref(),
             Some("Loors_1.2.3_amd64.AppImage")
         );
-        assert_eq!(
-            selected(&assets, "linux", "x86_64", false).as_deref(),
-            Some("Loors_1.2.3_amd64.deb")
-        );
-        assert!(selected(&assets, "linux", "aarch64", false).is_none());
-        assert!(selected(&assets[4..], "linux", "x86_64", true).is_none());
+        assert_eq!(selected("linux", "aarch64"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mac_update_swaps_the_bundle_and_keeps_it_when_the_download_is_wrong() {
+        let folder = tempfile::tempdir().unwrap();
+        let bundle = folder.path().join("Loors.app");
+        fs::create_dir_all(bundle.join("Contents")).unwrap();
+        fs::write(bundle.join("Contents/version"), "old").unwrap();
+        let source = tempfile::tempdir().unwrap();
+        fs::create_dir_all(source.path().join("Loors.app/Contents")).unwrap();
+        fs::write(source.path().join("Loors.app/Contents/version"), "new").unwrap();
+        let pack = |name: &str, entry: &str| {
+            let archive = source.path().join(name);
+            assert!(std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(source.path())
+                .arg(entry)
+                .status()
+                .unwrap()
+                .success());
+            archive
+        };
+        fs::write(source.path().join("other"), "x").unwrap();
+        let version = || fs::read_to_string(bundle.join("Contents/version")).unwrap();
+
+        assert!(replace_app_bundle(&pack("bad.tar.gz", "other"), &bundle).is_err());
+        assert_eq!(version(), "old");
+        replace_app_bundle(&pack("good.tar.gz", "Loors.app"), &bundle).unwrap();
+        assert_eq!(version(), "new");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[test]

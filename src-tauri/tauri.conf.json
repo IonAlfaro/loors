@@ -30,7 +30,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "appimage", "deb", "rpm", "dmg"],
+    "targets": ["nsis", "appimage", "app"],
     "shortDescription": "Local-first AI agent and cyclic workflow studio powered by llama.cpp",
     "longDescription": "Loors is a local-first desktop studio for autonomous AI agents and visual cyclic workflows powered by an embedded llama.cpp runtime.",
     "category": "DeveloperTool",
@@ -41,26 +41,8 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ],
-    "linux": {
-      "deb": {
-        "depends": [
-          "libsecret-tools",
-          "bubblewrap",
-          "util-linux",
-          "python3",
-          "libasound2t64 | libasound2",
-          "libnspr4",
-          "libnss3"
-        ]
-      },
-      "rpm": {
-        "depends": [
-          "libsecret",
-          "bubblewrap",
-          "util-linux",
-          "python3"
-        ]
-      }
+    "macOS": {
+      "signingIdentity": "-"
     },
     "windows": {
       "nsis": {
@@ -70,6 +52,7 @@
         "sidebarImage": "icons/nsis-sidebar.bmp",
         "startMenuFolder": "Loors",
         "compression": "lzma",
+        "installerHooks": "windows/path-hooks.nsh",
         "displayLanguageSelector": false,
         "languages": [
           "English",

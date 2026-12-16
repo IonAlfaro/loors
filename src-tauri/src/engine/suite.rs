@@ -1,4 +1,4 @@
-//! Test suites for workflows: `loors-cli test suite.json`.
+//! Test suites for workflows: `loors test suite.json`.
 //!
 //! A suite names a workflow and lists cases. Each case runs the workflow with every
 //! effectful node answered by a fixture (see `engine::effects`), so it costs nothing, touches

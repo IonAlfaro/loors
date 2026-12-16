@@ -18,8 +18,8 @@ One Rust engine powers three ways of running Loors.
 | Edition | What it is | Typical use |
 | :--- | :--- | :--- |
 | **Desktop** | Tauri app (Windows, macOS, Linux) with Agent Mode and Workflow Studio | Designing workflows, working on a project |
-| **CLI** (`loors-cli`) | Headless binary built with `--no-default-features` (no GTK or WebKit) | CI, scripts, services, servers |
-| **Server + web panel** | `loors-cli serve` hosting an HTTP/RPC API, an event stream, metrics and the React panel | A team: roles, Inbox, audit, observability |
+| **CLI** (`loors`) | Headless binary built with `--no-default-features` (no GTK or WebKit) | CI, scripts, services, servers |
+| **Server + web panel** | `loors serve` hosting an HTTP/RPC API, an event stream, metrics and the React panel | A team: roles, Inbox, audit, observability |
 
 The web panel adapts to the token's role: `execute` and `full` see the Studio; `readonly`, `approver` and `operator` see only the Inbox.
 

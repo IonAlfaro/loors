@@ -2,7 +2,7 @@
 
 > This is the long-form operations reference. For an overview of the whole product start with the [Loors Manual](manual/README.md); its [feature map](manual/15-feature-map.md) tells you which chapter covers each capability.
 
-`loors-cli` runs Loors agents, single-shot workflows, self-contained background workflow services, and the headless HTTP/SSE Web Panel without requiring a desktop GUI.
+`loors` runs Loors agents, single-shot workflows, self-contained background workflow services, and the headless HTTP/SSE Web Panel without requiring a desktop GUI.
 
 Build with `--no-default-features` for a **headless binary** that runs without the Tauri desktop runtime, Wry, WebKitGTK, or GTK.
 
@@ -10,21 +10,9 @@ Build with `--no-default-features` for a **headless binary** that runs without t
 
 ## Installation & Build
 
-### Download Signed Standalone Binaries
+### Installed release
 
-Each GitHub Release publishes standalone `loors-cli` archives alongside desktop installers, together with `SHA256SUMS.txt` and Ed25519 signatures (`.sig`):
-
-| Platform | Archive |
-| :--- | :--- |
-| Linux (`x86_64`) | `loors-cli-<tag>-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS (Apple silicon) | `loors-cli-<tag>-aarch64-apple-darwin.tar.gz` |
-| Windows (`x86_64`) | `loors-cli-<tag>-x86_64-pc-windows-msvc.zip` |
-
-Verify checksum before extracting:
-
-```bash
-sha256sum -c --ignore-missing SHA256SUMS.txt
-```
+The installed app is also the command line: `loors <command>` runs without opening a window (see the README for `install.sh`). On a server without FUSE, set `APPIMAGE_EXTRACT_AND_RUN=1`. For a smaller binary with no GUI libraries, use the container image or build from source.
 
 ### Build Pure Headless From Source
 
@@ -33,7 +21,7 @@ On Debian or Ubuntu, install `pkg-config`, `libssl-dev`, and `libdbus-1-dev` alo
 ```bash
 cargo build --locked --release --no-default-features \
   --manifest-path src-tauri/Cargo.toml \
-  --bin loors-cli
+  --bin loors
 ```
 
 ---
@@ -43,7 +31,7 @@ cargo build --locked --release --no-default-features \
 Pass `--data-dir <dir>` before any subcommand (or set `LOORS_DATA_DIR`) to isolate all state — saved workflows, agent sessions, model profiles, cloud provider config, persisted trigger checkpoints (`trigger_state/`), and audit logs (`audit.jsonl`):
 
 ```bash
-loors-cli --data-dir /var/lib/loors-team-a daemon --dir /etc/loors/team-a
+loors --data-dir /var/lib/loors-team-a daemon --dir /etc/loors/team-a
 ```
 
 ---
@@ -55,7 +43,7 @@ loors-cli --data-dir /var/lib/loors-team-a daemon --dir /etc/loors/team-a
 Validate graph connectivity, node policies, and (with `--service`) embedded trigger configuration before deploying in CI/CD:
 
 ```bash
-loors-cli validate ./hourly-audit.loors.json --service --json
+loors validate ./hourly-audit.loors.json --service --json
 ```
 
 Exit code `0` on valid configuration, `1` on invalid graph or trigger settings.
@@ -65,7 +53,7 @@ Exit code `0` on valid configuration, `1` on invalid graph or trigger settings.
 Run a workflow once from CI/CD or scripts, override parameters, capture output to a file, or stream structured JSONL events:
 
 ```bash
-loors-cli run ./fix-tests.loors.json \
+loors run ./fix-tests.loors.json \
   --workspace ./repo \
   --prompt "Fix failing unit tests" \
   --model cloud::openai::gpt-4o-mini \
@@ -95,7 +83,7 @@ loors-cli run ./fix-tests.loors.json \
 Run an agent turn with explicit permission mode, iteration/inference budgets, and session persistence:
 
 ```bash
-loors-cli agent \
+loors agent \
   --workspace ./repo \
   --worktree \
   --model cloud::anthropic::claude-3-7-sonnet \
@@ -131,7 +119,7 @@ Each service supports concurrency control (`skip`, `queue`, or `parallel` with `
 Run a single service:
 
 ```bash
-loors-cli --data-dir /var/lib/loors up ./telegram-triage.loors.json \
+loors --data-dir /var/lib/loors up ./telegram-triage.loors.json \
   --id telegram-triage \
   --concurrency parallel \
   --max-concurrent 4 \
@@ -142,7 +130,7 @@ loors-cli --data-dir /var/lib/loors up ./telegram-triage.loors.json \
 Run multiple independent workflows in one shared process (with automatic port conflict detection before startup):
 
 ```bash
-loors-cli --data-dir /var/lib/loors daemon \
+loors --data-dir /var/lib/loors daemon \
   --dir /etc/loors/workflows \
   --health-host 0.0.0.0 \
   --health-port 7701 \
@@ -162,7 +150,7 @@ On `SIGINT` or `SIGTERM`, the runner stops accepting new triggers, drains active
 Host the REST/RPC API, SSE stream, Prometheus `/metrics`, and the compiled React Web Panel:
 
 ```bash
-loors-cli --data-dir /var/lib/loors serve \
+loors --data-dir /var/lib/loors serve \
   --host 0.0.0.0 \
   --port 7700 \
   --tokens-file /etc/loors/tokens.json \
@@ -301,7 +289,7 @@ When strict tool isolation is enabled (`LOORS_REQUIRE_ISOLATED_TOOLS=1`), set `L
 
 ## Container Deployment (Docker & Compose)
 
-The repository includes a multi-stage [`Dockerfile`](../../docker/Dockerfile) (building pure headless `loors-cli` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../../docker-compose.yml):
+The repository includes a multi-stage [`Dockerfile`](../../docker/Dockerfile) (building pure headless `loors` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../../docker-compose.yml):
 
 ```bash
 export LOORS_TOKEN="$(openssl rand -hex 32)"
@@ -338,7 +326,7 @@ User=loors
 Group=loors
 Environment=LOORS_DATA_DIR=/var/lib/loors
 EnvironmentFile=/etc/loors/secrets.env
-ExecStart=/usr/local/bin/loors-cli daemon --dir /etc/loors/workflows --health-host 127.0.0.1 --health-port 7701 --jsonl
+ExecStart=/usr/local/bin/loors daemon --dir /etc/loors/workflows --health-host 127.0.0.1 --health-port 7701 --jsonl
 Restart=on-failure
 RestartSec=5
 KillSignal=SIGTERM
@@ -355,8 +343,8 @@ WantedBy=multi-user.target
 | Variable | Purpose |
 | :--- | :--- |
 | `LOORS_DATA_DIR` | Override root state directory (equivalent to `--data-dir`) |
-| `LOORS_TOKEN` | Single Bearer token for `loors-cli serve` (min 32 printable ASCII chars) |
-| `LOORS_TOKENS_FILE` | Path to multi-token RBAC JSON file for `loors-cli serve` |
+| `LOORS_TOKEN` | Single Bearer token for `loors serve` (min 32 printable ASCII chars) |
+| `LOORS_TOKENS_FILE` | Path to multi-token RBAC JSON file for `loors serve` |
 | `LOORS_HEADLESS_RPC_ACCESS` | Global RPC ceiling: `readonly`, `approver`, `operator`, `execute`, or `full` (default: `full`) |
 | `LOORS_TRUSTED_PROXY_USER_HEADER` | Reverse-proxy header name recorded in audit logs after Bearer auth |
 | `LOORS_TRUSTED_PROXY_GROUPS_HEADER` / `LOORS_GROUP_ROLES` | Map the reverse proxy's group header to roles, capped by the proxy token's role |
@@ -370,7 +358,7 @@ WantedBy=multi-user.target
 | `LOORS_OTLP_HEADERS` | Extra OTLP request headers, `Name=value,Name2=value2` |
 | `LOORS_OTLP_SERVICE_NAME` | `service.name` of exported traces (default `loors`) |
 | `LOORS_TRIGGER_MAX_ATTEMPTS` | Attempts per trigger event before it goes to the dead-letter queue (default `1`; the trigger node's `maxAttempts` wins) |
-| `LOORS_MODEL` | Default model path or `cloud::provider::model` URI for `loors-cli agent` |
+| `LOORS_MODEL` | Default model path or `cloud::provider::model` URI for `loors agent` |
 | `LOORS_SHELL_ISOLATION` | Override shell isolation backend (`linux-standard`, `linux`, `linux-cgroup`, `macos-standard`, `macos`, `host`) |
 | `LOORS_REQUIRE_ISOLATED_TOOLS` | Set `1` to enforce strict shell sandbox & audited workflow isolation policy |
 | `LOORS_SANDBOX_EXPOSE_HOME_SECRETS` | Set `1` to disable `$HOME` credential masking in Linux `bubblewrap` |
@@ -622,11 +610,11 @@ The node's output is a **JSON list of image paths** relative to the project fold
 
 Rendering runs `pdftoppm` (Poppler) as an external program: install `poppler-utils` (it is in the container image), or set `LOORS_PDFTOPPM` to its path. It is only executed, never linked, which keeps the project's licence rule. The PDF must be a file under 100 MiB and the render stops after 3 minutes. A missing renderer gives an error that says how to install it.
 
-## Testing workflows: `loors-cli test` and `dry-run`
+## Testing workflows: `loors test` and `dry-run`
 
 ```powershell
-loors-cli test invoices.suite.json --junit report.xml
-loors-cli dry-run invoices.loors.json -p "invoice 42"
+loors test invoices.suite.json --junit report.xml
+loors dry-run invoices.loors.json -p "invoice 42"
 ```
 
 `test` runs every case of a suite with **nothing real executed**: the nodes that reach outside the run (model calls, shell and custom commands, git, e-mail, notifications, databases, HTTP requests, document writers and Human Gates) are answered by *fixtures*. A case costs nothing, gives the same answer every time, and fails with a message if a node has no fixture, instead of running it for real. The exit code is 1 when any case fails and `--junit` writes a JUnit file for CI (`--only <text>` keeps the cases whose name contains it).
@@ -649,7 +637,7 @@ Paths are relative to the suite file; nodes are named by id or title. **Fixtures
 
 **Dry run.** `dry-run` walks the workflow with those nodes answering empty results and prints each call it *would* make (address, query, command...) with the variables filled in, so a new workflow can be read before it is let loose. The case mode `dryrun` does the same inside a suite.
 
-Not covered: nodes inside sub-workflows or parallel branches run on other tasks and are not intercepted (test the sub-workflow on its own); `memory_file`, `knowledge_rag` and `read_document` run for real, so give them a throw-away workspace (`workspace` in the suite); for repetitions, a model matrix, pass@k and cost use `loors-cli eval` (see the manual, chapter 11).
+Not covered: nodes inside sub-workflows or parallel branches run on other tasks and are not intercepted (test the sub-workflow on its own); `memory_file`, `knowledge_rag` and `read_document` run for real, so give them a throw-away workspace (`workspace` in the suite); for repetitions, a model matrix, pass@k and cost use `loors eval` (see the manual, chapter 11).
 
 ## External knowledge (Meilisearch, Qdrant, OpenSearch)
 
@@ -674,6 +662,6 @@ Collections are declared by the administrator in `<data dir>/rag-collections.jso
 - **Who may ask.** `allow` lists the people or tokens that may query it: `*`, an exact name, or a prefix ending in `*`. It is matched against whoever started the run (`studio:<user>` in the desktop app, the token id for API starts, `local` for the CLI); an empty list allows nobody, and a refused request never reaches the service. This is access per collection; permissions per document are not synchronised.
 - **Authentication.** `connection` uses a named OAuth connection (see OAuth connections; its `allowedHosts` must include the service), or `apiKeyEnv` reads the key from an environment variable (`Authorization: Bearer` by default; `api-key` for Qdrant; `apiKeyHeader` overrides). Keys never live in the file.
 - **Qdrant needs `embeddings`:** the question is turned into a vector by any OpenAI-compatible embeddings endpoint (`POST {model, input}`) before searching. It must be the model the documents were indexed with, or the vectors are not comparable; if the model changes, the collection has to be re-indexed with the service's own tools.
-- Calls use the same protections as the HTTP node (no redirects, private and loopback addresses refused unless the collection sets `allowPrivateNetwork`), a 20-second timeout and a 4 MiB answer limit. In `loors-cli test` such a node is answered by a fixture (`output` becomes `{{rag_context}}`).
+- Calls use the same protections as the HTTP node (no redirects, private and loopback addresses refused unless the collection sets `allowPrivateNetwork`), a 20-second timeout and a 4 MiB answer limit. In `loors test` such a node is answered by a fixture (`output` becomes `{{rag_context}}`).
 
 Not covered: indexing documents into the service (use its own tooling), per-document permissions, pgvector, and the PII filter on retrieved passages.

@@ -45,7 +45,8 @@ pub(super) async fn install_app_update(
     })
     .await?;
 
-    let should_exit = updater::launch_installer(&installer.path)?;
+    let should_exit =
+        updater::launch_installer(&installer.path, true)? == updater::InstallOutcome::Restarting;
     if cfg!(target_os = "windows") || !should_exit {
         let _ = installer.directory.keep();
     }

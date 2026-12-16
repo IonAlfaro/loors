@@ -28,7 +28,7 @@ cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml -
 
 # Rust linters (desktop + pure headless CLI)
 cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors-cli -- -D warnings
+cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors -- -D warnings
 ```
 
 ## Understanding the code

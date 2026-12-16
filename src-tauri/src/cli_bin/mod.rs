@@ -1,3 +1,4 @@
+//! The command line of `loors`: every subcommand, without opening a window.
 #[path = "../cli_agent_command.rs"]
 mod agent_command;
 #[path = "../cli_bin/args.rs"]
@@ -10,19 +11,19 @@ mod server_commands;
 #[path = "../cli_bin/tests.rs"]
 mod tests;
 #[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::args::*;
+use self::args::*;
 #[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::run_commands::*;
+use self::run_commands::*;
 #[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::server_commands::*;
+use self::server_commands::*;
 
-fn main() {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+/// Runs one command and returns its exit code. `args` excludes the program name.
+pub fn run(raw_args: Vec<String>) -> i32 {
     let (data_dir, args) = match extract_global_data_dir(&raw_args) {
         Ok(parsed) => parsed,
         Err(err) => {
             eprintln!("error: {err}");
-            std::process::exit(1);
+            return 1;
         }
     };
     // Configure LOORS_DATA_DIR before creating the Tokio runtime threads.
@@ -36,7 +37,5 @@ fn main() {
         .expect("Failed to initialize Tokio runtime");
     let code = runtime.block_on(async_main(args));
     loors_lib::headless::flush_run_history();
-    if code != 0 {
-        std::process::exit(code);
-    }
+    code
 }
