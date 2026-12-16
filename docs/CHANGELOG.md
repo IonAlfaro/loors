@@ -9,6 +9,8 @@ All notable changes to **Loors** are documented in this file.
 - Conditions over data (`{{node:Extract.total}} > 1000`) and fields of a step's JSON output (`{{node:Extract.total}}`), with a data/operator/value editor in the Inspector.
 - Failure alerts: a `notify` node marked **Send when the workflow fails** is sent when a run fails.
 - `notify` can send by e-mail (SMTP).
+- **Settings → Accounts**: add Microsoft 365 and Google accounts for mail or for files and data, sign in in the browser (or with a code), test and remove them. On Linux their authorization now survives a restart (Secret Service).
+- Named secrets (**Settings → Accounts**), used in node settings as `${secret:name}`; `connection` fields suggest the existing accounts.
 - History shows the output of every step that produces one (and a shell node's stdout); credential fields in JSON output are masked there.
 - Workflow Studio: a **History** tab with each earlier run's steps, outputs, durations, tokens and cost; **Activate** and **Test now** for workflows with a trigger; node durations and the path taken on the canvas.
 

@@ -4,13 +4,18 @@
 
 An HTTP Connector node, an MCP server, an e-mail node or an external search collection can authenticate as a registered application instead of carrying a pasted token. Set `connection` to a connection id; Loors fetches, caches and renews the token and sets `Authorization` itself.
 
+In the app, add them under **Settings → Accounts**, choose what each is for (mail, or files and data), press **Sign in** (the provider's page opens in your browser) and check it with **Test**. The application is registered once at the provider: in Azure as *Mobile and desktop* with the redirect `http://localhost`; in Google Cloud as a *Desktop app*. Signing in with a code is there for a machine without a browser, though many organisations block it. The authorization of a `device_code` account is kept in the system credential store (Windows, macOS, or the Secret Service on Linux); without one it lasts until Loors closes.
+
+Passwords and keys can be saved by name on the same screen and written as `${secret:name}` wherever a node setting accepts `${VAR}`. They are stored in the system credential store, and only what you type into a setting is expanded, never data produced by the run. MCP server settings do not read named secrets yet.
+
 Connections live in `connections.json` in the data directory and hold no secrets: `clientSecret` must be `${ENV_VAR}`.
 
 | Key | Meaning |
 | :--- | :--- |
 | `id` | Lowercase letters, digits, `-`, `_` |
 | `preset` | `ms365` (needs `tenant`) or `google`; fills token URL, device URL, scope and allowed hosts |
-| `grant` | `client_credentials` (service account) or `device_code` (a person authorizes once) |
+| `grant` | `client_credentials` (service account), `authorization_code` (a person signs in in the browser, desktop only) or `device_code` (they type a code) |
+| `service` | With a preset, `mail` asks for IMAP/SMTP permissions and hosts |
 | `tokenUrl`, `deviceUrl`, `clientId`, `clientSecret`, `scope` | Provider settings (plain `http` for loopback only) |
 | `allowedHosts` | Hosts that may receive the token: exact names or `*.suffix`. Required; a bare `*` is refused |
 

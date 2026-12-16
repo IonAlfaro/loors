@@ -1,0 +1,174 @@
+//! Secrets kept in the operating system credential store: named secrets that workflow settings
+//! refer to as `${secret:name}`, and the refresh tokens of OAuth connections.
+//!
+//! There is no plaintext fallback. `secrets.json` lists the names only, and nothing returns a
+//! value to the interface.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// The values themselves. Keys are a connection id or `secret:<name>`.
+pub(crate) mod store {
+    #[cfg(all(not(test), windows))]
+    fn target(key: &str) -> String {
+        format!("loors-connection:{key}")
+    }
+    #[cfg(all(not(test), windows))]
+    pub fn write(key: &str, value: &str) -> bool {
+        crate::native_credentials::windows::write(&target(key), value.as_bytes()).is_ok()
+    }
+    #[cfg(all(not(test), windows))]
+    pub fn read(key: &str) -> Option<String> {
+        crate::native_credentials::windows::read(&target(key))
+            .ok()
+            .flatten()
+            .and_then(|b| String::from_utf8(b).ok())
+    }
+    #[cfg(all(not(test), windows))]
+    pub fn remove(key: &str) {
+        let _ = crate::native_credentials::windows::remove(&target(key));
+    }
+
+    #[cfg(all(not(test), target_os = "macos"))]
+    pub fn write(key: &str, value: &str) -> bool {
+        crate::native_credentials::macos::write("loors-connections", key, value.as_bytes()).is_ok()
+    }
+    #[cfg(all(not(test), target_os = "macos"))]
+    pub fn read(key: &str) -> Option<String> {
+        crate::native_credentials::macos::read("loors-connections", key)
+            .ok()
+            .flatten()
+            .and_then(|b| String::from_utf8(b).ok())
+    }
+    #[cfg(all(not(test), target_os = "macos"))]
+    pub fn remove(key: &str) {
+        let _ = crate::native_credentials::macos::remove("loors-connections", key);
+    }
+
+    #[cfg(all(not(test), target_os = "linux"))]
+    fn secret_service(key: &str, value: Option<&str>, remove: bool) -> Result<String, String> {
+        crate::linux_secret::operate(
+            crate::linux_secret::CredentialScope::Provider,
+            "loors-connection",
+            key,
+            value,
+            remove,
+        )
+    }
+    #[cfg(all(not(test), target_os = "linux"))]
+    pub fn write(key: &str, value: &str) -> bool {
+        secret_service(key, Some(value), false).is_ok()
+    }
+    #[cfg(all(not(test), target_os = "linux"))]
+    pub fn read(key: &str) -> Option<String> {
+        secret_service(key, None, false)
+            .ok()
+            .filter(|v| !v.is_empty())
+    }
+    #[cfg(all(not(test), target_os = "linux"))]
+    pub fn remove(key: &str) {
+        let _ = secret_service(key, None, true);
+    }
+
+    /// Tests keep values in memory and never touch the machine's credential store.
+    #[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
+    static MEMORY: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+    #[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
+    pub fn write(key: &str, value: &str) -> bool {
+        remove(key);
+        MEMORY
+            .lock()
+            .map(|mut m| m.push((key.into(), value.into())))
+            .is_ok()
+    }
+    #[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
+    pub fn read(key: &str) -> Option<String> {
+        let memory = MEMORY.lock().ok()?;
+        memory
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    }
+    #[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
+    pub fn remove(key: &str) {
+        if let Ok(mut memory) = MEMORY.lock() {
+            memory.retain(|(k, _)| k != key);
+        }
+    }
+}
+
+pub(crate) fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 60
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The value of the named secret, or `None` when it is not set on this machine.
+pub(crate) fn get(name: &str) -> Option<String> {
+    is_name(name)
+        .then(|| store::read(&format!("secret:{name}")))
+        .flatten()
+}
+
+fn names_path() -> PathBuf {
+    std::env::var_os("LOORS_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            dirs::data_local_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("loors")
+        })
+        .join("secrets.json")
+}
+
+static NAMES_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn list() -> Vec<String> {
+    std::fs::read_to_string(names_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_names(names: &[String]) -> Result<(), String> {
+    let path = names_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let raw = serde_json::to_vec_pretty(names).map_err(|e| e.to_string())?;
+    std::fs::write(path, raw).map_err(|e| e.to_string())
+}
+
+pub fn set(name: &str, value: &str) -> Result<(), String> {
+    if !is_name(name) {
+        return Err("A secret name is 1-60 letters, digits, '-' or '_'".into());
+    }
+    if value.is_empty() || value.len() > 4096 {
+        return Err("A secret needs a value of at most 4096 bytes".into());
+    }
+    if !store::write(&format!("secret:{name}"), value) {
+        return Err("The system credential store did not accept the secret".into());
+    }
+    let _guard = NAMES_LOCK.lock().map_err(|_| "secrets lock unavailable")?;
+    let mut names = list();
+    if !names.iter().any(|n| n == name) {
+        names.push(name.to_string());
+        names.sort();
+        write_names(&names)?;
+    }
+    Ok(())
+}
+
+pub fn delete(name: &str) -> Result<(), String> {
+    if !is_name(name) {
+        return Err("Invalid secret name".into());
+    }
+    store::remove(&format!("secret:{name}"));
+    let _guard = NAMES_LOCK.lock().map_err(|_| "secrets lock unavailable")?;
+    let mut names = list();
+    names.retain(|n| n != name);
+    write_names(&names)
+}
