@@ -1,14 +1,9 @@
 import { Notice } from "../Notice";
 import { AgentHistory } from "../AgentHistory";
+import { LoorsWordmark } from "../LoorsWordmark";
 import { IsolatedChangeReview } from "../IsolatedChangeReview";
 import {
   ArrowDown,
-  ArrowUpRight,
-  Boxes,
-  FileText,
-  FolderOpen,
-  GitBranch,
-  Globe,
   Shield,
   Zap,
 } from "lucide-react";
@@ -75,7 +70,7 @@ function PromptProgressStatus({ progress, locale }: { progress: PromptProgress; 
 }
 
 export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
-  const { locale, t, session, setInput, error, setError, gpuBusyPrompt, setGpuBusyPrompt, copiedId, expandedThinking, expandedTools, turnOutcomes, harnessProgress, savedShots, showJumpToLatest, setShowJumpToLatest, modelLoadProgress, composerInputRef, runningTurns, isCurrentRunning, refreshWorkspaceDiff, permissionReq, feedRef, stickToBottomRef, activeSessionIdRef, sendTurn, handlePermission, retryUserMessage, assistantCopy, assistantUndo, assistantToggleThinking, assistantToggleTool, runningTasks, handleOpenRightTab, rightPanelOpen, rightPanelTab } = ctx;
+  const { locale, session, error, setError, gpuBusyPrompt, setGpuBusyPrompt, copiedId, expandedThinking, expandedTools, turnOutcomes, harnessProgress, savedShots, showJumpToLatest, setShowJumpToLatest, modelLoadProgress, runningTurns, isCurrentRunning, refreshWorkspaceDiff, permissionReq, feedRef, stickToBottomRef, activeSessionIdRef, sendTurn, handlePermission, retryUserMessage, assistantCopy, assistantUndo, assistantToggleThinking, assistantToggleTool, runningTasks, handleOpenRightTab, rightPanelOpen, rightPanelTab } = ctx;
   const promptProgress = usePromptProgress(session.id);
   return (
     <>
@@ -93,37 +88,7 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
             <div className="agent-feed-inner">
               {session.messages.length === 0 && (
                 <div className="agent-zero-minimal">
-                  <h2>{t("agent.heroTitle")}</h2>
-                  <p>{locale === "es" ? "Escribe una tarea o parte de una idea." : "Write a task or start with an idea."}</p>
-                  <div className="zero-suggestions">
-                    {(session.workspace && session.workspace !== "."
-                      ? [
-                          { label: locale === "es" ? "Explorar el proyecto" : "Explore project", prompt: t("suggest.ws1"), Icon: FolderOpen },
-                          { label: locale === "es" ? "Revisar cambios" : "Review changes", prompt: t("suggest.ws2"), Icon: GitBranch },
-                          { label: locale === "es" ? "Revisar rendimiento" : "Review performance", prompt: t("suggest.ws3"), Icon: Zap },
-                        ]
-                      : [
-                          { label: locale === "es" ? "Investigar un tema" : "Research a topic", prompt: t("suggest.free1"), Icon: Globe },
-                          { label: locale === "es" ? "Diseñar una solución" : "Design a solution", prompt: t("suggest.free2"), Icon: Boxes },
-                          { label: locale === "es" ? "Analizar un archivo" : "Analyze a file", prompt: t("suggest.free3"), Icon: FileText },
-                        ]
-                    ).map(({ label, prompt, Icon }) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        className="zero-suggestion-btn"
-                        title={prompt}
-                        onClick={() => {
-                          setInput((draft) => draft.trim() ? `${draft}\n\n${prompt}` : prompt);
-                          composerInputRef.current?.focus();
-                        }}
-                      >
-                        <Icon size={16} aria-hidden="true" />
-                        <span>{label}</span>
-                        <ArrowUpRight size={12} aria-hidden="true" />
-                      </button>
-                    ))}
-                  </div>
+                  <LoorsWordmark className="agent-zero-logo" />
                 </div>
               )}
 

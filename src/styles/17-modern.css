@@ -289,14 +289,14 @@
 }
 
 /* ---- Chips: assist and filter chips, radius 8, outlined ------------------- */
-:root[data-ui="modern"] :is(.chip, .pill, .zero-suggestion-btn, .composer-env-pill) {
+:root[data-ui="modern"] :is(.chip, .pill, .composer-env-pill) {
   border-radius: var(--chip-r);
   border: 1px solid var(--md-outline-variant);
   background: transparent;
   color: var(--md-on-surface-variant);
   font-weight: 500;
 }
-:root[data-ui="modern"] :is(.chip, .zero-suggestion-btn, .composer-env-pill):hover {
+:root[data-ui="modern"] :is(.chip, .composer-env-pill):hover {
   background: var(--state-hover);
   color: var(--md-on-surface);
 }
@@ -882,14 +882,6 @@
 }
 
 /* Empty conversation: an M3 display headline (regular weight, no tight tracking) */
-:root[data-ui="modern"] .agent-zero-minimal h2 {
-  font-weight: 400;
-  letter-spacing: 0;
-  color: var(--md-on-surface);
-}
-:root[data-ui="modern"] .agent-zero-minimal p {
-  color: var(--md-on-surface-variant);
-}
 
 /* Headers sit on the surface of the area they head */
 :root[data-ui="modern"] :is(.agent-session-header, .harness-header) {
@@ -1019,16 +1011,6 @@
   color: var(--md-on-surface);
 }
 /* Starting points in an empty conversation: filled tonal cards, no outline */
-:root[data-ui="modern"] .zero-suggestion-btn {
-  border-color: transparent;
-  border-radius: var(--r-md);
-  background: var(--chrome);
-  color: var(--md-on-surface);
-}
-:root[data-ui="modern"] .zero-suggestion-btn:hover {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--md-on-surface) 6%, var(--chrome));
-}
 
 /* Agent: the conversation (with its header) and the Files / Diff / Browser
    panel are two sheets side by side, like the canvas and the inspector */

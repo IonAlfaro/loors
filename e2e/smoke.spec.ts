@@ -33,7 +33,7 @@ test("the app opens on Agent Mode and switches to Workflow Studio", async ({ pag
   await openStudio(page);
   await expect(page.getByPlaceholder("Search node…")).toBeVisible();
   await page.getByRole("tab", { name: "Agent" }).click();
-  await expect(page.getByText("What are we working on?")).toBeVisible();
+  await expect(page.getByRole("img", { name: "Loors" })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
