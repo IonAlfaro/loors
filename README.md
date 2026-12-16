@@ -1,6 +1,5 @@
 <div align="center">
-  <img src="docs/logo.png" alt="Loors logo" width="80" height="80" />
-  <h1>Loors</h1>
+  <h1><img src="docs/logo.svg" alt="Loors" width="460" /></h1>
   <p><strong>A local-first platform for AI agents and repeatable workflows, with a desktop studio, CLI and self-hosted web panel.</strong></p>
   <p>
     Work with a coding agent, build visual <em>workflows</em> with checks and retry limits,

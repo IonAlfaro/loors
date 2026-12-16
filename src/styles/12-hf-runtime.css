@@ -999,14 +999,17 @@
   padding-left: 8px;
 }
 
-/* The mark's loop turns while an agent or a workflow runs */
-.loors-mark-loop {
-  transform-box: view-box;
-  transform-origin: 32px 32px;
+/* Follow the L while an agent or workflow runs. */
+@keyframes loors-flow {
+  to { stroke-dashoffset: -100; }
 }
-.loors-mark.is-running .loors-mark-loop {
-  animation: loors-spin 1.6s linear infinite;
+
+@media (prefers-reduced-motion: no-preference) {
+  .loors-mark.is-running .loors-mark-pulse {
+    animation: loors-flow 2.4s linear infinite;
+  }
 }
+
 @media (prefers-reduced-motion: reduce) {
-  .loors-mark.is-running .loors-mark-loop { animation: none; }
+  .loors-mark-pulse { display: none; }
 }
