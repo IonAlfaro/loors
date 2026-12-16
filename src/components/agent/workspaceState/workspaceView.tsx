@@ -107,7 +107,7 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     }
   };
 
-  const handleOpenRightTab = async (tab: "files" | "diff" | "browser") => {
+  const handleOpenRightTab = async (tab: "files" | "diff" | "browser" | "terminals") => {
     if (rightPanelOpen && rightPanelTab === tab) {
       setRightPanelOpen(false);
       return;

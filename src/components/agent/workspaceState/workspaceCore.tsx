@@ -151,7 +151,7 @@ export function useAgentWorkspaceCore() {
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [pinQuery, setPinQuery] = useState("");
   const [pinResults, setPinResults] = useState<string[]>([]);
-  const [rightPanelTab, setRightPanelTab] = useState<"files" | "diff" | "browser">("files");
+  const [rightPanelTab, setRightPanelTab] = useState<"files" | "diff" | "browser" | "terminals">("files");
   const browserPanel = rightPanelTab === "browser";
   const diffPanel = rightPanelTab === "diff";
   const activePanelWidth = browserPanel ? browserPanelWidth : diffPanel ? diffPanelWidth : rightPanelWidth;

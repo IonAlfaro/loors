@@ -4,6 +4,10 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased] — Enterprise readiness
 
+### Added
+
+- The agent continues on its own when a background command ends, and a **Terminals** tab shows those commands and their output.
+
 ## [0.2.0] - 2026-12-16
 
 ### Breaking

@@ -1,10 +1,11 @@
 import { AgentDiff } from "../AgentDiff";
 import { PanelResizer } from "../PanelResizer";
-import { Folder, GitBranch, Globe, Pin, RefreshCw, Search } from "lucide-react";
+import { Folder, GitBranch, Globe, SquareTerminal, Pin, RefreshCw, Search } from "lucide-react";
 import { InteractiveBrowserPane } from "../InteractiveBrowserPane";
 import { WorkspaceFileTree } from "../ChatActivity";
 import { useEffect, useState } from "react";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+import { TerminalsPane } from "./TerminalsPane";
 
 const BROWSER_LINGER_MS = 6000;
 
@@ -69,6 +70,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     ["files", Folder, t("agent.files")],
                     ["diff", GitBranch, t("agent.diff")],
                     ["browser", Globe, t("agent.browser")],
+                    ["terminals", SquareTerminal, t("agent.terminals")],
                   ] as const).map(([tab, Icon, label]) => (
                     <button
                       key={tab}
@@ -81,12 +83,12 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     >
                       <Icon size={14} />
                       <span>{label}</span>
-                      {tab === "browser" && liveBrowserFrame && <span className="mode-live-dot" />}
+                      {((tab === "browser" && liveBrowserFrame) || (tab === "terminals" && ctx.runningTasks > 0)) && <span className="mode-live-dot" />}
                     </button>
                   ))}
                 </div>
               </div>
-              {rightPanelTab !== "browser" && (
+              {rightPanelTab !== "browser" && rightPanelTab !== "terminals" && (
               <div className="workbench-drawer-head">
                 <div className="workbench-drawer-title">
                   {rightPanelTab === "files" && (
@@ -122,6 +124,8 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 )}
               </div>
               )}
+
+              {rightPanelTab === "terminals" && <TerminalsPane sessionId={session.id} locale={locale} />}
 
               {rightPanelTab === "files" && (
                 <div className="workbench-pane">

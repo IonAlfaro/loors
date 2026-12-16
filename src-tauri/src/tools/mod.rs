@@ -1,5 +1,10 @@
 pub(crate) use bg_tasks::cancel_session_bg_tasks;
-pub use bg_tasks::{get_bg_task_status, kill_bg_task, start_bg_task};
+pub use bg_tasks::{
+    get_bg_task_status, kill_bg_task, list_bg_tasks, start_bg_task, stop_session_bg_tasks,
+    take_bg_notices,
+};
+#[cfg(feature = "desktop")]
+pub use bg_tasks::{BgNotice, BgTaskView};
 #[cfg(feature = "desktop")]
 pub use browser::BrowserInteractResponse;
 pub use browser::{

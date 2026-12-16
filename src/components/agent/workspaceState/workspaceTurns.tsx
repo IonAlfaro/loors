@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { invoke } from "../../../lib/bridge";
 import { type QueuedMessageItem } from "../../ChatActivity";
 import { type AgentChatMessage, type AgentSession } from "../../../types/graph";
 import { makeSessionId, summarizeSession } from "../agentHelpers";
+import { BG_NOTICE_MARKER, MAX_BG_WAKE_UPS, useBackgroundTasks } from "../backgroundTasks";
 import type { AgentWorkspaceCore } from "./workspaceCore";
 import type { AgentWorkspaceSessions } from "./workspaceSessions";
 
@@ -43,6 +44,7 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
     registerProject,
     refreshSessions,
   } = prev;
+  const wakeUps = useRef(new Map<string, number>());
   const sendTurn = async (
     promptText: string,
     forceStopHarness = false,
@@ -57,6 +59,7 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
 
     let curSession = queuedSession ?? sessionRef.current;
     const id = curSession.id;
+    if (!trimmed.startsWith(BG_NOTICE_MARKER)) wakeUps.current.delete(id);
     const pending = pendingSaves.current.get(id);
     if (pending) {
       try { curSession = await pending; } catch { return; }
@@ -268,9 +271,24 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
       if (id === activeSessionIdRef.current) setError(String(err));
     }
   };
+  const deliverTaskNotice = async (id: string, message: string) => {
+    if (deletedSessions.current.has(id)) return;
+    if (!runningTurns.current.has(id)) {
+      const used = wakeUps.current.get(id) ?? 0;
+      if (used >= MAX_BG_WAKE_UPS) return;
+      wakeUps.current.set(id, used + 1);
+    }
+    const target = activeSessionIdRef.current === id
+      ? sessionRef.current
+      : await invoke<AgentSession>("load_agent_session", { id }).catch(() => null);
+    if (target) await sendTurn(message, false, [], target);
+  };
+  const runningTasks = useBackgroundTasks(prev.session.id, deliverTaskNotice);
+
   return {
     sendTurn,
     handleStop,
+    runningTasks,
   };
 }
 
