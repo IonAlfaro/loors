@@ -61,6 +61,14 @@ pub(super) fn gpu_layer_modes_preserve_explicit_settings_and_legacy_compatibilit
 }
 
 #[test]
+pub(super) fn a_margin_in_the_profile_overrides_the_automatic_one() {
+    assert_eq!(profile_fit_margin_mb(Some(3840), 0), Some(3840));
+    assert_eq!(profile_fit_margin_mb(None, 0), None);
+    assert_eq!(profile_fit_margin_mb(Some(3840), 8192), Some(8192));
+    assert_eq!(profile_fit_margin_mb(None, 6144), Some(6144));
+}
+
+#[test]
 pub(super) fn shared_memory_gpus_keep_a_margin_for_the_desktop() {
     let caps = parse_runtime_capabilities(
         "-ngl, --n-gpu-layers N  exact number, 'auto', or 'all'\n-fit, --fit [on|off]\n-fitt, --fit-target MiB0,MiB1",

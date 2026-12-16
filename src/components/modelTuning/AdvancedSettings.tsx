@@ -102,6 +102,17 @@ export function AdvancedSettings({ s }: { s: ModelTuningState }) {
                 />
               </label>
               <label className="sheet-field">
+                <span>{L("Free GPU memory to keep, GiB (0 = auto)", "Memoria GPU a dejar libre, GiB (0 = auto)")}</span>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  value={(profile.gpuMarginMb ?? 0) / 1024}
+                  onChange={(e) => patch({ gpuMarginMb: Math.max(0, Math.round(Number(e.target.value) * 1024)) })}
+                />
+                <small>{L("Only with automatic GPU layers. Raise it if the desktop stutters or crashes while a model runs.", "Solo con capas GPU automáticas. Súbelo si el escritorio da tirones o se cae con el modelo cargado.")}</small>
+              </label>
+              <label className="sheet-field">
                 <span>{L("CPU threads (-t)", "Hilos CPU (-t)")}</span>
                 <input
                   type="number"
@@ -167,6 +178,14 @@ export function AdvancedSettings({ s }: { s: ModelTuningState }) {
                   onChange={(e) => patch({ noMmap: e.target.checked })}
                 />
                 <span>{L("Disable mmap (--no-mmap)", "Desactivar mmap (--no-mmap)")}</span>
+              </label>
+              <label className="check-inline">
+                <input
+                  type="checkbox"
+                  checked={!!profile.disableMtp}
+                  onChange={(e) => patch({ disableMtp: e.target.checked })}
+                />
+                <span>{L("Disable MTP speculative decoding (otherwise automatic when the model supports it)", "Desactivar decodificación especulativa MTP (si no, es automática cuando el modelo la soporta)")}</span>
               </label>
             </div>
           )}

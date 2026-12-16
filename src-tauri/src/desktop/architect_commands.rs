@@ -334,6 +334,8 @@ pub(super) fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.maximize();
     }
+    #[cfg(target_os = "linux")]
+    super::webview_guard::install(app);
     if let Err(e) = super::tray::install(app) {
         let _ = record("WARN", "desktop", &format!("System tray unavailable: {e}"));
     }

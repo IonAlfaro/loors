@@ -32,6 +32,7 @@ desktop = [
     "dep:tauri-build",
     "dep:tauri-plugin-notification",
     "dep:tauri-plugin-single-instance",
+    "dep:webkit2gtk",
 ]
 
 [build-dependencies]
@@ -91,6 +92,8 @@ bytes = "1"
 tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Same version Tauri uses: the web-process-terminated signal restores a crashed window.
+webkit2gtk = { version = "3", features = ["v2_40"], optional = true }
 dbus = "0.9.12"
 libloading = "0.7.4"
 rustix = { version = "1.1.6", features = ["fs", "process"] }

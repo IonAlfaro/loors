@@ -330,6 +330,8 @@ pub(crate) fn resolve_load_config_from_profile(
         threads: profile.threads,
         mlock: profile.mlock,
         no_mmap: profile.no_mmap,
+        disable_mtp: profile.disable_mtp,
+        gpu_margin_mb: profile.gpu_margin_mb,
         extra_args: profile.extra_args.clone(),
     };
     (load_cfg, profile)

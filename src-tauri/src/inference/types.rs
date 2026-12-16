@@ -443,6 +443,10 @@ pub struct ModelLoadConfig {
     pub threads: u32,
     pub mlock: bool,
     pub no_mmap: bool,
+    /// Never start native MTP speculative decoding, even when the model and runtime allow it.
+    pub disable_mtp: bool,
+    /// Memory (MiB) automatic GPU fitting leaves free; 0 keeps the automatic margin.
+    pub gpu_margin_mb: u32,
     pub extra_args: String,
 }
 
@@ -509,6 +513,10 @@ pub struct ModelTuningProfile {
     #[serde(default)]
     pub no_mmap: bool,
     #[serde(default)]
+    pub disable_mtp: bool,
+    #[serde(default)]
+    pub gpu_margin_mb: u32,
+    #[serde(default)]
     pub extra_args: String,
     #[serde(default = "default_temp")]
     pub temperature: f32,
@@ -549,6 +557,8 @@ impl Default for ModelTuningProfile {
             threads: 0,
             mlock: false,
             no_mmap: false,
+            disable_mtp: false,
+            gpu_margin_mb: 0,
             extra_args: String::new(),
             temperature: 0.2,
             top_p: 0.95,

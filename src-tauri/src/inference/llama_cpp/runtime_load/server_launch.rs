@@ -238,6 +238,7 @@ pub(super) fn build_server_command(
     }
     if cpu_moe_retry == MoeOffload::None
         && allow_mtp
+        && !config.disable_mtp
         && capabilities.mtp
         && config.mmproj_path.is_none()
         && slots.is_none_or(|n| n == 1)
