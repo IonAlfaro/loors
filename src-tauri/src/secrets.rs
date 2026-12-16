@@ -1,47 +1,50 @@
 //! Secrets kept in the operating system credential store: named secrets that workflow settings
 //! refer to as `${secret:name}`, and the refresh tokens of OAuth connections.
 //!
-//! There is no plaintext fallback. `secrets.json` lists the names only, and nothing returns a
+//! A server without one can keep them in an encrypted file (`vault`). There is no plaintext
+//! fallback. `secrets.json` lists the names only, and nothing returns a
 //! value to the interface.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// The values themselves. Keys are a connection id or `secret:<name>`.
-pub(crate) mod store {
+mod vault;
+
+/// The system credential store.
+mod os {
     #[cfg(all(not(test), windows))]
     fn target(key: &str) -> String {
         format!("loors-connection:{key}")
     }
     #[cfg(all(not(test), windows))]
-    pub fn write(key: &str, value: &str) -> bool {
+    pub(super) fn write(key: &str, value: &str) -> bool {
         crate::native_credentials::windows::write(&target(key), value.as_bytes()).is_ok()
     }
     #[cfg(all(not(test), windows))]
-    pub fn read(key: &str) -> Option<String> {
+    pub(super) fn read(key: &str) -> Option<String> {
         crate::native_credentials::windows::read(&target(key))
             .ok()
             .flatten()
             .and_then(|b| String::from_utf8(b).ok())
     }
     #[cfg(all(not(test), windows))]
-    pub fn remove(key: &str) {
+    pub(super) fn remove(key: &str) {
         let _ = crate::native_credentials::windows::remove(&target(key));
     }
 
     #[cfg(all(not(test), target_os = "macos"))]
-    pub fn write(key: &str, value: &str) -> bool {
+    pub(super) fn write(key: &str, value: &str) -> bool {
         crate::native_credentials::macos::write("loors-connections", key, value.as_bytes()).is_ok()
     }
     #[cfg(all(not(test), target_os = "macos"))]
-    pub fn read(key: &str) -> Option<String> {
+    pub(super) fn read(key: &str) -> Option<String> {
         crate::native_credentials::macos::read("loors-connections", key)
             .ok()
             .flatten()
             .and_then(|b| String::from_utf8(b).ok())
     }
     #[cfg(all(not(test), target_os = "macos"))]
-    pub fn remove(key: &str) {
+    pub(super) fn remove(key: &str) {
         let _ = crate::native_credentials::macos::remove("loors-connections", key);
     }
 
@@ -56,17 +59,17 @@ pub(crate) mod store {
         )
     }
     #[cfg(all(not(test), target_os = "linux"))]
-    pub fn write(key: &str, value: &str) -> bool {
+    pub(super) fn write(key: &str, value: &str) -> bool {
         secret_service(key, Some(value), false).is_ok()
     }
     #[cfg(all(not(test), target_os = "linux"))]
-    pub fn read(key: &str) -> Option<String> {
+    pub(super) fn read(key: &str) -> Option<String> {
         secret_service(key, None, false)
             .ok()
             .filter(|v| !v.is_empty())
     }
     #[cfg(all(not(test), target_os = "linux"))]
-    pub fn remove(key: &str) {
+    pub(super) fn remove(key: &str) {
         let _ = secret_service(key, None, true);
     }
 
@@ -74,7 +77,7 @@ pub(crate) mod store {
     #[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
     static MEMORY: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
     #[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
-    pub fn write(key: &str, value: &str) -> bool {
+    pub(super) fn write(key: &str, value: &str) -> bool {
         remove(key);
         MEMORY
             .lock()
@@ -82,7 +85,7 @@ pub(crate) mod store {
             .is_ok()
     }
     #[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
-    pub fn read(key: &str) -> Option<String> {
+    pub(super) fn read(key: &str) -> Option<String> {
         let memory = MEMORY.lock().ok()?;
         memory
             .iter()
@@ -90,9 +93,46 @@ pub(crate) mod store {
             .map(|(_, v)| v.clone())
     }
     #[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
-    pub fn remove(key: &str) {
+    pub(super) fn remove(key: &str) {
         if let Ok(mut memory) = MEMORY.lock() {
             memory.retain(|(k, _)| k != key);
+        }
+    }
+}
+
+/// The values themselves. Keys are a connection id or `secret:<name>`. A server with a key
+/// file keeps them in the encrypted vault; everything else uses the system credential store.
+pub(crate) mod store {
+    use super::{os, vault};
+
+    pub fn write(key: &str, value: &str) -> bool {
+        match vault::configured() {
+            Some(found) => found
+                .and_then(|v| v.write(key, value))
+                .map_err(|e| eprintln!("[secrets] {e}"))
+                .is_ok(),
+            None => os::write(key, value),
+        }
+    }
+
+    pub fn read(key: &str) -> Option<String> {
+        match vault::configured() {
+            Some(found) => found
+                .map_err(|e| eprintln!("[secrets] {e}"))
+                .ok()?
+                .read(key),
+            None => os::read(key),
+        }
+    }
+
+    pub fn remove(key: &str) {
+        match vault::configured() {
+            Some(found) => {
+                if let Err(e) = found.and_then(|v| v.remove(key)) {
+                    eprintln!("[secrets] {e}");
+                }
+            }
+            None => os::remove(key),
         }
     }
 }
@@ -112,7 +152,7 @@ pub(crate) fn get(name: &str) -> Option<String> {
         .flatten()
 }
 
-fn names_path() -> PathBuf {
+fn data_dir() -> PathBuf {
     std::env::var_os("LOORS_DATA_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -121,7 +161,10 @@ fn names_path() -> PathBuf {
                 .unwrap_or_else(std::env::temp_dir)
                 .join("loors")
         })
-        .join("secrets.json")
+}
+
+fn names_path() -> PathBuf {
+    data_dir().join("secrets.json")
 }
 
 static NAMES_LOCK: Mutex<()> = Mutex::new(());
@@ -150,7 +193,7 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
         return Err("A secret needs a value of at most 4096 bytes".into());
     }
     if !store::write(&format!("secret:{name}"), value) {
-        return Err("The system credential store did not accept the secret".into());
+        return Err("The secret could not be stored. A server without a system credential store needs LOORS_SECRET_KEY_FILE".into());
     }
     let _guard = NAMES_LOCK.lock().map_err(|_| "secrets lock unavailable")?;
     let mut names = list();

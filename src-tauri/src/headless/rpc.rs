@@ -152,6 +152,9 @@ impl RpcAccess {
                     | "activate_deployment"
                     | "pause_deployment"
                     | "delete_deployment"
+                    | "list_secrets"
+                    | "set_secret"
+                    | "delete_secret"
             )
         {
             return true;
@@ -481,6 +484,23 @@ pub async fn dispatch_rpc_as(
     }
     match cmd {
         "list_deployments" => super::deployments::list().await,
+        // Names only, and write only: a value never leaves the server.
+        "list_secrets" => Ok(json!(crate::secrets::list())),
+        "set_secret" | "delete_secret" => {
+            let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
+            let (name, value) = (text("name").to_string(), text("value").to_string());
+            let delete = cmd == "delete_secret";
+            tokio::task::spawn_blocking(move || {
+                if delete {
+                    crate::secrets::delete(&name)
+                } else {
+                    crate::secrets::set(&name, &value)
+                }
+            })
+            .await
+            .map_err(|_| "Secret worker failed".to_string())??;
+            Ok(Value::Null)
+        }
         "publish_deployment" => {
             let full = access.cap(state.rpc_access) == RpcAccess::Full;
             super::deployments::publish(&state, &args, full).await

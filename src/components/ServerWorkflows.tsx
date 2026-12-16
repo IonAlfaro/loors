@@ -4,6 +4,7 @@ import { useI18n } from "../i18n";
 import { Notice } from "./Notice";
 import { GateCard, type PendingGate } from "./OperatorInbox";
 import { ServerRuns } from "./ServerRuns";
+import { ServerSecrets } from "./ServerSecrets";
 import { serverCall } from "./serverCall";
 
 export interface PublishedWorkflow {
@@ -130,6 +131,7 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
           );
         })}
       </ul>
+      <ServerSecrets serverId={serverId} />
     </div>
   );
 }

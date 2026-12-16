@@ -217,6 +217,9 @@ pub async fn call(id: &str, command: &str, args: Value) -> Result<Value, String>
             | "get_run_events"
             | "list_pending_gates"
             | "resolve_human_gate"
+            | "list_secrets"
+            | "set_secret"
+            | "delete_secret"
     ) {
         return Err("Not a publishing command".into());
     }
