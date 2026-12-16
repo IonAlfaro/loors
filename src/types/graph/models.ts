@@ -146,6 +146,8 @@ export interface ModelTuningProfile {
   threads: number;
   mlock: boolean;
   noMmap: boolean;
+  disableMtp?: boolean;
+  gpuMarginMb?: number;
   extraArgs: string;
   temperature: number;
   topP: number;

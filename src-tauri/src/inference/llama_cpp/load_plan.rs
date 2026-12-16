@@ -474,6 +474,15 @@ pub(super) fn shared_gpu_fit_margin_mb(h: &crate::hardware::HardwareProfile) -> 
     Some((h.total_ram_mb / 16).max(3072))
 }
 
+/// The margin the profile asks for wins over the automatic one; 0 leaves the automatic choice.
+pub(super) fn profile_fit_margin_mb(automatic: Option<u64>, requested_mb: u32) -> Option<u64> {
+    if requested_mb > 0 {
+        Some(u64::from(requested_mb))
+    } else {
+        automatic
+    }
+}
+
 /// Adds the margin to automatic GPU fitting; explicit GPU settings are left as the user chose.
 pub(super) fn with_fit_margin(
     mut gpu_args: Vec<String>,

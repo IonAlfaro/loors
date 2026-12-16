@@ -478,6 +478,7 @@ impl LlamaCppManager {
         .await
         .ok()
         .flatten();
+        let margin = profile_fit_margin_mb(margin, config.gpu_margin_mb);
         let gpu_args = with_fit_margin(gpu_args, &capabilities, margin);
         let moe_args = if cpu_moe_retry == MoeOffload::None {
             Vec::new()
