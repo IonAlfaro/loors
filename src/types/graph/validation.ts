@@ -9,6 +9,13 @@ const REQUIRED_CONFIG = Object.fromEntries(
 /** Same grammar as `is_valid_condition` in the engine. Blank means `exit_code == 0`. */
 export function isValidCondition(expression: string) {
   const expr = expression.trim();
+  if (expr.startsWith("{{")) {
+    const match = /^\{\{(?=[^{}]*[^{}\s])[^{}]*\}\}\s*(?:(==|!=|>=|<=|>|<|contains)\s*(\S[\s\S]*)|is(?: not)? empty$)/.exec(expr);
+    if (!match) return false;
+    const [, operator, value = ""] = match;
+    if (!operator || !/^[<>]/.test(operator) || value.includes("{{")) return true;
+    return Number.isFinite(Number(value.replace(/^(["'])(.*)\1$/, "$2")));
+  }
   return expr === ""
     || /^(stdout|stderr|agent_output) contains/.test(expr)
     || /^(exit_code (==|!=)\s*-?\d+|iteration (<=|>=|==|<|>)\s*\d+)$/.test(expr);
@@ -212,8 +219,8 @@ export function validateGraphBeforeRun(
         title: n.data.title,
         field: "expression",
         message: L(
-          "This condition is not understood. Use exit_code == 0, iteration < 3 or stdout contains \"text\".",
-          "No se entiende esta condición. Usa exit_code == 0, iteration < 3 o stdout contains \"texto\".",
+          "This condition is not understood. Use {{node:Step.total}} > 1000, exit_code == 0 or stdout contains \"text\".",
+          "No se entiende esta condición. Usa {{node:Paso.total}} > 1000, exit_code == 0 o stdout contains \"texto\".",
         ),
       });
     }

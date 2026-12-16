@@ -12,7 +12,6 @@ pub(super) async fn run_notify_node(
             "Invalid notify node dispatch".into(),
         );
     }
-    let channel = config_str(node, "channel", "telegram");
     let msg_tpl = config_str(node, "messageTemplate", "{{agent_output}}");
     let rendered_msg = ctx.render_template(&msg_tpl);
     let message = if rendered_msg.trim().is_empty() {
@@ -20,8 +19,19 @@ pub(super) async fn run_notify_node(
     } else {
         rendered_msg
     };
-    let iter = ctx.iteration;
+    deliver(node, graph, message, ctx.iteration, log).await;
+    NodeStepOutcome::Continue("exec".to_string())
+}
 
+/// Sends `message` on the node's channel. A delivery problem is logged, never fatal.
+pub(super) async fn deliver(
+    node: &GraphNode,
+    graph: &WorkflowGraph,
+    message: String,
+    iter: u32,
+    log: &impl Fn(u32, LogStreamKind, String),
+) {
+    let channel = config_str(node, "channel", "telegram");
     let client = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("loors-studio/0.1")
@@ -35,7 +45,7 @@ pub(super) async fn run_notify_node(
                 LogStreamKind::Stderr,
                 format!("HTTP client error: {e}"),
             );
-            return NodeStepOutcome::Continue("exec".to_string());
+            return;
         }
     };
     let job = NotifyJob {
@@ -53,9 +63,9 @@ pub(super) async fn run_notify_node(
         "telegram" => job.telegram().await,
         "slack" => job.slack().await,
         "discord" => job.discord().await,
+        "email" => job.email().await,
         _ => job.generic_webhook().await,
     }
-    NodeStepOutcome::Continue("exec".to_string())
 }
 
 /// One notification to deliver, with the credentials of its channel already resolved.
@@ -253,6 +263,56 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
             )
             .await;
         }
+    }
+
+    /// Sent over SMTP with the same settings as the `email` node.
+    async fn email(&self) {
+        match self.send_email().await {
+            Ok(to) => self.say(LogStreamKind::System, format!("Notification sent to {to}.")),
+            Err(err) => self.say(LogStreamKind::Stderr, format!("Notify Email: {err}")),
+        }
+    }
+
+    async fn send_email(&self) -> Result<String, String> {
+        let setting = |key: &str| {
+            expand_env_vars(&config_str(self.node, key, ""))
+                .trim()
+                .to_string()
+        };
+        let to = parse_email_list(&setting("to"));
+        let host = setting("smtpHost");
+        if host.is_empty() || to.is_empty() {
+            return Err("skipped: smtpHost or the recipient is missing.".into());
+        }
+        let username = setting("smtpUser");
+        let from = [setting("from"), username.clone()]
+            .into_iter()
+            .find(|v| !v.is_empty())
+            .unwrap_or_else(|| "loors@localhost".into());
+        let subject = Some(setting("subject"))
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| format!("Loors: {}", self.graph.name));
+        let outbound = crate::email::OutboundEmail {
+            from,
+            to: to.clone(),
+            cc: Vec::new(),
+            subject,
+            body: self.message.clone(),
+            html: false,
+            in_reply_to: None,
+            attachment_paths: Vec::new(),
+        };
+        let raw = crate::email::build_rfc5322_email(&outbound)?;
+        let smtp = crate::email::SmtpConfig {
+            host,
+            port: email_port(self.node, "smtpPort", 587)?,
+            tls_mode: config_str(self.node, "smtpTlsMode", "starttls"),
+            username,
+            password: expand_env_vars(&config_str(self.node, "smtpPassword", "")),
+            connection: config_str(self.node, "connection", "").trim().to_string(),
+        };
+        crate::email::send_smtp_email(&smtp, &outbound, &raw).await?;
+        Ok(to.join(", "))
     }
 
     async fn generic_webhook(&self) {

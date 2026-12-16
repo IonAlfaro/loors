@@ -59,7 +59,17 @@ In commands (`shell`, `verifier` and custom shell nodes) a value is never run as
 | `{{variant}}`, `{{branch_index}}`, `{{branch_total}}` | Inside an attempt of a [Parallel Map](05-node-reference.md#parallel-attempts): its variant text, its number (from 1) and how many attempts there are. Empty outside one |
 | `{{research:digest}}`, `{{research:open_claims}}`, `{{research:dead_ends}}` | The run's research store: a summary (open work first; `{{research:digest\|chars=2000}}` sets the size), the claims still open, the approaches already dropped. Empty until something is recorded. The store lives in `.loors/research/<campaign>/events.jsonl` in the entry node's workspace; set `researchCampaign` on the entry node to share one store between runs, otherwise each run has its own. Parallel branches share their run's store. |
 
-Conditions (`condition.expression`) accept `exit_code == 0`, `exit_code != 0`, `iteration <= 5` (also `<`, `>`, `>=` and `==`), and `stdout|stderr|agent_output contains "TEXT"`. A blank expression means `exit_code == 0`. Any other text is rejected before the run starts.
+Conditions (`condition.expression`) accept `exit_code == 0`, `exit_code != 0`, `iteration <= 5` (also `<`, `>`, `>=` and `==`), and `stdout|stderr|agent_output contains "TEXT"`. A blank expression means `exit_code == 0`.
+
+A condition can also compare data: `{{reference}} <operator> <value>`, with `==`, `!=`, `>`, `>=`, `<`, `<=`, `contains`, `is empty` or `is not empty`; for example `{{node:Extract.total}} > 1000`. Numbers are written with a decimal point and no thousands separator or currency. If the data is missing, or an ordering comparison gets something that is not a number, the run fails instead of taking a branch.
+
+`{{node:<id or title>.<field>}}` reads a field of a step's JSON output (`{{node:Extract.lines.0.total}}` for lists). A step that uses a field the output does not have fails and names it.
+
+Any other text in a condition is rejected before the run starts.
+
+## Failure alerts
+
+Tick **Send when the workflow fails** on a `notify` node (`onFailure`) and leave it unconnected: it is sent when the run fails or runs out of attempts, whichever step did it. The message can use `{{workflow_name}}`, `{{failed_step}}`, `{{error}}` and `{{run_id}}`; the run's data is not included, although an error message may quote a value. The same step's failure is announced at most once an hour, and the next alert says how many were kept quiet (the count starts again when Loors restarts). A run that was interrupted and never resumed raises no alert.
 
 ## Running
 

@@ -9,6 +9,15 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
           return (
             <>
               <label className="field">
+                <span>{L("Send when the workflow fails", "Enviar cuando el flujo falle")}</span>
+                <input
+                  type="checkbox"
+                  checked={cfg.onFailure === true}
+                  onChange={(e) => updateNodeConfig(node.id, { onFailure: e.target.checked })}
+                />
+                <small>{L("Leave this node unconnected. The message can use {{workflow_name}}, {{failed_step}}, {{error}} and {{run_id}}.", "Deja este nodo sin conectar. El mensaje admite {{workflow_name}}, {{failed_step}}, {{error}} y {{run_id}}.")}</small>
+              </label>
+              <label className="field">
                 <span>{L("Delivery channel", "Canal de envío")}</span>
                 <select
                   value={channel}
@@ -16,6 +25,7 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
                     updateNodeConfig(node.id, { channel: e.target.value })
                   }
                 >
+                  <option value="email">{L("Email (SMTP)", "Correo (SMTP)")}</option>
                   <option value="telegram">Telegram Bot</option>
                   <option value="slack">Slack</option>
                   <option value="discord">Discord Webhook</option>
@@ -23,7 +33,30 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
                 </select>
               </label>
 
-              {channel === "slack" ? (
+              {channel === "email" ? (
+                <>
+                  {([
+                    ["to", L("To", "Para"), "responsable@empresa.com", "text"],
+                    ["subject", L("Subject", "Asunto"), L("Empty = Loors: workflow name", "Vacío = Loors: nombre del flujo"), "text"],
+                    ["smtpHost", L("SMTP server", "Servidor SMTP"), "smtp.empresa.com", "text"],
+                    ["smtpPort", L("Port", "Puerto"), "587", "number"],
+                    ["smtpUser", L("User", "Usuario"), "avisos@empresa.com", "text"],
+                    ["smtpPassword", L("Password", "Contraseña"), "${SMTP_PASSWORD}", "password"],
+                    ["from", L("From", "Remitente"), L("Empty = the user", "Vacío = el usuario"), "text"],
+                    ["connection", L("OAuth connection (replaces the password)", "Conexión OAuth (sustituye a la contraseña)"), "ms365-mail", "text"],
+                  ] as const).map(([key, label, placeholder, type]) => (
+                    <label className="field" key={key}>
+                      <span>{label}</span>
+                      <input
+                        type={type}
+                        placeholder={placeholder}
+                        value={String(cfg[key] ?? "")}
+                        onChange={(e) => updateNodeConfig(node.id, { [key]: type === "number" && e.target.value ? Number(e.target.value) : e.target.value })}
+                      />
+                    </label>
+                  ))}
+                </>
+              ) : channel === "slack" ? (
                 <>
                   <label className="field">
                     <span>{L("Bot token (xoxb-…)", "Token del bot (xoxb-…)")}</span>
