@@ -194,6 +194,45 @@ pub async fn test(id: &str) -> Result<ServerCheck, String> {
     probe(&server.url, &token).await
 }
 
+/// Runs one publishing command on a saved server with its stored token.
+pub async fn call(id: &str, command: &str, args: Value) -> Result<Value, String> {
+    if !matches!(
+        command,
+        "list_deployments"
+            | "publish_deployment"
+            | "activate_deployment"
+            | "pause_deployment"
+            | "delete_deployment"
+    ) {
+        return Err("Not a publishing command".into());
+    }
+    let server = list()?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| format!("No server named '{id}'"))?;
+    let token = crate::secrets::store::read(&token_key(id))
+        .ok_or("The token of this server is not in the credential store: add it again")?;
+    let response = client()?
+        .post(format!("{}/api/rpc/{command}", server.url))
+        .bearer_auth(token)
+        .json(&args)
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach the server: {e}"))?;
+    let status = response.status();
+    let mut answer: Value = response
+        .json()
+        .await
+        .map_err(|_| format!("The server answered {status}"))?;
+    if !status.is_success() || answer.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(answer
+            .get("error")
+            .and_then(Value::as_str)
+            .map_or_else(|| format!("The server answered {status}"), str::to_string));
+    }
+    Ok(answer["data"].take())
+}
+
 pub fn delete(id: &str) -> Result<(), String> {
     let _guard = LOCK.lock().map_err(|_| "servers lock unavailable")?;
     let mut servers = list()?;

@@ -196,10 +196,11 @@ For multi-user or multi-service environments, configure named tokens with least-
 | `approver` | Everything in `readonly` plus listing and deciding Human Gates and reading the run history |
 | `operator` | Everything in `approver` plus listing and launching the workflows published for operators (`list_published_workflows`, `launch_published_workflow`); no arbitrary graphs, no library access |
 | `execute` | Everything in `operator` plus stopping active runs and trigger services (`stop_workflow`, `stop_agent_turn`, `stop_*_trigger`) |
+| `deploy` | Everything in `execute` plus publishing, pausing and rolling back [published workflows](#published-workflows-that-stay-running) |
 | `full` (`admin`) | Full RPC surface, `POST /api/runs`, and `GET /api/events` SSE stream |
 
 - All tokens are verified in constant time (HMAC-SHA256 evaluated across the full token list without short-circuiting).
-- `LOORS_HEADLESS_RPC_ACCESS` (`readonly`, `approver`, `operator`, `execute`, `full`) acts as a global ceiling: effective permissions are `min(token.role, LOORS_HEADLESS_RPC_ACCESS)`.
+- `LOORS_HEADLESS_RPC_ACCESS` (`readonly`, `approver`, `operator`, `execute`, `deploy`, `full`) acts as a global ceiling: effective permissions are `min(token.role, LOORS_HEADLESS_RPC_ACCESS)`.
 - Behind an authenticating reverse proxy (e.g. OAuth2 Proxy / Envoy / Pomerium), set `LOORS_TRUSTED_PROXY_USER_HEADER=X-Forwarded-User` to record the upstream user identity in audit logs alongside the token ID (`token_id(user)`). Valid Bearer auth is always still required. **Roles from SSO groups:** set `LOORS_TRUSTED_PROXY_GROUPS_HEADER` (for example `X-Forwarded-Groups`, comma or semicolon separated) and `LOORS_GROUP_ROLES` (`loors-ops=execute,loors-admins=full,loors-approvers=approver`) so the proxy's groups decide the role per user: the highest role among their groups, never above the proxy's own Bearer token (give the proxy a `full` token and users get what their groups allow). A request without the header, or with no mapped group, is `readonly`. Only use this when the proxy deletes the header from incoming requests and is the only holder of the token.
 
 ---
@@ -668,7 +669,64 @@ Not covered: indexing documents into the service (use its own tooling), per-docu
 
 ## Pairing the desktop app
 
-1. On the server, with the same data directory `loors serve` uses: `loors server enroll --role operator` (`approver`, `execute` or `full` for more; `--minutes` up to 60).
+1. On the server, with the same data directory `loors serve` uses: `loors server enroll --role deploy` to publish workflows from the app (without `--role` it is `operator`, which only launches and lists them; also `approver`, `execute`, `full`; `--minutes` up to 60).
 2. In the app: **Settings → Servers → Add server**, with the address and the code.
 
 The code works once. The app receives a token of its own, kept in the system credential store; the server keeps only hashes, in `enrollments.json`. `loors server tokens` lists the paired clients and `loors server revoke <id>` removes one at once. Over a network the address must be `https`, so put `serve` behind a TLS reverse proxy; plain `http` is accepted only for this machine (an SSH tunnel, a local container). A server started without any token (loopback only) asks for none, so pairing changes nothing there.
+
+---
+
+## Network: ports and protocols
+
+### What listens
+
+| Port | Opened by | Protocol | Bound to by default | Authentication |
+| :--- | :--- | :--- | :--- | :--- |
+| 7700 (`--port`) | `loors serve` | HTTP/1.1: web panel, REST and RPC, Server-Sent Events (`/api/events`), `/metrics`, `/webhooks/<id>`, `/approve/…` | `127.0.0.1` (`--host`) | Bearer token. `/api/health` and `/api/enroll` (one-time code) take none; webhooks and approval links check their own secret |
+| `--health-port` (7701 in the compose file) | `loors up`, `loors daemon` | HTTP/1.1: `/health`, `/metrics` | `127.0.0.1` (`--health-host`) | None: do not expose it |
+| 14290 (`webhookPort`) | a `webhook` trigger | HTTP/1.1 | `127.0.0.1` (`webhookHost`) | Bearer token or HMAC signature. `webhookPort: 0` opens no port: use `/webhooks/<id>` on 7700 |
+| 14291 (`emailWebhookPort`) | an e-mail webhook trigger | HTTP/1.1 | `127.0.0.1` | Token |
+
+Loors does not terminate TLS. To reach a server from another machine, keep `serve` on `127.0.0.1` (or a private network) and publish it through a reverse proxy with a certificate (nginx, Caddy, Traefik), or through a VPN or SSH tunnel. With a proxy, only 443 needs to be open in the firewall; disable response buffering for `/api/events`. The desktop app accepts `https` addresses, and `http` only for its own machine.
+
+For example, with Caddy:
+
+```
+loors.example.com {
+    reverse_proxy 127.0.0.1:7700 {
+        flush_interval -1
+    }
+}
+```
+
+### What goes out
+
+Only what the workflows and settings use:
+
+| Destination | Protocol and usual port |
+| :--- | :--- |
+| Cloud model providers, HTTP nodes, OAuth token endpoints | HTTPS 443 |
+| Telegram; Slack (Socket Mode) | HTTPS 443; HTTPS and WebSocket (`wss`) 443 |
+| E-mail nodes and triggers | SMTP 587, IMAP 993 (TLS) |
+| Databases | PostgreSQL 5432, MySQL 3306, SQL Server 1433, Oracle 1521 |
+| Trace export (`LOORS_OTLP_ENDPOINT`) | OTLP over HTTP, 4318 |
+| Update check, `llama.cpp` downloads | HTTPS 443 (GitHub) |
+
+The server never connects back to the desktop app: the app always starts the connection.
+
+---
+
+## Published workflows that stay running
+
+A deployment is a workflow the server keeps running with its `trigger` node, and starts again after a restart. From the app, the **Publish to a server** button in the Studio sends the open workflow, and **Settings → Servers → Workflows** lists what each server runs, pauses or resumes it, goes back to a version or deletes it. The same is available over RPC (`POST /api/rpc/<command>`):
+
+| Command | Body | Effect |
+| :--- | :--- | :--- |
+| `publish_deployment` | `{"graph": …, "name": "…", "note": "…"}` | Saves a new version and switches to it. Nothing changes if it cannot start |
+| `list_deployments` | | Workflows, state and versions (any role) |
+| `activate_deployment` | `{"id": "…", "version": 2}` | Resumes; with `version`, goes back to that one |
+| `pause_deployment` / `delete_deployment` | `{"id": "…"}` | Stops it; delete also forgets its versions |
+
+All but the list need the `deploy` or `full` role. `deploy` adds these to `execute`: it cannot run a graph or an agent of its own, but what it publishes does run on the server, shell steps included, so give it only to people who may do that.
+
+Publishing is refused while the server lacks a secret, environment variable, signed-in account, absolute workspace folder or sub-workflow file the graph names. The last 20 versions are kept in `deployments.json` in the data directory, readable only by the service user. The graph is stored as published, so write credentials as `${secret:name}` or `${ENV_VAR}`, not as literal values.

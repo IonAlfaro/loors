@@ -34,6 +34,8 @@ pub enum RpcAccess {
     /// Approver plus launching the workflows published for operators.
     Operator,
     Execute,
+    /// Publishes, pauses and rolls back what the server runs on its own.
+    Deploy,
     Full,
 }
 
@@ -44,6 +46,7 @@ impl RpcAccess {
             "approver" => Ok(Self::Approver),
             "operator" => Ok(Self::Operator),
             "execute" => Ok(Self::Execute),
+            "deploy" => Ok(Self::Deploy),
             "full" | "admin" => Ok(Self::Full),
             other => Err(format!(
                 "Invalid RPC access role '{other}' (expected readonly, approver, operator, execute, or full)"
@@ -57,6 +60,7 @@ impl RpcAccess {
             Self::Approver => "approver",
             Self::Operator => "operator",
             Self::Execute => "execute",
+            Self::Deploy => "deploy",
             Self::Full => "full",
         }
     }
@@ -67,7 +71,8 @@ impl RpcAccess {
             Self::Approver => 1,
             Self::Operator => 2,
             Self::Execute => 3,
-            Self::Full => 4,
+            Self::Deploy => 4,
+            Self::Full => 5,
         }
     }
 
@@ -86,6 +91,7 @@ impl RpcAccess {
                 "approver" => Ok(Self::Approver),
                 "operator" => Ok(Self::Operator),
                 "execute" => Ok(Self::Execute),
+                "deploy" => Ok(Self::Deploy),
                 "full" => Ok(Self::Full),
                 _ => Err("Invalid LOORS_HEADLESS_RPC_ACCESS (readonly, approver, operator, execute, full)".into()),
             },
@@ -132,6 +138,20 @@ impl RpcAccess {
                     | "list_budgets"
                     | "list_connections"
                     | "list_run_artifacts"
+                    | "list_deployments"
+            )
+        {
+            return true;
+        }
+        // Publishing decides what the server runs on its own, shell steps included, but it
+        // does not let the client run a graph or an agent turn of its own.
+        if self.rank() >= Self::Deploy.rank()
+            && matches!(
+                cmd,
+                "publish_deployment"
+                    | "activate_deployment"
+                    | "pause_deployment"
+                    | "delete_deployment"
             )
         {
             return true;
@@ -460,6 +480,11 @@ pub async fn dispatch_rpc_as(
         return Ok(value);
     }
     match cmd {
+        "list_deployments" => super::deployments::list().await,
+        "publish_deployment" => super::deployments::publish(&state, &args).await,
+        "activate_deployment" => super::deployments::activate(&state, &args).await,
+        "pause_deployment" => super::deployments::pause(&state, &args).await,
+        "delete_deployment" => super::deployments::delete(&state, &args).await,
         "ping_engine" => Ok(json!("loors-core ready (headless)")),
         "get_app_version" => Ok(json!(env!("CARGO_PKG_VERSION"))),
         // The role this token really has (after the server ceiling): the panel picks its layout from it.
