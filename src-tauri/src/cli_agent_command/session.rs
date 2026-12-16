@@ -8,6 +8,39 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
 
+/// Turns started by background tasks in one command, so a task that keeps restarting cannot
+/// run forever.
+const MAX_WAKE_UPS: usize = 10;
+
+/// Waits for the next background task of the session to end; `None` when nothing is running.
+async fn next_background_notice(
+    state: &Arc<HeadlessState>,
+    id: &str,
+) -> Result<Option<String>, String> {
+    loop {
+        let tasks =
+            dispatch_rpc(state.clone(), "list_bg_tasks", json!({ "sessionId": id })).await?;
+        let running = tasks
+            .as_array()
+            .is_some_and(|tasks| tasks.iter().any(|task| task["running"] == true));
+        // Taken after listing, so a task that ends in between is not missed.
+        let notices = dispatch_rpc(state.clone(), "take_bg_notices", json!({})).await?;
+        let messages: Vec<&str> = notices
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|notice| notice["message"].as_str())
+            .collect();
+        if !messages.is_empty() {
+            return Ok(Some(messages.join("\n\n")));
+        }
+        if !running {
+            return Ok(None);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 pub async fn run(args: &[String]) -> Result<i32, String> {
     let options = Options::parse(args)?;
     let state = HeadlessState::new_local();
@@ -20,21 +53,6 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
         options.max_inferences,
     );
 
-    let turn_id = generate_random_token();
-    let rpc_args = json!({
-        "session": session_json,
-        "userPrompt": options.prompt,
-        "backend": options.backend,
-        "slotContext": options.context,
-        "turnId": turn_id,
-    });
-
-    let mut events = state.events_tx.subscribe();
-    let captured_finish: Arc<Mutex<Option<Result<i32, String>>>> = Arc::new(Mutex::new(None));
-    let captured_finish_cb = captured_finish.clone();
-    let turn = dispatch_rpc(state.clone(), "run_agent_turn", rpc_args);
-    tokio::pin!(turn);
-
     let jsonl = options.jsonl;
     let quiet = options.quiet;
     let timeout_fut = async {
@@ -45,75 +63,119 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
     };
     tokio::pin!(timeout_fut);
 
-    let result = {
-        let interaction = async {
-            loop {
-                match events.recv().await {
-                    Ok((channel, event)) => {
-                        if jsonl && channel == "loors://agent-chat-event" {
-                            if let Ok(line) = serde_json::to_string(&event) {
-                                println!("{line}");
+    // One turn for the prompt, then one for each background task that ends afterwards.
+    let mut prompt = options.prompt.clone();
+    let mut wake_ups = 0;
+    let status = loop {
+        let mut updated_session = None;
+        let turn_id = generate_random_token();
+        let rpc_args = json!({
+            "session": session_json,
+            "userPrompt": prompt,
+            "backend": options.backend,
+            "slotContext": options.context,
+            "turnId": turn_id,
+        });
+
+        let mut events = state.events_tx.subscribe();
+        let captured_finish: Arc<Mutex<Option<Result<i32, String>>>> = Arc::new(Mutex::new(None));
+        let captured_finish_cb = captured_finish.clone();
+        let turn = dispatch_rpc(state.clone(), "run_agent_turn", rpc_args);
+        tokio::pin!(turn);
+
+        let result = {
+            let interaction = async {
+                loop {
+                    match events.recv().await {
+                        Ok((channel, event)) => {
+                            if jsonl && channel == "loors://agent-chat-event" {
+                                if let Ok(line) = serde_json::to_string(&event) {
+                                    println!("{line}");
+                                }
                             }
+                            if channel == "loors://model-load-progress"
+                                && event["stage"] == "ready"
+                                && !jsonl
+                                && !quiet
+                            {
+                                eprintln!("Model ready.");
+                            }
+                            if channel != "loors://agent-chat-event" {
+                                continue;
+                            }
+                            let Some(decision) =
+                                react_to_event(&event, jsonl, quiet, &captured_finish_cb).await
+                            else {
+                                continue;
+                            };
+                            dispatch_rpc(
+                                state.clone(),
+                                decision.0,
+                                json!({"sessionId": id, "decision": decision.1}),
+                            )
+                            .await?;
                         }
-                        if channel == "loors://model-load-progress"
-                            && event["stage"] == "ready"
-                            && !jsonl
-                            && !quiet
-                        {
-                            eprintln!("Model ready.");
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => {
+                            return Err::<(), String>(
+                                "Lost connection to the agent event stream".into(),
+                            );
                         }
-                        if channel != "loors://agent-chat-event" {
-                            continue;
-                        }
-                        let Some(decision) =
-                            react_to_event(&event, jsonl, quiet, &captured_finish_cb).await
-                        else {
-                            continue;
-                        };
-                        dispatch_rpc(
-                            state.clone(),
-                            decision.0,
-                            json!({"sessionId": id, "decision": decision.1}),
-                        )
-                        .await?;
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => {
-                        return Err::<(), String>(
-                            "Lost connection to the agent event stream".into(),
-                        );
+                }
+            };
+            tokio::pin!(interaction);
+            tokio::select! {
+                biased;
+                res = &mut interaction => {
+                    state.agent.stop_turn(Some(&id));
+                    let _ = (&mut turn).await;
+                    res.map(|_| 1)
+                }
+                res = &mut turn => res.map(|session| {
+                    updated_session = Some(session);
+                    0
+                }),
+                _ = &mut timeout_fut => {
+                    if !jsonl {
+                        eprintln!("\n[loors] Turn timeout reached — cancelling...");
                     }
+                    state.agent.stop_turn(Some(&id));
+                    let _ = tokio::time::timeout(Duration::from_secs(5), &mut turn).await;
+                    Ok(2)
+                }
+                _ = shutdown_signal() => {
+                    state.agent.stop_turn(Some(&id));
+                    let _ = tokio::time::timeout(Duration::from_secs(5), &mut turn).await;
+                    Ok(130)
                 }
             }
         };
-        tokio::pin!(interaction);
-        tokio::select! {
-            biased;
-            res = &mut interaction => {
-                state.agent.stop_turn(Some(&id));
-                let _ = (&mut turn).await;
-                res.map(|_| 1)
-            }
-            res = &mut turn => res.map(|_| 0),
-            _ = &mut timeout_fut => {
-                if !jsonl {
-                    eprintln!("\n[loors] Turn timeout reached — cancelling...");
-                }
-                state.agent.stop_turn(Some(&id));
-                let _ = tokio::time::timeout(Duration::from_secs(5), &mut turn).await;
-                Ok(2)
-            }
-            _ = shutdown_signal() => {
-                state.agent.stop_turn(Some(&id));
-                let _ = tokio::time::timeout(Duration::from_secs(5), &mut turn).await;
-                Ok(130)
-            }
+
+        let captured = captured_finish.lock().ok().and_then(|mut g| g.take());
+        let status = finish_turn(result, captured, &mut events, jsonl);
+        let (Ok(0), Some(session)) = (&status, updated_session) else {
+            break status;
+        };
+        if wake_ups == MAX_WAKE_UPS {
+            break status;
         }
+        let notice = tokio::select! {
+            notice = next_background_notice(&state, &id) => notice?,
+            _ = &mut timeout_fut => break Ok(2),
+            _ = shutdown_signal() => break Ok(130),
+        };
+        let Some(notice) = notice else {
+            break status;
+        };
+        wake_ups += 1;
+        session_json = session;
+        prompt = notice;
     };
 
+    // Nothing this command started may outlive it.
+    let _ = dispatch_rpc(state.clone(), "stop_agent_turn", json!({ "sessionId": id })).await;
     state.shutdown_agent_runtime().await;
-    let captured = captured_finish.lock().ok().and_then(|mut g| g.take());
-    let status = finish_turn(result, captured, &mut events, jsonl);
     let usage = inference_usage_snapshot().delta(usage_before);
     print_usage(
         usage.calls,

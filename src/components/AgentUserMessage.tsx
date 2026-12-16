@@ -2,6 +2,7 @@ import { memo, type CSSProperties } from "react";
 import { Copy, RotateCcw } from "lucide-react";
 import { hasTextSelection, useContextMenu } from "./ContextMenu";
 import type { AgentChatMessage } from "../types/graph";
+import { BG_NOTICE_MARKER } from "./agent/backgroundTasks";
 
 export function getAttachmentBadge(pathOrName: string): { tag: string; cls: string } {
   const lower = pathOrName.toLowerCase();
@@ -28,6 +29,17 @@ export const AgentUserMessage = memo(function AgentUserMessage({ msg, locale, ca
   const historyStyle: CSSProperties | undefined = deferred ? { contentVisibility: "auto", containIntrinsicSize: "auto 160px" } : undefined;
   const contextMenu = useContextMenu();
   const es = locale === "es";
+  if (msg.content.startsWith(BG_NOTICE_MARKER)) {
+    const field = (name: string) => msg.content.match(new RegExp(`^${name}: (.*)$`, "m"))?.[1] ?? "";
+    return (
+      <div className="agent-bg-notice" style={historyStyle}>
+        <details>
+          <summary>{es ? "Terminó una tarea en segundo plano" : "Background task finished"} · <code>{field("command")}</code> · {field("result")}</summary>
+          <pre>{msg.content.split("--- last lines ---\n").slice(1).join("")}</pre>
+        </details>
+      </div>
+    );
+  }
   return (
     <div className="agent-user-row" style={historyStyle}
       onContextMenu={(event) => {

@@ -152,6 +152,7 @@ impl RpcAccess {
                 cmd,
                 "stop_workflow"
                     | "stop_agent_turn"
+                    | "stop_bg_task"
                     | "stop_trigger_service"
                     | "stop_webhook_trigger"
                     | "stop_interval_trigger"

@@ -542,8 +542,28 @@ pub(in super::super) async fn rpc_group_3(
             state
                 .agent
                 .stop_turn((!id.is_empty()).then_some(id.as_str()));
+            if !id.is_empty() {
+                crate::tools::stop_session_bg_tasks(&id);
+            }
             Ok(json!(null))
         }
+        "list_bg_tasks" => {
+            let id = get_str(args, &["sessionId", "session_id"]);
+            Ok(json!(crate::tools::list_bg_tasks(&id)))
+        }
+        "stop_bg_task" => {
+            let id = get_str(args, &["sessionId", "session_id"]);
+            let task = get_str(args, &["taskId", "task_id"]);
+            crate::tools::kill_bg_task(&id, &task);
+            Ok(json!(null))
+        }
+        "dismiss_bg_tasks" => {
+            let id = get_str(args, &["sessionId", "session_id"]);
+            let task = get_str(args, &["taskId", "task_id"]);
+            crate::tools::dismiss_bg_tasks(&id, (!task.is_empty()).then_some(task.as_str()));
+            Ok(json!(null))
+        }
+        "take_bg_notices" => Ok(json!(crate::tools::take_bg_notices(None))),
         "steer_agent_turn" => {
             let id = get_str(args, &["sessionId", "session_id"]);
             let message_id = get_str(args, &["messageId", "message_id"]);
