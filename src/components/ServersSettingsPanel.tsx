@@ -3,6 +3,7 @@ import { Plus, Server as ServerIcon, Trash2 } from "lucide-react";
 import { invoke } from "../lib/bridge";
 import { useI18n } from "../i18n";
 import { Notice } from "./Notice";
+import { ServerWorkflows } from "./ServerWorkflows";
 
 interface SavedServer {
   id: string;
@@ -27,6 +28,7 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
   const [draft, setDraft] = useState<typeof EMPTY | null>(null);
   const [status, setStatus] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(
@@ -96,6 +98,7 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
                 <code className="truncate-text">{server.url}</code>
               </div>
               <div className="mcp-server-actions">
+                <button type="button" className="btn-secondary" aria-expanded={open === server.id} onClick={() => setOpen(open === server.id ? null : server.id)}>{L("Workflows", "Flujos")}</button>
                 <button type="button" className="btn-secondary" onClick={() => void test(server.id)}>{L("Test", "Probar")}</button>
                 <button type="button" className="icon-btn danger" aria-label={L("Delete", "Eliminar")} onClick={() => void invoke("delete_server", { id: server.id }).then(load).catch((err) => setError(String(err)))}>
                   <Trash2 size={14} />
@@ -105,6 +108,7 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
             {status[server.id] && (
               <p className="mcp-test-result" data-error={status[server.id].startsWith("Error:")} role="status">{status[server.id]}</p>
             )}
+            {open === server.id && <ServerWorkflows serverId={server.id} />}
           </li>
         ))}
       </ul>

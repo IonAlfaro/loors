@@ -522,6 +522,7 @@ pub(crate) fn run() {
             list_servers,
             add_server,
             test_server,
+            call_server,
             delete_server,
             list_secrets,
             set_secret,

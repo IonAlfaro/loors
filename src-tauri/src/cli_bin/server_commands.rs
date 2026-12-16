@@ -397,7 +397,7 @@ pub(super) fn cmd_server(args: &[String]) -> i32 {
             }),
             None => Err("Usage: loors server revoke <id>".into()),
         },
-        _ => Err("Usage: loors server enroll [--role operator|approver|execute|full] [--minutes 10] | tokens | revoke <id>".into()),
+        _ => Err("Usage: loors server enroll [--role operator|approver|execute|deploy|full] [--minutes 10] | tokens | revoke <id>".into()),
     };
     match result {
         Ok(()) => 0,

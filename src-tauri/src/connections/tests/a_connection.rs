@@ -73,8 +73,7 @@ pub(super) fn connection(base: &str, grant: &str) -> Connection {
 }
 
 /// Connections live in LOORS_DATA_DIR, so tests that use it run one at a time.
-pub(in crate::connections) static ENV_LOCK: tokio::sync::Mutex<()> =
-    tokio::sync::Mutex::const_new(());
+pub(crate) static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(super) async fn with_connection<F, Fut>(conn: Connection, body: F)
 where

@@ -1,0 +1,108 @@
+import { useCallback, useEffect, useState } from "react";
+import { Pause, Play, Trash2 } from "lucide-react";
+import { invoke } from "../lib/bridge";
+import { useI18n } from "../i18n";
+import { Notice } from "./Notice";
+
+export interface PublishedWorkflow {
+  id: string;
+  name: string;
+  state: "active" | "paused";
+  activeVersion: number;
+  versions: { version: number; note: string; publishedBy: string; publishedAt: number }[];
+}
+
+export const serverCall = <T,>(id: string, command: string, args: object = {}) =>
+  invoke<T>("call_server", { id, command, args });
+
+/** What a server keeps running, with pause, resume, go back to a version and delete. */
+export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; refresh?: number }) {
+  const { locale } = useI18n();
+  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const [list, setList] = useState<PublishedWorkflow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(
+    () =>
+      serverCall<PublishedWorkflow[]>(serverId, "list_deployments")
+        .then((all) => { setList(all); setError(null); })
+        .catch((err) => { setList([]); setError(String(err)); }),
+    [serverId],
+  );
+  useEffect(() => { setList(null); void load(); }, [load, refresh]);
+
+  const act = async (command: string, args: object) => {
+    setBusy(true);
+    setDeleting(null);
+    try {
+      await serverCall(serverId, command, args);
+      await load();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const when = (seconds: number) => new Date(seconds * 1000).toLocaleString(locale);
+
+  return (
+    <div className="server-workflows">
+      {error && <Notice className="mcp-settings-error">{error}</Notice>}
+      {list === null && <p className="mcp-settings-note" role="status">{L("Loading…", "Cargando…")}</p>}
+      {list?.length === 0 && !error && <p className="mcp-settings-note">{L("Nothing published on this server yet.", "Este servidor todavía no tiene flujos publicados.")}</p>}
+      <ul className="mcp-server-list">
+        {list?.map((item) => {
+          const current = item.versions.find((v) => v.version === item.activeVersion);
+          return (
+            <li key={item.id}>
+              <div className="mcp-server-row">
+                <div className="mcp-server-meta">
+                  <strong className="truncate-text">{item.name} · {item.state === "active" ? L("running", "activo") : L("paused", "en pausa")}</strong>
+                  <code className="truncate-text">
+                    v{item.activeVersion}{current && ` · ${when(current.publishedAt)} · ${current.publishedBy}`}{current?.note && ` · ${current.note}`}
+                  </code>
+                </div>
+                <div className="mcp-server-actions">
+                  {item.versions.length > 1 && (
+                    <select
+                      aria-label={L("Version", "Versión")}
+                      disabled={busy}
+                      value={item.activeVersion}
+                      onChange={(e) => void act("activate_deployment", { id: item.id, version: Number(e.target.value) })}
+                    >
+                      {item.versions.map((v) => (
+                        <option key={v.version} value={v.version}>v{v.version}{v.note && ` · ${v.note}`}</option>
+                      ))}
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    disabled={busy}
+                    aria-label={item.state === "active" ? L("Pause", "Pausar") : L("Resume", "Reanudar")}
+                    title={item.state === "active" ? L("Pause", "Pausar") : L("Resume", "Reanudar")}
+                    onClick={() => void act(item.state === "active" ? "pause_deployment" : "activate_deployment", { id: item.id })}
+                  >
+                    {item.state === "active" ? <Pause size={14} /> : <Play size={14} />}
+                  </button>
+                  {deleting === item.id ? (
+                    <button type="button" className="btn-danger" disabled={busy} onClick={() => void act("delete_deployment", { id: item.id })}>
+                      {L("Delete from server", "Borrar del servidor")}
+                    </button>
+                  ) : (
+                    <button type="button" className="icon-btn danger" disabled={busy} aria-label={L("Delete", "Eliminar")} title={L("Delete", "Eliminar")} onClick={() => setDeleting(item.id)}>
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
