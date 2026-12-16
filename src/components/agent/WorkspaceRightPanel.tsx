@@ -6,6 +6,7 @@ import { WorkspaceFileTree } from "../ChatActivity";
 import { useEffect, useState } from "react";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 import { TerminalsPane } from "./TerminalsPane";
+import { MIN_PANEL_WIDTH } from "./useAgentWorkspaceLayout";
 
 const BROWSER_LINGER_MS = 6000;
 
@@ -50,9 +51,9 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 label={locale === "es" ? "Ajustar panel derecho" : "Resize right panel"}
                 side="right"
                 width={activePanelWidth}
-                min={browserPanel ? 420 : diffPanel ? 320 : 260}
+                min={browserPanel ? 420 : MIN_PANEL_WIDTH}
                 max={browserPanel ? 980 : 680}
-                defaultWidth={browserPanel ? 580 : diffPanel ? 420 : 290}
+                defaultWidth={browserPanel ? 580 : diffPanel ? 420 : MIN_PANEL_WIDTH}
                 storageKey={browserPanel ? "loors_agent_browser_w" : diffPanel ? "loors_agent_diff_w" : "loors_agent_right_w"}
                 onResize={browserPanel ? setBrowserPanelWidth : diffPanel ? setDiffPanelWidth : setRightPanelWidth}
               />
@@ -60,7 +61,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
               <aside
                 className={`agent-workbench-drawer ${rightPanelTab === "browser" ? "browser-mode" : ""} ${rightPanelTab === "browser" && browserExpanded ? "expanded" : ""}`}
                 style={browserPanel && browserExpanded ? undefined : {
-                  width: `max(280px, min(${activePanelWidth}px, ${browserPanel ? 58 : diffPanel ? 46 : 34}vw, calc(100vw - 660px)))`,
+                  width: `max(${MIN_PANEL_WIDTH}px, min(${activePanelWidth}px, ${browserPanel ? 58 : diffPanel ? 46 : 34}vw, calc(100vw - 660px)))`,
                   minWidth: 0,
                 }}
               >

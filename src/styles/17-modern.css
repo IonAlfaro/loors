@@ -1107,9 +1107,14 @@
   min-width: 0;
 }
 .workbench-panel-heading .workbench-tab-btn {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 1 auto;
   justify-content: center;
+  white-space: nowrap;
+}
+/* Four tabs with their icons have to fit the narrowest panel */
+:root[data-ui="modern"] .workbench-panel-heading .workbench-tab-group .workbench-tab-btn {
+  padding-inline: 6px;
+  gap: 5px;
 }
 
 /* =====================================================================

@@ -1,14 +1,17 @@
 import { useCallback, useState } from "react";
 
 /** Widths of the sidebar and right-hand panels, restored from the last session within sane bounds. */
+/** Narrowest the project panel gets: its four tabs still show their icons and names. */
+export const MIN_PANEL_WIDTH = 380;
+
 export function usePanelWidths() {
   const saved = (key: string, min: number, max: number, fallback: number) => {
     const value = Number(localStorage.getItem(key));
     return Number.isFinite(value) && value >= min && value <= max ? value : fallback;
   };
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => saved("loors_agent_left_w", 190, 420, 252));
-  const [rightPanelWidth, setRightPanelWidth] = useState<number>(() => saved("loors_agent_right_w", 260, 680, 290));
-  const [diffPanelWidth, setDiffPanelWidth] = useState<number>(() => saved("loors_agent_diff_w", 320, 680, 420));
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(() => saved("loors_agent_right_w", MIN_PANEL_WIDTH, 680, MIN_PANEL_WIDTH));
+  const [diffPanelWidth, setDiffPanelWidth] = useState<number>(() => saved("loors_agent_diff_w", MIN_PANEL_WIDTH, 680, 420));
   const [browserPanelWidth, setBrowserPanelWidth] = useState<number>(() => saved("loors_agent_browser_w", 420, 980, 580));
   return {
     sidebarWidth,

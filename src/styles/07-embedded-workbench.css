@@ -202,6 +202,10 @@
   transition: color 0.12s ease, background 0.12s ease;
 }
 
+.workbench-tab-btn svg {
+  flex-shrink: 0;
+}
+
 .workbench-tab-btn:hover {
   color: var(--text);
 }
