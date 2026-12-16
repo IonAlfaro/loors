@@ -4,11 +4,8 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased] — Enterprise readiness
 
-## [0.2.1] - 2026-12-16
-
 ### Added
 
-- The agent continues on its own when a background command ends, and a **Terminals** tab shows those commands and their output.
 - Workflow Studio: a **History** tab with each earlier run's steps, outputs, durations, tokens and cost; **Activate** and **Test now** for workflows with a trigger; node durations and the path taken on the canvas.
 
 ### Changed
@@ -22,6 +19,12 @@ All notable changes to **Loors** are documented in this file.
 - Variables are filled in one pass: text that arrives from outside (an e-mail, a web page, a model's answer) can no longer pull in other variables or a custom node's settings.
 - A value used in a `shell`, `verifier` or custom command could be run as code (for example an e-mail subject with `$(…)` in it). Such values are now passed as text. To run a value on purpose, write `{{raw:name}}`.
 - A Parallel Map whose attempts used tools could overflow the worker stack and close Loors.
+
+## [0.2.1] - 2026-12-16
+
+### Added
+
+- The agent continues on its own when a background command ends, and a **Terminals** tab shows those commands and their output.
 
 ### Changed
 
