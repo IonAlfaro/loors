@@ -98,6 +98,10 @@ async fn missing(graph: &WorkflowGraph) -> Vec<String> {
         let title = &node.data.title;
         for (key, value) in &node.data.config {
             let Some(text) = value.as_str() else { continue };
+            // The shell expands `${…}` in a command itself; Loors does not.
+            if key == "command" {
+                continue;
+            }
             for reference in text.split("${").skip(1) {
                 let Some((name, _)) = reference.split_once('}') else {
                     continue;
@@ -139,6 +143,99 @@ async fn missing(graph: &WorkflowGraph) -> Vec<String> {
     found.into_iter().collect()
 }
 
+/// Steps that neither run programs nor write files, so they cannot reach the server's own
+/// files. Anything else is for someone who already has every permission.
+const PLAIN_STEPS: &[&str] = &[
+    "trigger",
+    "task_input",
+    "local_model",
+    "llm_judge",
+    "llm_dispatcher",
+    "condition",
+    "loop_guard",
+    "for_each",
+    "data_transform",
+    "json_validator",
+    "output",
+    "human_gate",
+    "notify",
+    "http_request",
+    "email",
+];
+
+/// Under the isolated-tools policy commands and agents run in a sandbox that only sees the
+/// authorized project, which is safe as long as that project does not hold the server's data.
+fn sandbox_hides_server_data() -> bool {
+    if !crate::tools::commands::isolated_tools_required() {
+        return false;
+    }
+    let project = std::env::var_os("LOORS_ISOLATED_WORKSPACE")
+        .and_then(|p| Path::new(&p).canonicalize().ok());
+    let data = path().parent().and_then(|d| d.canonicalize().ok());
+    matches!((project, data), (Some(project), Some(data))
+        if !data.starts_with(&project) && !project.starts_with(&data))
+}
+
+/// Every `${NAME}` written anywhere in the value.
+fn references<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => found.extend(
+            text.split("${")
+                .skip(1)
+                .filter_map(|r| r.split_once('}').map(|(name, _)| name)),
+        ),
+        Value::Array(items) => items.iter().for_each(|v| references(v, found)),
+        Value::Object(map) => map.values().for_each(|v| references(v, found)),
+        _ => {}
+    }
+}
+
+/// What a publisher without the `full` role may not do, so that publishing cannot be turned
+/// into more permissions: reach the server's files, or read its access tokens.
+fn beyond_publisher(
+    state: &HeadlessState,
+    graph: &WorkflowGraph,
+    raw: &Value,
+    sandboxed: bool,
+) -> Result<(), String> {
+    let mut names = Vec::new();
+    references(raw, &mut names);
+    for name in names {
+        let value = std::env::var(name).unwrap_or_default();
+        if name.starts_with("LOORS_") || state.auth_tokens.iter().any(|t| t.secret == value) {
+            return Err(format!(
+                "${{{name}}} belongs to the server: publishing it needs the full role"
+            ));
+        }
+    }
+    let blocked: Vec<&str> = graph
+        .nodes
+        .iter()
+        .filter(|node| {
+            let kind = node.data.kind.as_str();
+            let writes_draft = kind == "email"
+                && node
+                    .data
+                    .config
+                    .get("emlPath")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| !p.trim().is_empty());
+            let audited = sandboxed && matches!(kind, "shell" | "agent");
+            !(audited || PLAIN_STEPS.contains(&kind)) || writes_draft
+        })
+        .map(|node| node.data.title.as_str())
+        .collect();
+    if blocked.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "These steps run commands or write files on the server: {}. Publishing them needs the \
+         full role (loors server enroll --role full --name …), or strict isolation on the server \
+         for Run Command and Agent (LOORS_REQUIRE_ISOLATED_TOOLS=1)",
+        blocked.join(", ")
+    ))
+}
+
 async fn start(state: &Arc<HeadlessState>, id: &str, graph: &Value) -> Result<(), String> {
     let graph: WorkflowGraph = serde_json::from_value(graph.clone())
         .map_err(|e| format!("Invalid workflow graph: {e}"))?;
@@ -177,7 +274,11 @@ pub(super) async fn list() -> Result<Value, String> {
 }
 
 /// Publishes a new version and switches to it. If it cannot start, the previous one stays.
-pub(super) async fn publish(state: &Arc<HeadlessState>, args: &Value) -> Result<Value, String> {
+pub(super) async fn publish(
+    state: &Arc<HeadlessState>,
+    args: &Value,
+    full: bool,
+) -> Result<Value, String> {
     let raw = args.get("graph").cloned().unwrap_or(Value::Null);
     let graph: WorkflowGraph =
         serde_json::from_value(raw.clone()).map_err(|e| format!("Invalid workflow graph: {e}"))?;
@@ -188,6 +289,9 @@ pub(super) async fn publish(state: &Arc<HeadlessState>, args: &Value) -> Result<
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
+    if !full {
+        beyond_publisher(state, &graph, &raw, sandbox_hides_server_data())?;
+    }
     let name = text("name").unwrap_or_else(|| graph.name.clone());
     let lacking = missing(&graph).await;
     if !lacking.is_empty() {
@@ -344,18 +448,23 @@ mod tests {
         std::env::set_var("LOORS_DATA_DIR", dir.path());
         let state = HeadlessState::new(Some("secret-token-123".to_string()), None);
 
-        let missing = publish(&state, &json!({"graph": graph("a", "${secret:absent}")})).await;
+        let missing = publish(
+            &state,
+            &json!({"graph": graph("a", "${secret:absent}")}),
+            true,
+        )
+        .await;
         assert!(missing.unwrap_err().contains("secret 'absent'"));
 
-        let v1 = publish(&state, &json!({"graph": graph("one", "")}))
+        let v1 = publish(&state, &json!({"graph": graph("one", "")}), true)
             .await
             .unwrap();
         assert_eq!(v1["id"], "daily-report");
-        let same = publish(&state, &json!({"graph": graph("one", "")}))
+        let same = publish(&state, &json!({"graph": graph("one", "")}), true)
             .await
             .unwrap();
         assert_eq!(same["activeVersion"], 1);
-        publish(&state, &json!({"graph": graph("two", "")}))
+        publish(&state, &json!({"graph": graph("two", "")}), true)
             .await
             .unwrap();
 
@@ -378,5 +487,34 @@ mod tests {
             .unwrap();
         assert_eq!(list().await.unwrap(), json!([]));
         std::env::remove_var("LOORS_DATA_DIR");
+    }
+
+    #[tokio::test]
+    async fn a_publisher_cannot_turn_publishing_into_more_permissions() {
+        let state = HeadlessState::new(Some("secret-token-123".to_string()), None);
+        let check = |kind: &str, config: Value, sandboxed: bool| {
+            let raw = json!({"name": "x", "nodes": [
+                {"id": "n", "data": {"kind": kind, "title": "Step", "config": config}}
+            ], "edges": []});
+            let graph: WorkflowGraph = serde_json::from_value(raw.clone()).unwrap();
+            beyond_publisher(&state, &graph, &raw, sandboxed)
+        };
+        for kind in [
+            "shell",
+            "agent",
+            "custom",
+            "kernel",
+            "memory_file",
+            "subgraph",
+        ] {
+            assert!(check(kind, json!({}), false).is_err(), "{kind}");
+        }
+        assert!(check("shell", json!({}), true).is_ok());
+        assert!(check("custom", json!({}), true).is_err());
+        assert!(check("email", json!({"emlPath": "a.eml"}), false).is_err());
+        assert!(check("email", json!({}), false).is_ok());
+        let leak = json!({"headers": {"a": "Bearer ${LOORS_TOKEN}"}});
+        assert!(check("http_request", leak, true).is_err());
+        assert!(check("http_request", json!({"url": "${API_URL}"}), false).is_ok());
     }
 }

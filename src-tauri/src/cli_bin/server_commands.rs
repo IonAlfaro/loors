@@ -366,7 +366,7 @@ pub(super) async fn cmd_status(args: &[String]) -> i32 {
 
 /// `loors server enroll|tokens|revoke`: pairing clients with this machine's server.
 pub(super) fn cmd_server(args: &[String]) -> i32 {
-    use loors_lib::headless::{create_code, enrolled, revoke, RpcAccess};
+    use loors_lib::headless::{create_code, enrolled, revoke, RpcAccess, DEFAULT_DAYS};
     let option = |name: &str| {
         args.iter()
             .position(|a| a == name)
@@ -376,17 +376,40 @@ pub(super) fn cmd_server(args: &[String]) -> i32 {
     let result = match args.get(1).map(String::as_str) {
         Some("enroll") => RpcAccess::parse(option("--role").unwrap_or("operator")).and_then(|role| {
             let minutes = option("--minutes").and_then(|m| m.parse().ok()).unwrap_or(10);
-            let code = create_code(role, minutes)?;
+            let days = match option("--days") {
+                Some(days) => days.parse().map_err(|_| "--days is a number from 1 to 365")?,
+                None => DEFAULT_DAYS,
+            };
+            let name = option("--name").unwrap_or_default();
+            let code = create_code(role, name, minutes, days)?;
             println!(
-                "Pairing code: {code}\nRole: {}. It works once, within {} minutes.\nIn Loors: Settings > Servers > Add server.",
+                "Pairing code: {code}\nRole: {}. It works once, within {} minutes; the access lasts {} days.\nIn Loors: Settings > Servers > Add server.",
                 role.as_str(),
-                minutes.clamp(1, 60)
+                minutes.clamp(1, 60),
+                days.clamp(1, 365)
             );
             Ok(())
         }),
         Some("tokens") => enrolled().map(|tokens| {
-            for token in tokens {
-                println!("{}  {}", token.id, token.role);
+            let date = |secs: u64| {
+                chrono::DateTime::from_timestamp(secs as i64, 0)
+                    .map_or_else(String::new, |d| d.format("%Y-%m-%d").to_string())
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            for t in tokens {
+                println!(
+                    "{}  {:<9} {} @ {}  created {}  {} {}  last used {}",
+                    t.id,
+                    t.role,
+                    t.name,
+                    if t.device.is_empty() { "?" } else { &t.device },
+                    date(t.created),
+                    if t.expires > now { "expires" } else { "EXPIRED" },
+                    date(t.expires),
+                    t.last_used.map_or_else(|| "never".into(), date),
+                );
             }
         }),
         Some("revoke") => match args.get(2) {
@@ -397,7 +420,7 @@ pub(super) fn cmd_server(args: &[String]) -> i32 {
             }),
             None => Err("Usage: loors server revoke <id>".into()),
         },
-        _ => Err("Usage: loors server enroll [--role operator|approver|execute|deploy|full] [--minutes 10] | tokens | revoke <id>".into()),
+        _ => Err("Usage: loors server enroll [--role operator|approver|execute|deploy|full] --name <person> [--days 90] [--minutes 10] | tokens | revoke <id>".into()),
     };
     match result {
         Ok(()) => 0,

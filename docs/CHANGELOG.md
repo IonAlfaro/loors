@@ -7,7 +7,8 @@ All notable changes to **Loors** are documented in this file.
 ### Added
 
 - **Settings → Servers**: add a Loors server (https, or http on this machine), check its version and your role; the token is kept in the system credential store.
-- `loors server enroll` gives a one-time code that pairs the app with a server without copying tokens; `loors server tokens` and `revoke` manage them.
+- `loors server enroll` gives a one-time code that pairs the app with a server without copying tokens; `loors server tokens` and `revoke` manage them. Each access names its person and device, expires (90 days unless `--days` says otherwise) and records when it was last used.
+- Publishing with the `deploy` role is limited to steps that do not run programs or write files, unless the server runs them sandboxed (`LOORS_REQUIRE_ISOLATED_TOOLS=1`).
 - A server can keep published workflows running across restarts, with versions to go back to (new `deploy` role). From the app, the cloud button in the Studio publishes the open workflow, and Settings → Servers → Workflows pauses, resumes, rolls back and deletes. Publishing checks first that the server has the secrets, accounts and folders the workflow needs.
 - Conditions over data (`{{node:Extract.total}} > 1000`) and fields of a step's JSON output (`{{node:Extract.total}}`), with a data/operator/value editor in the Inspector.
 - Failure alerts: a `notify` node marked **Send when the workflow fails** is sent when a run fails.

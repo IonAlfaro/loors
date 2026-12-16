@@ -230,11 +230,9 @@ pub(super) async fn handle_request(
 
     // Pairing has no token yet: the one-time code is the credential.
     if req.method == "POST" && req.path == "/api/enroll" {
-        let code = serde_json::from_slice::<Value>(&req.body)
-            .ok()
-            .and_then(|v| v.get("code")?.as_str().map(str::to_string))
-            .unwrap_or_default();
-        let redeemed = super::enroll::redeem(&code);
+        let body = serde_json::from_slice::<Value>(&req.body).unwrap_or_default();
+        let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default();
+        let redeemed = super::enroll::redeem(text("code"), text("device"));
         let allowed = !matches!(redeemed, Ok(None))
             || peer_ip.is_some_and(|ip| {
                 state
@@ -243,15 +241,23 @@ pub(super) async fn handle_request(
                     .map(|mut f| f.record(ip, std::time::Instant::now()))
                     .unwrap_or(false)
             });
+        let mut new_access = None;
         let (status, body) = match redeemed {
-            Ok(Some((token, role))) => (200, json!({"ok":true,"token":token,"role":role})),
+            Ok(Some(paired)) => {
+                eprintln!("[pairing] new access: {} role {}", paired.who, paired.role);
+                new_access = Some((paired.who, paired.role.clone()));
+                (
+                    200,
+                    json!({"ok":true,"token":paired.token,"role":paired.role}),
+                )
+            }
             Ok(None) if allowed => (401, json!({"ok":false,"error":"Unknown or expired code"})),
             Ok(None) => (429, json!({"ok":false,"error":"Too many attempts"})),
             Err(error) => (500, json!({"ok":false,"error":error})),
         };
         append_audit_event(&AuditRecord {
-            principal: "enrollment",
-            role: "none",
+            principal: new_access.as_ref().map_or("enrollment", |a| &a.0),
+            role: new_access.as_ref().map_or("none", |a| &a.1),
             peer: &peer_str,
             method: &req.method,
             path: &req.path,
