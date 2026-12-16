@@ -481,7 +481,10 @@ pub async fn dispatch_rpc_as(
     }
     match cmd {
         "list_deployments" => super::deployments::list().await,
-        "publish_deployment" => super::deployments::publish(&state, &args).await,
+        "publish_deployment" => {
+            let full = access.cap(state.rpc_access) == RpcAccess::Full;
+            super::deployments::publish(&state, &args, full).await
+        }
         "activate_deployment" => super::deployments::activate(&state, &args).await,
         "pause_deployment" => super::deployments::pause(&state, &args).await,
         "delete_deployment" => super::deployments::delete(&state, &args).await,

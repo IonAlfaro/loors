@@ -126,7 +126,7 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
           </div>
           {field("url", L("Address", "Dirección"), "https://loors.empresa.com")}
           {field("token", L("Pairing code (or an access token)", "Código de emparejamiento (o un token)"), "", "password")}
-          <p className="mcp-settings-note">{L("On the server, run: loors server enroll --role deploy (without --role you cannot publish)", "En el servidor, ejecuta: loors server enroll --role deploy (sin --role no podrás publicar)")}</p>
+          <p className="mcp-settings-note">{L('On the server, run: loors server enroll --role deploy --name "Your name" (without --role deploy you cannot publish)', 'En el servidor, ejecuta: loors server enroll --role deploy --name "Tu nombre" (sin --role deploy no podrás publicar)')}</p>
           <div className="mcp-form-footer">
             <button type="button" className="btn-secondary" onClick={() => setDraft(null)}>{L("Cancel", "Cancelar")}</button>
             <button type="submit" className="btn-primary" disabled={busy || !draft.name.trim() || !draft.url.trim() || !draft.token.trim()}>
