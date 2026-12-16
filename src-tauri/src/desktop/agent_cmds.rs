@@ -179,7 +179,31 @@ pub(super) fn stop_agent_turn(
     session_id: Option<String>,
 ) -> Result<(), String> {
     agent_state.stop_turn(session_id.as_deref());
+    if let Some(id) = session_id.as_deref() {
+        tools::stop_session_bg_tasks(id);
+    }
     Ok(())
+}
+
+#[tauri::command]
+pub(super) fn list_bg_tasks(session_id: String) -> Vec<tools::BgTaskView> {
+    tools::list_bg_tasks(&session_id)
+}
+
+#[tauri::command]
+pub(super) fn stop_bg_task(session_id: String, task_id: String) {
+    tools::kill_bg_task(&session_id, &task_id);
+}
+
+#[tauri::command]
+pub(super) fn dismiss_bg_tasks(session_id: String, task_id: Option<String>) {
+    tools::dismiss_bg_tasks(&session_id, task_id.as_deref());
+}
+
+/// Notices of tasks that ended, each handed out once.
+#[tauri::command]
+pub(super) fn take_bg_notices() -> Vec<tools::BgNotice> {
+    tools::take_bg_notices(None)
 }
 
 /// Sends a message to the agent while it works; `false` means it should be sent as a new turn.

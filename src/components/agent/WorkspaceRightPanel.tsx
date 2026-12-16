@@ -1,10 +1,12 @@
 import { AgentDiff } from "../AgentDiff";
 import { PanelResizer } from "../PanelResizer";
-import { Folder, GitBranch, Globe, Pin, RefreshCw, Search } from "lucide-react";
+import { Folder, GitBranch, Globe, SquareTerminal, Pin, RefreshCw, Search } from "lucide-react";
 import { InteractiveBrowserPane } from "../InteractiveBrowserPane";
 import { WorkspaceFileTree } from "../ChatActivity";
 import { useEffect, useState } from "react";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+import { TerminalsPane } from "./TerminalsPane";
+import { MIN_PANEL_WIDTH } from "./useAgentWorkspaceLayout";
 
 const BROWSER_LINGER_MS = 6000;
 
@@ -49,9 +51,9 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 label={locale === "es" ? "Ajustar panel derecho" : "Resize right panel"}
                 side="right"
                 width={activePanelWidth}
-                min={browserPanel ? 420 : diffPanel ? 320 : 260}
+                min={browserPanel ? 420 : MIN_PANEL_WIDTH}
                 max={browserPanel ? 980 : 680}
-                defaultWidth={browserPanel ? 580 : diffPanel ? 420 : 290}
+                defaultWidth={browserPanel ? 580 : diffPanel ? 420 : MIN_PANEL_WIDTH}
                 storageKey={browserPanel ? "loors_agent_browser_w" : diffPanel ? "loors_agent_diff_w" : "loors_agent_right_w"}
                 onResize={browserPanel ? setBrowserPanelWidth : diffPanel ? setDiffPanelWidth : setRightPanelWidth}
               />
@@ -59,7 +61,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
               <aside
                 className={`agent-workbench-drawer ${rightPanelTab === "browser" ? "browser-mode" : ""} ${rightPanelTab === "browser" && browserExpanded ? "expanded" : ""}`}
                 style={browserPanel && browserExpanded ? undefined : {
-                  width: `max(280px, min(${activePanelWidth}px, ${browserPanel ? 58 : diffPanel ? 46 : 34}vw, calc(100vw - 660px)))`,
+                  width: `max(${MIN_PANEL_WIDTH}px, min(${activePanelWidth}px, ${browserPanel ? 58 : diffPanel ? 46 : 34}vw, calc(100vw - 660px)))`,
                   minWidth: 0,
                 }}
               >
@@ -69,6 +71,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     ["files", Folder, t("agent.files")],
                     ["diff", GitBranch, t("agent.diff")],
                     ["browser", Globe, t("agent.browser")],
+                    ["terminals", SquareTerminal, t("agent.terminals")],
                   ] as const).map(([tab, Icon, label]) => (
                     <button
                       key={tab}
@@ -81,12 +84,12 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     >
                       <Icon size={14} />
                       <span>{label}</span>
-                      {tab === "browser" && liveBrowserFrame && <span className="mode-live-dot" />}
+                      {((tab === "browser" && liveBrowserFrame) || (tab === "terminals" && ctx.runningTasks > 0)) && <span className="mode-live-dot" />}
                     </button>
                   ))}
                 </div>
               </div>
-              {rightPanelTab !== "browser" && (
+              {rightPanelTab !== "browser" && rightPanelTab !== "terminals" && (
               <div className="workbench-drawer-head">
                 <div className="workbench-drawer-title">
                   {rightPanelTab === "files" && (
@@ -122,6 +125,8 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 )}
               </div>
               )}
+
+              {rightPanelTab === "terminals" && <TerminalsPane sessionId={session.id} locale={locale} />}
 
               {rightPanelTab === "files" && (
                 <div className="workbench-pane">

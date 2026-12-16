@@ -380,7 +380,7 @@ json!({
             "type": "function",
             "function": {
                 "name": "run_bg_cmd",
-                "description": "Starts a long-running shell command in the background (dev server, build, watcher) without blocking. Returns a task_id.",
+                "description": "Starts a shell command in the background (dev server, build, watcher, waiting for CI) without blocking and returns a task_id. When it exits you are told automatically with its exit code and last lines, even if your turn has ended: do not poll or sleep waiting for it. To wait for a condition, run a command that exits once it is met. A task is stopped after 6 hours.",
                 "parameters": {
                     "type": "object",
                     "properties": {

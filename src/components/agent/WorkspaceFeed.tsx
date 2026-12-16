@@ -75,7 +75,7 @@ function PromptProgressStatus({ progress, locale }: { progress: PromptProgress; 
 }
 
 export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
-  const { locale, t, session, setInput, error, setError, gpuBusyPrompt, setGpuBusyPrompt, copiedId, expandedThinking, expandedTools, turnOutcomes, harnessProgress, savedShots, showJumpToLatest, setShowJumpToLatest, modelLoadProgress, composerInputRef, runningTurns, isCurrentRunning, refreshWorkspaceDiff, permissionReq, feedRef, stickToBottomRef, activeSessionIdRef, sendTurn, handlePermission, retryUserMessage, assistantCopy, assistantUndo, assistantToggleThinking, assistantToggleTool } = ctx;
+  const { locale, t, session, setInput, error, setError, gpuBusyPrompt, setGpuBusyPrompt, copiedId, expandedThinking, expandedTools, turnOutcomes, harnessProgress, savedShots, showJumpToLatest, setShowJumpToLatest, modelLoadProgress, composerInputRef, runningTurns, isCurrentRunning, refreshWorkspaceDiff, permissionReq, feedRef, stickToBottomRef, activeSessionIdRef, sendTurn, handlePermission, retryUserMessage, assistantCopy, assistantUndo, assistantToggleThinking, assistantToggleTool, runningTasks, handleOpenRightTab, rightPanelOpen, rightPanelTab } = ctx;
   const promptProgress = usePromptProgress(session.id);
   return (
     <>
@@ -226,6 +226,23 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       {harnessProgress[session.id].task_title}
                     </span>
                   )}
+                </div>
+              )}
+              {!isCurrentRunning && runningTasks > 0 && (
+                <div className="agent-turn-status is-running" role="status">
+                  <TurnSpinner />
+                  <span className="agent-turn-status-label">
+                    {locale === "es"
+                      ? `${runningTasks} en segundo plano; el agente continuará al terminar`
+                      : `${runningTasks} running in the background; the agent continues when done`}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-mini"
+                    onClick={() => { if (!rightPanelOpen || rightPanelTab !== "terminals") void handleOpenRightTab("terminals"); }}
+                  >
+                    {locale === "es" ? "Ver" : "View"}
+                  </button>
                 </div>
               )}
               {/* Before the first harness phase / first token the backend is evaluating the prompt (prefill),
