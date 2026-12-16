@@ -28,7 +28,7 @@ async function allEvents(runId: string) {
   const events: StoredRunEvent[] = [];
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const batch = await invoke<StoredRunEvent[]>("get_run_events", {
-      runId, afterSeq: events.at(-1)?.seq ?? 0, limit: PAGE,
+      runId, afterSeq: events[events.length - 1]?.seq ?? 0, limit: PAGE,
     });
     events.push(...batch);
     if (batch.length < PAGE) break;
