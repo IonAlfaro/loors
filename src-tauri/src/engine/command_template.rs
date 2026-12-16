@@ -448,6 +448,7 @@ impl ExecutionContext {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     const HOSTILE: &str =
         "a'b\"c $(touch pwned) `touch pwned` ; touch pwned\n| touch pwned \\ {{x}} *";
 
