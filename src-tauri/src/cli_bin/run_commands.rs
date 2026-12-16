@@ -11,7 +11,7 @@ pub(super) async fn async_main(args: Vec<String>) -> i32 {
         return 0;
     }
     if matches!(args[0].as_str(), "-V" | "--version") {
-        println!("loors-cli {}", env!("CARGO_PKG_VERSION"));
+        println!("loors {}", env!("CARGO_PKG_VERSION"));
         return 0;
     }
 
@@ -70,7 +70,7 @@ pub(super) async fn cmd_run(args: &[String]) -> i32 {
     }
     if args.len() < 2 {
         eprintln!(
-            "error: missing workflow path or library name.\nUsage: loors-cli run <workflow.loors.json|name> [options]"
+            "error: missing workflow path or library name.\nUsage: loors run <workflow.loors.json|name> [options]"
         );
         return 1;
     }
@@ -84,7 +84,7 @@ pub(super) async fn cmd_run(args: &[String]) -> i32 {
     }
 }
 
-/// What the command line of `loors-cli run` asks for.
+/// What the command line of `loors run` asks for.
 pub(super) enum RunArgs {
     Help,
     Run(HeadlessRunOptions),
@@ -216,7 +216,7 @@ pub(super) async fn cmd_test(args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                println!("Usage: loors-cli test <suite.json> [--junit <file.xml>] [--only <text>]\n\nRuns each case of the suite with every model call, command, request, database, e-mail and gate answered by a fixture (nothing real is touched), checks the expectations and exits 1 if any case fails.");
+                println!("Usage: loors test <suite.json> [--junit <file.xml>] [--only <text>]\n\nRuns each case of the suite with every model call, command, request, database, e-mail and gate answered by a fixture (nothing real is touched), checks the expectations and exits 1 if any case fails.");
                 return 0;
             }
             "--junit" | "--only" if i + 1 < args.len() => {
@@ -240,7 +240,7 @@ pub(super) async fn cmd_test(args: &[String]) -> i32 {
         i += 1;
     }
     let Some(suite) = suite else {
-        eprintln!("error: missing suite file.\nUsage: loors-cli test <suite.json> [--junit <file.xml>] [--only <text>]");
+        eprintln!("error: missing suite file.\nUsage: loors test <suite.json> [--junit <file.xml>] [--only <text>]");
         return 1;
     };
     run_test_suite(&suite, junit.as_deref(), only.as_deref()).await
@@ -249,7 +249,7 @@ pub(super) async fn cmd_test(args: &[String]) -> i32 {
 pub(super) async fn cmd_eval(args: &[String]) -> i32 {
     let (mut spec, mut out, mut min): (Option<String>, Option<String>, Option<f64>) =
         (None, None, None);
-    let usage = "Usage: loors-cli eval <eval.json> [--out <report.json>] [--min-pass-rate <0-1>]";
+    let usage = "Usage: loors eval <eval.json> [--out <report.json>] [--min-pass-rate <0-1>]";
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -305,7 +305,7 @@ pub(super) async fn cmd_dry_run(args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "-h" | "--help" => {
-                println!("Usage: loors-cli dry-run <workflow.loors.json|name> [-p <prompt>] [-w <dir>]\n\nWalks the workflow without executing anything and prints what each model, command, request, database, e-mail and gate node would have done.");
+                println!("Usage: loors dry-run <workflow.loors.json|name> [-p <prompt>] [-w <dir>]\n\nWalks the workflow without executing anything and prints what each model, command, request, database, e-mail and gate node would have done.");
                 return 0;
             }
             "--prompt" | "-p" | "--workspace" | "-w" if i + 1 < args.len() => {
@@ -329,7 +329,7 @@ pub(super) async fn cmd_dry_run(args: &[String]) -> i32 {
         i += 1;
     }
     let Some(workflow) = workflow else {
-        eprintln!("error: missing workflow path or library name.\nUsage: loors-cli dry-run <workflow.loors.json|name> [-p <prompt>] [-w <dir>]");
+        eprintln!("error: missing workflow path or library name.\nUsage: loors dry-run <workflow.loors.json|name> [-p <prompt>] [-w <dir>]");
         return 1;
     };
     run_dry_run(&workflow, prompt.as_deref(), workspace.as_deref()).await
@@ -342,9 +342,7 @@ pub(super) async fn cmd_validate(args: &[String]) -> i32 {
     for arg in &args[1..] {
         match arg.as_str() {
             "-h" | "--help" => {
-                println!(
-                    "Usage: loors-cli validate <workflow.loors.json|name> [--service] [--json]"
-                );
+                println!("Usage: loors validate <workflow.loors.json|name> [--service] [--json]");
                 return 0;
             }
             "--service" => require_trigger = true,
@@ -361,7 +359,7 @@ pub(super) async fn cmd_validate(args: &[String]) -> i32 {
         }
     }
     let Some(workflow_ref) = workflow_ref else {
-        eprintln!("error: missing workflow path or library name.\nUsage: loors-cli validate <workflow.loors.json|name> [--service] [--json]");
+        eprintln!("error: missing workflow path or library name.\nUsage: loors validate <workflow.loors.json|name> [--service] [--json]");
         return 1;
     };
     match validate_workflow_headless(&workflow_ref, require_trigger) {

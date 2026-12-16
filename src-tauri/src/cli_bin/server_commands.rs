@@ -26,7 +26,7 @@ pub(super) async fn cmd_serve(args: &[String]) -> i32 {
     0
 }
 
-/// What the command line of `loors-cli serve` asks for.
+/// What the command line of `loors serve` asks for.
 pub(super) enum ServeArgs {
     Help,
     Serve(ServeOptions),
@@ -274,7 +274,7 @@ pub(super) async fn cmd_update(args: &[String]) -> i32 {
         release.current_version, release.latest_version, release.release_url
     );
     if check_only {
-        println!("Run 'loors-cli update' to install it.");
+        println!("Run 'loors update' to install it.");
         return 0;
     }
     let mut last_stage = String::new();
@@ -298,7 +298,7 @@ pub(super) async fn cmd_update(args: &[String]) -> i32 {
             // removes the installer, so the downloaded folder must outlive us.
             let _ = installer.directory.keep();
             println!(
-                "Installing v{}; this finishes after loors-cli exits.",
+                "Installing v{}; this finishes after loors exits.",
                 release.latest_version
             );
             0
