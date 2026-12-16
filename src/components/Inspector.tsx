@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { getHarnessReadiness } from "../lib/harnessReadiness";
 import { isResourceKind } from "../types/graph";
+import { TestStepButton } from "./inspector/TestStepButton";
 import { getNodeDescription, getNodeGuide } from "../i18n";
 
 import { NodeIcon } from "./nodes/LoorsNode";
@@ -227,6 +228,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               <Play size={14} /> {L("Run from here", "Ejecutar desde aquí")}
             </button>
           )}
+          <TestStepButton key={`test-${node.id}`} nodeId={node.id} kind={node.data.kind} />
           <details key={node.id} className="inspector-node-actions">
             <summary className="icon-btn" title={L("Node actions", "Acciones del nodo")} aria-label={L("Node actions", "Acciones del nodo")}>
               <MoreHorizontal size={16} />

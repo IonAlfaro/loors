@@ -3,6 +3,7 @@ mod manager;
 mod run_state;
 mod run_steps;
 mod shell;
+mod test_step;
 mod workspace;
 pub(crate) use self::helpers::*;
 pub use self::manager::*;

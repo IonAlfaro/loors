@@ -4,6 +4,7 @@ import { invoke } from "../../lib/bridge";
 import { isResourceKind } from "../../types/graph";
 import { useGraphStore } from "../../store/useGraphStore";
 import { useI18n } from "../../i18n";
+import { DataPicker } from "./DataPicker";
 
 
 export const TEMPLATE_VARS = [
@@ -43,6 +44,8 @@ export function VarInserter({
   );
 
   return (
+    <>
+    <DataPicker onPick={(name) => onInsert(`{{${name}}}`)} />
     <details className="var-details">
       <summary>{locale === "es" ? "Insertar variable" : "Insert variable"}</summary>
     <div className="var-bar">
@@ -79,6 +82,7 @@ export function VarInserter({
       })}
     </div>
     </details>
+    </>
   );
 }
 
