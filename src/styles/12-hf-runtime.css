@@ -453,7 +453,10 @@
 .mcp-form-footer { justify-content: flex-end; }
 
 .publish-form { display: grid; gap: 12px; }
-.server-workflows { display: grid; gap: 8px; margin-top: 14px; }
+.server-workflows { display: grid; gap: 8px; margin-top: 14px; max-height: 50vh; overflow: auto; }
+.server-runs { display: grid; gap: 6px; padding: 0 12px 10px; justify-items: start; }
+.server-runs details { width: 100%; }
+.server-runs pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
 .server-workflows .mcp-server-meta { flex-basis: 260px; }
 .server-workflows .mcp-server-actions select { width: auto; max-width: 160px; }
 

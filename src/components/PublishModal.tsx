@@ -5,7 +5,8 @@ import { useI18n } from "../i18n";
 import { useGraphStore } from "../store/useGraphStore";
 import { ModalBackdrop } from "./ModalBackdrop";
 import { Notice } from "./Notice";
-import { PublishedWorkflow, ServerWorkflows, serverCall } from "./ServerWorkflows";
+import { PublishedWorkflow, ServerWorkflows } from "./ServerWorkflows";
+import { serverCall } from "./serverCall";
 
 interface SavedServer {
   id: string;
