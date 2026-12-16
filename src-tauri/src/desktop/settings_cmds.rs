@@ -154,6 +154,15 @@ fn open_openai_page(url: &str) -> Result<(), String> {
     if !url.starts_with("https://auth.openai.com/") {
         return Err("Refusing to open an unexpected sign-in address.".into());
     }
+    open_in_browser(url)
+}
+
+/// Opens a sign-in page in the system browser. Only https addresses, so a connection's settings
+/// cannot launch anything else through the system opener.
+pub(super) fn open_in_browser(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("A sign-in page must be an https address.".into());
+    }
     #[cfg(windows)]
     {
         use windows::core::{w, PCWSTR};
@@ -171,7 +180,7 @@ fn open_openai_page(url: &str) -> Result<(), String> {
             )
         };
         if result.0 as isize <= 32 {
-            return Err("Windows could not open the browser for the ChatGPT sign-in.".into());
+            return Err("Windows could not open the browser for the sign-in.".into());
         }
         Ok(())
     }
@@ -189,6 +198,6 @@ fn open_openai_page(url: &str) -> Result<(), String> {
             .stderr(std::process::Stdio::null())
             .spawn()
             .map(|_| ())
-            .map_err(|e| format!("Could not open the browser for the ChatGPT sign-in: {e}"))
+            .map_err(|e| format!("Could not open the browser for the sign-in: {e}"))
     }
 }

@@ -136,18 +136,39 @@ pub(super) fn db_param(ctx: &ExecutionContext, index: usize, item: Value) -> Res
     }
 }
 
+/// Replaces `${VAR}` with the environment variable and `${secret:name}` with the named secret.
+///
+/// Only for text the workflow's author wrote: never run it over content that arrived from outside,
+/// which could then ask for any secret. It reads the input once, so a value is never expanded again.
 pub(crate) fn expand_env_vars(input: &str) -> String {
-    let mut out = input.to_string();
-    while let Some(start) = out.find("${") {
-        let Some(rel_end) = out[start + 2..].find('}') else {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("${") {
+        let Some(len) = rest[start + 2..].find('}') else {
             break;
         };
-        let end = start + 2 + rel_end;
-        let var_name = &out[start + 2..end];
-        let val = std::env::var(var_name).unwrap_or_default();
-        out.replace_range(start..=end, &val);
+        let name = &rest[start + 2..start + 2 + len];
+        out.push_str(&rest[..start]);
+        out.push_str(&match name.strip_prefix("secret:") {
+            Some(secret) => crate::secrets::get(secret).unwrap_or_default(),
+            None => std::env::var(name).unwrap_or_default(),
+        });
+        rest = &rest[start + 3 + len..];
     }
-    out
+    out + rest
+}
+
+#[cfg(test)]
+#[test]
+fn named_secrets_expand_once() {
+    assert!(crate::secrets::store::write(
+        "secret:expand-test",
+        "${HOME}"
+    ));
+    assert_eq!(
+        expand_env_vars("k=${secret:expand-test}&x=${"),
+        "k=${HOME}&x=${"
+    );
 }
 
 /// Renders a setting that may use `${VAR}`. The setting is expanded before the run's data goes

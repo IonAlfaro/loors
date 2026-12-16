@@ -47,6 +47,7 @@ import { ParallelFanoutSection } from "./inspector/sections/ParallelFanoutSectio
 import { SubgraphSection } from "./inspector/sections/SubgraphSection";
 import { CustomSection } from "./inspector/sections/CustomSection";
 import { NotifySection } from "./inspector/sections/NotifySection";
+import { AccountOptions } from "./inspector/AccountOptions";
 import { ForEachSection } from "./inspector/sections/ForEachSection";
 import { CompareDocumentsSection } from "./inspector/sections/CompareDocumentsSection";
 import { DataTransformSection } from "./inspector/sections/DataTransformSection";
@@ -346,6 +347,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
         {node.data.kind === "custom" && <CustomSection ctx={ctx} />}
 
         {node.data.kind === "notify" && <NotifySection ctx={ctx} />}
+        <AccountOptions />
 
         {node.data.kind === "for_each" && <ForEachSection ctx={ctx} />}
 
