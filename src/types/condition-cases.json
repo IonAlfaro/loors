@@ -1,0 +1,26 @@
+{
+  "valid": [
+    "",
+    "exit_code == 0",
+    "exit_code != -1",
+    "iteration > 2",
+    "stdout contains \"ok\"",
+    "{{node:invoice.total}} > 1000",
+    "{{node:invoice.total}}>=1000.5",
+    "{{node:invoice.total}} < {{node:limit.max}}",
+    "{{agent_output}} contains DONE",
+    "{{email_from}} == \"a@b.com\"",
+    "{{node:invoice.note}} is empty",
+    "{{node:invoice.note}} is not empty"
+  ],
+  "invalid": [
+    "exit_code = 0",
+    "iteration <= three",
+    "contains:PASS",
+    "{{node:invoice.total}}",
+    "{{node:invoice.total}} > a lot",
+    "{{node:invoice.total}} =",
+    "{{}} == 1",
+    "{{node:invoice.total}} is"
+  ]
+}

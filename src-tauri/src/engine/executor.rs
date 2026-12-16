@@ -95,6 +95,7 @@ use parallel_node::{run_fanout_node, run_parallel_map_node, run_select_node};
 use research_node::run_research_state_node;
 use verifier_node::run_verifier_node;
 
+mod alerts;
 mod database_nodes;
 mod email_nodes;
 mod integrations;
@@ -164,6 +165,7 @@ fn execute_graph_inner(
     // Shared research state (see `research_store`): one store per run or campaign, found by
     // every node and branch of the run, wherever its worktree is.
     let research = run_research_store(&graph, &run_id, depth);
+    let (emit, alerts) = alerts::Watch::start(&graph, depth, emit);
     let run_inner = async move {
         let _live_guard = open_live_queue(&run_id, depth);
         match &checkpoint {
@@ -337,6 +339,15 @@ fn execute_graph_inner(
             format!("Flow finished in {} iteration(s).", ctx.iteration),
         )
     };
+    // Boxed: nesting one run's state inside another overflows the stack of parallel branches.
+    let run_inner = Box::pin(run_inner);
+    let run_inner = async move {
+        let outcome = run_inner.await;
+        if let Some(alerts) = alerts {
+            Box::pin(alerts.finish()).await;
+        }
+        outcome
+    };
     scope_run(
         run_inner,
         keep_files,
@@ -426,6 +437,18 @@ async fn run_node_live(
         return NodeStepOutcome::Finish(RunOutcomeKind::Failed, reason);
     }
 
+    let missing = node
+        .data
+        .config
+        .values()
+        .filter_map(|value| value.as_str())
+        .find_map(|text| ctx.missing_field(text));
+    if let Some(field) = missing {
+        return NodeStepOutcome::Finish(
+            RunOutcomeKind::Failed,
+            format!("{{{{node:{field}}}}} is not in that step's output."),
+        );
+    }
     match node.data.kind.as_str() {
         "trigger" => run_trigger_node(node, ctx, &log),
 

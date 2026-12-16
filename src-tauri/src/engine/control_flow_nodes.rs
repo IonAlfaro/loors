@@ -87,6 +87,9 @@ const TEXT_CONDITIONS: [&str; 3] = [
 /// Whether `evaluate_condition` understands `expr` (blank means the default, `exit_code == 0`).
 pub(crate) fn is_valid_condition(expr: &str) -> bool {
     let trimmed = expr.trim();
+    if trimmed.starts_with("{{") {
+        return super::conditions::parse(trimmed).is_some();
+    }
     trimmed.is_empty()
         || TEXT_CONDITIONS
             .iter()

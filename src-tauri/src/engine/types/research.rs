@@ -107,12 +107,52 @@ impl ExecutionContext {
             if let Some(output) = self.node_outputs.get(id) {
                 return Some(output.clone());
             }
-            let (id, section) = id.split_once("|section:")?;
+            let Some((id, section)) = id.split_once("|section:") else {
+                return self.output_field(id);
+            };
             let output = self.node_outputs.get(id)?;
             return Some(extract_output_section(output, section.trim()));
         }
         research_variable(name.strip_prefix("research:")?)
     }
+
+    /// A field of a step's JSON output: `ID.total`, `ID.lines.0.sku`.
+    fn output_field(&self, spec: &str) -> Option<String> {
+        spec.match_indices('.')
+            .find_map(|(at, _)| json_field(self.node_outputs.get(&spec[..at])?, &spec[at + 1..]))
+    }
+
+    /// The first `{{node:…}}` in `template` naming a field that a finished step did not produce.
+    pub(crate) fn missing_field(&self, template: &str) -> Option<String> {
+        template.split("{{node:").skip(1).find_map(|part| {
+            let spec = &part[..part.find("}}")?];
+            let ran = spec
+                .match_indices('.')
+                .any(|(at, _)| self.node_outputs.contains_key(&spec[..at]));
+            (ran && self.lookup(&format!("node:{spec}")).is_none()).then(|| spec.to_string())
+        })
+    }
+}
+
+/// Reads `path` (`a.b.0`) in a JSON output, which a model may have wrapped in a code fence.
+fn json_field(output: &str, path: &str) -> Option<String> {
+    let text = output.trim();
+    let text = text
+        .strip_prefix("```")
+        .and_then(|t| t.strip_suffix("```"))
+        .map_or(text, |t| t.strip_prefix("json").unwrap_or(t));
+    let mut value = &serde_json::from_str::<serde_json::Value>(text.trim()).ok()?;
+    for key in path.split('.') {
+        value = match value {
+            serde_json::Value::Array(items) => items.get(key.parse::<usize>().ok()?)?,
+            _ => value.get(key)?,
+        };
+    }
+    Some(match value {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    })
 }
 
 /// `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}` read the run's
