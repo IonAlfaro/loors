@@ -238,32 +238,8 @@
   color: var(--muted);
 }
 
-.zero-suggestions {
-  display: grid;
-  width: 100%;
-  border-top: 1px solid var(--border);
-}
 
-.zero-suggestion-btn {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) 14px;
-  align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  padding: 8px 4px;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-md);
-  text-align: left;
-  cursor: pointer;
-}
 
-.zero-suggestion-btn:hover {
-  background: color-mix(in srgb, var(--overlay) 3.5%, transparent);
-}
 
 @keyframes popIn {
   from {
