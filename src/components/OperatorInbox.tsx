@@ -5,7 +5,7 @@ import { GateForm } from "./HumanGateModal";
 import { getServerToken, invoke } from "../lib/bridge";
 import { useI18n } from "../i18n";
 
-interface PendingGate {
+export interface PendingGate {
   request_id: string;
   node_title: string;
   iteration: number;
@@ -32,7 +32,9 @@ interface RunRow {
   summary: string;
 }
 
-function GateCard({ gate, onDone }: { gate: PendingGate; onDone: () => void }) {
+const resolveHere = (decision: object) => invoke("resolve_human_gate", { decision });
+
+export function GateCard({ gate, onDone, resolve = resolveHere }: { gate: PendingGate; onDone: () => void; resolve?: (decision: object) => Promise<unknown> }) {
   const { locale } = useI18n();
   const L = (en: string, es: string) => (locale === "es" ? es : en);
   const [data, setData] = useState<Record<string, unknown>>({ ...(gate.form_initial ?? {}) });
@@ -45,13 +47,11 @@ function GateCard({ gate, onDone }: { gate: PendingGate; onDone: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      await invoke("resolve_human_gate", {
-        decision: {
-          request_id: gate.request_id,
-          approved,
-          feedback: approved ? null : feedback.trim() || null,
-          data: approved && hasForm ? data : null,
-        },
+      await resolve({
+        request_id: gate.request_id,
+        approved,
+        feedback: approved ? null : feedback.trim() || null,
+        data: approved && hasForm ? data : null,
       });
       onDone();
     } catch (err) {

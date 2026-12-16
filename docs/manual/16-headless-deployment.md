@@ -718,7 +718,7 @@ The server never connects back to the desktop app: the app always starts the con
 
 ## Published workflows that stay running
 
-A deployment is a workflow the server keeps running with its `trigger` node, and starts again after a restart. From the app, the **Publish to a server** button in the Studio sends the open workflow, and **Settings → Servers → Workflows** lists what each server runs, pauses or resumes it, goes back to a version or deletes it. The same is available over RPC (`POST /api/rpc/<command>`):
+A deployment is a workflow the server keeps running with its `trigger` node, and starts again after a restart. From the app, the **Publish to a server** button in the Studio sends the open workflow, and **Settings → Servers → Workflows** lists what each server runs, pauses or resumes it, goes back to a version or deletes it. The same view shows each workflow's latest runs with what every step produced, and the approvals waiting on that server, which can be answered there. The same is available over RPC (`POST /api/rpc/<command>`):
 
 | Command | Body | Effect |
 | :--- | :--- | :--- |
