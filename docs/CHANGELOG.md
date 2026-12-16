@@ -4,9 +4,19 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased] — Enterprise readiness
 
+## [0.2.1] - 2026-12-16
+
 ### Added
 
 - The agent continues on its own when a background command ends, and a **Terminals** tab shows those commands and their output.
+
+### Changed
+
+- New desktop icons and an animated mark while the agent works.
+
+### Fixed
+
+- The project panel stays wide enough for its four tabs.
 
 ## [0.2.0] - 2026-12-16
 
