@@ -729,6 +729,8 @@ A deployment is a workflow the server keeps running with its `trigger` node, and
 
 All but the list need the `deploy` or `full` role. A client without `full` can only publish steps that do not run programs or write files (triggers, inputs, models, judges, conditions, loops, data transforms, HTTP, notifications, e-mail without an `.eml` path, human gates, outputs), so that publishing cannot be turned into more permissions on the server, and cannot name the server's own tokens (`${LOORS_…}`). With `LOORS_REQUIRE_ISOLATED_TOOLS=1`, and the data directory outside `LOORS_ISOLATED_WORKSPACE`, it can also publish Run Command and Agent steps, which then run sandboxed. A publisher can still use the server's other secrets and environment variables in what it publishes.
 
+A workflow with **Sub-workflow** steps is published with those files inside it, so publish again after changing one. Without the `full` role, their steps follow the same rules as the main workflow.
+
 ### Secrets on a server
 
 Set them from the app (**Settings → Servers → Workflows → Secrets**, or the publish window); a workflow names them as `${secret:name}`. They can be replaced and deleted but never read back. This needs the `deploy` role.

@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::subflows;
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_subgraph_node(
@@ -14,66 +15,30 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
-    if depth >= 5 {
+    if depth >= subflows::MAX_DEPTH {
         let msg = "Maximum sub-workflow depth reached (5).".to_string();
         log(iter, LogStreamKind::Stderr, msg.clone());
         return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
     }
 
-    let wf_path = config_str(node, "workflowPath", "");
     let input_tpl = config_str(node, "inputTemplate", "{{current_prompt}}");
-    if wf_path.trim().is_empty() {
-        log(
-            iter,
-            LogStreamKind::Stderr,
-            "Sub-workflow has no .loors.json path configured.".into(),
-        );
-        return NodeStepOutcome::Continue("error".to_string());
-    }
-
-    let raw = match (|| -> std::io::Result<String> {
-        use std::io::Read;
-        let root = std::fs::canonicalize(&ctx.workspace)?;
-        let candidate = root.join(&wf_path).canonicalize()?;
-        if !candidate.starts_with(&root) || !candidate.is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "Subworkflow outside workspace",
-            ));
-        }
-        let mut raw = String::new();
-        std::fs::File::open(candidate)?
-            .take(4 * 1024 * 1024 + 1)
-            .read_to_string(&mut raw)?;
-        if raw.len() > 4 * 1024 * 1024 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Subworkflow exceeds size limit",
-            ));
-        }
-        Ok(raw)
-    })() {
-        Ok(r) => r,
-        Err(e) => {
-            log(
-                iter,
-                LogStreamKind::Stderr,
-                format!("Could not read sub-workflow '{}': {e}", wf_path),
-            );
-            return NodeStepOutcome::Continue("error".to_string());
-        }
+    let fail = |msg: String| {
+        log(iter, LogStreamKind::Stderr, msg);
+        NodeStepOutcome::Continue("error".to_string())
     };
-
-    let mut sub_graph: WorkflowGraph = match serde_json::from_str(&raw) {
-        Ok(g) => g,
-        Err(e) => {
-            log(
-                iter,
-                LogStreamKind::Stderr,
-                format!("Invalid sub-workflow JSON: {e}"),
-            );
-            return NodeStepOutcome::Continue("error".to_string());
+    // A published workflow carries its sub-workflows; on this machine they are files.
+    let loaded = subflows::embedded(node).unwrap_or_else(|| {
+        let wf_path = config_str(node, "workflowPath", "");
+        if wf_path.trim().is_empty() {
+            return Err("Sub-workflow has no .loors.json path configured.".into());
         }
+        let raw = subflows::read(&ctx.workspace, &wf_path)
+            .map_err(|e| format!("Could not read sub-workflow '{wf_path}': {e}"))?;
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid sub-workflow JSON: {e}"))
+    });
+    let mut sub_graph: WorkflowGraph = match loaded {
+        Ok(graph) => graph,
+        Err(e) => return fail(e),
     };
 
     // Inject parent's rendered prompt and workspace into sub-workflow task_input

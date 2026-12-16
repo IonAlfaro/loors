@@ -3,6 +3,7 @@
 //! service `deploy-<id>`, so a server can have any number of the same trigger kind.
 
 use super::*;
+use crate::engine::{subflows, types::GraphNode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
@@ -94,7 +95,8 @@ fn slug(name: &str) -> String {
 async fn missing(graph: &WorkflowGraph) -> Vec<String> {
     let mut found = std::collections::BTreeSet::new();
     let connections = crate::connections::list_status().await.unwrap_or_default();
-    for node in &graph.nodes {
+    let (nodes, _) = every_node(graph);
+    for node in &nodes {
         let title = &node.data.title;
         for (key, value) in &node.data.config {
             let Some(text) = value.as_str() else { continue };
@@ -135,12 +137,36 @@ async fn missing(graph: &WorkflowGraph) -> Vec<String> {
             if folder && Path::new(text).is_absolute() && !Path::new(text).is_dir() {
                 found.insert(format!("folder {text} (used by '{title}')"));
             }
-            if key == "workflowPath" && !Path::new(text).is_file() {
+            if key == "workflowPath"
+                && subflows::embedded(node).is_none()
+                && !Path::new(text).is_file()
+            {
                 found.insert(format!("sub-workflow file {text} (used by '{title}')"));
             }
         }
     }
     found.into_iter().collect()
+}
+
+/// The steps of the graph and of the sub-workflows it carries. The flag is false when one of
+/// those cannot be read or nests too deep.
+fn every_node(graph: &WorkflowGraph) -> (Vec<GraphNode>, bool) {
+    let mut found = Vec::new();
+    let mut readable = true;
+    let mut pending: Vec<(GraphNode, u8)> = graph.nodes.iter().map(|n| (n.clone(), 0)).collect();
+    while let Some((node, depth)) = pending.pop() {
+        if node.data.kind == "subgraph" {
+            match subflows::embedded(&node) {
+                Some(Ok(sub)) if depth < subflows::MAX_DEPTH => {
+                    pending.extend(sub.nodes.into_iter().map(|n| (n, depth + 1)))
+                }
+                Some(_) => readable = false,
+                None => {}
+            }
+        }
+        found.push(node);
+    }
+    (found, readable)
 }
 
 /// Steps that neither run programs nor write files, so they cannot reach the server's own
@@ -208,8 +234,11 @@ fn beyond_publisher(
             ));
         }
     }
-    let blocked: Vec<&str> = graph
-        .nodes
+    let (nodes, readable) = every_node(graph);
+    if !readable {
+        return Err("A sub-workflow cannot be read or nests too deep".into());
+    }
+    let blocked: Vec<&str> = nodes
         .iter()
         .filter(|node| {
             let kind = node.data.kind.as_str();
@@ -221,7 +250,9 @@ fn beyond_publisher(
                     .and_then(Value::as_str)
                     .is_some_and(|p| !p.trim().is_empty());
             let audited = sandboxed && matches!(kind, "shell" | "agent");
-            !(audited || PLAIN_STEPS.contains(&kind)) || writes_draft
+            // A sub-workflow is as safe as its steps, which are all in this list.
+            let carried = kind == "subgraph" && subflows::embedded(node).is_some();
+            !(audited || carried || PLAIN_STEPS.contains(&kind)) || writes_draft
         })
         .map(|node| node.data.title.as_str())
         .collect();
@@ -533,6 +564,16 @@ mod tests {
         assert!(check("custom", json!({}), true).is_err());
         assert!(check("email", json!({"emlPath": "a.eml"}), false).is_err());
         assert!(check("email", json!({}), false).is_ok());
+        let carried = |kind: &str| {
+            json!({"workflowPath": "a.loors.json", "workflowGraph": {"name": "s", "nodes": [
+                {"id": "i", "data": {"kind": kind, "title": "Inner", "config": {}}}
+            ], "edges": []}})
+        };
+        assert!(check("subgraph", carried("http_request"), false).is_ok());
+        let inner = check("subgraph", carried("shell"), false).unwrap_err();
+        assert!(inner.contains("Inner"), "{inner}");
+        assert!(check("subgraph", json!({"workflowGraph": {"nodes": 1}}), false).is_err());
+        assert!(check("subgraph", json!({"workflowGraph": null}), false).is_err());
         let leak = json!({"headers": {"a": "Bearer ${LOORS_TOKEN}"}});
         assert!(check("http_request", leak, true).is_err());
         assert!(check("http_request", json!({"url": "${API_URL}"}), false).is_ok());
