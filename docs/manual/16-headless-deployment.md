@@ -669,10 +669,10 @@ Not covered: indexing documents into the service (use its own tooling), per-docu
 
 ## Pairing the desktop app
 
-1. On the server, with the same data directory `loors serve` uses: `loors server enroll --role deploy` to publish workflows from the app (without `--role` it is `operator`, which only launches and lists them; also `approver`, `execute`, `full`; `--minutes` up to 60).
+1. On the server, with the same data directory `loors serve` uses: `loors server enroll --role deploy --name "Ana"` to publish workflows from the app (without `--role` it is `operator`, which only launches and lists them; also `approver`, `execute`, `full`; `--name` says who it is for; `--days` how long the access lasts, 90 by default and 365 at most; `--minutes` how long the code lasts, up to 60).
 2. In the app: **Settings → Servers → Add server**, with the address and the code.
 
-The code works once. The app receives a token of its own, kept in the system credential store; the server keeps only hashes, in `enrollments.json`. `loors server tokens` lists the paired clients and `loors server revoke <id>` removes one at once. Over a network the address must be `https`, so put `serve` behind a TLS reverse proxy; plain `http` is accepted only for this machine (an SSH tunnel, a local container). A server started without any token (loopback only) asks for none, so pairing changes nothing there.
+The code works once. The app receives a token of its own, kept in the system credential store; the server keeps only hashes, in `enrollments.json`. `loors server tokens` lists the paired clients with their person, device, expiry and last use (to within five minutes), and `loors server revoke <id>` removes one at once. An expired access is renewed by pairing again under the same server name. The audit log and the publishing history show `Ana@laptop (app-1234abcd)`; the person is what the administrator wrote, the device is what the computer called itself. Over a network the address must be `https`, so put `serve` behind a TLS reverse proxy; plain `http` is accepted only for this machine (an SSH tunnel, a local container). A server started without any token (loopback only) asks for none, so pairing changes nothing there.
 
 ---
 

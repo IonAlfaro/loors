@@ -114,7 +114,7 @@ pub(crate) async fn probe(url: &str, token: &str) -> Result<ServerCheck, String>
         .map_err(|e| format!("Could not reach the server: {e}"))?;
     if !response.status().is_success() {
         return Err(format!(
-            "The server did not accept the token ({})",
+            "The server did not accept the token ({}): if it expired or was revoked, pair again",
             response.status()
         ));
     }
@@ -133,11 +133,21 @@ pub(crate) async fn probe(url: &str, token: &str) -> Result<ServerCheck, String>
     })
 }
 
+/// This computer's name, so the server can tell a person's devices apart.
+fn device_name() -> String {
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
 /// Exchanges the code `loors server enroll` printed for a token of this app's own.
 pub(crate) async fn redeem(url: &str, code: &str) -> Result<String, String> {
     let answer: Value = client()?
         .post(format!("{url}/api/enroll"))
-        .json(&serde_json::json!({ "code": code }))
+        .json(&serde_json::json!({ "code": code, "device": device_name() }))
         .send()
         .await
         .map_err(|e| format!("Could not reach the server: {e}"))?

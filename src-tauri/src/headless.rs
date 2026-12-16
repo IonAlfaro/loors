@@ -13,7 +13,7 @@ mod service;
 mod status;
 use self::audit::*;
 pub use self::auth::*;
-pub use self::enroll::{create_code, enrolled, revoke, Enrolled};
+pub use self::enroll::{create_code, enrolled, revoke, Enrolled, DEFAULT_DAYS};
 use self::http::*;
 use self::http_routes::*;
 pub use self::metrics::*;

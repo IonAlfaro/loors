@@ -2,10 +2,13 @@
 //! few minutes, and the client exchanges it for a token of its own that can be revoked.
 //!
 //! `enrollments.json` in the data directory keeps only SHA-256 hashes of codes and tokens.
+//! A token names its person and device and expires; when it was last used is kept apart, so
+//! that noting a use never rewrites the file that decides who gets in.
 
 use super::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// No 0/O or 1/I, so a code can be read aloud.
@@ -23,6 +26,9 @@ struct Book {
 struct Code {
     hash: String,
     role: String,
+    name: String,
+    /// How long the token it gives will last.
+    days: u64,
     expires: u64,
 }
 
@@ -31,10 +37,72 @@ pub struct Enrolled {
     pub id: String,
     hash: String,
     pub role: String,
+    /// Who it was made for, as the administrator wrote it.
+    pub name: String,
+    /// What the device called itself: informative, not proof.
+    pub device: String,
     pub created: u64,
+    pub expires: u64,
+    #[serde(skip)]
+    pub last_used: Option<u64>,
 }
 
-static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The default life of a paired token.
+pub const DEFAULT_DAYS: u64 = 90;
+/// A use is noted at most this often.
+const USE_GRANULARITY: u64 = 300;
+
+/// Held across processes: `serve` and `loors server` change the same files.
+fn lock(path: &Path) -> Result<fs::File, String> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .map_err(|e| format!("Cannot lock enrollments: {e}"))?;
+    file.lock()
+        .map_err(|e| format!("Cannot lock enrollments: {e}"))?;
+    Ok(file)
+}
+
+fn used_path(path: &Path) -> PathBuf {
+    path.with_file_name("enrollments-used.json")
+}
+
+fn last_used(path: &Path) -> HashMap<String, u64> {
+    fs::read_to_string(used_path(path))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn note_use(path: &Path, id: &str) {
+    let at = now();
+    if last_used(path)
+        .get(id)
+        .is_some_and(|seen| at < seen + USE_GRANULARITY)
+    {
+        return;
+    }
+    let Ok(_guard) = lock(path) else { return };
+    let mut used = last_used(path);
+    used.insert(id.to_string(), at);
+    if let Ok(raw) = serde_json::to_vec(&used) {
+        let _ = fs::write(used_path(path), raw);
+    }
+}
+
+/// A printable label of at most 64 characters, safe for logs and terminals.
+fn label(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '(' | ')'))
+        .take(64)
+        .collect()
+}
 
 fn path() -> PathBuf {
     std::env::var_os("LOORS_DATA_DIR")
@@ -69,9 +137,6 @@ fn load(path: &Path) -> Result<Book, String> {
 }
 
 fn save(path: &Path, book: &Book) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
     let tmp = path.with_extension("json.tmp");
     let raw = serde_json::to_vec_pretty(book).map_err(|e| e.to_string())?;
     fs::write(&tmp, raw).map_err(|e| e.to_string())?;
@@ -84,7 +149,7 @@ fn save(path: &Path, book: &Book) -> Result<(), String> {
 }
 
 fn change<T>(path: &Path, edit: impl FnOnce(&mut Book) -> T) -> Result<T, String> {
-    let _guard = LOCK.lock().map_err(|_| "enrollment lock unavailable")?;
+    let _guard = lock(path)?;
     let mut book = load(path)?;
     book.codes.retain(|code| code.expires > now());
     let result = edit(&mut book);
@@ -92,7 +157,17 @@ fn change<T>(path: &Path, edit: impl FnOnce(&mut Book) -> T) -> Result<T, String
     Ok(result)
 }
 
-fn create_in(path: &Path, role: RpcAccess, minutes: u64) -> Result<String, String> {
+fn create_in(
+    path: &Path,
+    role: RpcAccess,
+    name: &str,
+    minutes: u64,
+    days: u64,
+) -> Result<String, String> {
+    let name = label(name);
+    if name.is_empty() {
+        return Err("Say who the code is for: --name \"Ana\"".into());
+    }
     let mut bytes = [0u8; 12];
     getrandom::fill(&mut bytes).map_err(|e| format!("No randomness available: {e}"))?;
     let code: String = bytes
@@ -103,13 +178,15 @@ fn create_in(path: &Path, role: RpcAccess, minutes: u64) -> Result<String, Strin
         book.codes.push(Code {
             hash: hash(&code),
             role: role.as_str().to_string(),
+            name,
+            days: days.clamp(1, 365),
             expires: now() + minutes.clamp(1, 60) * 60,
         })
     })?;
     Ok(code)
 }
 
-fn redeem_in(path: &Path, code: &str) -> Result<Option<(String, String)>, String> {
+fn redeem_in(path: &Path, code: &str, device: &str) -> Result<Option<(String, String)>, String> {
     let wanted = hash(&code.trim().to_ascii_uppercase().replace('-', ""));
     if !load(path)?.codes.iter().any(|c| c.hash == wanted) {
         return Ok(None);
@@ -122,24 +199,34 @@ fn redeem_in(path: &Path, code: &str) -> Result<Option<(String, String)>, String
             id: format!("app-{}", &hash(&token)[..8]),
             hash: hash(&token),
             role: code.role.clone(),
+            name: code.name,
+            device: label(device),
             created: now(),
+            expires: now() + code.days * 86_400,
+            last_used: None,
         });
         Some((token.clone(), code.role))
     })
 }
 
-/// A one-time code for a client that will have `role`.
-pub fn create_code(role: RpcAccess, minutes: u64) -> Result<String, String> {
-    create_in(&path(), role, minutes)
+/// A one-time code for `name`, whose client will have `role` for `days` days.
+pub fn create_code(role: RpcAccess, name: &str, minutes: u64, days: u64) -> Result<String, String> {
+    create_in(&path(), role, name, minutes, days)
 }
 
 /// `(token, role)` when the code is one of ours and still good; it stops working at once.
-pub(super) fn redeem(code: &str) -> Result<Option<(String, String)>, String> {
-    redeem_in(&path(), code)
+pub(super) fn redeem(code: &str, device: &str) -> Result<Option<(String, String)>, String> {
+    redeem_in(&path(), code, device)
 }
 
 pub fn enrolled() -> Result<Vec<Enrolled>, String> {
-    Ok(load(&path())?.tokens)
+    let path = path();
+    let used = last_used(&path);
+    let mut tokens = load(&path)?.tokens;
+    for token in &mut tokens {
+        token.last_used = used.get(&token.id).copied();
+    }
+    Ok(tokens)
 }
 
 pub fn revoke(id: &str) -> Result<bool, String> {
@@ -159,19 +246,32 @@ pub(super) fn authenticate(
     let candidate = header
         .strip_prefix("Bearer ")
         .or_else(|| header.strip_prefix("bearer "))?;
-    let wanted = hash(candidate);
-    let found = load(&path())
-        .ok()?
-        .tokens
-        .into_iter()
-        .find(|t| t.hash == wanted)?;
+    let path = path();
+    let found = valid_in(&path, candidate)?;
+    note_use(&path, &found.id);
+    let device = if found.device.is_empty() {
+        String::new()
+    } else {
+        format!("@{}", found.device)
+    };
     let entry = TokenEntry {
-        id: found.id,
+        // What the audit log and the publishing history show.
+        id: format!("{}{device} ({})", found.name, found.id),
         secret: candidate.to_string(),
         role: RpcAccess::parse(&found.role).ok()?,
     };
     // The same proxy-user and group rules as for a configured token.
     authenticate_request(req, &[entry], default_role)
+}
+
+/// The unexpired, unrevoked token this secret belongs to.
+fn valid_in(path: &Path, secret: &str) -> Option<Enrolled> {
+    let wanted = hash(secret);
+    load(path)
+        .ok()?
+        .tokens
+        .into_iter()
+        .find(|t| t.hash == wanted && now() < t.expires)
 }
 
 #[cfg(test)]
@@ -182,12 +282,27 @@ mod tests {
     fn a_code_works_once_and_nothing_secret_is_written() {
         let dir = tempfile::tempdir().unwrap();
         let book = dir.path().join("enrollments.json");
-        let code = create_in(&book, RpcAccess::Operator, 10).unwrap();
-        assert!(redeem_in(&book, "WRONGCODE234").unwrap().is_none());
+        assert!(create_in(&book, RpcAccess::Operator, "  ", 10, 90).is_err());
+        let code = create_in(&book, RpcAccess::Operator, "Ana", 10, 90).unwrap();
+        assert!(redeem_in(&book, "WRONGCODE234", "pc").unwrap().is_none());
         let typed = format!("{}-{}", &code[..6], code[6..].to_lowercase());
-        let (token, role) = redeem_in(&book, &typed).unwrap().unwrap();
+        let (token, role) = redeem_in(&book, &typed, "laptop\u{1b}[2J")
+            .unwrap()
+            .unwrap();
         assert_eq!(role, "operator");
-        assert!(redeem_in(&book, &code).unwrap().is_none());
+        assert!(redeem_in(&book, &code, "pc").unwrap().is_none());
+        let paired = valid_in(&book, &token).unwrap();
+        assert_eq!(
+            (paired.name.as_str(), paired.device.as_str()),
+            ("Ana", "laptop[2J")
+        );
+        note_use(&book, &paired.id);
+        assert!(last_used(&book).contains_key(&paired.id));
+        change(&book, |b| b.tokens[0].expires = now() - 1).unwrap();
+        assert!(
+            valid_in(&book, &token).is_none(),
+            "an expired token stops working"
+        );
         let written = fs::read_to_string(&book).unwrap();
         assert!(!written.contains(&token) && !written.contains(&code));
     }
