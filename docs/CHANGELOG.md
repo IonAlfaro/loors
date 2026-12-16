@@ -6,6 +6,8 @@ All notable changes to **Loors** are documented in this file.
 
 ### Added
 
+- **Settings → Servers**: add a Loors server (https, or http on this machine), check its version and your role; the token is kept in the system credential store.
+- `loors server enroll` gives a one-time code that pairs the app with a server without copying tokens; `loors server tokens` and `revoke` manage them.
 - Conditions over data (`{{node:Extract.total}} > 1000`) and fields of a step's JSON output (`{{node:Extract.total}}`), with a data/operator/value editor in the Inspector.
 - Failure alerts: a `notify` node marked **Send when the workflow fails** is sent when a run fails.
 - `notify` can send by e-mail (SMTP).

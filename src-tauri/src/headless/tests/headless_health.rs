@@ -552,3 +552,26 @@ pub(super) fn a_users_role_is_capped_by_the_token_the_proxy_uses() {
     );
     assert_eq!(RpcAccess::Full.cap(map.role_for(None)), RpcAccess::ReadOnly);
 }
+
+#[tokio::test]
+async fn the_app_checks_a_server_and_its_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let token = "secret-token-for-the-app";
+    let state = HeadlessState::new(Some(token.to_string()), None);
+    let server = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let state = state.clone();
+            tokio::spawn(async move {
+                let _ = handle_http_connection(stream, state).await;
+            });
+        }
+    });
+
+    let check = crate::servers::probe(&url, token).await.unwrap();
+    assert!(check.same_version);
+    assert!(!check.role.is_empty());
+    let refused = crate::servers::probe(&url, "another-token").await;
+    assert!(refused.unwrap_err().contains("did not accept"));
+    server.abort();
+}

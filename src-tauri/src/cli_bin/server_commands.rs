@@ -363,3 +363,47 @@ pub(super) async fn cmd_status(args: &[String]) -> i32 {
     }
     0
 }
+
+/// `loors server enroll|tokens|revoke`: pairing clients with this machine's server.
+pub(super) fn cmd_server(args: &[String]) -> i32 {
+    use loors_lib::headless::{create_code, enrolled, revoke, RpcAccess};
+    let option = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str)
+    };
+    let result = match args.get(1).map(String::as_str) {
+        Some("enroll") => RpcAccess::parse(option("--role").unwrap_or("operator")).and_then(|role| {
+            let minutes = option("--minutes").and_then(|m| m.parse().ok()).unwrap_or(10);
+            let code = create_code(role, minutes)?;
+            println!(
+                "Pairing code: {code}\nRole: {}. It works once, within {} minutes.\nIn Loors: Settings > Servers > Add server.",
+                role.as_str(),
+                minutes.clamp(1, 60)
+            );
+            Ok(())
+        }),
+        Some("tokens") => enrolled().map(|tokens| {
+            for token in tokens {
+                println!("{}  {}", token.id, token.role);
+            }
+        }),
+        Some("revoke") => match args.get(2) {
+            Some(id) => revoke(id).and_then(|found| {
+                found
+                    .then(|| println!("Revoked {id}"))
+                    .ok_or_else(|| format!("No token named '{id}'"))
+            }),
+            None => Err("Usage: loors server revoke <id>".into()),
+        },
+        _ => Err("Usage: loors server enroll [--role operator|approver|execute|full] [--minutes 10] | tokens | revoke <id>".into()),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("error: {error}");
+            1
+        }
+    }
+}

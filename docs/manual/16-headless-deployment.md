@@ -665,3 +665,10 @@ Collections are declared by the administrator in `<data dir>/rag-collections.jso
 - Calls use the same protections as the HTTP node (no redirects, private and loopback addresses refused unless the collection sets `allowPrivateNetwork`), a 20-second timeout and a 4 MiB answer limit. In `loors test` such a node is answered by a fixture (`output` becomes `{{rag_context}}`).
 
 Not covered: indexing documents into the service (use its own tooling), per-document permissions, pgvector, and the PII filter on retrieved passages.
+
+## Pairing the desktop app
+
+1. On the server, with the same data directory `loors serve` uses: `loors server enroll --role operator` (`approver`, `execute` or `full` for more; `--minutes` up to 60).
+2. In the app: **Settings → Servers → Add server**, with the address and the code.
+
+The code works once. The app receives a token of its own, kept in the system credential store; the server keeps only hashes, in `enrollments.json`. `loors server tokens` lists the paired clients and `loors server revoke <id>` removes one at once. Over a network the address must be `https`, so put `serve` behind a TLS reverse proxy; plain `http` is accepted only for this machine (an SSH tunnel, a local container). A server started without any token (loopback only) asks for none, so pairing changes nothing there.
