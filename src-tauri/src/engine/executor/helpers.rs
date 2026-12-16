@@ -150,6 +150,31 @@ pub(crate) fn expand_env_vars(input: &str) -> String {
     out
 }
 
+/// Renders a setting that may use `${VAR}`. The setting is expanded before the run's data goes
+/// in, so data (an e-mail subject, a model's answer) cannot name an environment variable.
+pub(super) fn render_authored(
+    ctx: &ExecutionContext,
+    template: &str,
+    extra: impl Fn(&str) -> Option<String>,
+) -> String {
+    ctx.render_template_with(&expand_env_vars(template), |name| {
+        extra(name).map(|value| expand_env_vars(&value))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn data_from_the_run_cannot_name_an_environment_variable() {
+    let ctx = ExecutionContext {
+        last_email_subject: "${PATH}".into(),
+        ..Default::default()
+    };
+    let rendered = render_authored(&ctx, "q={{email_subject}}&f={{field}}", |name| {
+        (name == "field").then(|| "${LOORS_UNSET_FOR_TEST}x".to_string())
+    });
+    assert_eq!(rendered, "q=${PATH}&f=x");
+}
+
 pub(super) fn render_with_node_fields(
     template: &str,
     ctx: &ExecutionContext,

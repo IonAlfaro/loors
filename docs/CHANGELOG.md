@@ -19,6 +19,7 @@ All notable changes to **Loors** are documented in this file.
 
 ### Fixed
 
+- In HTTP nodes, `${VAR}` inside data from the run (an e-mail subject, a model's answer) was expanded, so outside text could send an environment variable in a request. Only the node's own settings are expanded now.
 - Running a Slack trigger from Studio started a webhook instead.
 - Variables are filled in one pass: text that arrives from outside (an e-mail, a web page, a model's answer) can no longer pull in other variables or a custom node's settings.
 - A value used in a `shell`, `verifier` or custom command could be run as code (for example an e-mail subject with `$(…)` in it). Such values are now passed as text. To run a value on purpose, write `{{raw:name}}`.

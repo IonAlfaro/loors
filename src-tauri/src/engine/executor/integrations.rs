@@ -24,7 +24,7 @@ where
 {
     let method = config_str(node, "method", "GET").to_uppercase();
     let raw_url = config_str(node, "url", "");
-    let url = expand_env_vars(&ctx.render_template(&raw_url));
+    let url = render_authored(ctx, &raw_url, |_| None);
     let headers_raw = config_str(node, "headersJson", "{}");
     let body_tpl = config_str(node, "bodyTemplate", "");
     let iter = ctx.iteration;
@@ -60,7 +60,8 @@ where
     log(
         iter,
         LogStreamKind::System,
-        format!("HTTP {method} {initial_url}"),
+        // The setting as written, so a key in the address stays out of the log.
+        format!("HTTP {method} {}", ctx.render_template(&raw_url)),
     );
 
     let client = reqwest::Client::builder()
@@ -77,7 +78,7 @@ where
     };
 
     let req_method = reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::GET);
-    let expanded_headers = expand_env_vars(&ctx.render_template(&headers_raw));
+    let expanded_headers = render_authored(ctx, &headers_raw, |_| None);
     let rendered_body = if !body_tpl.trim().is_empty() && method != "GET" && method != "HEAD" {
         Some(ctx.render_template(&body_tpl))
     } else {
