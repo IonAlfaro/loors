@@ -727,4 +727,4 @@ mod sign_in;
 pub use sign_in::{cancel as cancel_sign_in, sign_in, test as test_connection};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

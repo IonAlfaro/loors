@@ -452,6 +452,11 @@
 .mcp-form-advanced .field { margin-top: 8px; }
 .mcp-form-footer { justify-content: flex-end; }
 
+.publish-form { display: grid; gap: 12px; }
+.server-workflows { display: grid; gap: 8px; margin-top: 14px; }
+.server-workflows .mcp-server-meta { flex-basis: 260px; }
+.server-workflows .mcp-server-actions select { width: auto; max-width: 160px; }
+
 .local-model-toolbar { flex-wrap: wrap; }
 .local-model-toolbar .hub-search-box { flex: 1 1 190px; }
 .local-model-toolbar .local-family-filter { flex: 0 1 155px; width: auto; max-width: 100%; }

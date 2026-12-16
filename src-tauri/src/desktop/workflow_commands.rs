@@ -141,6 +141,15 @@ pub(super) async fn test_server(id: String) -> Result<crate::servers::ServerChec
 }
 
 #[tauri::command]
+pub(super) async fn call_server(
+    id: String,
+    command: String,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    crate::servers::call(&id, &command, args).await
+}
+
+#[tauri::command]
 pub(super) async fn delete_server(id: String) -> Result<(), String> {
     crate::servers::delete(&id)
 }

@@ -93,6 +93,8 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
     }
     println!("  Press Ctrl+C or send SIGTERM to stop.");
 
+    super::deployments::restore(&state).await;
+
     resume_interrupted_runs(&state.engine, RuntimeBackendKind::Auto, {
         let st = state.clone();
         Arc::new(move |tab: &str, ev| {

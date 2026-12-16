@@ -3,6 +3,7 @@ import { Suspense, useEffect, useState } from "react";
 import { Background, MiniMap, Panel, ReactFlow } from "@xyflow/react";
 import {
   AlertTriangle,
+  CloudUpload,
   CircleAlert,
   Check,
   Copy,
@@ -32,6 +33,7 @@ import { useGraphStore } from "../store/useGraphStore";
 import { NODE_BLUEPRINTS, isResourceKind, type LoorsNodeKind } from "../types/graph";
 import { useContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { TabAddMenu } from "./TabAddMenu";
+import { PublishModal } from "../components/PublishModal";
 import { PanelToggle } from "../components/PanelToggle";
 import { Inspector, ArchitectChat, edgeTypes, nodeTypes } from "./appShared";
 import type { StudioCtx } from "./useStudioState";
@@ -53,6 +55,7 @@ function useViewportWidth() {
 export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
   const { locale, t, resolvedTheme, fitView, zoomIn, zoomOut, setLauncherOpen, setStudioWelcome, setIoOpen, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, renamingHarness, setRenamingHarness, harnessNotice, setHarnessNotice, canvasZoom, setCanvasZoom, setInspectorEdgeId, closingHarnessId, triggerArmed, quickAdd, setQuickAdd, justSaved, canvasRef, harnessViewports, appMode, draftPersistenceError, rightPanelTab, setRightPanelTab, dimResourceEdges, setDimResourceEdges, selectedNodeId, workflowName, setWorkflowName, nodes, onNodesChange, onEdgesChange, onConnect, addNode, autoLayout, harnessTabs, activeHarnessTabId, switchHarnessTab, savedLibraryName, dirty, pendingGate, setSelectedNodeId, importWorkflow, runStatus, setConsoleOpen, sidebarCollapsed, rightPanelCollapsed, paletteHidden, setBanner, addNodeConnected, focusHarnessNode, displayNodes, displayEdges, readiness, openSetupChecklist, handleRun, handleStop, handleCanvasDrop, handlePaneDoubleClick, isRunning, saveHarness, saveFailure, handleSaveWorkflow, requestHarnessClose, statusCluster, screenToFlowPosition } = ctx;
   const contextMenu = useContextMenu();
+  const [publishing, setPublishing] = useState(false);
   const es = locale === "es";
   const noHarness = harnessTabs.length === 0;
 
@@ -286,6 +289,18 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   {dirty && !justSaved && <span className="harness-save-dot" />}
                 </button>
               )}
+              {!noHarness && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={locale === "es" ? "Publicar en servidor" : "Publish to a server"}
+                  aria-label={locale === "es" ? "Publicar en servidor" : "Publish to a server"}
+                  onClick={() => setPublishing(true)}
+                >
+                  <CloudUpload size={16} />
+                </button>
+              )}
+              {publishing && <PublishModal onClose={() => setPublishing(false)} />}
               {!noHarness && <span className="header-sep" aria-hidden="true" />}
               {noHarness ? null : isRunning || triggerArmed ? (
                 <button type="button" className="btn-danger" onClick={() => void handleStop()}>
