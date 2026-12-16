@@ -2,7 +2,7 @@
 
 ## Desktop app
 
-1. Download the installer for your system from the GitHub Releases page (Windows `.exe`, Linux `.AppImage`/`.deb`/`.rpm`; macOS builds are not published: the app is not signed or notarized by Apple, so see the macOS note in the README for how to open one you built or downloaded as a workflow artifact). Verify the signature; unsigned builds can trigger SmartScreen on Windows.
+1. Install: on Linux and macOS run `curl -fsSL https://github.com/IonAlfaro/loors/releases/latest/download/install.sh | sh`; on Windows run the `.exe` from the GitHub Releases page. The `loors` command then opens the app, or runs a subcommand such as `loors run`.
 2. On the welcome screen choose a model:
    - **Local**: install `llama.cpp` in one click (the GPU is detected), then download a GGUF model or reuse one you have.
    - **API**: **Settings → Providers**, pick a provider, paste a key or server URL and load its models. A key can be `${ENV_VAR}`.
@@ -24,21 +24,21 @@ Ask the **Workflow Designer** tab to build or review a workflow for you; it show
 Build (stable Rust and a C compiler; on Debian install `pkg-config libssl-dev libdbus-1-dev`):
 
 ```powershell
-cargo build --locked --release --no-default-features --bin loors-cli --manifest-path src-tauri/Cargo.toml
+cargo build --locked --release --no-default-features --bin loors --manifest-path src-tauri/Cargo.toml
 ```
 
 Everyday commands:
 
 | Command | Purpose |
 | :--- | :--- |
-| `loors-cli validate <file> [--service] [--json]` | Check a workflow before deploying |
-| `loors-cli run <file> [--workspace --prompt --model --timeout --max-llm-calls --on-human-gate --output --jsonl]` | Run once (CI) |
-| `loors-cli agent "<task>"` | Agent turn from a terminal |
-| `loors-cli up <file>` / `daemon --dir <dir>` | Keep triggered workflows running |
-| `loors-cli serve` | Web panel, API, events, metrics |
-| `loors-cli test <suite>` / `dry-run <file>` | Test without real effects ([chapter 11](11-testing-and-operations.md)) |
-| `loors-cli status` / `workflows` / `models` | Inspect the installation |
-| `loors-cli update [--check]` | Check for a newer release; without `--check`, download, verify (signature and SHA-256) and install it |
+| `loors validate <file> [--service] [--json]` | Check a workflow before deploying |
+| `loors run <file> [--workspace --prompt --model --timeout --max-llm-calls --on-human-gate --output --jsonl]` | Run once (CI) |
+| `loors agent "<task>"` | Agent turn from a terminal |
+| `loors up <file>` / `daemon --dir <dir>` | Keep triggered workflows running |
+| `loors serve` | Web panel, API, events, metrics |
+| `loors test <suite>` / `dry-run <file>` | Test without real effects ([chapter 11](11-testing-and-operations.md)) |
+| `loors status` / `workflows` / `models` | Inspect the installation |
+| `loors update [--check]` | Check for a newer release; without `--check`, download, verify (signature and SHA-256) and install it |
 
 Exit codes: `0` completed, `1` failed or invalid or blocked by a gate policy, `2` a budget or Loop Guard was exhausted, `130` interrupted. `--data-dir <dir>` isolates all state. Full detail: [Headless guide, Commands](16-headless-deployment.md#commands).
 
@@ -46,7 +46,7 @@ Exit codes: `0` completed, `1` failed or invalid or blocked by a gate policy, `2
 
 ```powershell
 $env:LOORS_TOKENS_FILE = "C:\loors\tokens.json"
-loors-cli serve --host 0.0.0.0 --port 7700 --dist .\dist
+loors serve --host 0.0.0.0 --port 7700 --dist .\dist
 ```
 
 1. Put the server behind your internal network or VPN and, ideally, a reverse proxy with TLS.

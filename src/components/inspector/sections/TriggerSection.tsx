@@ -64,9 +64,9 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     Endpoint: <code>POST http://127.0.0.1:{port}/trigger</code>
                     <br />
                     {locale === "es" ? (
-                      <>Requiere cabecera <code>Authorization: Bearer &lt;token&gt;</code>. Se levanta con <strong>Ejecutar</strong> o con <code>loors-cli up</code>.</>
+                      <>Requiere cabecera <code>Authorization: Bearer &lt;token&gt;</code>. Se levanta con <strong>Ejecutar</strong> o con <code>loors up</code>.</>
                     ) : (
-                      <>Requires <code>Authorization: Bearer &lt;token&gt;</code> header. Starts with <strong>Run</strong> or <code>loors-cli up</code>.</>
+                      <>Requires <code>Authorization: Bearer &lt;token&gt;</code> header. Starts with <strong>Run</strong> or <code>loors up</code>.</>
                     )}
                   </div>
                 </>
@@ -136,9 +136,9 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                   </label>
                   <div className="hw-note">
                     {locale === "es" ? (
-                      <>Se ejecutará automáticamente cada {mins} min con <strong>Ejecutar</strong> o <code>loors-cli up</code>.</>
+                      <>Se ejecutará automáticamente cada {mins} min con <strong>Ejecutar</strong> o <code>loors up</code>.</>
                     ) : (
-                      <>Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors-cli up</code>.</>
+                      <>Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors up</code>.</>
                     )}
                   </div>
                 </>
@@ -484,9 +484,9 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                 )}
                 <div className="hw-note">
                   {locale === "es" ? (
-                    <>Lanza este flujo de trabajo como servicio independiente con <code>loors-cli up mi-flujo.loors.json</code> o varios juntos con <code>loors-cli daemon --dir ./flujos de trabajo</code>.</>
+                    <>Lanza este flujo de trabajo como servicio independiente con <code>loors up mi-flujo.loors.json</code> o varios juntos con <code>loors daemon --dir ./flujos de trabajo</code>.</>
                   ) : (
-                    <>Run this workflow as a standalone service with <code>loors-cli up my-workflow.loors.json</code> or multiple together via <code>loors-cli daemon --dir ./harnesses</code>.</>
+                    <>Run this workflow as a standalone service with <code>loors up my-workflow.loors.json</code> or multiple together via <code>loors daemon --dir ./harnesses</code>.</>
                   )}
                 </div>
               </details>

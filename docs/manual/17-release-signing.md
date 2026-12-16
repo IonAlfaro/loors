@@ -49,24 +49,20 @@ signed with the old key that embeds the new public key.
 
 - `validate-tag` fails the release if the variable or secret is missing, or if
   the secret does not match the public key.
-- Desktop installers (Windows `.exe`; Linux `.AppImage`, `.deb` and `.rpm`)
-  are built with `LOORS_UPDATE_PUBKEY` embedded, and
-  standalone pure-headless `loors-cli` archives (`loors-cli-*.tar.gz` on
-  Linux/macOS, `loors-cli-*.zip` on Windows) are built with
-  `--no-default-features` and uploaded to the draft release.
-- `finalize-release` downloads every desktop installer and `loors-cli` archive
-  from the draft release (after Authenticode signing on Windows, when SignPath
-  is configured), generates `SHA256SUMS.txt` over all of them, signs
-  `SHA256SUMS.txt` and the installers the in-app updater downloads (`.exe`,
-  `.AppImage`, `.deb`) with `openssl pkeyutl -sign -rawin`, uploads
-  `SHA256SUMS.txt` and the `.sig` files, and only then publishes the release.
-- macOS is built in CI so a break shows up, but is not published until it has
-  been tested and is signed and notarized.
+- The app is built for Windows (`.exe`), Linux (`.AppImage`) and macOS on Apple
+  Silicon (`.app.tar.gz`, ad-hoc signed, not notarized) with
+  `LOORS_UPDATE_PUBKEY` embedded, and uploaded to a draft release together with
+  `install.sh`. The Linux and macOS downloads are first installed with that
+  script on the build runner.
+- `finalize-release` downloads them from the draft release (after Authenticode
+  signing on Windows, when SignPath is configured), generates `SHA256SUMS.txt`,
+  signs it and the files the updater downloads with
+  `openssl pkeyutl -sign -rawin`, uploads `SHA256SUMS.txt` and the `.sig` files,
+  and only then publishes the release.
 
-## Verifying a standalone `loors-cli` archive
+## Verifying a download by hand
 
-Verify the signed checksum list, then the archive against it (this also
-works for the `.rpm`):
+Verify the signed checksum list, then the file against it:
 
 ```bash
 openssl pkeyutl -verify -pubin -inkey loors-update-pub.pem -rawin \

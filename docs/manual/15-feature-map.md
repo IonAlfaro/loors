@@ -69,9 +69,9 @@ Every capability in the enterprise release line: where to find it, how to enable
 
 | Capability | Where / how | Details |
 | :--- | :--- | :--- |
-| `loors-cli test` with fixtures, cassettes, JUnit | Suite JSON | [11](11-testing-and-operations.md#testing-workflows) |
-| `loors-cli eval`: repetitions, models, pass@k, cost | Eval JSON | [11](11-testing-and-operations.md#measuring-a-workflow-with-eval) |
-| `loors-cli dry-run` | Command | [11](11-testing-and-operations.md#testing-workflows) |
+| `loors test` with fixtures, cassettes, JUnit | Suite JSON | [11](11-testing-and-operations.md#testing-workflows) |
+| `loors eval`: repetitions, models, pass@k, cost | Eval JSON | [11](11-testing-and-operations.md#measuring-a-workflow-with-eval) |
+| `loors dry-run` | Command | [11](11-testing-and-operations.md#testing-workflows) |
 
 ## Research workflows
 

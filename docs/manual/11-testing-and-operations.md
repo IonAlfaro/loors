@@ -2,7 +2,7 @@
 
 ## Testing workflows
 
-`loors-cli test <suite.json> [--junit report.xml] [--only <text>]` runs every case of a suite with **nothing real executed**. Nodes that reach outside the run — model calls, shell and custom commands, git, e-mail, notifications, databases, HTTP requests, document writers, human gates — are answered by *fixtures*. A case costs nothing, answers the same every time, and fails with a message if a node has no fixture instead of running it. Exit code 1 if any case fails.
+`loors test <suite.json> [--junit report.xml] [--only <text>]` runs every case of a suite with **nothing real executed**. Nodes that reach outside the run — model calls, shell and custom commands, git, e-mail, notifications, databases, HTTP requests, document writers, human gates — are answered by *fixtures*. A case costs nothing, answers the same every time, and fails with a message if a node has no fixture instead of running it. Exit code 1 if any case fails.
 
 ```json
 { "name": "Invoices", "workflow": "invoices.loors.json",
@@ -21,7 +21,7 @@ Paths are relative to the suite; nodes are named by id or title.
 - **Fixtures** (`mocks`: node → object, or a list used one per call with the last repeating): `output` (text or JSON), `port`, and per kind `exit_code`/`stderr` (shell), `status` (HTTP), `rows` (database), `approved`/`feedback`/`data` (gate), `passed` (judge), `route` (dispatcher).
 - **Expectations**: `outcome` (default `completed`), `visited`/`notVisited`, `effects.called`/`notCalled`, `output` and `nodes` (each with `contains`, `notContains`, `equals`, `matches`), `maxIterations`. Pure nodes (conditions, validators, transforms, loops, `for_each`) run for real, so the logic is what is tested.
 - **Cassettes**: a case with `"mode": "record"` and a `cassette` path runs live (real model, real effects — use a safe setup) and saves what every effect node produced; cases with a `cassette` and the default `mock` mode replay it, with the case's own `mocks` taking precedence.
-- **Dry run**: `loors-cli dry-run <file> -p "<prompt>"` walks the workflow with effect nodes returning empty results and prints each call it *would* make with variables filled in. Case mode `dryrun` does the same in a suite.
+- **Dry run**: `loors dry-run <file> -p "<prompt>"` walks the workflow with effect nodes returning empty results and prints each call it *would* make with variables filled in. Case mode `dryrun` does the same in a suite.
 
 Effect nodes are the ones that reach outside the run: models, commands, requests, e-mail, databases, gates, documents, and also `verifier`, `kernel` and `knowledge_ingest` (they run commands or fetch pages). A fixture for a `verifier` may set `port` (`pass`, `fail` or `violation`) and `score`; a Select after it then sees that verdict. The attempts of a `parallel_map` are intercepted like any other node.
 
@@ -29,7 +29,7 @@ Not covered: nodes run by a `swarm` (its workers run on other tasks) are not int
 
 ### Measuring a workflow with `eval`
 
-`loors-cli test` checks the wiring with fixtures. To find out how *good* a workflow is, `loors-cli eval <eval.json> [--out report.json] [--min-pass-rate 0.8]` runs it **for real** (models, commands and requests are not mocked, so it costs what a normal run costs), several times for each task and model:
+`loors test` checks the wiring with fixtures. To find out how *good* a workflow is, `loors eval <eval.json> [--out report.json] [--min-pass-rate 0.8]` runs it **for real** (models, commands and requests are not mocked, so it costs what a normal run costs), several times for each task and model:
 
 ```json
 { "name": "Prime search", "workflow": "research.loors.json", "workspace": "fixture",
@@ -38,7 +38,7 @@ Not covered: nodes run by a `swarm` (its workers run on other tasks) are not int
              "expect": { "outcome": "completed", "output": { "contains": "1009" } } }] }
 ```
 
-`expect` takes the same checks as a test case. `workspace` is a folder copied afresh for every run, so runs cannot disturb each other. `models` is optional (the workflow's own model is used); each entry overrides the model of the workflow's local-model and swarm nodes, as `loors-cli run --model` does. The report gives, per model and task, the runs passed, **pass@1** and **pass@n** (the chance that at least one of `k` runs passes, estimated without bias from the `n` runs), average seconds, tokens and cost in USD (from the run history; `n/a` if it is not available), plus a sample of the failures. With `--min-pass-rate` the command exits 1 when the overall pass rate is lower, to gate a CI job.
+`expect` takes the same checks as a test case. `workspace` is a folder copied afresh for every run, so runs cannot disturb each other. `models` is optional (the workflow's own model is used); each entry overrides the model of the workflow's local-model and swarm nodes, as `loors run --model` does. The report gives, per model and task, the runs passed, **pass@1** and **pass@n** (the chance that at least one of `k` runs passes, estimated without bias from the `n` runs), average seconds, tokens and cost in USD (from the run history; `n/a` if it is not available), plus a sample of the failures. With `--min-pass-rate` the command exits 1 when the overall pass rate is lower, to gate a CI job.
 
 Limits: runs are sequential; a judge-model assertion is not available (use a `verifier` or `llm_judge` inside the workflow and check the outcome); a run that sends e-mail, writes to a database or calls an API does so for real, so evaluate workflows that only touch their workspace.
 
