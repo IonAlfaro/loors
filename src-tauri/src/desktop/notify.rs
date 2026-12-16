@@ -51,7 +51,7 @@ pub(super) fn show_toast(app: &AppHandle, toast: &notifications::Toast) {
 $key = 'HKCU:\Software\Classes\AppUserModelId\' + $env:LOORS_TOAST_APPID
 if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
 Set-ItemProperty -Path $key -Name DisplayName -Value 'Loors'
-if ($env:LOORS_TOAST_ICON -and (Test-Path $env:LOORS_TOAST_ICON)) { Set-ItemProperty -Path $key -Name IconUri -Value $env:LOORS_TOAST_ICON; Set-ItemProperty -Path $key -Name IconBackgroundColor -Value 'FF0F172A' }
+if ($env:LOORS_TOAST_ICON -and (Test-Path $env:LOORS_TOAST_ICON)) { Set-ItemProperty -Path $key -Name IconUri -Value $env:LOORS_TOAST_ICON; Set-ItemProperty -Path $key -Name IconBackgroundColor -Value 'FF03051A' }
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
@@ -101,8 +101,7 @@ if ($wav -and (Test-Path $wav)) { try { (New-Object System.Media.SoundPlayer $wa
 fn toast_icon_path() -> Option<std::path::PathBuf> {
     const ICON: &[u8] = include_bytes!("../../icons/icon.png");
     let path = crate::loors_data_dir().join("notification-icon.png");
-    let current = std::fs::metadata(&path).map(|m| m.len() == ICON.len() as u64);
-    if !matches!(current, Ok(true)) {
+    if std::fs::read(&path).as_deref().ok() != Some(ICON) {
         std::fs::create_dir_all(path.parent()?).ok()?;
         std::fs::write(&path, ICON).ok()?;
     }

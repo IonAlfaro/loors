@@ -1609,11 +1609,9 @@
   background: var(--md-outline-variant);
 }
 
-/* Brand mark in the rail: primary ring, neutral core, ember agent */
 :root[data-ui="modern"] .app-rail-brand {
   color: var(--md-primary);
   background: transparent;
-  --logo-core: var(--md-on-surface);
 }
 
 /* Studio nodes: run state. The card styles above set border and shadow, so the
