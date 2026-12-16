@@ -19,9 +19,11 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
 export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], HarnessTabsActions> = (set, get) => ({  createHarnessTab: () => {
     const s = get();
     const savedActive = snapshotActiveTab(s);
-    const updatedTabs = s.harnessTabs.map((t) =>
-      t.id === s.activeHarnessTabId ? savedActive : t
-    );
+    // The example that opens with the app is replaced, not left behind, if nothing touched it.
+    const updatedTabs = s.harnessTabs
+      .map((t) => (t.id === s.activeHarnessTabId ? savedActive : t))
+      .filter((t) => !(t.id === "tab-1" && t.workflowName === "fix-tests-loop"
+        && !t.dirty && !t.savedLibraryName && t.runStatus === "idle"));
     const activeModel = s.activeModelPath.trim();
     const shortModelTitle =
       activeModel.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Model";

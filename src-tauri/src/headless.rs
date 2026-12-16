@@ -33,7 +33,7 @@ use crate::architect::{
 use crate::custom_nodes::{delete_custom_node, list_custom_nodes, save_custom_node, CustomNodeDef};
 use crate::engine::{
     capture_git_diff,
-    executor::{push_live_instruction, validate_workflow_graph},
+    executor::{missing_required_settings, push_live_instruction, validate_workflow_graph},
     types::{EngineEvent, LogStreamKind, RunOutcomeKind},
     EngineManager, HumanDecision, WorkflowGraph,
 };

@@ -69,6 +69,35 @@ pub(crate) fn condition_expression(node: &GraphNode) -> String {
     config_str(node, "expression", "exit_code == 0")
 }
 
+const NUMERIC_CONDITIONS: [&str; 7] = [
+    "exit_code ==",
+    "exit_code !=",
+    "iteration <=",
+    "iteration >=",
+    "iteration ==",
+    "iteration <",
+    "iteration >",
+];
+const TEXT_CONDITIONS: [&str; 3] = [
+    "stdout contains",
+    "stderr contains",
+    "agent_output contains",
+];
+
+/// Whether `evaluate_condition` understands `expr` (blank means the default, `exit_code == 0`).
+pub(crate) fn is_valid_condition(expr: &str) -> bool {
+    let trimmed = expr.trim();
+    trimmed.is_empty()
+        || TEXT_CONDITIONS
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix))
+        || NUMERIC_CONDITIONS.iter().any(|prefix| {
+            trimmed
+                .strip_prefix(prefix)
+                .is_some_and(|rhs| rhs.trim().parse::<i32>().is_ok())
+        })
+}
+
 pub(crate) fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     let trimmed = expr.trim();
     let code = ctx.last_exit_code.unwrap_or(-1);
@@ -96,6 +125,16 @@ pub(crate) fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     if let Some(rhs) = trimmed.strip_prefix("iteration >=") {
         if let Ok(expected) = rhs.trim().parse::<u32>() {
             return ctx.iteration >= expected;
+        }
+    }
+    if let Some(rhs) = trimmed.strip_prefix("iteration >") {
+        if let Ok(expected) = rhs.trim().parse::<u32>() {
+            return ctx.iteration > expected;
+        }
+    }
+    if let Some(rhs) = trimmed.strip_prefix("iteration ==") {
+        if let Ok(expected) = rhs.trim().parse::<u32>() {
+            return ctx.iteration == expected;
         }
     }
     if let Some(rhs) = trimmed.strip_prefix("stdout contains") {
@@ -355,6 +394,11 @@ mod tests {
         ));
         assert!(!evaluate_condition("stderr contains failed", &ctx));
         assert!(!evaluate_condition("unsupported expression", &ctx));
+        assert!(is_valid_condition(""));
+        assert!(is_valid_condition("iteration > 2"));
+        assert!(is_valid_condition("agent_output contains \"DONE\""));
+        assert!(!is_valid_condition("exit_code = 0"));
+        assert!(!is_valid_condition("iteration <= three"));
     }
 
     #[test]

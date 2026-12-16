@@ -4,6 +4,10 @@ import {
   Bot,
   BookOpen,
   Boxes,
+  Braces,
+  ListOrdered,
+  NotebookPen,
+  Workflow,
   CheckCircle2,
   Cpu,
   Database,
@@ -46,6 +50,7 @@ import {
 import { getNodeLabel } from "../../i18n";
 import { arePortsCompatible, getPortLabel, getVisibleNodePorts, PORT_COLORS } from "../nodePorts";
 import { useGraphStore } from "../../store/useGraphStore";
+import { formatDuration } from "../../lib/formatDuration";
 
 export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
   const props = { size: 14, strokeWidth: 1.9 };
@@ -81,15 +86,15 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
     case "loop_guard":
       return <Repeat {...props} />;
     case "for_each":
-      return <Repeat {...props} />;
+      return <ListOrdered {...props} />;
     case "json_validator":
       return <CheckCircle2 {...props} />;
     case "verifier":
       return <ShieldCheck {...props} />;
     case "research_state":
-      return <BookOpen {...props} />;
+      return <NotebookPen {...props} />;
     case "kernel":
-      return <Terminal {...props} />;
+      return <Braces {...props} />;
     case "knowledge_ingest":
       return <BookOpen {...props} />;
     case "data_transform":
@@ -118,7 +123,7 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
     case "swarm":
       return <Users {...props} />;
     case "subgraph":
-      return <Layers {...props} />;
+      return <Workflow {...props} />;
     case "custom":
       return <Wrench {...props} />;
     case "notify":
@@ -154,7 +159,11 @@ export function LoorsNode({ id, data, selected }: NodeProps<LoorsFlowNode>) {
       ? data.config.accent
       : bp.accent;
 
-  const { inputs: visibleInputs, outputs: visibleOutputs } = getVisibleNodePorts(id, data, edges);
+  const durationMs = useGraphStore((s) => s.nodeResults[id]?.durationMs);
+  // Unused resource ports only take room while the node is selected or a cable is being dragged.
+  const { inputs: visibleInputs, outputs: visibleOutputs } = getVisibleNodePorts(id, data, edges, {
+    expanded: Boolean(selected || inspectorSelected || fromHandle),
+  });
   const updateNodeInternals = useUpdateNodeInternals();
   const portLayout = JSON.stringify([visibleInputs.map((p) => p.id), visibleOutputs.map((p) => p.id)]);
   useLayoutEffect(() => { updateNodeInternals(id); }, [id, portLayout, updateNodeInternals]);
@@ -185,6 +194,9 @@ export function LoorsNode({ id, data, selected }: NodeProps<LoorsFlowNode>) {
           <span className="loors-node-title" title={title}>{title}</span>
           {title !== typeLabel && <span className="loors-node-type">{typeLabel}</span>}
         </div>
+        {data.status !== "idle" && data.status !== "running" && durationMs !== undefined && (
+          <span className="loors-node-duration">{formatDuration(durationMs)}</span>
+        )}
         {data.status !== "idle" && (
           <span
             className="loors-node-status"

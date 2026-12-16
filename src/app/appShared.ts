@@ -1,5 +1,6 @@
 import { lazy } from "react";
-import { type NodeTypes } from "@xyflow/react";
+import { type EdgeTypes, type NodeTypes } from "@xyflow/react";
+import { LoopbackEdge } from "../components/nodes/LoopbackEdge";
 import { LoorsNode } from "../components/nodes/LoorsNode";
 
 export const Inspector = lazy(() => import("../components/Inspector").then((module) => ({ default: module.Inspector })));
@@ -9,6 +10,8 @@ export const SettingsModal = lazy(() => import("../components/SettingsModal").th
 export const ModelTuningModal = lazy(() => import("../components/ModelTuningModal").then((module) => ({ default: module.ModelTuningModal })));
 export const ArchitectChat = lazy(() => import("../components/ArchitectChat").then((module) => ({ default: module.ArchitectChat })));
 export const AgentWorkspaceView = lazy(() => import("../components/AgentWorkspaceView").then((module) => ({ default: module.AgentWorkspaceView })));
+
+export const edgeTypes: EdgeTypes = { loopback: LoopbackEdge };
 
 export const nodeTypes: NodeTypes = {
   loorsNode: LoorsNode,

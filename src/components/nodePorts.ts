@@ -11,7 +11,32 @@ export const PORT_COLORS: Record<PortKind, string> = {
   retry: "#4ade80",
 };
 
-export function getVisibleNodePorts(id: string, data: LoorsFlowNode["data"], edges: LoorsFlowEdge[]) {
+const OPTIONAL_INPUTS = new Set(["skill_ref", "mcp_ref", "knowledge_ref", "workspace_ref"]);
+
+/**
+ * Ports to draw for a node. `expanded: false` also hides resource inputs that nothing uses.
+ * Entry and output nodes never show an unused Error port (nor Task Input an unused Flow input).
+ */
+export function getVisibleNodePorts(
+  id: string,
+  data: LoorsFlowNode["data"],
+  edges: LoorsFlowEdge[],
+  { expanded = true }: { expanded?: boolean } = {},
+) {
+  const ports = allVisiblePorts(id, data, edges);
+  const wired = (side: "source" | "target", port: string) => edges.some((edge) =>
+    edge[side] === id && (edge[side === "source" ? "sourceHandle" : "targetHandle"] ?? "exec") === port);
+  const terminal = data.kind === "task_input" || data.kind === "trigger" || data.kind === "output";
+  return {
+    inputs: ports.inputs.filter((port) => {
+      if (data.kind === "task_input" && port.id === "exec") return wired("target", port.id);
+      return expanded || !OPTIONAL_INPUTS.has(port.id) || wired("target", port.id);
+    }),
+    outputs: ports.outputs.filter((port) => !terminal || port.id !== "error" || wired("source", port.id)),
+  };
+}
+
+function allVisiblePorts(id: string, data: LoorsFlowNode["data"], edges: LoorsFlowEdge[]) {
   const { inputs, outputs } = NODE_BLUEPRINTS[data.kind];
   const withImplicitError = (visibleInputs: PortSpec[], visibleOutputs: PortSpec[]) => {
     const hasFlowPort = visibleInputs.some((port) => port.id === "exec") || visibleOutputs.some((port) => port.id === "exec");
