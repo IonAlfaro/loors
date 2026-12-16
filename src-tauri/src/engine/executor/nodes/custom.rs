@@ -205,21 +205,18 @@ pub(in crate::engine::executor) async fn run_custom_node(
 
         "http" => {
             let method = config_str(node, "httpMethod", "POST").to_uppercase();
-            let url = expand_env_vars(&render_with_node_fields(
-                &config_str(node, "httpUrl", ""),
-                ctx,
-                node,
-            ));
-            let headers_raw = expand_env_vars(&render_with_node_fields(
-                &config_str(node, "httpHeaders", "{}"),
-                ctx,
-                node,
-            ));
+            let authored =
+                |template: &str| render_authored(ctx, template, |name| node_field(node, name));
+            let url = authored(&config_str(node, "httpUrl", ""));
+            let headers_raw = authored(&config_str(node, "httpHeaders", "{}"));
             let body = render_with_node_fields(&config_str(node, "httpBody", ""), ctx, node);
             log(
                 iter,
                 LogStreamKind::System,
-                format!("Custom HTTP {method} {url}"),
+                format!(
+                    "Custom HTTP {method} {}",
+                    render_with_node_fields(&config_str(node, "httpUrl", ""), ctx, node)
+                ),
             );
 
             let Ok(client) = reqwest::Client::builder()
