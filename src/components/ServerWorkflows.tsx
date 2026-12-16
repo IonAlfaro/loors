@@ -1,19 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { Pause, Play, Trash2 } from "lucide-react";
-import { invoke } from "../lib/bridge";
 import { useI18n } from "../i18n";
 import { Notice } from "./Notice";
+import { GateCard, type PendingGate } from "./OperatorInbox";
+import { ServerRuns } from "./ServerRuns";
+import { serverCall } from "./serverCall";
 
 export interface PublishedWorkflow {
   id: string;
   name: string;
   state: "active" | "paused";
+  workflowName: string;
+  titles: Record<string, string>;
   activeVersion: number;
   versions: { version: number; note: string; publishedBy: string; publishedAt: number }[];
 }
-
-export const serverCall = <T,>(id: string, command: string, args: object = {}) =>
-  invoke<T>("call_server", { id, command, args });
 
 /** What a server keeps running, with pause, resume, go back to a version and delete. */
 export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; refresh?: number }) {
@@ -23,6 +24,20 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [gates, setGates] = useState<PendingGate[]>([]);
+  const [showing, setShowing] = useState<string | null>(null);
+
+  const loadGates = useCallback(
+    () => serverCall<PendingGate[]>(serverId, "list_pending_gates").then(setGates).catch(() => setGates([])),
+    [serverId],
+  );
+  // A run can be waiting for someone at any moment.
+  useEffect(() => {
+    setGates([]);
+    void loadGates();
+    const timer = window.setInterval(() => void loadGates(), 10_000);
+    return () => window.clearInterval(timer);
+  }, [loadGates]);
 
   const load = useCallback(
     () =>
@@ -51,6 +66,14 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
   return (
     <div className="server-workflows">
       {error && <Notice className="mcp-settings-error">{error}</Notice>}
+      {gates.map((gate) => (
+        <GateCard
+          key={gate.request_id}
+          gate={gate}
+          onDone={() => void loadGates()}
+          resolve={(decision) => serverCall(serverId, "resolve_human_gate", { decision })}
+        />
+      ))}
       {list === null && <p className="mcp-settings-note" role="status">{L("Loading…", "Cargando…")}</p>}
       {list?.length === 0 && !error && <p className="mcp-settings-note">{L("Nothing published on this server yet.", "Este servidor todavía no tiene flujos publicados.")}</p>}
       <ul className="mcp-server-list">
@@ -66,6 +89,9 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
                   </code>
                 </div>
                 <div className="mcp-server-actions">
+                  <button type="button" className="btn-secondary" aria-expanded={showing === item.id} onClick={() => setShowing(showing === item.id ? null : item.id)}>
+                    {L("Runs", "Ejecuciones")}
+                  </button>
                   {item.versions.length > 1 && (
                     <select
                       aria-label={L("Version", "Versión")}
@@ -99,6 +125,7 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
                   )}
                 </div>
               </div>
+              {showing === item.id && <ServerRuns serverId={serverId} workflowName={item.workflowName} titles={item.titles} />}
             </li>
           );
         })}

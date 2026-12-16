@@ -254,7 +254,27 @@ async fn start(state: &Arc<HeadlessState>, id: &str, graph: &Value) -> Result<()
 }
 
 fn summary(d: &Deployment) -> Value {
+    let graph = d
+        .versions
+        .iter()
+        .find(|v| v.version == d.active_version)
+        .map(|v| &v.graph);
+    // Runs are recorded under the graph's name, which publishing may have overridden.
+    let workflow_name = graph.and_then(|g| g.get("name")?.as_str());
+    let titles: serde_json::Map<String, Value> = graph
+        .and_then(|g| g.get("nodes")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            Some((
+                n.get("id")?.as_str()?.to_string(),
+                n.get("data")?.get("title")?.clone(),
+            ))
+        })
+        .collect();
     json!({
+        "workflowName": workflow_name.unwrap_or(&d.name),
+        "titles": titles,
         "id": d.id,
         "name": d.name,
         "state": d.state,

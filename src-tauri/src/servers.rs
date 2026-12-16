@@ -213,6 +213,10 @@ pub async fn call(id: &str, command: &str, args: Value) -> Result<Value, String>
             | "activate_deployment"
             | "pause_deployment"
             | "delete_deployment"
+            | "list_runs"
+            | "get_run_events"
+            | "list_pending_gates"
+            | "resolve_human_gate"
     ) {
         return Err("Not a publishing command".into());
     }
