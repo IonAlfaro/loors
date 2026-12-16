@@ -53,9 +53,26 @@ fn main() {
     }
     #[cfg(all(windows, feature = "desktop"))]
     attach_parent_console();
+    restore_appimage_directory();
     let code = cli_bin::run(std::env::args().skip(1).collect());
     if code != 0 {
         std::process::exit(code);
+    }
+}
+
+/// The AppImage launcher may move into its mounted image before starting the program; relative
+/// paths on the command line mean the folder the command was typed in (`OWD`).
+fn restore_appimage_directory() {
+    let (Some(image), Some(origin)) = (std::env::var_os("APPDIR"), std::env::var_os("OWD")) else {
+        return;
+    };
+    if std::env::current_dir().is_ok_and(|current| current.starts_with(&image)) {
+        if let Err(error) = std::env::set_current_dir(&origin) {
+            eprintln!(
+                "warning: could not return to {}: {error}",
+                origin.to_string_lossy()
+            );
+        }
     }
 }
 

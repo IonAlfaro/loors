@@ -292,18 +292,23 @@ pub(super) async fn cmd_update(args: &[String]) -> i32 {
             return 1;
         }
     };
-    match loors_lib::updater::launch_installer(&installer.path) {
-        Ok(true) => {
+    use loors_lib::updater::InstallOutcome;
+    match loors_lib::updater::launch_installer(&installer.path, false) {
+        Ok(InstallOutcome::Restarting) => {
             // Windows: a detached script waits for this process to exit, installs silently and
             // removes the installer, so the downloaded folder must outlive us.
             let _ = installer.directory.keep();
             println!(
-                "Installing v{}; this finishes after loors exits.",
+                "Installing v{}; this finishes after this command exits.",
                 release.latest_version
             );
             0
         }
-        Ok(false) => {
+        Ok(InstallOutcome::Replaced) => {
+            println!("Updated to v{}.", release.latest_version);
+            0
+        }
+        Ok(InstallOutcome::Manual) => {
             let path = installer.path.clone();
             let _ = installer.directory.keep();
             println!("Verified installer saved to {}", path.display());
