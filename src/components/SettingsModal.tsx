@@ -10,6 +10,7 @@ import {
   Monitor,
   Moon,
   PlugZap,
+  KeyRound,
   Settings,
   Shield,
   ShieldOff,
@@ -26,12 +27,13 @@ import { useI18n, type AppLocale } from "../i18n";
 import { useGraphStore } from "../store/useGraphStore";
 import { useTheme, type ThemePreference } from "../lib/theme";
 import { McpSettingsPanel } from "./McpSettingsPanel";
+import { AccountsSettingsPanel } from "./AccountsSettingsPanel";
 import { WebFetchSettings } from "./WebFetchSettings";
 import { ModelsModal } from "./ModelsModal";
 import { RuntimeModal } from "./RuntimeModal";
 import { UpdateModal, type UpdateCheckResult } from "./UpdateModal";
 
-export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "runtime" | "updates" | "diagnostics";
+export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "accounts" | "runtime" | "updates" | "diagnostics";
 
 type ShellIsolation = "sandbox" | "host" | "strict";
 interface TransferSummary {
@@ -193,6 +195,11 @@ export function SettingsModal({
       id: "mcp",
       label: locale === "es" ? "Servidores MCP" : "MCP Servers",
       icon: <PlugZap size={16} />,
+    },
+    {
+      id: "accounts",
+      label: locale === "es" ? "Cuentas" : "Accounts",
+      icon: <KeyRound size={16} />,
     },
     {
       id: "updates",
@@ -570,6 +577,8 @@ export function SettingsModal({
             )}
 
             {tab === "mcp" && <McpSettingsPanel onNotice={onNotice} />}
+
+            {tab === "accounts" && <AccountsSettingsPanel onNotice={onNotice} />}
 
             {tab === "runtime" && (
               <RuntimeModal open={open} embedded onClose={onClose} />

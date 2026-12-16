@@ -84,6 +84,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
                   <span>{L("OAuth connection (optional)", "Conexión OAuth (opcional)")}</span>
                   <input
                     type="text"
+                    list="loors-accounts"
                     value={String(cfg.connection ?? "")}
                     onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
                   />

@@ -49,6 +49,7 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
                       <span>{label}</span>
                       <input
                         type={type}
+                        list={key === "connection" ? "loors-accounts" : undefined}
                         placeholder={placeholder}
                         value={String(cfg[key] ?? "")}
                         onChange={(e) => updateNodeConfig(node.id, { [key]: type === "number" && e.target.value ? Number(e.target.value) : e.target.value })}

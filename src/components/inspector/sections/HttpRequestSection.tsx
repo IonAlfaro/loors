@@ -36,6 +36,7 @@ export function HttpRequestSection({ ctx }: { ctx: InspectorCtx }) {
               <span>{L("OAuth connection (id from connections.json, optional)", "Conexión OAuth (id de connections.json, opcional)")}</span>
               <input
                 type="text"
+                list="loors-accounts"
                 value={String(cfg.connection ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { connection: e.target.value })

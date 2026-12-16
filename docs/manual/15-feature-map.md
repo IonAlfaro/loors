@@ -97,7 +97,7 @@ Every capability in the enterprise release line: where to find it, how to enable
 
 ## Known limits (by area)
 
-- **Connections**: no authorization-code + PKCE flow; no management screen; no OAuth for the gate e-mail channel.
+- **Connections**: no authorization-code + PKCE flow; no OAuth for the gate e-mail channel.
 - **MCP**: no resumable SSE; sampling and roots ignored.
 - **Gates**: no nested form fields; no delegation or absences; no chat reminders; no per-gate link revocation.
 - **Operators**: no launcher filter, no stop, no file upload input.

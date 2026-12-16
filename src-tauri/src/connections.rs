@@ -6,8 +6,9 @@
 //! for the hosts the connection is allowed to talk to, so a workflow cannot send the token to
 //! another server.
 //!
-//! Grants: `client_credentials` (service identity) and `device_code` (a person authorizes once on
-//! another device; the refresh token then keeps the connection alive). Refresh tokens are kept in
+//! Grants: `client_credentials` (service identity), `authorization_code` (a person signs in in
+//! their browser, see `sign_in`) and `device_code` (they type a code on another device). For the
+//! last two the refresh token keeps the connection alive. Refresh tokens are kept in
 //! the operating system credential store when there is one; there is no plaintext fallback, so on
 //! platforms without a store they live in memory and the person authorizes again after a restart.
 //! Refreshing is single-flight per connection, which matters because providers rotate refresh
@@ -30,8 +31,13 @@ pub struct Connection {
     pub id: String,
     /// `ms365` or `google` fill in endpoints, scope and allowed hosts.
     pub preset: String,
-    /// `client_credentials` or `device_code`.
+    /// `client_credentials`, `authorization_code` or `device_code`.
     pub grant: String,
+    /// What a preset account is for: `mail` (IMAP and SMTP) or, blank, its web APIs.
+    pub service: String,
+    pub auth_url: String,
+    /// The address of the person who signed in, kept to label the account.
+    pub account: String,
     /// Microsoft tenant (id, domain, `organizations` or `common`); `ms365` only.
     pub tenant: String,
     pub token_url: String,
@@ -42,6 +48,29 @@ pub struct Connection {
     pub scope: String,
     /// Hosts the token may be sent to: `graph.microsoft.com` or `*.googleapis.com`.
     pub allowed_hosts: Vec<String>,
+}
+
+/// Grants where a person authorized once and a saved refresh token carries on.
+fn is_person_grant(grant: &str) -> bool {
+    matches!(grant, "authorization_code" | "device_code")
+}
+
+fn find(id: &str) -> Result<Connection, String> {
+    load_connections()?
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| format!("No connection named '{id}'"))
+}
+
+fn remember_account(id: &str, account: &str) -> Result<(), String> {
+    let _guard = CONFIG_LOCK
+        .lock()
+        .map_err(|_| "connections lock unavailable")?;
+    let mut list = load_connections()?;
+    for connection in list.iter_mut().filter(|c| c.id == id) {
+        connection.account = account.to_string();
+    }
+    write_connections(&list)
 }
 
 fn now_secs() -> u64 {
@@ -66,6 +95,9 @@ fn config_path() -> PathBuf {
 
 fn is_env_reference(value: &str) -> bool {
     let inner = value.strip_prefix("${").and_then(|v| v.strip_suffix('}'));
+    if let Some(name) = inner.and_then(|v| v.strip_prefix("secret:")) {
+        return crate::secrets::is_name(name);
+    }
     inner.is_some_and(|name| {
         !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     })
@@ -94,6 +126,14 @@ impl Connection {
         if !id_ok {
             return Err("Connection id must be 1-40 characters of a-z, 0-9, '-' or '_'".into());
         }
+        let mail = self.service == "mail";
+        if !matches!(self.service.as_str(), "" | "api" | "mail") {
+            return Err("service must be mail or api".into());
+        }
+        if mail && (self.preset.is_empty() || !is_person_grant(&self.grant)) {
+            return Err("A mail account needs a preset and a person signing in".into());
+        }
+        let person_scope = |resource: &str| format!("offline_access openid email {resource}");
         match self.preset.trim().to_ascii_lowercase().as_str() {
             "" => {}
             "ms365" => {
@@ -115,6 +155,24 @@ impl Connection {
                 if self.device_url.is_empty() {
                     self.device_url = format!("{base}/devicecode");
                 }
+                if self.auth_url.is_empty() {
+                    self.auth_url = format!("{base}/authorize");
+                }
+                if mail {
+                    // Mail tokens belong to Outlook, not Graph: one token cannot serve both.
+                    if self.scope.is_empty() {
+                        self.scope = person_scope(
+                            "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send",
+                        );
+                    }
+                    if self.allowed_hosts.is_empty() {
+                        self.allowed_hosts =
+                            vec!["outlook.office365.com".into(), "smtp.office365.com".into()];
+                    }
+                }
+                if self.scope.is_empty() && self.grant == "authorization_code" {
+                    self.scope = person_scope("https://graph.microsoft.com/.default");
+                }
                 if self.scope.is_empty() {
                     self.scope = if self.grant == "device_code" {
                         "offline_access https://graph.microsoft.com/.default".into()
@@ -127,6 +185,20 @@ impl Connection {
                 }
             }
             "google" => {
+                if self.auth_url.is_empty() {
+                    self.auth_url = "https://accounts.google.com/o/oauth2/v2/auth".into();
+                }
+                if mail {
+                    if self.scope.is_empty() {
+                        self.scope = "openid email https://mail.google.com/".into();
+                    }
+                    if self.allowed_hosts.is_empty() {
+                        self.allowed_hosts = vec!["imap.gmail.com".into(), "smtp.gmail.com".into()];
+                    }
+                }
+                if self.scope.is_empty() && self.grant == "authorization_code" {
+                    self.scope = "openid email https://www.googleapis.com/auth/drive.file".into();
+                }
                 if self.token_url.is_empty() {
                     self.token_url = "https://oauth2.googleapis.com/token".into();
                 }
@@ -142,8 +214,10 @@ impl Connection {
         if self.grant.is_empty() {
             self.grant = "client_credentials".into();
         }
-        if !matches!(self.grant.as_str(), "client_credentials" | "device_code") {
-            return Err("grant must be client_credentials or device_code".into());
+        if self.grant != "client_credentials" && !is_person_grant(&self.grant) {
+            return Err(
+                "grant must be client_credentials, authorization_code or device_code".into(),
+            );
         }
         if self.client_id.trim().is_empty() {
             return Err("A connection needs a clientId".into());
@@ -168,6 +242,9 @@ impl Connection {
         }
         if self.grant == "device_code" && !url_ok(&self.device_url) {
             return Err("deviceUrl must be an https URL for the device_code grant".into());
+        }
+        if self.grant == "authorization_code" && !url_ok(&self.auth_url) {
+            return Err("authUrl must be an https URL for a browser sign-in".into());
         }
         if self.allowed_hosts.is_empty()
             || self
@@ -227,6 +304,17 @@ pub fn save_connection(connection: Connection) -> Result<Connection, String> {
         .lock()
         .map_err(|_| "connections lock unavailable")?;
     let mut list = load_connections()?;
+    // A token granted for other settings must not carry over to these.
+    let changed = list.iter().any(|old| {
+        old.id == connection.id
+            && (old.client_id != connection.client_id
+                || old.scope != connection.scope
+                || old.token_url != connection.token_url
+                || old.grant != connection.grant)
+    });
+    if changed {
+        crate::secrets::store::remove(&connection.id);
+    }
     list.retain(|c| c.id != connection.id);
     list.push(connection.clone());
     list.sort_by(|a, b| a.id.cmp(&b.id));
@@ -247,7 +335,7 @@ pub fn delete_connection(id: &str) -> Result<bool, String> {
     }
     write_connections(&list)?;
     forget(id);
-    persist::remove(id);
+    crate::secrets::store::remove(id);
     Ok(true)
 }
 
@@ -291,51 +379,6 @@ fn forget(id: &str) {
             map.remove(id);
         }
     }
-}
-
-/// Refresh tokens in the OS credential store (never a plaintext file).
-mod persist {
-    #[cfg(all(not(test), windows))]
-    pub fn write(id: &str, token: &str) {
-        let _ = crate::native_credentials::windows::write(
-            &format!("loors-connection:{id}"),
-            token.as_bytes(),
-        );
-    }
-    #[cfg(all(not(test), windows))]
-    pub fn read(id: &str) -> Option<String> {
-        crate::native_credentials::windows::read(&format!("loors-connection:{id}"))
-            .ok()
-            .flatten()
-            .and_then(|b| String::from_utf8(b).ok())
-    }
-    #[cfg(all(not(test), windows))]
-    pub fn remove(id: &str) {
-        let _ = crate::native_credentials::windows::remove(&format!("loors-connection:{id}"));
-    }
-    #[cfg(all(not(test), target_os = "macos"))]
-    pub fn write(id: &str, token: &str) {
-        let _ = crate::native_credentials::macos::write("loors-connections", id, token.as_bytes());
-    }
-    #[cfg(all(not(test), target_os = "macos"))]
-    pub fn read(id: &str) -> Option<String> {
-        crate::native_credentials::macos::read("loors-connections", id)
-            .ok()
-            .flatten()
-            .and_then(|b| String::from_utf8(b).ok())
-    }
-    #[cfg(all(not(test), target_os = "macos"))]
-    pub fn remove(id: &str) {
-        let _ = crate::native_credentials::macos::remove("loors-connections", id);
-    }
-    #[cfg(any(test, not(any(windows, target_os = "macos"))))]
-    pub fn write(_id: &str, _token: &str) {}
-    #[cfg(any(test, not(any(windows, target_os = "macos"))))]
-    pub fn read(_id: &str) -> Option<String> {
-        None
-    }
-    #[cfg(any(test, not(any(windows, target_os = "macos"))))]
-    pub fn remove(_id: &str) {}
 }
 
 fn http_client() -> Result<reqwest::Client, String> {
@@ -395,7 +438,7 @@ fn apply_token(state: &mut TokenState, id: &str, body: &Value) {
         .filter(|t| !t.is_empty())
     {
         state.refresh_token = Some(refresh.to_string());
-        persist::write(id, refresh);
+        crate::secrets::store::write(id, refresh);
     }
 }
 
@@ -411,8 +454,8 @@ fn base_form(connection: &Connection) -> Vec<(&'static str, String)> {
 async fn obtain(connection: &Connection, state: &mut TokenState) -> Result<(), String> {
     if !state.restored {
         state.restored = true;
-        if connection.grant == "device_code" && state.refresh_token.is_none() {
-            state.refresh_token = persist::read(&connection.id);
+        if is_person_grant(&connection.grant) && state.refresh_token.is_none() {
+            state.refresh_token = crate::secrets::store::read(&connection.id);
         }
     }
     let mut form = base_form(connection);
@@ -427,10 +470,10 @@ async fn obtain(connection: &Connection, state: &mut TokenState) -> Result<(), S
                 apply_token(state, &connection.id, &body);
                 return Ok(());
             }
-            Err(err) if connection.grant == "device_code" => {
+            Err(err) if is_person_grant(&connection.grant) => {
                 // The refresh token was revoked or expired: only a new authorization helps.
                 state.refresh_token = None;
-                persist::remove(&connection.id);
+                crate::secrets::store::remove(&connection.id);
                 return Err(format!(
                     "Connection '{}' needs to be authorized again ({err})",
                     connection.id
@@ -439,7 +482,7 @@ async fn obtain(connection: &Connection, state: &mut TokenState) -> Result<(), S
             Err(_) => form.truncate(base_form(connection).len()),
         }
     }
-    if connection.grant == "device_code" {
+    if is_person_grant(&connection.grant) {
         return Err(format!(
             "Connection '{}' has not been authorized yet",
             connection.id
@@ -518,12 +561,16 @@ pub async fn list_status() -> Result<Vec<ConnectionStatus>, String> {
     for connection in load_connections()? {
         let slot = slot(&connection.id);
         let mut state = slot.state.lock().await;
-        if connection.grant == "device_code" && !state.restored {
+        if is_person_grant(&connection.grant) && !state.restored {
             state.restored = true;
-            state.refresh_token = persist::read(&connection.id);
+            state.refresh_token = crate::secrets::store::read(&connection.id);
         }
         let status = match connection.grant.as_str() {
-            "device_code" if state.refresh_token.is_none() && state.access_token.is_empty() => {
+            grant
+                if is_person_grant(grant)
+                    && state.refresh_token.is_none()
+                    && state.access_token.is_empty() =>
+            {
                 "needs_authorization"
             }
             _ => "ready",
@@ -672,6 +719,12 @@ pub async fn authorize_poll(id: &str) -> Result<DevicePoll, String> {
         Err(err) => Err(format!("Authorization failed: {err}")),
     }
 }
+
+// Signing in needs the person's browser, which only the desktop app has.
+#[cfg(feature = "desktop")]
+mod sign_in;
+#[cfg(feature = "desktop")]
+pub use sign_in::{cancel as cancel_sign_in, sign_in, test as test_connection};
 
 #[cfg(test)]
 mod tests;

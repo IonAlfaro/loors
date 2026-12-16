@@ -304,6 +304,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         <input
                           type="text"
                           placeholder="ms365-mail"
+                          list="loors-accounts"
                           value={String(cfg.connection ?? "")}
                           onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
                         />

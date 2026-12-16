@@ -76,6 +76,72 @@ fn history<T>(
 }
 
 #[tauri::command]
+pub(super) async fn list_connections() -> Result<Vec<crate::connections::ConnectionStatus>, String>
+{
+    crate::connections::list_status().await
+}
+
+#[tauri::command]
+pub(super) async fn save_connection(
+    connection: crate::connections::Connection,
+) -> Result<crate::connections::Connection, String> {
+    crate::connections::save_connection(connection)
+}
+
+#[tauri::command]
+pub(super) async fn delete_connection(id: String) -> Result<bool, String> {
+    crate::connections::delete_connection(&id)
+}
+
+#[tauri::command]
+pub(super) async fn authorize_connection_start(
+    id: String,
+) -> Result<crate::connections::DeviceAuthorization, String> {
+    crate::connections::authorize_start(&id).await
+}
+
+#[tauri::command]
+pub(super) async fn authorize_connection_poll(
+    id: String,
+) -> Result<crate::connections::DevicePoll, String> {
+    crate::connections::authorize_poll(&id).await
+}
+
+#[tauri::command]
+pub(super) async fn sign_in_connection(id: String) -> Result<String, String> {
+    crate::connections::sign_in(&id, super::settings_cmds::open_in_browser).await
+}
+
+#[tauri::command]
+pub(super) async fn cancel_sign_in() {
+    crate::connections::cancel_sign_in();
+}
+
+#[tauri::command]
+pub(super) async fn test_connection(id: String) -> Result<String, String> {
+    crate::connections::test_connection(&id).await
+}
+
+#[tauri::command]
+pub(super) async fn list_secrets() -> Vec<String> {
+    crate::secrets::list()
+}
+
+#[tauri::command]
+pub(super) async fn set_secret(name: String, value: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || crate::secrets::set(&name, &value))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn delete_secret(name: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || crate::secrets::delete(&name))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub(super) async fn list_runs(
     limit: Option<usize>,
 ) -> Result<Vec<crate::runstore::RunRow>, String> {

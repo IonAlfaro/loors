@@ -35,6 +35,7 @@ mod process_guard;
 mod runstore;
 mod runtime;
 mod schema_check;
+mod secrets;
 mod skills;
 mod tools;
 mod triggers;
