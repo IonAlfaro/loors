@@ -720,7 +720,10 @@ pub async fn authorize_poll(id: &str) -> Result<DevicePoll, String> {
     }
 }
 
+// Signing in needs the person's browser, which only the desktop app has.
+#[cfg(feature = "desktop")]
 mod sign_in;
+#[cfg(feature = "desktop")]
 pub use sign_in::{cancel as cancel_sign_in, sign_in, test as test_connection};
 
 #[cfg(test)]
