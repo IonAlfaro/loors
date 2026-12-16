@@ -228,6 +228,42 @@ pub(super) async fn handle_request(
         return Ok(());
     }
 
+    // Pairing has no token yet: the one-time code is the credential.
+    if req.method == "POST" && req.path == "/api/enroll" {
+        let code = serde_json::from_slice::<Value>(&req.body)
+            .ok()
+            .and_then(|v| v.get("code")?.as_str().map(str::to_string))
+            .unwrap_or_default();
+        let redeemed = super::enroll::redeem(&code);
+        let allowed = !matches!(redeemed, Ok(None))
+            || peer_ip.is_some_and(|ip| {
+                state
+                    .auth_failures
+                    .lock()
+                    .map(|mut f| f.record(ip, std::time::Instant::now()))
+                    .unwrap_or(false)
+            });
+        let (status, body) = match redeemed {
+            Ok(Some((token, role))) => (200, json!({"ok":true,"token":token,"role":role})),
+            Ok(None) if allowed => (401, json!({"ok":false,"error":"Unknown or expired code"})),
+            Ok(None) => (429, json!({"ok":false,"error":"Too many attempts"})),
+            Err(error) => (500, json!({"ok":false,"error":error})),
+        };
+        append_audit_event(&AuditRecord {
+            principal: "enrollment",
+            role: "none",
+            peer: &peer_str,
+            method: &req.method,
+            path: &req.path,
+            cmd: Some("enroll"),
+            status,
+            duration_ms: started.elapsed().as_millis() as u64,
+            ok: status == 200,
+        });
+        write_json_opts(out, status, "Enrollment", &body, close_opts).await?;
+        return Ok(());
+    }
+
     // Webhook senders (GitHub, Stripe, a CRM...) cannot carry the panel token: each service
     // checks its own bearer token or HMAC signature.
     if serve_webhook(&mut *out, &peer_str, &req, &started, &state)
@@ -286,7 +322,9 @@ async fn serve_api(
         resp_opts,
         close_opts,
     } = conn;
-    let Some(client) = authenticate_request(req, &state.auth_tokens, state.rpc_access) else {
+    let client = authenticate_request(req, &state.auth_tokens, state.rpc_access)
+        .or_else(|| super::enroll::authenticate(req, state.rpc_access));
+    let Some(client) = client else {
         state
             .metrics
             .auth_failures_total

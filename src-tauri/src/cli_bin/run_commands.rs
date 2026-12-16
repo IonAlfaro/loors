@@ -37,6 +37,7 @@ pub(super) async fn async_main(args: Vec<String>) -> i32 {
         "dry-run" => cmd_dry_run(&args).await,
         "validate" => cmd_validate(&args).await,
         "serve" => cmd_serve(&args).await,
+        "server" => cmd_server(&args),
         "workflows" => cmd_workflows(&args).await,
         "models" => cmd_models(&args).await,
         "status" => cmd_status(&args).await,

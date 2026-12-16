@@ -56,6 +56,7 @@ COMMANDS:
       --json                       Print JSON validation report
 
   serve [OPTIONS]                  Start headless HTTP/1.1 + SSE server, /metrics & Web Panel
+  server enroll|tokens|revoke      Pair the desktop app with this server, list and revoke
       --host <addr>                Bind address (default: 127.0.0.1)
       -p, --port <port>            HTTP port (default: 7700)
       -t, --token <secret>         Bearer auth token (min 32 ASCII chars; or LOORS_TOKEN env)

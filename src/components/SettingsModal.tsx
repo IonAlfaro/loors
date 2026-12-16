@@ -20,6 +20,7 @@ import {
   X,
   Sparkles,
   SquareTerminal,
+  Server,
 } from "lucide-react";
 import { invoke, isTauriDesktop } from "../lib/bridge";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
@@ -28,12 +29,13 @@ import { useGraphStore } from "../store/useGraphStore";
 import { useTheme, type ThemePreference } from "../lib/theme";
 import { McpSettingsPanel } from "./McpSettingsPanel";
 import { AccountsSettingsPanel } from "./AccountsSettingsPanel";
+import { ServersSettingsPanel } from "./ServersSettingsPanel";
 import { WebFetchSettings } from "./WebFetchSettings";
 import { ModelsModal } from "./ModelsModal";
 import { RuntimeModal } from "./RuntimeModal";
 import { UpdateModal, type UpdateCheckResult } from "./UpdateModal";
 
-export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "accounts" | "runtime" | "updates" | "diagnostics";
+export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "accounts" | "servers" | "runtime" | "updates" | "diagnostics";
 
 type ShellIsolation = "sandbox" | "host" | "strict";
 interface TransferSummary {
@@ -200,6 +202,11 @@ export function SettingsModal({
       id: "accounts",
       label: locale === "es" ? "Cuentas" : "Accounts",
       icon: <KeyRound size={16} />,
+    },
+    {
+      id: "servers",
+      label: locale === "es" ? "Servidores" : "Servers",
+      icon: <Server size={16} />,
     },
     {
       id: "updates",
@@ -579,6 +586,8 @@ export function SettingsModal({
             {tab === "mcp" && <McpSettingsPanel onNotice={onNotice} />}
 
             {tab === "accounts" && <AccountsSettingsPanel onNotice={onNotice} />}
+
+            {tab === "servers" && <ServersSettingsPanel onNotice={onNotice} />}
 
             {tab === "runtime" && (
               <RuntimeModal open={open} embedded onClose={onClose} />
