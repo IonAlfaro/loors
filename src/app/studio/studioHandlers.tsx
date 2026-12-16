@@ -84,7 +84,7 @@ export function useStudioHandlers(prev: StudioCore) {
     },
   };
 
-  const handleRun = async (startNodeId?: string, testOnly = false) => {
+  const handleRun = async (startNodeId?: string, testOnly = false, onlyStep?: Record<string, string>) => {
     if (!useGraphStore.getState().activeHarnessTabId) return;
     setBanner(null);
 
@@ -237,6 +237,17 @@ export function useStudioHandlers(prev: StudioCore) {
       }
 
       prepareRun();
+      // "Test this step" runs `startNodeId` alone, with what earlier steps produced before.
+      if (onlyStep && startNodeId) {
+        await invoke<string>("test_step", {
+          graph,
+          backend: selectedBackend,
+          nodeId: startNodeId,
+          outputs: onlyStep,
+          tabId: activeHarnessTabId,
+        });
+        return;
+      }
       await invoke<string>("start_workflow", {
         graph,
         backend: selectedBackend,
@@ -273,8 +284,8 @@ export function useStudioHandlers(prev: StudioCore) {
       setSettingsOpen(true);
     };
     const onRunWorkflow = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ startNodeId?: string }>).detail;
-      void handleRun(detail?.startNodeId);
+      const detail = (ev as CustomEvent<{ startNodeId?: string; onlyStep?: Record<string, string> }>).detail;
+      void handleRun(detail?.startNodeId, false, detail?.onlyStep);
     };
     window.addEventListener("loors:open-models-modal", onOpenModels);
     window.addEventListener("loors:open-runtime-modal", onOpenRuntime);

@@ -1,4 +1,5 @@
 import type { InspectorCtx } from "../nodeView";
+import { DataPicker } from "../DataPicker";
 
 const OPERATORS = ["==", "!=", ">", ">=", "<", "<=", "contains", "is empty", "is not empty"];
 const DATA_CONDITION = /^\{\{([^{}]*)\}\}\s*(==|!=|>=|<=|>|<|contains|is not empty|is empty)?\s*([\s\S]*)$/;
@@ -10,6 +11,9 @@ export function ConditionSection({ ctx }: { ctx: InspectorCtx }) {
   const expression = String(cfg.expression ?? "");
   const [, data = "", operator = "==", value = ""] = DATA_CONDITION.exec(expression.trim()) ?? [];
   const listId = `condition-data-${node.id}`;
+  // A picked reference names the step by its id; say which step that is.
+  const [, ref = "", path = ""] = /^node:([^.]+)\.?(.*)$/.exec(data) ?? [];
+  const source = nodes.find((item) => item.id === ref);
   const write = (nextData: string, nextOperator: string, nextValue: string) => {
     const name = nextData.replace(/[{}]/g, "");
     const tail = nextOperator.startsWith("is ") ? "" : ` ${nextValue}`;
@@ -20,6 +24,7 @@ export function ConditionSection({ ctx }: { ctx: InspectorCtx }) {
       <div className="field">
         <span>{es ? "Dato" : "Data"}</span>
         <input type="text" list={listId} placeholder="node:Extract.total" value={data} onChange={(e) => write(e.target.value, operator, value)} />
+        {source && <small>{source.data.title}{path && ` › ${path}`}</small>}
         <datalist id={listId}>
           {nodes
             .filter((item) => item.id !== node.id)
@@ -33,6 +38,7 @@ export function ConditionSection({ ctx }: { ctx: InspectorCtx }) {
           <input type="text" aria-label={es ? "Valor" : "Value"} placeholder="1000" value={value} onChange={(e) => write(data, operator, e.target.value)} />
         )}
       </div>
+      <DataPicker onPick={(name) => write(name, operator, value)} />
       <div className="field">
         <span>{es ? "Expresión condicional" : "Condition expression"}</span>
         <input type="text" placeholder="exit_code == 0" value={expression} onChange={(e) => updateNodeConfig(node.id, { expression: e.target.value })} />

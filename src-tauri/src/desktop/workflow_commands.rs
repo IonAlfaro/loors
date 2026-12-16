@@ -329,6 +329,45 @@ pub(super) async fn start_workflow(
     Ok(run_id)
 }
 
+/// Runs one step with the data earlier steps produced before, and nothing after it.
+#[tauri::command]
+pub(super) async fn test_step(
+    app: AppHandle,
+    engine: State<'_, EngineManager>,
+    graph: WorkflowGraph,
+    backend: Option<RuntimeBackendKind>,
+    node_id: String,
+    outputs: std::collections::HashMap<String, String>,
+    tab_id: Option<String>,
+) -> Result<String, String> {
+    let tid = tab_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "default".to_string());
+    let emit_tid = tid.clone();
+    let run_id = engine.test_step_in_tab(
+        Some(tid),
+        graph,
+        backend.unwrap_or(RuntimeBackendKind::Auto),
+        node_id,
+        outputs,
+        move |event| {
+            let _ = app.emit(
+                "loors://engine-event",
+                EngineTabEvent {
+                    tab_id: emit_tid.clone(),
+                    event,
+                },
+            );
+        },
+    )?;
+    crate::runstore::run_started_by(
+        &run_id,
+        &format!("studio:{}", engine::gate_audit::local_os_user()),
+    );
+    Ok(run_id)
+}
+
 /// Native dialog for a JSON file to save (`save == true`) or open. The path
 /// is chosen by the user in the OS dialog, never supplied by the webview.
 pub(super) async fn pick_json_file(

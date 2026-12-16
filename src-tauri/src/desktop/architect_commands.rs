@@ -459,6 +459,7 @@ pub(crate) fn run() {
             open_workflow_document,
             ping_engine,
             start_workflow,
+            test_step,
             stop_workflow,
             send_agent_instruction,
             pick_folder,

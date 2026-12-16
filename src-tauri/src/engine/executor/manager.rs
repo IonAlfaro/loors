@@ -58,7 +58,7 @@ impl EngineManager {
     where
         F: Fn(EngineEvent) + Send + Sync + 'static,
     {
-        self.start_run_inner(tab_id, graph, backend, start_node_id, None, emit)
+        self.start_run_inner(tab_id, graph, backend, start_node_id, None, None, emit)
     }
 
     /// Continues an interrupted run from its checkpoint in its own tab slot, keeping `run_id`.
@@ -81,10 +81,12 @@ impl EngineManager {
             backend,
             None,
             Some((run_id, checkpoint)),
+            None,
             emit,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start_run_inner<F>(
         &self,
         tab_id: Option<String>,
@@ -92,6 +94,7 @@ impl EngineManager {
         backend: RuntimeBackendKind,
         start_node_id: Option<String>,
         resume: Option<(String, RunCheckpoint)>,
+        seed: Option<LastRunSnapshot>,
         emit: F,
     ) -> Result<String, String>
     where
@@ -112,7 +115,9 @@ impl EngineManager {
             return Err("Requested start node does not exist".into());
         }
         let fingerprint = graph_fingerprint(&graph)?;
-        let resume_slot = Arc::new(Mutex::new(None));
+        // A step test brings its own context and leaves the tab's remembered run alone.
+        let seeded = seed.is_some();
+        let resume_slot = Arc::new(Mutex::new(seed));
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let gate_slot: GateSlot = Arc::new(Mutex::new(None));
 
@@ -132,7 +137,7 @@ impl EngineManager {
             {
                 let mut cache = self.resume.lock().map_err(|_| "Resume cache poisoned")?;
                 cache.retain(|_, entry| entry.created.elapsed().as_secs() < 1800);
-                if start_node_id.is_some() && !had_active_run {
+                if start_node_id.is_some() && !had_active_run && !seeded {
                     if let Some(entry) = cache
                         .get(&tab_key)
                         .filter(|entry| entry.fingerprint == fingerprint)
@@ -144,23 +149,25 @@ impl EngineManager {
                         }
                     }
                 }
-                if cache.len() >= 16 && !cache.contains_key(&tab_key) {
-                    if let Some(key) = cache
-                        .iter()
-                        .min_by_key(|(_, e)| e.created)
-                        .map(|(k, _)| k.clone())
-                    {
-                        cache.remove(&key);
+                if !seeded {
+                    if cache.len() >= 16 && !cache.contains_key(&tab_key) {
+                        if let Some(key) = cache
+                            .iter()
+                            .min_by_key(|(_, e)| e.created)
+                            .map(|(k, _)| k.clone())
+                        {
+                            cache.remove(&key);
+                        }
                     }
+                    cache.insert(
+                        tab_key.clone(),
+                        ResumeEntry {
+                            fingerprint,
+                            created: std::time::Instant::now(),
+                            slot: resume_slot.clone(),
+                        },
+                    );
                 }
-                cache.insert(
-                    tab_key.clone(),
-                    ResumeEntry {
-                        fingerprint,
-                        created: std::time::Instant::now(),
-                        slot: resume_slot.clone(),
-                    },
-                );
             }
             guard.insert(
                 tab_key.clone(),
