@@ -1050,44 +1050,142 @@
   padding: 8px;
 }
 
-.terminal-card {
+/* A terminal stays dark in the light theme too. */
+.terminal-window {
+  --term-bg: #0d1117;
+  --term-bar: #161b22;
+  --term-text: #d6deeb;
+  --term-dim: #7d8590;
+  --term-green: #3fb950;
+  --term-red: #ff7b72;
+  --term-amber: #e3b341;
   flex-shrink: 0;
-  border: 1px solid var(--border);
+  overflow: hidden;
+  border: 1px solid #30363d;
   border-radius: 8px;
+  background: var(--term-bg);
+  color: var(--term-text);
+  font-family: ui-monospace, "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
 }
 
-.terminal-card summary {
+.terminal-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
-  cursor: pointer;
-  font-size: 11.5px;
+  padding: 5px 8px;
+  background: var(--term-bar);
+  font-size: 11px;
 }
 
-.terminal-card summary code {
+.terminal-toggle {
+  display: flex;
   flex: 1;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
-.terminal-state,
-.terminal-elapsed {
+.terminal-chevron {
   flex-shrink: 0;
-  color: var(--muted);
+  color: var(--term-dim);
+  transition: transform 0.12s;
 }
 
-.terminal-state.is-running,
-.terminal-state.is-ok {
-  color: var(--text);
-  font-weight: 600;
+.terminal-toggle[aria-expanded="true"] .terminal-chevron {
+  transform: rotate(90deg);
 }
 
-.terminal-state.is-failed {
-  color: var(--danger, #e5484d);
-  font-weight: 600;
+.terminal-led {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--term-red);
 }
 
-.terminal-output,
+.terminal-window.is-running .terminal-led {
+  background: var(--term-amber);
+}
+
+.terminal-window.is-ok .terminal-led {
+  background: var(--term-green);
+}
+
+.terminal-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-meta {
+  flex-shrink: 0;
+  color: var(--term-dim);
+}
+
+.terminal-action {
+  display: inline-flex;
+  flex-shrink: 0;
+  padding: 3px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--term-dim);
+  cursor: pointer;
+}
+
+.terminal-action:hover {
+  background: #30363d;
+  color: var(--term-text);
+}
+
+.terminal-screen {
+  max-height: 300px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-top: 1px solid #30363d;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.terminal-command {
+  color: var(--term-green);
+}
+
+.terminal-stderr {
+  color: var(--term-red);
+}
+
+.terminal-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 13px;
+  background: var(--term-text);
+  animation: terminal-blink 1s steps(1) infinite;
+  vertical-align: text-bottom;
+}
+
+@keyframes terminal-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-cursor {
+    animation: none;
+  }
+}
+
 .agent-bg-notice pre {
   max-height: 260px;
   overflow: auto;

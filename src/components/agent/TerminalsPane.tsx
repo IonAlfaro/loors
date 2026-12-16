@@ -1,7 +1,72 @@
-import { useEffect, useState } from "react";
-import { Square, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChevronRight, Square, X } from "lucide-react";
 import { invoke } from "../../lib/bridge";
 import type { BgTask } from "./backgroundTasks";
+
+/** Colour and cursor sequences; the pane shows plain text. */
+// eslint-disable-next-line no-control-regex -- matching the escape character is the point
+const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*\u0007|[@-_])/g;
+const STDERR = "[stderr] ";
+
+function TerminalCard({ task, es, onStop, onDismiss }: {
+  task: BgTask;
+  es: boolean;
+  onStop: () => void;
+  onDismiss: () => void;
+}) {
+  // A running command starts open; after that the user decides.
+  const [open, setOpen] = useState(task.running);
+  const screen = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const node = screen.current;
+    if (node && follow.current) node.scrollTop = node.scrollHeight;
+  }, [task.output, open]);
+
+  const state = task.running ? "is-running" : task.exitCode === 0 ? "is-ok" : "is-failed";
+  const status = task.running
+    ? (es ? "en marcha" : "running")
+    : task.exitCode === null ? (es ? "detenido" : "stopped") : `exit ${task.exitCode}`;
+  const lines = task.output ? task.output.replace(ANSI, "").split("\n") : [];
+
+  return (
+    <section className={`terminal-window ${state}`}>
+      <header className="terminal-bar">
+        <button type="button" className="terminal-toggle" aria-expanded={open} title={task.command} onClick={() => setOpen(!open)}>
+          <ChevronRight size={12} className="terminal-chevron" />
+          <span className="terminal-led" aria-hidden="true" />
+          <span className="terminal-title">{task.command}</span>
+        </button>
+        <span className="terminal-meta tabular-nums">{status} · {task.elapsedSecs}s</span>
+        {task.running ? (
+          <button type="button" className="terminal-action" title={es ? "Detener" : "Stop"} aria-label={es ? "Detener" : "Stop"} onClick={onStop}>
+            <Square size={11} />
+          </button>
+        ) : (
+          <button type="button" className="terminal-action" title={es ? "Quitar de la lista" : "Remove from the list"} aria-label={es ? "Quitar de la lista" : "Remove from the list"} onClick={onDismiss}>
+            <X size={12} />
+          </button>
+        )}
+      </header>
+      {open && (
+        <div
+          className="terminal-screen"
+          ref={screen}
+          onScroll={(event) => {
+            const node = event.currentTarget;
+            follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
+          }}
+        >
+          <div className="terminal-command"><span aria-hidden="true">$ </span>{task.command}</div>
+          {lines.map((line, index) => line.startsWith(STDERR)
+            ? <div key={index} className="terminal-stderr">{line.slice(STDERR.length)}</div>
+            : <div key={index}>{line || " "}</div>)}
+          {task.running && <span className="terminal-cursor" aria-hidden="true" />}
+        </div>
+      )}
+    </section>
+  );
+}
 
 /** The commands the agent left running in the background, with their output. */
 export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale: string }) {
@@ -45,44 +110,13 @@ export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale
         </button>
       )}
       {[...tasks].reverse().map((task) => (
-        <details key={task.id} className="terminal-card" open={task.running || undefined}>
-          <summary>
-            <span className={`terminal-state ${task.running ? "is-running" : task.exitCode === 0 ? "is-ok" : "is-failed"}`}>
-              {task.running ? (es ? "En marcha" : "Running") : task.exitCode === null ? (es ? "Detenido" : "Stopped") : `exit ${task.exitCode}`}
-            </span>
-            <code className="truncate-text" title={task.command}>{task.command}</code>
-            <span className="terminal-elapsed tabular-nums">{task.elapsedSecs}s</span>
-            {!task.running && (
-              <button
-                type="button"
-                className="icon-btn"
-                title={es ? "Quitar de la lista" : "Remove from the list"}
-                aria-label={es ? "Quitar de la lista" : "Remove from the list"}
-                onClick={(event) => {
-                  event.preventDefault();
-                  dismiss(task.id);
-                }}
-              >
-                <X size={12} />
-              </button>
-            )}
-            {task.running && (
-              <button
-                type="button"
-                className="icon-btn"
-                title={es ? "Detener" : "Stop"}
-                aria-label={es ? "Detener" : "Stop"}
-                onClick={(event) => {
-                  event.preventDefault();
-                  void invoke("stop_bg_task", { sessionId, taskId: task.id });
-                }}
-              >
-                <Square size={12} />
-              </button>
-            )}
-          </summary>
-          <pre className="terminal-output">{task.output || (es ? "(sin salida todavía)" : "(no output yet)")}</pre>
-        </details>
+        <TerminalCard
+          key={task.id}
+          task={task}
+          es={es}
+          onStop={() => void invoke("stop_bg_task", { sessionId, taskId: task.id })}
+          onDismiss={() => dismiss(task.id)}
+        />
       ))}
     </div>
   );
