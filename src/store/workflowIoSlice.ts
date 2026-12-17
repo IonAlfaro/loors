@@ -34,7 +34,14 @@ export const createWorkflowIoSlice: StateCreator<GraphStoreState, [], [], Workfl
     const resolvedLib = opts?.preserveLibraryLink
       ? (libraryName ?? get().savedLibraryName ?? null)
       : (libraryName ?? null);
-    const nextNodes = (file.nodes || []).map((n) => {
+    // Only publishing puts a sub-workflow inside its step; a file must not carry steps that
+    // the editor does not show.
+    const nodes = (file.nodes || []).map((n) => {
+      if (!n.data?.config || !("workflowGraph" in n.data.config)) return n;
+      const { workflowGraph: _carried, ...config } = n.data.config;
+      return { ...n, data: { ...n.data, config } };
+    });
+    const nextNodes = nodes.map((n) => {
       const explicitModelPath = String(n.data?.config?.modelPath ?? "").trim();
       const shouldOverrideModel =
         !opts?.preserveModels &&

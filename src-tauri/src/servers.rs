@@ -205,7 +205,7 @@ pub async fn test(id: &str) -> Result<ServerCheck, String> {
 }
 
 /// Runs one publishing command on a saved server with its stored token.
-pub async fn call(id: &str, command: &str, args: Value) -> Result<Value, String> {
+pub async fn call(id: &str, command: &str, mut args: Value) -> Result<Value, String> {
     if !matches!(
         command,
         "list_deployments"
@@ -222,6 +222,12 @@ pub async fn call(id: &str, command: &str, args: Value) -> Result<Value, String>
             | "delete_secret"
     ) {
         return Err("Not a publishing command".into());
+    }
+    // The server does not have this machine's files: send the sub-workflows inside the graph.
+    if command == "publish_deployment" {
+        if let Some(graph) = args.get_mut("graph") {
+            crate::engine::subflows::embed(graph)?;
+        }
     }
     let server = list()?
         .into_iter()
