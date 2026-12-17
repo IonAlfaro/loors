@@ -63,6 +63,7 @@ pub(super) async fn deliver(
         "telegram" => job.telegram().await,
         "slack" => job.slack().await,
         "discord" => job.discord().await,
+        "teams" => job.teams().await,
         "email" => job.email().await,
         _ => job.generic_webhook().await,
     }
@@ -265,6 +266,25 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
         }
     }
 
+    /// The "Workflows" webhook of a Teams channel or chat, which takes an Adaptive Card.
+    async fn teams(&self) {
+        if self
+            .webhook_allowed(
+                "Notify Teams skipped: webhookUrl is missing.",
+                "Notify Teams blocked by SSRF policy",
+            )
+            .await
+        {
+            self.post_webhook(
+                teams_card(&self.graph.name, &self.message),
+                "Notification sent to Teams.",
+                "Teams Webhook returned HTTP",
+                "Could not send to Teams",
+            )
+            .await;
+        }
+    }
+
     /// Sent over SMTP with the same settings as the `email` node.
     async fn email(&self) {
         match self.send_email().await {
@@ -338,11 +358,58 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
     }
 }
 
+/// One text block per line: Teams does not keep single line breaks inside one. The message is
+/// cut to stay under the 28 KB a Teams message may have.
+fn teams_card(title: &str, message: &str) -> serde_json::Value {
+    let mut body = vec![serde_json::json!(
+        {"type": "TextBlock", "text": title, "weight": "Bolder", "wrap": true}
+    )];
+    let mut spaced = false;
+    for line in truncate(message, 8_000).lines().take(200) {
+        if line.trim().is_empty() {
+            spaced = true;
+            continue;
+        }
+        body.push(serde_json::json!({
+            "type": "TextBlock",
+            "text": line,
+            "wrap": true,
+            "spacing": if spaced { "Medium" } else { "None" }
+        }));
+        spaced = false;
+    }
+    serde_json::json!({
+        "type": "message",
+        "attachments": [{
+            "contentType": "application/vnd.microsoft.card.adaptive",
+            "content": {
+                "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                "type": "AdaptiveCard",
+                "version": "1.4",
+                "body": body
+            }
+        }]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::RefCell;
+
+    #[test]
+    fn a_teams_card_keeps_the_lines_of_the_message() {
+        let card = teams_card("Daily", "first\nsecond\n\nthird");
+        let body = card["attachments"][0]["content"]["body"]
+            .as_array()
+            .unwrap();
+        let texts: Vec<&str> = body.iter().filter_map(|b| b["text"].as_str()).collect();
+        assert_eq!(texts, ["Daily", "first", "second", "third"]);
+        assert_eq!(body[3]["spacing"], "Medium");
+        let long = teams_card("t", &"x\n".repeat(50_000));
+        assert!(long.to_string().len() < 28_000);
+    }
 
     #[tokio::test]
     async fn notify_without_credentials_skips_external_io_and_continues() {
