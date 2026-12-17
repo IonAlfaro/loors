@@ -1031,3 +1031,8 @@
 .server-secrets li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .server-secret-form { display: flex; flex-wrap: wrap; gap: 8px; }
 .server-secret-form input { flex: 1 1 140px; min-width: 0; }
+
+.server-changes { display: grid; gap: 8px; margin-top: 8px; }
+.server-changes ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.server-changes li { overflow-wrap: anywhere; }
+.server-changes-pick { display: flex; align-items: center; gap: 8px; }

@@ -11,6 +11,7 @@ All notable changes to **Loors** are documented in this file.
 - Publishing with the `deploy` role is limited to steps that do not run programs or write files, unless the server runs them sandboxed (`LOORS_REQUIRE_ISOLATED_TOOLS=1`).
 - From the app you can see the runs of what a server publishes and answer its pending approvals.
 - The Inspector lists what earlier steps produced in the last run; pick a value to use it in a condition or a text without writing `{{…}}`.
+- Compare two published versions of a workflow from the app.
 - Publishing a workflow sends its sub-workflows with it, so they run on the server.
 - A sub-workflow chosen from the library no longer fails for being outside the workspace.
 - Secrets of a server can be set and removed from the app (never read back). A server without a system credential store keeps them encrypted with the key in `LOORS_SECRET_KEY_FILE`.

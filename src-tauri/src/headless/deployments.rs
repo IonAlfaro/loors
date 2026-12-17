@@ -324,6 +324,26 @@ pub(super) async fn list() -> Result<Value, String> {
     Ok(Value::Array(load()?.iter().map(summary).collect()))
 }
 
+pub(super) async fn compare(args: &Value) -> Result<Value, String> {
+    let id = get_str(args, &["id"]);
+    let _guard = LOCK.lock().await;
+    let list = load()?;
+    let deployment = list
+        .iter()
+        .find(|d| d.id == id)
+        .ok_or("No such published workflow.")?;
+    let graph = |key: &str| {
+        let number = args.get(key).and_then(Value::as_u64);
+        deployment
+            .versions
+            .iter()
+            .find(|v| Some(u64::from(v.version)) == number)
+            .map(|v| &v.graph)
+            .ok_or("No such version.")
+    };
+    Ok(super::compare::diff(graph("from")?, graph("to")?))
+}
+
 /// Publishes a new version and switches to it. If it cannot start, the previous one stays.
 pub(super) async fn publish(
     state: &Arc<HeadlessState>,
