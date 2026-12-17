@@ -3,6 +3,7 @@ import { Pause, Play, Trash2 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { Notice } from "./Notice";
 import { GateCard, type PendingGate } from "./OperatorInbox";
+import { ServerChanges } from "./ServerChanges";
 import { ServerRuns } from "./ServerRuns";
 import { ServerSecrets } from "./ServerSecrets";
 import { serverCall } from "./serverCall";
@@ -27,6 +28,7 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
   const [busy, setBusy] = useState(false);
   const [gates, setGates] = useState<PendingGate[]>([]);
   const [showing, setShowing] = useState<string | null>(null);
+  const [comparing, setComparing] = useState<string | null>(null);
 
   const loadGates = useCallback(
     () => serverCall<PendingGate[]>(serverId, "list_pending_gates").then(setGates).catch(() => setGates([])),
@@ -94,6 +96,11 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
                     {L("Runs", "Ejecuciones")}
                   </button>
                   {item.versions.length > 1 && (
+                    <button type="button" className="btn-secondary" aria-expanded={comparing === item.id} onClick={() => setComparing(comparing === item.id ? null : item.id)}>
+                      {L("Changes", "Cambios")}
+                    </button>
+                  )}
+                  {item.versions.length > 1 && (
                     <select
                       aria-label={L("Version", "Versión")}
                       disabled={busy}
@@ -126,6 +133,7 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
                   )}
                 </div>
               </div>
+              {comparing === item.id && <ServerChanges serverId={serverId} workflow={item} />}
               {showing === item.id && <ServerRuns serverId={serverId} workflowName={item.workflowName} titles={item.titles} />}
             </li>
           );

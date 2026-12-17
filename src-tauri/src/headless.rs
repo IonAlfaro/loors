@@ -1,5 +1,6 @@
 mod audit;
 mod auth;
+mod compare;
 mod deployments;
 mod enroll;
 mod http;
