@@ -731,6 +731,8 @@ All but the list need the `deploy` or `full` role. A client without `full` can o
 
 A workflow with **Sub-workflow** steps is published with those files inside it, so publish again after changing one. Without the `full` role, their steps follow the same rules as the main workflow.
 
+Picking another **Active** version asks for confirmation before the server switches.
+
 **Changes** compares two versions: steps added and removed, settings before and after, and connections. Values that look like credentials are shown as `••••`.
 
 ### Secrets on a server
