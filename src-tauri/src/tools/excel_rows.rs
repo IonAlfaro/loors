@@ -166,6 +166,8 @@ fn edit_file(
         }
     }
     out.finish().map_err(|e| cannot(&e))?;
+    // Windows does not let a file that is still open be replaced.
+    drop(archive);
     std::fs::set_permissions(staged.path(), meta.permissions()).map_err(|e| cannot(&e))?;
     staged.persist(file).map_err(|e| {
         format!(
