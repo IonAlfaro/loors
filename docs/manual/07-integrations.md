@@ -75,6 +75,10 @@ A webhook trigger has its own listener (`webhookHost`/`webhookPort`) with a Bear
 
 The `email` node fetches (IMAP), sends (SMTP) or drafts. The e-mail trigger works in `webhook`, `poll_api` or `imap` mode, with `allowedSenders` and message-id de-duplication. Use `connection` for OAuth. Gate notification e-mails are configured on the gate ([chapter 8](08-human-gates.md)).
 
+## Microsoft Teams
+
+`notify` with `channel: teams` posts a card to a channel or chat. In Teams open the channel's menu → **Workflows** → "Post to a channel when a webhook request is received", and put the address it gives in `webhookUrl`. Anyone with that address can post there, so keep it as a secret (`${secret:teams}`). It also works as a failure alert (`onFailure`). The message is cut at 8,000 characters.
+
 ## HTTP requests
 
 `http_request` and `notify` (Discord, webhook) validate every URL, DNS answer and redirect (up to 5 hops) against loopback, private, link-local/IMDS, CGNAT and internal names, strip `Authorization` across redirects and cap responses at 8 MiB. `allowPrivateNetwork` (per node) or `LOORS_HTTP_ALLOW_PRIVATE=1` allows internal targets; `LOORS_HTTP_BLOCK_PRIVATE=1` forbids them everywhere.
