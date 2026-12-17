@@ -8,7 +8,7 @@ In the app, add them under **Settings → Accounts**, choose what each is for (m
 
 Passwords and keys can be saved by name on the same screen and written as `${secret:name}` wherever a node setting accepts `${VAR}`. They are stored in the system credential store, and only what you type into a setting is expanded, never data produced by the run. MCP server settings do not read named secrets yet.
 
-Connections live in `connections.json` in the data directory and hold no secrets: `clientSecret` must be `${ENV_VAR}`.
+Connections live in `connections.json` in the data directory and hold no secrets: `clientSecret` must be `${secret:name}` or `${ENV_VAR}`.
 
 | Key | Meaning |
 | :--- | :--- |
@@ -19,11 +19,36 @@ Connections live in `connections.json` in the data directory and hold no secrets
 | `tokenUrl`, `deviceUrl`, `clientId`, `clientSecret`, `scope` | Provider settings (plain `http` for loopback only) |
 | `allowedHosts` | Hosts that may receive the token: exact names or `*.suffix`. Required; a bare `*` is refused |
 
-RPCs: `list_connections` (approver and up), `save_connection`, `delete_connection`, `authorize_connection_start`, `authorize_connection_poll` (full only). For `device_code`, `authorize_connection_start` returns a code and URL for the person; `authorize_connection_poll` completes it.
+RPCs: `list_connections` (approver and up), `save_connection`, `delete_connection`, `authorize_connection_start`, `authorize_connection_poll` (`deploy` and up; without `full` an existing account cannot be changed). For `device_code`, `authorize_connection_start` returns a code and URL for the person; `authorize_connection_poll` completes it.
 
-Security: the token goes only to `allowedHosts` and never after a redirect to another host; refreshes are single-flight per connection and happen 60 s before expiry; a `401` invalidates the cached token and retries once; refresh tokens are kept only in the OS credential store (Windows, macOS) — where none exists they stay in memory and the connection must be authorised again after a restart.
+Security: the token goes only to `allowedHosts` and never after a redirect to another host; refreshes are single-flight per connection and happen 60 s before expiry; a `401` invalidates the cached token and retries once; refresh tokens are kept in the OS credential store, or encrypted with `LOORS_SECRET_KEY_FILE` on a server without one ([chapter 16](16-headless-deployment.md)) — with neither they stay in memory and the account must be authorised again after a restart.
 
-Not covered yet: the authorization-code + PKCE flow, a management screen (use JSON or the RPCs).
+### Registering the application
+
+Each organisation registers Loors once, as its own application; then people only sign in. Menu names are those of the providers' portals and may change. These steps have not yet been tried against a real Microsoft 365 or Google account.
+
+**Microsoft 365** ([entra.microsoft.com](https://entra.microsoft.com); in many organisations only an administrator can do this)
+
+1. **App registrations → New registration.** Name it Loors and keep "Accounts in this organizational directory only".
+2. **Authentication → Add a platform → Mobile and desktop applications**, with the redirect URI `http://localhost`.
+3. On the same page, turn on **Allow public client flows** if anyone signs in with a code (a server always does).
+4. **API permissions → Add a permission**, all *delegated*:
+   - Mail: `IMAP.AccessAsUser.All` and `SMTP.Send` (Office 365 Exchange Online), with `offline_access`, `openid` and `email`.
+   - Files and data: `Files.ReadWrite.All` and `Sites.ReadWrite.All` (Microsoft Graph). Ask for less if the workflows need less.
+
+   An administrator may have to press **Grant admin consent**.
+5. From **Overview**, copy the **Application (client) ID** and the **Directory (tenant) ID** into the account in Loors.
+
+For mail, the mailbox must also allow IMAP and authenticated SMTP.
+
+**Google** ([console.cloud.google.com](https://console.cloud.google.com))
+
+1. Create a project, and under **APIs & Services → Library** enable what will be used (Gmail, Drive, Sheets).
+2. Fill in the **OAuth consent screen**. While it is in testing, add each person as a *test user*; their sign-in then expires after 7 days. A Workspace organisation can choose *Internal* instead.
+3. **Credentials → Create credentials → OAuth client ID → Desktop app.**
+4. In Loors, save the client secret under **Settings → Accounts → secrets** (for example `google-client`), and add the account with the client ID and `${secret:google-client}`.
+
+Google does not allow mail access with a code, so a server cannot use a Google mail account this way.
 
 ### E-mail with OAuth (XOAUTH2)
 
