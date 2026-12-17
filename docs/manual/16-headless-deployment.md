@@ -746,6 +746,10 @@ export LOORS_SECRET_KEY_FILE=/etc/loors/secret.key
 
 The values are then stored in `vault.json` in the data directory, encrypted with AES-256-GCM. Back the key up apart from the data: without it they cannot be recovered.
 
+### Accounts on a server
+
+**Accounts**, next to Secrets, adds and authorizes the accounts the server signs in with. A server has no browser to return to, so it can only use an application's own credentials or a code typed on another device. The client secret is a `${secret:name}`. Without the `full` role an existing account cannot be changed: delete it and add it again. Google does not allow mail access with a code.
+
 Each new pairing is written to the audit log and to the server's output.
 
 Publishing is refused while the server lacks a secret, environment variable, signed-in account, absolute workspace folder or sub-workflow file the graph names. The last 20 versions are kept in `deployments.json` in the data directory, readable only by the service user. The graph is stored as published, so write credentials as `${secret:name}` or `${ENV_VAR}`, not as literal values.

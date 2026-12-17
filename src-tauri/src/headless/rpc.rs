@@ -156,6 +156,10 @@ impl RpcAccess {
                     | "list_secrets"
                     | "set_secret"
                     | "delete_secret"
+                    | "save_connection"
+                    | "delete_connection"
+                    | "authorize_connection_start"
+                    | "authorize_connection_poll"
             )
         {
             return true;
@@ -464,6 +468,13 @@ pub async fn dispatch_rpc_as(
 ) -> Result<Value, String> {
     if !access.cap(state.rpc_access).allows(cmd) {
         return Err("RPC method disabled by server policy".into());
+    }
+    // Ahead of the groups below, which save any account: that is for the full role.
+    if cmd == "save_connection" && access.cap(state.rpc_access) != RpcAccess::Full {
+        let connection: crate::connections::Connection =
+            serde_json::from_value(args.get("connection").cloned().unwrap_or(Value::Null))
+                .map_err(|e| format!("Invalid account: {e}"))?;
+        return Ok(json!(crate::connections::create_connection(connection)?));
     }
     if let Some(value) = rpc_group_1(&state, cmd, &args).await? {
         return Ok(value);
