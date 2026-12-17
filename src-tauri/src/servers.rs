@@ -221,6 +221,11 @@ pub async fn call(id: &str, command: &str, mut args: Value) -> Result<Value, Str
             | "list_secrets"
             | "set_secret"
             | "delete_secret"
+            | "list_connections"
+            | "save_connection"
+            | "delete_connection"
+            | "authorize_connection_start"
+            | "authorize_connection_poll"
     ) {
         return Err("Not a publishing command".into());
     }

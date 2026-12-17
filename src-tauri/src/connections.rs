@@ -299,11 +299,32 @@ fn write_connections(list: &[Connection]) -> Result<(), String> {
 }
 
 pub fn save_connection(connection: Connection) -> Result<Connection, String> {
+    store_connection(connection, false)
+}
+
+/// What a publisher may add to a server: a new account whose secret is a named one. Changing an
+/// existing account could send its credentials somewhere else, and `${VAR}` could name the
+/// server's own tokens.
+pub fn create_connection(connection: Connection) -> Result<Connection, String> {
+    let secret = connection.client_secret.as_str();
+    if !secret.is_empty() && !secret.starts_with("${secret:") {
+        return Err("Without the full role the client secret must be a ${secret:name}".into());
+    }
+    store_connection(connection, true)
+}
+
+fn store_connection(connection: Connection, create_only: bool) -> Result<Connection, String> {
     let connection = connection.resolved()?;
     let _guard = CONFIG_LOCK
         .lock()
         .map_err(|_| "connections lock unavailable")?;
     let mut list = load_connections()?;
+    if create_only && list.iter().any(|old| old.id == connection.id) {
+        return Err(format!(
+            "There is already an account '{}': delete it first, or use the full role",
+            connection.id
+        ));
+    }
     // A token granted for other settings must not carry over to these.
     let changed = list.iter().any(|old| {
         old.id == connection.id
