@@ -1027,6 +1027,7 @@
 .data-picker-field:hover { background: var(--hover, rgba(127, 127, 127, 0.12)); }
 .data-picker-field small, .data-picker-text { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
+.server-secrets .mcp-add-form { margin-top: 8px; }
 .server-secrets ul { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 4px; }
 .server-secrets li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .server-secret-form { display: flex; flex-wrap: wrap; gap: 8px; }

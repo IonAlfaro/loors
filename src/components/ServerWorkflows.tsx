@@ -3,6 +3,7 @@ import { Pause, Play, Trash2 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { Notice } from "./Notice";
 import { GateCard, type PendingGate } from "./OperatorInbox";
+import { ServerAccounts } from "./ServerAccounts";
 import { ServerChanges } from "./ServerChanges";
 import { ServerRuns } from "./ServerRuns";
 import { ServerSecrets } from "./ServerSecrets";
@@ -140,6 +141,7 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
         })}
       </ul>
       <ServerSecrets serverId={serverId} />
+      <ServerAccounts serverId={serverId} />
     </div>
   );
 }
