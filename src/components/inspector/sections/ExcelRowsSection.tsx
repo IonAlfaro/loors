@@ -1,0 +1,34 @@
+import { VarInserter } from "../helpers";
+import type { InspectorCtx } from "../nodeView";
+
+export function ExcelRowsSection({ ctx }: { ctx: InspectorCtx }) {
+  const { L, cfg, node, updateNodeConfig } = ctx;
+  const set = (key: string, value: string) => updateNodeConfig(node.id, { [key]: value });
+  return (
+    <>
+      <label className="field">
+        <span>{L("Workbook (.xlsx that already exists)", "Libro (.xlsx que ya existe)")}</span>
+        <input value={String(cfg.path ?? "")} placeholder="registro.xlsx" onChange={(e) => set("path", e.target.value)} />
+      </label>
+      <label className="field">
+        <span>{L("Rows (JSON object or list)", "Filas (objeto o lista JSON)")}</span>
+        <textarea rows={4} value={String(cfg.sourceTemplate ?? "{{agent_output}}")} onChange={(e) => set("sourceTemplate", e.target.value)} />
+      </label>
+      <VarInserter onInsert={(sourceTemplate) => set("sourceTemplate", sourceTemplate)} />
+      <label className="field">
+        <span>{L("Sheet (blank = the first one)", "Hoja (vacío = la primera)")}</span>
+        <input value={String(cfg.sheet ?? "")} onChange={(e) => set("sheet", e.target.value)} />
+      </label>
+      <label className="field">
+        <span>{L("Key column (blank = always add)", "Columna clave (vacío = añadir siempre)")}</span>
+        <input value={String(cfg.keyColumn ?? "")} placeholder={L("e.g. Invoice", "p. ej. Factura")} onChange={(e) => set("keyColumn", e.target.value)} />
+      </label>
+      <p className="mcp-settings-note">
+        {L(
+          "The names in the data must match the first row of the sheet. With a key column, a row whose key is already there is updated.",
+          "Los nombres de los datos deben coincidir con la primera fila de la hoja. Con columna clave, si la clave ya existe se actualiza esa fila.",
+        )}
+      </p>
+    </>
+  );
+}

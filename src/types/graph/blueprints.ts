@@ -534,6 +534,15 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
     defaultConfig: { path: "datos.xlsx", sourceTemplate: "{{agent_output}}", columnKeys: "" },
   },
+  excel_rows: {
+    kind: "excel_rows",
+    label: "Excel Rows",
+    accent: "#16a34a",
+    description: "Añade o actualiza filas de un .xlsx que ya existe, sin cambiar su formato.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    defaultConfig: { path: "registro.xlsx", sourceTemplate: "{{agent_output}}", sheet: "", keyColumn: "" },
+  },
   create_csv: {
     kind: "create_csv",
     label: "Create CSV",

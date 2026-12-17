@@ -100,6 +100,7 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
     case "data_transform":
       return <Filter {...props} />;
     case "create_excel":
+    case "excel_rows":
     case "create_csv":
       return <FileSpreadsheet {...props} />;
     case "create_word":
