@@ -27,6 +27,7 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
                 >
                   <option value="email">{L("Email (SMTP)", "Correo (SMTP)")}</option>
                   <option value="telegram">Telegram Bot</option>
+                  <option value="teams">Microsoft Teams</option>
                   <option value="slack">Slack</option>
                   <option value="discord">Discord Webhook</option>
                   <option value="webhook">Webhook HTTP (JSON POST)</option>
@@ -112,6 +113,17 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
                     />
                   </label>
                 </>
+              ) : channel === "teams" ? (
+                <label className="field">
+                  <span>{L("Workflow webhook URL", "URL del webhook del flujo de Teams")}</span>
+                  <input
+                    type="password"
+                    placeholder="${TEAMS_WEBHOOK_URL}"
+                    value={String(cfg.webhookUrl ?? "")}
+                    onChange={(e) => updateNodeConfig(node.id, { webhookUrl: e.target.value })}
+                  />
+                  <small>{L("In Teams: the channel's menu → Workflows → \"Post to a channel when a webhook request is received\". The address is a key: better save it as ${secret:teams}.", "En Teams: menú del canal → Flujos de trabajo → «Publicar en un canal cuando se reciba una solicitud de webhook». La dirección funciona como una clave: mejor guárdala como ${secret:teams}.")}</small>
+                </label>
               ) : (
                 <label className="field">
                   <span>Webhook URL</span>

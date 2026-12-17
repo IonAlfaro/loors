@@ -498,7 +498,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     label: "Notify",
     accent: "#38bdf8",
     description:
-      "Envía resultados o alertas por Telegram Bot, Discord Webhook o Webhook HTTP.",
+      "Envía resultados o alertas por Teams, Telegram, Slack, Discord, correo o Webhook HTTP.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
     defaultConfig: {

@@ -13,6 +13,7 @@ All notable changes to **Loors** are documented in this file.
 - The Inspector lists what earlier steps produced in the last run; pick a value to use it in a condition or a text without writing `{{…}}`.
 - Add and authorize the accounts of a server from the app.
 - Compare two published versions of a workflow from the app.
+- `notify` can post to Microsoft Teams.
 - New step "Excel Rows": add rows to an existing workbook, or update them by a key column.
 - Server screens: publish refusals in Spanish, a labelled active version that changes only after confirming, and only one of runs or changes open at a time.
 - Publishing a workflow sends its sub-workflows with it, so they run on the server.

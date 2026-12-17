@@ -396,7 +396,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   parallel_fanout: "Spawns isolated Git worktrees to run parallel branches concurrently.",
   swarm: "Synchronized multi-agent team with shared @mention message board, safe GPU/cloud concurrency, and optional Git worktrees.",
   subgraph: "Runs another saved .loors.json workflow as a reusable step.",
-  notify: "Sends notifications or reports to Telegram, Slack, Discord, or any webhook.",
+  notify: "Sends notifications or reports to Teams, Telegram, Slack, Discord, e-mail or any webhook.",
   custom: "User-defined reusable node: Shell, HTTP or Prompt.",
   output: "Marks the final completion state and summarizes the workflow run.",
 };
@@ -559,8 +559,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Elige otro flujo de trabajo .loors.json guardado en tu biblioteca para ejecutarlo como un paso modular.",
   },
   notify: {
-    en: "Configure Telegram, Slack, Discord, or Webhook and write the message template (supports {{agent_output}}, {{stdout}}).",
-    es: "Configura Telegram, Slack, Discord o Webhook y escribe la plantilla del mensaje (admite {{agent_output}}, {{stdout}}).",
+    en: "Configure Teams, Telegram, Slack, Discord, or Webhook and write the message template (supports {{agent_output}}, {{stdout}}).",
+    es: "Configura Teams, Telegram, Slack, Discord o Webhook y escribe la plantilla del mensaje (admite {{agent_output}}, {{stdout}}).",
   },
   custom: {
     en: "Fill in this custom node's parameters and connect 'ok' / 'error' to the rest of your workflow.",
