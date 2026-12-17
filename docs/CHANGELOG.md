@@ -13,6 +13,7 @@ All notable changes to **Loors** are documented in this file.
 - The Inspector lists what earlier steps produced in the last run; pick a value to use it in a condition or a text without writing `{{…}}`.
 - Add and authorize the accounts of a server from the app.
 - Compare two published versions of a workflow from the app.
+- Server screens: publish refusals in Spanish, a labelled active version that changes only after confirming, and only one of runs or changes open at a time.
 - Publishing a workflow sends its sub-workflows with it, so they run on the server.
 - A sub-workflow chosen from the library no longer fails for being outside the workspace.
 - Secrets of a server can be set and removed from the app (never read back). A server without a system credential store keeps them encrypted with the key in `LOORS_SECRET_KEY_FILE`.

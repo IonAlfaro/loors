@@ -6,7 +6,7 @@ import { useGraphStore } from "../store/useGraphStore";
 import { ModalBackdrop } from "./ModalBackdrop";
 import { Notice } from "./Notice";
 import { PublishedWorkflow, ServerWorkflows } from "./ServerWorkflows";
-import { serverCall } from "./serverCall";
+import { explainServerError, serverCall } from "./serverCall";
 
 interface SavedServer {
   id: string;
@@ -50,7 +50,7 @@ export function PublishModal({ onClose }: { onClose: () => void }) {
       setNote("");
       setPublished((n) => n + 1);
     } catch (err) {
-      setError(String(err));
+      setError(explainServerError(String(err), locale === "es"));
     } finally {
       setBusy(false);
     }

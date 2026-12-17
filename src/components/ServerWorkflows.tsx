@@ -30,6 +30,8 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
   const [gates, setGates] = useState<PendingGate[]>([]);
   const [showing, setShowing] = useState<string | null>(null);
   const [comparing, setComparing] = useState<string | null>(null);
+  // Picking a version changes what the server runs, so it waits for a confirmation.
+  const [switching, setSwitching] = useState<{ id: string; version: number } | null>(null);
 
   const loadGates = useCallback(
     () => serverCall<PendingGate[]>(serverId, "list_pending_gates").then(setGates).catch(() => setGates([])),
@@ -55,6 +57,7 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
   const act = async (command: string, args: object) => {
     setBusy(true);
     setDeleting(null);
+    setSwitching(null);
     try {
       await serverCall(serverId, command, args);
       await load();
@@ -93,25 +96,31 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
                   </code>
                 </div>
                 <div className="mcp-server-actions">
-                  <button type="button" className="btn-secondary" aria-expanded={showing === item.id} onClick={() => setShowing(showing === item.id ? null : item.id)}>
+                  <button type="button" className="btn-secondary" aria-expanded={showing === item.id} onClick={() => { setShowing(showing === item.id ? null : item.id); setComparing(null); }}>
                     {L("Runs", "Ejecuciones")}
                   </button>
                   {item.versions.length > 1 && (
-                    <button type="button" className="btn-secondary" aria-expanded={comparing === item.id} onClick={() => setComparing(comparing === item.id ? null : item.id)}>
+                    <button type="button" className="btn-secondary" aria-expanded={comparing === item.id} onClick={() => { setComparing(comparing === item.id ? null : item.id); setShowing(null); }}>
                       {L("Changes", "Cambios")}
                     </button>
                   )}
                   {item.versions.length > 1 && (
+                    <label className="server-active-version">
+                    {L("Active", "Activa")}
                     <select
-                      aria-label={L("Version", "Versión")}
+                      aria-label={L("Active version", "Versión activa")}
                       disabled={busy}
-                      value={item.activeVersion}
-                      onChange={(e) => void act("activate_deployment", { id: item.id, version: Number(e.target.value) })}
+                      value={switching?.id === item.id ? switching.version : item.activeVersion}
+                      onChange={(e) => {
+                        const version = Number(e.target.value);
+                        setSwitching(version === item.activeVersion ? null : { id: item.id, version });
+                      }}
                     >
                       {item.versions.map((v) => (
                         <option key={v.version} value={v.version}>v{v.version}{v.note && ` · ${v.note}`}</option>
                       ))}
                     </select>
+                    </label>
                   )}
                   <button
                     type="button"
@@ -134,6 +143,15 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
                   )}
                 </div>
               </div>
+              {switching?.id === item.id && (
+                <div className="server-switch">
+                  <span>{L(`The server will run v${switching.version} instead of v${item.activeVersion}.`, `El servidor pasará a ejecutar la v${switching.version} en lugar de la v${item.activeVersion}.`)}</span>
+                  <button type="button" className="btn-secondary" onClick={() => setSwitching(null)}>{L("Cancel", "Cancelar")}</button>
+                  <button type="button" className="btn-primary" disabled={busy} onClick={() => void act("activate_deployment", { id: item.id, version: switching.version })}>
+                    {L(`Run v${switching.version}`, `Activar v${switching.version}`)}
+                  </button>
+                </div>
+              )}
               {comparing === item.id && <ServerChanges serverId={serverId} workflow={item} />}
               {showing === item.id && <ServerRuns serverId={serverId} workflowName={item.workflowName} titles={item.titles} />}
             </li>

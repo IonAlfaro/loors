@@ -125,8 +125,8 @@ export function ServerAccounts({ serverId }: { serverId: string }) {
           <label className="field">
             <span>{L("How to sign in", "Cómo iniciar sesión")}</span>
             <select value={draft.grant} onChange={(e) => setDraft({ ...draft, grant: e.target.value, service: e.target.value === "device_code" ? draft.service : "" })}>
-              <option value="device_code">{L("A person, with a code", "Una persona, con un código")}</option>
-              <option value="client_credentials">{L("The application itself", "La propia aplicación")}</option>
+              <option value="device_code">{L("With a code", "Con un código")}</option>
+              <option value="client_credentials">{L("As the application", "Como aplicación")}</option>
             </select>
           </label>
           {!custom && draft.grant === "device_code" && (

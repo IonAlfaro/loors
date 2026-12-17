@@ -1037,3 +1037,7 @@
 .server-changes ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
 .server-changes li { overflow-wrap: anywhere; }
 .server-changes-pick { display: flex; align-items: center; gap: 8px; }
+
+.server-active-version { display: inline-flex; align-items: center; gap: 6px; }
+.mcp-server-list .server-changes li { display: list-item; border: 0; padding: 0; }
+.server-switch { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; }
