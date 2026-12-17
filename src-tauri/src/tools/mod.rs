@@ -38,6 +38,7 @@ mod catalog;
 pub mod commands;
 mod dispatch;
 pub mod docs;
+pub(crate) mod excel_rows;
 mod execution;
 mod files;
 pub(crate) mod pdf_pages;

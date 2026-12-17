@@ -34,6 +34,7 @@ export type LoorsNodeKind =
   | "data_transform"
   | "create_excel"
   | "create_csv"
+  | "excel_rows"
   | "create_word"
   | "create_pdf"
   | "read_document"

@@ -278,7 +278,7 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 /// `2026-03-15`, `2026-03-15T08:30` or `2026-03-15 08:30:15` as an Excel serial number.
 /// Returns the serial and whether a time of day is part of it.
-fn parse_iso_date(text: &str) -> Option<(f64, bool)> {
+pub(crate) fn parse_iso_date(text: &str) -> Option<(f64, bool)> {
     let bytes = text.as_bytes();
     if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
