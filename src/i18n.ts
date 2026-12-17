@@ -340,6 +340,7 @@ export function translate(locale: AppLocale, key: TranslationKey): string {
 const NODE_LABELS_ES: Partial<Record<LoorsNodeKind, string>> = {
   data_transform: "Transformar datos",
   create_excel: "Crear Excel",
+  excel_rows: "Filas en Excel",
   create_csv: "Crear CSV",
   create_word: "Crear Word",
   create_pdf: "Crear PDF",
@@ -383,6 +384,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   verifier: "Checks the agent's work independently (command, repeated run or citations) and detects tampering and rule violations; routes to 'pass', 'fail' or 'violation'.",
   data_transform: "Extracts a JSON value and selects or renames fields in an object or each element of an array.",
   create_excel: "Writes JSON objects to a styled .xlsx workbook (frozen header, filters, real dates, several sheets).",
+  excel_rows: "Adds rows to an .xlsx that already exists, or updates them by a key column, keeping its format.",
   create_csv: "Writes an array of JSON objects to a comma-separated CSV file.",
   create_word: "Creates an editable .docx from Markdown (or title and sections) with real styles, lists, tables, and page numbers.",
   create_pdf: "Creates a PDF from Markdown (or title and sections), with headings, lists, tables, and code.",
@@ -475,6 +477,10 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
   create_excel: {
     en: "Use a JSON array of objects. If you leave the columns blank, all keys are included in alphabetical order. The output value is the new file's workspace-relative path.",
     es: "Usa una lista JSON de objetos. Si dejas las columnas vacías, se incluyen todas las claves en orden alfabético. La salida es la ruta del archivo relativa al workspace.",
+  },
+  excel_rows: {
+    en: "The workbook must exist and its first row name the columns. Give a JSON object or a list of them. With a key column, matching rows are updated and the rest added.",
+    es: "El libro debe existir y su primera fila dar nombre a las columnas. Pasa un objeto JSON o una lista. Con columna clave se actualizan las filas que coinciden y se añaden las demás.",
   },
   create_csv: {
     en: "Use a JSON array of objects. Columns are optional and default to all keys in alphabetical order. The CSV uses UTF-8 and commas. The output is the file path.",

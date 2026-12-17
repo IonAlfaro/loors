@@ -77,6 +77,21 @@ pub(crate) async fn execute(
     }
 
     let source = ctx.render_template(&config_str(node, "sourceTemplate", "{{agent_output}}"));
+    if kind == "excel_rows" {
+        let expect = if source.trim_start().starts_with('[') {
+            "array"
+        } else {
+            "object"
+        };
+        return crate::tools::excel_rows::write_rows(
+            workspace,
+            &path,
+            &config_str(node, "sheet", ""),
+            &config_str(node, "keyColumn", ""),
+            super::executor::parse_json_output(&source, expect)?,
+        )
+        .await;
+    }
     let template =
         ctx.render_template(&config_str(node, "templatePath", "").replace("{{run_id}}", run_id));
     if matches!(kind, "create_word" | "create_excel") && !template.trim().is_empty() {

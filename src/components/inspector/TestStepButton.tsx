@@ -10,7 +10,7 @@ import { isResourceKind, type LoorsNodeKind } from "../../types/graph";
 const ACTS = new Set<LoorsNodeKind>([
   "shell", "agent", "email", "http_request", "database", "notify", "custom", "memory_file",
   "git_checkpoint", "knowledge_ingest", "kernel", "swarm", "parallel_map", "parallel_fanout",
-  "subgraph", "verifier", "create_excel", "create_csv", "create_word", "create_pdf",
+  "subgraph", "verifier", "create_excel", "excel_rows", "create_csv", "create_word", "create_pdf",
 ]);
 
 export function TestStepButton({ nodeId, kind }: { nodeId: string; kind: LoorsNodeKind }) {

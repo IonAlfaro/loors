@@ -296,6 +296,17 @@
       "resumePolicy": "unsafe",
       "resumeReason": "A document output may already exist after an interrupted write."
     },
+    "excel_rows": {
+      "requiredConfig": ["path"],
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "unsafe",
+      "resumeReason": "Adding the same rows twice would repeat them."
+    },
     "create_csv": {
       "inputs": [
         "exec"

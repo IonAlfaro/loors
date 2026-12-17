@@ -181,7 +181,8 @@ pub(super) fn node_output_preview(
             .node_outputs
             .get(&node.id)
             .map(|value| (out_port, value.as_str())),
-        "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document" => ctx
+        "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document"
+        | "excel_rows" => ctx
             .node_outputs
             .get(&node.id)
             .map(|value| ("exec", value.as_str())),

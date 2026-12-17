@@ -50,6 +50,7 @@ import { CustomSection } from "./inspector/sections/CustomSection";
 import { NotifySection } from "./inspector/sections/NotifySection";
 import { AccountOptions } from "./inspector/AccountOptions";
 import { ForEachSection } from "./inspector/sections/ForEachSection";
+import { ExcelRowsSection } from "./inspector/sections/ExcelRowsSection";
 import { CompareDocumentsSection } from "./inspector/sections/CompareDocumentsSection";
 import { DataTransformSection } from "./inspector/sections/DataTransformSection";
 import { ParallelMapSection } from "./inspector/sections/ParallelMapSection";
@@ -352,6 +353,8 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
         <AccountOptions />
 
         {node.data.kind === "for_each" && <ForEachSection ctx={ctx} />}
+
+        {node.data.kind === "excel_rows" && <ExcelRowsSection ctx={ctx} />}
 
         {(createsDocument || readsDocument) && (
           <>
