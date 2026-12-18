@@ -75,7 +75,11 @@ impl<'a> Drive<'a> {
         })
     }
 
-    async fn request(&self, method: Method, url: &str) -> Result<RequestBuilder, String> {
+    pub(crate) async fn request(
+        &self,
+        method: Method,
+        url: &str,
+    ) -> Result<RequestBuilder, String> {
         let parsed = Url::parse(url).map_err(|e| e.to_string())?;
         let token = crate::connections::authorization_for(self.account, &parsed)
             .await?
@@ -266,11 +270,11 @@ fn export_type(mime: &str) -> Option<&'static str> {
 }
 
 // Without the address: it may carry the name of a file.
-fn unreachable(error: reqwest::Error) -> String {
+pub(crate) fn unreachable(error: reqwest::Error) -> String {
     format!("Cannot reach Google: {}", error.without_url())
 }
 
-async fn check(response: Response) -> Result<Response, String> {
+pub(crate) async fn check(response: Response) -> Result<Response, String> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
