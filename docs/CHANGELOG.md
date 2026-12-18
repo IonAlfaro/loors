@@ -6,6 +6,7 @@ All notable changes to **Loors** are documented in this file.
 
 ### Added
 
+- New step "Cloud File": download a file from OneDrive or SharePoint into the workspace, or upload one to a folder there, with a Microsoft 365 account and a link.
 - "Excel Rows" can write to a workbook in OneDrive or SharePoint, with a Microsoft 365 account and the link to the file.
 - **Settings → Servers**: add a Loors server (https, or http on this machine), check its version and your role; the token is kept in the system credential store.
 - `loors server enroll` gives a one-time code that pairs the app with a server without copying tokens; `loors server tokens` and `revoke` manage them. Each access names its person and device, expires (90 days unless `--days` says otherwise) and records when it was last used.

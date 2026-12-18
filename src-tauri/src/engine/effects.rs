@@ -43,6 +43,7 @@ pub const KINDS: &[&str] = &[
     "human_gate",
     "create_excel",
     "excel_rows",
+    "cloud_file",
     "create_csv",
     "create_word",
     "create_pdf",
