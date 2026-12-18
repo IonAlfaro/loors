@@ -44,8 +44,8 @@ pub(crate) async fn execute(
             config_str(node, "connection", "").trim(),
             config_str(node, "operation", "download").trim(),
             &path,
-            &ctx.render_template(&config_str(node, "localPath", "")),
-            &ctx.render_template(&config_str(node, "fileName", "")),
+            &ctx.render_template(&config_str(node, "localPath", "").replace("{{run_id}}", run_id)),
+            &ctx.render_template(&config_str(node, "fileName", "").replace("{{run_id}}", run_id)),
         )
         .await;
     }
