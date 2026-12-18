@@ -385,7 +385,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   verifier: "Checks the agent's work independently (command, repeated run or citations) and detects tampering and rule violations; routes to 'pass', 'fail' or 'violation'.",
   data_transform: "Extracts a JSON value and selects or renames fields in an object or each element of an array.",
   create_excel: "Writes JSON objects to a styled .xlsx workbook (frozen header, filters, real dates, several sheets).",
-  cloud_file: "Brings a file from OneDrive or SharePoint into the workspace, or uploads one to a folder there.",
+  cloud_file: "Brings a file from OneDrive, SharePoint or Google Drive into the workspace, or uploads one to a folder there.",
   excel_rows: "Adds rows to an .xlsx that already exists, or updates them by a key column, keeping its format.",
   create_csv: "Writes an array of JSON objects to a comma-separated CSV file.",
   create_word: "Creates an editable .docx from Markdown (or title and sections) with real styles, lists, tables, and page numbers.",
@@ -485,8 +485,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "El libro debe existir y su primera fila dar nombre a las columnas. Pasa un objeto JSON o una lista. Con columna clave se actualizan las filas que coinciden y se añaden las demás.",
   },
   cloud_file: {
-    en: "Paste the link of a file or folder (Share → Copy link) and pick the Microsoft 365 account. Download saves the file in the workspace and outputs its path; upload sends a workspace file and outputs the link to open it.",
-    es: "Pega el enlace de un fichero o carpeta (Compartir → Copiar vínculo) y elige la cuenta de Microsoft 365. Descargar guarda el fichero en la carpeta de trabajo y devuelve su ruta; subir envía un fichero de la carpeta de trabajo y devuelve el enlace para abrirlo.",
+    en: "Paste the link of a file or folder (Share → Copy link) and pick the Microsoft 365 or Google account. A Google Sheet, Doc or Slides file downloads as .xlsx, .docx or .pptx. Download saves the file in the workspace and outputs its path; upload sends a workspace file and outputs the link to open it.",
+    es: "Pega el enlace de un fichero o carpeta (Compartir → Copiar vínculo) y elige la cuenta de Microsoft 365 o Google. Una hoja, documento o presentación de Google se descarga como .xlsx, .docx o .pptx. Descargar guarda el fichero en la carpeta de trabajo y devuelve su ruta; subir envía un fichero de la carpeta de trabajo y devuelve el enlace para abrirlo.",
   },
   create_csv: {
     en: "Use a JSON array of objects. Columns are optional and default to all keys in alphabetical order. The CSV uses UTF-8 and commas. The output is the file path.",

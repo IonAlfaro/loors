@@ -39,6 +39,7 @@ pub(crate) mod cloud_file;
 pub mod commands;
 mod dispatch;
 pub mod docs;
+pub(crate) mod drive_files;
 pub(crate) mod excel_rows;
 mod execution;
 mod files;

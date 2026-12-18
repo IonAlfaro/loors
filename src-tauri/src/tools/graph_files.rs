@@ -232,7 +232,7 @@ impl<'a> Graph<'a> {
 }
 
 /// A file name as one piece of a Graph address.
-fn encode(name: &str) -> String {
+pub(crate) fn encode(name: &str) -> String {
     name.bytes()
         .map(|b| match b {
             b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' | b'-' | b'_' | b'.' | b'~' => {

@@ -47,6 +47,7 @@ For mail, the mailbox must also allow IMAP and authenticated SMTP.
 2. Fill in the **OAuth consent screen**. While it is in testing, add each person as a *test user*; their sign-in then expires after 7 days. A Workspace organisation can choose *Internal* instead.
 3. **Credentials → Create credentials → OAuth client ID → Desktop app.**
 4. In Loors, save the client secret under **Settings → Accounts → secrets** (for example `google-client`), and add the account with the client ID and `${secret:google-client}`.
+5. To work with Drive files that already exist (the "Cloud File" step), type `openid email https://www.googleapis.com/auth/drive` in **Permissions (scope)** when adding the account. The default `drive.file` only covers files Loors itself created.
 
 Google does not allow mail access with a code, so a server cannot use a Google mail account this way.
 

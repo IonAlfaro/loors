@@ -8,7 +8,7 @@ export function CloudFileSection({ ctx }: { ctx: InspectorCtx }) {
   return (
     <>
       <label className="field">
-        <span>{L("Microsoft 365 account", "Cuenta de Microsoft 365")}</span>
+        <span>{L("Account (Microsoft 365 or Google)", "Cuenta (Microsoft 365 o Google)")}</span>
         <input list="loors-accounts" value={String(cfg.connection ?? "")} onChange={(e) => set("connection", e.target.value)} />
         <AccountOptions />
       </label>
@@ -25,7 +25,7 @@ export function CloudFileSection({ ctx }: { ctx: InspectorCtx }) {
             ? L("Link to the folder (or to the file to replace)", "Enlace a la carpeta (o al fichero que se reemplaza)")
             : L("Link to the file", "Enlace al fichero")}
         </span>
-        <input value={String(cfg.path ?? "")} placeholder="https://…sharepoint.com/:f:/…" onChange={(e) => set("path", e.target.value)} />
+        <input value={String(cfg.path ?? "")} placeholder="https://…sharepoint.com/:f:/… · https://drive.google.com/…" onChange={(e) => set("path", e.target.value)} />
       </label>
       <label className="field">
         <span>{upload ? L("File to upload (in the workspace)", "Fichero que se sube (en la carpeta de trabajo)") : L("Save as (in the workspace)", "Guardar como (en la carpeta de trabajo)")}</span>
