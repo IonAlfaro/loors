@@ -187,6 +187,7 @@ pub(super) async fn execute_architect_tool(
     workspace: &str,
     attached: &[std::path::PathBuf],
     skill_info: &ArchitectSkillInfo,
+    current_graph_json: &str,
     name: &str,
     args: &Value,
 ) -> String {
@@ -269,6 +270,12 @@ pub(super) async fn execute_architect_tool(
 
             sections.join("\n\n")
         }
+        "simulate_workflow" => {
+            // Without a workflow of its own, the one on the canvas is rehearsed.
+            let given = args.get("workflow").filter(|v| !v.is_null());
+            let canvas = Value::String(current_graph_json.to_string());
+            simulate_for_architect(workspace, given.unwrap_or(&canvas), args).await
+        }
         "read_node_reference" => {
             let kinds: Vec<String> = match args.get("kinds") {
                 Some(Value::Array(items)) => items
@@ -306,6 +313,69 @@ pub(super) async fn execute_architect_tool(
             }
         }
         other => format!("Tool not allowed for the Architect: {other}"),
+    }
+}
+
+const MAX_REHEARSAL_CHARS: usize = 8_000;
+
+/// Rehearses a proposed workflow for the Architect. Every step works in the canvas's folder,
+/// whatever the proposal says, so a rehearsal cannot read files from elsewhere.
+pub(super) async fn simulate_for_architect(
+    workspace: &str,
+    workflow: &Value,
+    args: &Value,
+) -> String {
+    let parsed = match workflow {
+        Value::String(text) => serde_json::from_str::<Value>(text),
+        other => Ok(other.clone()),
+    };
+    let mut graph = match parsed {
+        Ok(graph) if graph.is_object() => graph,
+        _ => return "Error: 'workflow' must be the complete workflow JSON.".to_string(),
+    };
+    let example = args.get("example").and_then(Value::as_str);
+    for node in graph
+        .get_mut("nodes")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let kind = node_kind(node).to_string();
+        if !matches!(kind.as_str(), "task_input" | "workspace") {
+            continue;
+        }
+        let Some(data) = node.get_mut("data").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let config = data.entry("config").or_insert_with(|| json!({}));
+        if let Some(config) = config.as_object_mut() {
+            config.insert("workspace".into(), json!(workspace));
+            config.remove("path");
+            if let (Some(example), "task_input") = (example, kind.as_str()) {
+                config.insert("prompt".into(), json!(example));
+            }
+        }
+    }
+    let graph = match serde_json::from_value(graph) {
+        Ok(graph) => graph,
+        Err(e) => return format!("Error: the workflow cannot be read: {e}"),
+    };
+    let answers: serde_json::Map<String, Value> = args
+        .get("answers")
+        .and_then(Value::as_object)
+        .map(|given| {
+            given
+                .iter()
+                .map(|(step, answer)| (step.clone(), json!({ "output": answer })))
+                .collect()
+        })
+        .unwrap_or_default();
+    match crate::engine::simulate::simulate_with(graph, &answers).await {
+        Ok(seen) => {
+            let report = serde_json::to_string(&seen).unwrap_or_default();
+            report.chars().take(MAX_REHEARSAL_CHARS).collect()
+        }
+        Err(why) => format!("Error: {why}"),
     }
 }
 
@@ -485,6 +555,7 @@ pub(super) async fn run_architect_tool_call(
     workspace: &str,
     attached: &[std::path::PathBuf],
     skill_info: &ArchitectSkillInfo,
+    current_graph_json: &str,
     call: &crate::inference::ToolCall,
     log_file: &mut Option<std::fs::File>,
     on_event: &mut impl FnMut(ArchitectStreamEvent),
@@ -507,6 +578,7 @@ pub(super) async fn run_architect_tool_call(
         workspace,
         attached,
         skill_info,
+        current_graph_json,
         &call.function.name,
         &args_val,
     )
@@ -682,6 +754,7 @@ where
                 &workspace,
                 &attached,
                 &skill_info,
+                &current_graph_json,
                 call,
                 &mut log_file,
                 &mut on_event,

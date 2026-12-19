@@ -200,6 +200,7 @@ pub fn ensure_and_load_architect_skill(workspace: &str) -> (String, ArchitectSki
         // A copy seeded by an older version (Spanish, or v7 with the whole node catalogue inside)
         // is replaced; the previous file is kept next to it.
         let old_default = existing.contains("# Arquitecto de Arneses Loors")
+            || existing.contains("# Loors Workflow Designer (v9)")
             || existing.contains("# Loors Harness Architect (v8)")
             || existing.contains("# Loors Harness Architect (v7)")
             || existing.contains("# Loors Harness Architect (v6)");
@@ -478,6 +479,22 @@ pub(super) fn architect_tool_definitions() -> Vec<Value> {
                     "query": { "type": "string", "description": "Words to search for across the whole manual, e.g. 'escalate gate business hours'" },
                     "topic": { "type": "string", "description": "Topic from the index, e.g. 'human-gates', 'node-reference', 'configuration'" },
                     "section": { "type": "string", "description": "Part of the title of a section inside the topic, e.g. 'Four eyes'" }
+                }
+            }
+        }
+    }));
+
+    defs.push(json!({
+        "type": "function",
+        "function": {
+            "name": "simulate_workflow",
+            "description": "Rehearses a workflow: nothing is sent, written or run, and the result lists what each step would have done and how the run ended. Use it to check a workflow you propose against the user's own example before handing it over.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "workflow": { "type": "object", "description": "The complete workflow JSON. Omit it to rehearse the one on the canvas." },
+                    "example": { "type": "string", "description": "The user's example input; it becomes the task of the run." },
+                    "answers": { "type": "object", "description": "What steps that call a model or the outside would answer, by node id, e.g. {\"extract\": {\"amount\": 1200}}. Steps without one answer empty." }
                 }
             }
         }
