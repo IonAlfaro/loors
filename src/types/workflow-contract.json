@@ -307,6 +307,16 @@
       "resumePolicy": "unsafe",
       "resumeReason": "Adding the same rows twice would repeat them."
     },
+    "cloud_file": {
+      "requiredConfig": ["connection", "path", "localPath"],
+      "inputs": [
+        "exec"
+      ],
+      "outputs": [
+        "exec"
+      ],
+      "resumePolicy": "repeatable"
+    },
     "create_csv": {
       "inputs": [
         "exec"

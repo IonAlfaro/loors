@@ -535,7 +535,9 @@ async fn run_node_live(
         "for_each" => run_for_each_node(node, ctx, &log),
 
         "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document"
-        | "excel_rows" => run_document_node(run_id, node, graph, node_map, ctx, &log).await,
+        | "excel_rows" | "cloud_file" => {
+            run_document_node(run_id, node, graph, node_map, ctx, &log).await
+        }
 
         "compare_documents" => {
             run_compare_documents_node(run_id, node, graph, node_map, ctx, &log).await

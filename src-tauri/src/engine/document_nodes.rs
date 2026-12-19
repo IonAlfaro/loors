@@ -37,6 +37,18 @@ pub(crate) async fn execute(
     let kind = node.data.kind.as_str();
     let path_template = config_str(node, "path", "").replace("{{run_id}}", run_id);
     let path = ctx.render_template(&path_template);
+    if kind == "cloud_file" {
+        // `path` is the link to the file or folder in OneDrive or SharePoint.
+        return crate::tools::cloud_file::run(
+            workspace,
+            config_str(node, "connection", "").trim(),
+            config_str(node, "operation", "download").trim(),
+            &path,
+            &ctx.render_template(&config_str(node, "localPath", "").replace("{{run_id}}", run_id)),
+            &ctx.render_template(&config_str(node, "fileName", "").replace("{{run_id}}", run_id)),
+        )
+        .await;
+    }
     if kind == "read_document" {
         let supported = Path::new(&path).extension().is_some_and(|ext| {
             [

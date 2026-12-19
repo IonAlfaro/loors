@@ -50,6 +50,7 @@ import { CustomSection } from "./inspector/sections/CustomSection";
 import { NotifySection } from "./inspector/sections/NotifySection";
 import { AccountOptions } from "./inspector/AccountOptions";
 import { ForEachSection } from "./inspector/sections/ForEachSection";
+import { CloudFileSection } from "./inspector/sections/CloudFileSection";
 import { ExcelRowsSection } from "./inspector/sections/ExcelRowsSection";
 import { CompareDocumentsSection } from "./inspector/sections/CompareDocumentsSection";
 import { DataTransformSection } from "./inspector/sections/DataTransformSection";
@@ -355,6 +356,8 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
         {node.data.kind === "for_each" && <ForEachSection ctx={ctx} />}
 
         {node.data.kind === "excel_rows" && <ExcelRowsSection ctx={ctx} />}
+
+        {node.data.kind === "cloud_file" && <CloudFileSection ctx={ctx} />}
 
         {(createsDocument || readsDocument) && (
           <>

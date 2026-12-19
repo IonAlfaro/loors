@@ -4,6 +4,7 @@ import {
   Bot,
   BookOpen,
   Boxes,
+  Cloud,
   Braces,
   ListOrdered,
   NotebookPen,
@@ -79,6 +80,8 @@ export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
       return <Globe {...props} />;
     case "database":
       return <Database {...props} />;
+    case "cloud_file":
+      return <Cloud {...props} />;
     case "memory_file":
       return <FileText {...props} />;
     case "condition":

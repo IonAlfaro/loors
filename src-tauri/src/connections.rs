@@ -62,6 +62,11 @@ fn find(id: &str) -> Result<Connection, String> {
         .ok_or_else(|| format!("No connection named '{id}'"))
 }
 
+/// Which provider an account belongs to: `ms365`, `google` or blank for a custom one.
+pub fn preset_of(id: &str) -> Result<String, String> {
+    Ok(find(id)?.preset.trim().to_ascii_lowercase())
+}
+
 fn remember_account(id: &str, account: &str) -> Result<(), String> {
     let _guard = CONFIG_LOCK
         .lock()

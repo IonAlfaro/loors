@@ -39,7 +39,7 @@ const NODE_SECTIONS: { id: string; titleKey: TranslationKey; kinds: LoorsNodeKin
   {
     id: "documents",
     titleKey: "sidebar.documents",
-    kinds: ["read_document", "compare_documents", "create_excel", "excel_rows", "create_csv", "create_word", "create_pdf"],
+    kinds: ["read_document", "compare_documents", "create_excel", "excel_rows", "cloud_file", "create_csv", "create_word", "create_pdf"],
   },
   {
     id: "context",

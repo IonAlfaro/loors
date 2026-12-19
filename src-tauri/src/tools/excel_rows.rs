@@ -55,7 +55,15 @@ pub(crate) async fn write_remote_rows(
     key: &str,
     rows: Value,
 ) -> Result<String, String> {
-    remote::write_rows(remote::GRAPH, account, link, sheet, key, row_items(rows)?).await
+    remote::write_rows(
+        super::graph_files::GRAPH,
+        account,
+        link,
+        sheet,
+        key,
+        row_items(rows)?,
+    )
+    .await
 }
 
 fn is_xlsx(name: &str) -> bool {
