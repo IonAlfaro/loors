@@ -25,7 +25,7 @@ Paths are relative to the suite; nodes are named by id or title.
 
 Effect nodes are the ones that reach outside the run: models, commands, requests, e-mail, databases, gates, documents, and also `verifier`, `kernel` and `knowledge_ingest` (they run commands or fetch pages). A fixture for a `verifier` may set `port` (`pass`, `fail` or `violation`) and `score`; a Select after it then sees that verdict. The attempts of a `parallel_map` are intercepted like any other node.
 
-Not covered: nodes run by a `swarm` (its workers run on other tasks) are not intercepted, and sub-workflows have not been verified; the two branches of a `parallel_fanout` are intercepted like any other node; `memory_file`, `knowledge_rag`, `read_document` run for real (give the suite a throw-away `workspace`).
+Not covered: nodes run by a `swarm` (its workers run on other tasks) are not intercepted, sub-workflows are intercepted too; the two branches of a `parallel_fanout` are intercepted like any other node; `memory_file`, `knowledge_rag`, `read_document` run for real (give the suite a throw-away `workspace`).
 
 ### Measuring a workflow with `eval`
 

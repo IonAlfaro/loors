@@ -22,48 +22,34 @@ import { useContextMenu } from "./ContextMenu";
 
 const NODE_SECTIONS: { id: string; titleKey: TranslationKey; kinds: LoorsNodeKind[] }[] = [
   {
-    id: "essentials",
-    titleKey: "sidebar.essentials",
-    kinds: ["task_input", "trigger", "agent", "shell", "llm_judge", "loop_guard", "output"],
+    id: "receive",
+    titleKey: "sidebar.receive",
+    kinds: ["task_input", "trigger"],
   },
   {
-    id: "flow",
-    titleKey: "sidebar.flowData",
-    kinds: ["llm_dispatcher", "for_each", "json_validator", "data_transform"],
+    id: "read",
+    titleKey: "sidebar.read",
+    kinds: ["read_document", "compare_documents", "knowledge_rag", "json_validator", "data_transform"],
   },
   {
-    id: "research",
-    titleKey: "sidebar.research",
-    kinds: ["verifier", "kernel", "parallel_map", "select", "research_state", "knowledge_ingest"],
+    id: "decide",
+    titleKey: "sidebar.decide",
+    kinds: ["agent", "condition", "llm_judge", "llm_dispatcher"],
   },
   {
-    id: "documents",
-    titleKey: "sidebar.documents",
-    kinds: ["read_document", "compare_documents", "create_excel", "excel_rows", "cloud_file", "create_csv", "create_word", "create_pdf"],
+    id: "approve",
+    titleKey: "sidebar.approve",
+    kinds: ["human_gate"],
   },
   {
-    id: "context",
-    titleKey: "sidebar.contextResources",
-    kinds: ["local_model", "knowledge_rag", "memory_file", "workspace"],
+    id: "send",
+    titleKey: "sidebar.send",
+    kinds: ["email", "notify", "create_excel", "excel_rows", "cloud_file", "create_csv", "create_word", "create_pdf", "output"],
   },
   {
-    id: "advanced",
-    titleKey: "sidebar.advanced",
-    kinds: [
-      "email",
-      "condition",
-      "human_gate",
-      "git_checkpoint",
-      "context_compactor",
-      "http_request",
-      "database",
-      "notify",
-      "skill",
-      "mcp_server",
-      "parallel_fanout",
-      "swarm",
-      "subgraph",
-    ],
+    id: "technical",
+    titleKey: "sidebar.technical",
+    kinds: ["local_model", "shell", "loop_guard", "for_each", "parallel_map", "select", "parallel_fanout", "swarm", "subgraph", "verifier", "kernel", "research_state", "knowledge_ingest", "memory_file", "workspace", "context_compactor", "git_checkpoint", "http_request", "database", "skill", "mcp_server"],
   },
 ];
 
@@ -105,11 +91,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
   const [createOpen, setCreateOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({
-    flow: true,
-    research: true,
-    advanced: true,
-    documents: true,
-    context: true,
+    technical: true,
     custom: true,
   });
 

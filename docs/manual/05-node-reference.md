@@ -1,5 +1,7 @@
 # 5. Node reference
 
+Studio shows some steps under plainer names: `loop_guard` is **Repeat Until**, `swarm` is **Team**, `verifier` is **Check** and `parallel_fanout` is **In Parallel**. The `kind` in the file is unchanged.
+
 Every node has a `kind`, a title and a `config` object. Ports are listed as `in → out`. Settings marked *(optional)* may be omitted. The Inspector shows a friendly label for each setting.
 
 ## Entry and control
