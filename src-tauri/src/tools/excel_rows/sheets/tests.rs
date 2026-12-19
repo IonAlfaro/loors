@@ -45,7 +45,7 @@ fn the_same_new_key_twice_is_one_row() {
 
 #[test]
 fn problems_are_named() {
-    let sheet = rows(json!([["Id", "Total"], [1, "=A2*2"], [2, 1], [2, 3]]));
+    let sheet = rows(json!([["Id", "Total"], [1, {"formula": 10}], [2, 1], [2, 3]]));
     let err = |key: &str, data: Value| plan(&sheet, key, &items(data)).unwrap_err();
     assert!(err("", json!([{"nope": 1}])).contains("no column 'nope'"));
     assert!(err("id", json!([{"total": 1}])).contains("key column"));
@@ -54,6 +54,25 @@ fn problems_are_named() {
     assert!(plan(&rows(json!([[], []])), "", &items(json!([{"a": 1}])))
         .unwrap_err()
         .contains("empty"));
+}
+
+#[test]
+fn a_formula_is_told_from_text_that_starts_like_one() {
+    let typed = read_cell(&json!({"userEnteredValue": {"stringValue": "=hello"}}));
+    let sheet = vec![
+        rows(json!([["Id", "Note"]])).remove(0),
+        vec![json!(1), typed],
+    ];
+    assert!(plan(&sheet, "Id", &items(json!([{"id": 1, "note": "new"}]))).is_ok());
+    let formula = read_cell(
+        &json!({"userEnteredValue": {"formulaValue": "=A1"}, "effectiveValue": {"numberValue": 2}}),
+    );
+    assert_eq!(formula, json!({"formula": 2}));
+}
+
+#[test]
+fn production_requests_go_to_the_sheets_host() {
+    assert_eq!(API, "https://sheets.googleapis.com");
 }
 
 #[test]
@@ -100,12 +119,16 @@ async fn fake_sheets() -> (String, Arc<Mutex<Vec<String>>>) {
             log.lock().unwrap().push(format!("{line} {body}"));
             let payload = if line.starts_with("POST /token") {
                 json!({"access_token": "t", "expires_in": 3600})
-            } else if line.contains("/values/") && line.starts_with("GET") {
-                assert!(line.contains("%27Gastos%27") && line.contains("FORMULA"), "{line}");
-                json!({"values": [["Id", "Total"], ["a1", 5]]})
+            } else if line.starts_with("GET") && line.contains("ranges=%27Gastos%27") {
+                let text = |t: &str| json!({"userEnteredValue": {"stringValue": t}});
+                // The table starts in column B.
+                json!({"sheets": [{"data": [{"rowData": [
+                    {"values": [{}, text("Id"), text("Total")]},
+                    {"values": [{}, text("a1"), {"userEnteredValue": {"numberValue": 5}}]}
+                ]}]}]})
             } else if line.starts_with("GET /v4/spreadsheets/BOOK123456?") {
                 json!({"properties": {"title": "Registro"}, "sheets": [{"properties": {"title": "Gastos"}}, {"properties": {"title": "Otra"}}]})
-            } else if line.starts_with("POST /v4/spreadsheets/BOOK123456/values") {
+            } else if line.starts_with("POST /v4/spreadsheets/BOOK123456") {
                 json!({})
             } else {
                 json!({"error": {"message": "not found"}})
@@ -178,7 +201,11 @@ async fn rows_are_updated_and_added_in_the_named_tab() {
         .cloned()
         .collect();
     assert_eq!(writes.len(), 2, "{writes:?}");
-    assert!(writes[0].contains("values:batchUpdate") && writes[0].contains("'Gastos'!B2"));
+    assert!(writes[0].contains("values:batchUpdate") && writes[0].contains("'Gastos'!C2"));
     assert!(writes[0].contains("RAW"));
-    assert!(writes[1].contains(":append") && writes[1].contains("INSERT_ROWS"));
+    let appended: Value = serde_json::from_str(&writes[1][writes[1].find('{').unwrap()..]).unwrap();
+    assert_eq!(
+        appended["requests"][0]["appendCells"]["rows"][0]["values"],
+        json!([{}, {"userEnteredValue": {"stringValue": "b2"}}, {"userEnteredValue": {"numberValue": 1}}])
+    );
 }
