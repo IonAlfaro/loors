@@ -16,6 +16,8 @@
 
 Only the changed cells are rewritten: styles, formulas, charts and other sheets stay. New rows take the look of the row above, and a table or filter that ends at the data grows with it. Nothing is written if a name is not a column, a key matches several rows, a target cell holds a formula, the table has a totals row, or the file is open in Excel or LibreOffice. Formulas of the row above are not copied down, and conditional formatting or validation ranges are not extended.
 
+**OneDrive and SharePoint.** Set `connection` to a Microsoft 365 account ([integrations](07-integrations.md)) and `path` to the link of the workbook (open it, **Share → Copy link**). The file is downloaded, edited and uploaded back only if nobody changed it meanwhile; if they did, the rows are applied again to the new version. While someone has it open, Microsoft may refuse the upload and the step fails. Application (`client_credentials`) accounts need the `Files.ReadWrite.All` application permission. Not yet tried against a real Microsoft 365 account.
+
 ## Word and Excel templates
 
 Fill a document someone designed instead of generating one. Set `templatePath` (a `.docx` or `.xlsx` in the project); the JSON source must be an **object** and the output path must share the template's extension. Only text in the document XML is rewritten: styles, headers, footers, formulas, charts, images and all other parts are copied byte for byte.

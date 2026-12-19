@@ -12,6 +12,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
 
+mod remote;
+
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 2_000;
@@ -27,13 +29,46 @@ pub(crate) async fn write_rows(
     key: &str,
     rows: Value,
 ) -> Result<String, String> {
-    if !Path::new(path)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
-    {
+    if !is_xlsx(path) {
         return Err("Rows can only be added to an .xlsx file".into());
     }
     let file = super::resolve_safe_path(workspace, path)?;
+    let items = row_items(rows)?;
+    let (sheet, key, shown) = (sheet.to_string(), key.to_string(), path.to_string());
+    tokio::task::spawn_blocking(move || {
+        if items.is_empty() {
+            return Ok(format!("No rows to write: {shown}"));
+        }
+        let _guard = WRITING.lock().map_err(|_| "Excel writer unavailable")?;
+        let (added, updated) = edit_file(&file, sheet.trim(), key.trim(), &items)?;
+        Ok(report(added, updated, &shown))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The same for a workbook kept in OneDrive or SharePoint, named by its link.
+pub(crate) async fn write_remote_rows(
+    account: &str,
+    link: &str,
+    sheet: &str,
+    key: &str,
+    rows: Value,
+) -> Result<String, String> {
+    remote::write_rows(remote::GRAPH, account, link, sheet, key, row_items(rows)?).await
+}
+
+fn is_xlsx(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
+}
+
+fn report(added: usize, updated: usize, shown: &str) -> String {
+    format!("Excel updated: {added} rows added, {updated} updated: {shown}")
+}
+
+fn row_items(rows: Value) -> Result<Vec<Map<String, Value>>, String> {
     let items = match rows {
         Value::Array(items) => items,
         item @ Value::Object(_) => vec![item],
@@ -42,26 +77,13 @@ pub(crate) async fn write_rows(
     if items.len() > MAX_ITEMS {
         return Err(format!("At most {MAX_ITEMS} rows at once"));
     }
-    let items = items
+    items
         .into_iter()
         .map(|item| match item {
             Value::Object(map) => Ok(map),
             _ => Err("Every row must be a JSON object".to_string()),
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let (sheet, key, shown) = (sheet.to_string(), key.to_string(), path.to_string());
-    tokio::task::spawn_blocking(move || {
-        if items.is_empty() {
-            return Ok(format!("No rows to write: {shown}"));
-        }
-        let _guard = WRITING.lock().map_err(|_| "Excel writer unavailable")?;
-        let (added, updated) = edit_file(&file, sheet.trim(), key.trim(), &items)?;
-        Ok(format!(
-            "Excel updated: {added} rows added, {updated} updated: {shown}"
-        ))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+        .collect()
 }
 
 /// Excel and LibreOffice leave a marker beside a workbook they have open.

@@ -83,14 +83,18 @@ pub(crate) async fn execute(
         } else {
             "object"
         };
-        return crate::tools::excel_rows::write_rows(
-            workspace,
-            &path,
-            &config_str(node, "sheet", ""),
-            &config_str(node, "keyColumn", ""),
-            super::executor::parse_json_output(&source, expect)?,
-        )
-        .await;
+        let rows = super::executor::parse_json_output(&source, expect)?;
+        let sheet = config_str(node, "sheet", "");
+        let key = config_str(node, "keyColumn", "");
+        // With an account, `path` is the link to a workbook in OneDrive or SharePoint.
+        let account = config_str(node, "connection", "");
+        return match account.trim() {
+            "" => crate::tools::excel_rows::write_rows(workspace, &path, &sheet, &key, rows).await,
+            account => {
+                crate::tools::excel_rows::write_remote_rows(account, &path, &sheet, &key, rows)
+                    .await
+            }
+        };
     }
     let template =
         ctx.render_template(&config_str(node, "templatePath", "").replace("{{run_id}}", run_id));

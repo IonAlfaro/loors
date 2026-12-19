@@ -137,7 +137,7 @@ Model-calling nodes (`agent`, `llm_judge`, custom nodes in Prompt mode) can vali
 | `data_transform` | `sourceTemplate`, `rootPointer`, `fields` (`pointer`, `name`) | Select and reshape JSON by JSON Pointer |
 | `json_validator` | `sourceTemplate` (default `{{agent_output}}`), `expectType` (`object` default, or `array`), `requiredKeys` (comma separated), `rules` | Shape check, then deterministic value checks → `valid` / `invalid`; valid data in `{{custom_output}}` |
 | `create_excel`, `create_csv` | `path`, `sourceTemplate`, `columnKeys`; Excel also `templatePath`, `allowMissing` | Write a spreadsheet from a JSON array, or fill a template from an object |
-| `excel_rows` | `path`, `sourceTemplate`, `sheet`, `keyColumn` | Add rows to an existing `.xlsx`, or update them by key |
+| `excel_rows` | `path`, `sourceTemplate`, `sheet`, `keyColumn`, `connection` | Add rows to an existing `.xlsx` (in the workspace, OneDrive or SharePoint), or update them by key |
 | `create_word`, `create_pdf` | `path`, `sourceTemplate`; Word also `templatePath`, `allowMissing` | Write a document from a JSON report, or fill a template |
 
 A JSON report for Word/PDF is `{ "title": "…", "sections": [{ "heading": "…", "paragraphs": ["…"], "table": { "headers": ["…"], "rows": [["…"]] } }] }`. Creation nodes never overwrite an existing file and expose their path as `{{node:<id>}}`.

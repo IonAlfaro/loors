@@ -1,14 +1,25 @@
+import { AccountOptions } from "../AccountOptions";
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
 
 export function ExcelRowsSection({ ctx }: { ctx: InspectorCtx }) {
   const { L, cfg, node, updateNodeConfig } = ctx;
   const set = (key: string, value: string) => updateNodeConfig(node.id, { [key]: value });
+  const remote = String(cfg.connection ?? "").trim() !== "";
   return (
     <>
       <label className="field">
-        <span>{L("Workbook (.xlsx that already exists)", "Libro (.xlsx que ya existe)")}</span>
-        <input value={String(cfg.path ?? "")} placeholder="registro.xlsx" onChange={(e) => set("path", e.target.value)} />
+        <span>{L("Microsoft 365 account (blank = a file in the workspace)", "Cuenta de Microsoft 365 (vacío = un fichero de la carpeta de trabajo)")}</span>
+        <input list="loors-accounts" value={String(cfg.connection ?? "")} onChange={(e) => set("connection", e.target.value)} />
+        <AccountOptions />
+      </label>
+      <label className="field">
+        <span>
+          {remote
+            ? L("Link to the workbook in OneDrive or SharePoint", "Enlace al libro en OneDrive o SharePoint")
+            : L("Workbook (.xlsx that already exists)", "Libro (.xlsx que ya existe)")}
+        </span>
+        <input value={String(cfg.path ?? "")} placeholder={remote ? "https://…sharepoint.com/:x:/…" : "registro.xlsx"} onChange={(e) => set("path", e.target.value)} />
       </label>
       <label className="field">
         <span>{L("Rows (JSON object or list)", "Filas (objeto o lista JSON)")}</span>
