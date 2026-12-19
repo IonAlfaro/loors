@@ -543,6 +543,15 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
     defaultConfig: { path: "registro.xlsx", sourceTemplate: "{{agent_output}}", sheet: "", keyColumn: "" },
   },
+  cloud_file: {
+    kind: "cloud_file",
+    label: "Cloud File",
+    accent: "#0ea5e9",
+    description: "Trae un fichero de OneDrive o SharePoint a la carpeta de trabajo, o sube uno.",
+    inputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    outputs: [{ id: "exec", label: "exec", kind: "exec" }],
+    defaultConfig: { connection: "", operation: "download", path: "", localPath: "", fileName: "" },
+  },
   create_csv: {
     kind: "create_csv",
     label: "Create CSV",
