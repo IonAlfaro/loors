@@ -368,6 +368,14 @@ pub(super) async fn test_step(
     Ok(run_id)
 }
 
+/// Walks the workflow with nothing executed and lists what it would have sent, written or run.
+#[tauri::command]
+pub(super) async fn simulate_workflow(
+    graph: WorkflowGraph,
+) -> Result<engine::simulate::Simulation, String> {
+    engine::simulate::simulate(graph).await
+}
+
 /// Native dialog for a JSON file to save (`save == true`) or open. The path
 /// is chosen by the user in the OS dialog, never supplied by the webview.
 pub(super) async fn pick_json_file(

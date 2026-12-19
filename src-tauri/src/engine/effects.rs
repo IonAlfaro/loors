@@ -165,6 +165,17 @@ fn current() -> Option<Arc<EffectPolicy>> {
     POLICY.try_with(Arc::clone).ok()
 }
 
+/// True while the run is a test or a rehearsal, when nothing may be left behind.
+pub(crate) fn rehearsing() -> bool {
+    current().is_some_and(|policy| policy.mode != Mode::Record)
+}
+
+/// Steps that keep files of their own: the search index and the research notebook. A rehearsal
+/// holds them back; a test runs them, in its throw-away workspace.
+fn keeps_files(node: &GraphNode) -> bool {
+    matches!(node.data.kind.as_str(), "knowledge_rag" | "research_state")
+}
+
 fn default_port(kind: &str, fixture: &Value) -> String {
     let flag = |key: &str| fixture.get(key).and_then(Value::as_bool);
     match kind {
@@ -317,7 +328,8 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
 pub fn before(node: &GraphNode, ctx: &mut ExecutionContext) -> Option<Intercept> {
     let policy = current()?;
     let kind = node.data.kind.as_str();
-    if policy.mode == Mode::Record || !is_effect(node) {
+    let held = is_effect(node) || (policy.mode == Mode::DryRun && keeps_files(node));
+    if policy.mode == Mode::Record || !held {
         return None;
     }
     let fixture = policy.next_fixture(node);

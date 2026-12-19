@@ -18,6 +18,7 @@ pub mod kernel;
 pub mod pyenv;
 pub mod research_store;
 pub mod resume;
+pub mod simulate;
 pub(crate) mod subflows;
 pub mod suite;
 pub mod swarm;
