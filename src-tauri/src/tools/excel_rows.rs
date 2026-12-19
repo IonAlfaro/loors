@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 mod remote;
+mod sheets;
 
 const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
@@ -47,7 +48,7 @@ pub(crate) async fn write_rows(
     .map_err(|e| e.to_string())?
 }
 
-/// The same for a workbook kept in OneDrive or SharePoint, named by its link.
+/// The same for a workbook kept in OneDrive or SharePoint, or a Google Sheet, named by its link.
 pub(crate) async fn write_remote_rows(
     account: &str,
     link: &str,
@@ -55,15 +56,11 @@ pub(crate) async fn write_remote_rows(
     key: &str,
     rows: Value,
 ) -> Result<String, String> {
-    remote::write_rows(
-        super::graph_files::GRAPH,
-        account,
-        link,
-        sheet,
-        key,
-        row_items(rows)?,
-    )
-    .await
+    let items = row_items(rows)?;
+    if crate::connections::preset_of(account)? == "google" {
+        return sheets::write_rows(sheets::API, account, link, sheet, key, items).await;
+    }
+    remote::write_rows(super::graph_files::GRAPH, account, link, sheet, key, items).await
 }
 
 fn is_xlsx(name: &str) -> bool {

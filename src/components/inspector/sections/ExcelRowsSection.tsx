@@ -9,17 +9,17 @@ export function ExcelRowsSection({ ctx }: { ctx: InspectorCtx }) {
   return (
     <>
       <label className="field">
-        <span>{L("Microsoft 365 account (blank = a file in the workspace)", "Cuenta de Microsoft 365 (vacío = un fichero de la carpeta de trabajo)")}</span>
+        <span>{L("Microsoft 365 or Google account (blank = a file in the workspace)", "Cuenta de Microsoft 365 o Google (vacío = un fichero de la carpeta de trabajo)")}</span>
         <input list="loors-accounts" value={String(cfg.connection ?? "")} onChange={(e) => set("connection", e.target.value)} />
         <AccountOptions />
       </label>
       <label className="field">
         <span>
           {remote
-            ? L("Link to the workbook in OneDrive or SharePoint", "Enlace al libro en OneDrive o SharePoint")
+            ? L("Link to the workbook in OneDrive or SharePoint, or to the Google Sheet", "Enlace al libro en OneDrive o SharePoint, o a la hoja de Google")
             : L("Workbook (.xlsx that already exists)", "Libro (.xlsx que ya existe)")}
         </span>
-        <input value={String(cfg.path ?? "")} placeholder={remote ? "https://…sharepoint.com/:x:/…" : "registro.xlsx"} onChange={(e) => set("path", e.target.value)} />
+        <input value={String(cfg.path ?? "")} placeholder={remote ? "https://…sharepoint.com/:x:/… · https://docs.google.com/spreadsheets/d/…" : "registro.xlsx"} onChange={(e) => set("path", e.target.value)} />
       </label>
       <label className="field">
         <span>{L("Rows (JSON object or list)", "Filas (objeto o lista JSON)")}</span>
