@@ -115,8 +115,13 @@ impl Watch {
                     text,
                 })
             };
-            let Some(repeats) = due((self.graph.name.clone(), format!("{}/{step}", node.id)))
-            else {
+            // A rehearsed failure must not silence the alert of a real one.
+            let repeats = if super::super::effects::rehearsing() {
+                Some(0)
+            } else {
+                due((self.graph.name.clone(), format!("{}/{step}", node.id)))
+            };
+            let Some(repeats) = repeats else {
                 log(
                     0,
                     LogStreamKind::System,
