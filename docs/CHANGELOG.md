@@ -6,6 +6,7 @@ All notable changes to **Loors** are documented in this file.
 
 ### Added
 
+- **Simulate** in Studio walks the whole workflow with nothing sent, written or run, and lists what each step would have done. It refuses workflows with a Swarm or an external knowledge search, whose work cannot be held back.
 - New step "Cloud File": download a file from OneDrive, SharePoint or Google Drive into the workspace, or upload one to a folder there, with a Microsoft 365 or Google account and a link.
 - "Excel Rows" can write to a workbook in OneDrive or SharePoint, or to a Google Sheet, with an account and the link to the file.
 - **Settings → Servers**: add a Loors server (https, or http on this machine), check its version and your role; the token is kept in the system credential store.

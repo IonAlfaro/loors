@@ -460,6 +460,7 @@ pub(crate) fn run() {
             ping_engine,
             start_workflow,
             test_step,
+            simulate_workflow,
             stop_workflow,
             send_agent_instruction,
             pick_folder,

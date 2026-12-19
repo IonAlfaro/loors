@@ -35,6 +35,7 @@ import { useContextMenu, type ContextMenuItem } from "../components/ContextMenu"
 import { TabAddMenu } from "./TabAddMenu";
 import { PublishModal } from "../components/PublishModal";
 import { PanelToggle } from "../components/PanelToggle";
+import { SimulateButton } from "../components/SimulateButton";
 import { Inspector, ArchitectChat, edgeTypes, nodeTypes } from "./appShared";
 import type { StudioCtx } from "./useStudioState";
 
@@ -338,6 +339,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   <span>{t("nav.run")}</span>
                 </button>
               )}
+              <SimulateButton disabled={isRunning} />
               <PanelToggle side="right" locale={locale} />
             </div>
           </div>

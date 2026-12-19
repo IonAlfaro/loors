@@ -404,12 +404,14 @@ pub(super) async fn run_fanout_node(
         return NodeStepOutcome::Continue("merged".to_string());
     }
 
+    // A rehearsal writes nothing, so its branches get no worktree.
     let use_worktrees = node
         .data
         .config
         .get("useWorktrees")
         .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+        .unwrap_or(true)
+        && !super::super::effects::rehearsing();
 
     let branch_a = find_next_node(&graph.edges, &node.id, "branch_a");
     let branch_b = find_next_node(&graph.edges, &node.id, "branch_b");
@@ -511,12 +513,14 @@ pub(super) async fn run_parallel_map_node(
         variants.len().min(16)
     };
     let concurrency = config_u64(node, "maxConcurrency", 2).clamp(1, 8) as usize;
+    // A rehearsal writes nothing, so its branches get no worktree.
     let use_worktrees = node
         .data
         .config
         .get("useWorktrees")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        && !super::super::effects::rehearsing();
     let calls = config_u64(node, "branchMaxLlmCalls", 0);
     let seconds = config_u64(node, "branchMaxSeconds", 0);
     let template = config_str(
