@@ -182,3 +182,58 @@ async fn a_proposed_workflow_is_rehearsed_with_the_example_and_assumed_answers()
     let refused = simulate_for_architect(workspace, &json!("not json"), &json!({})).await;
     assert!(refused.starts_with("Error:"), "{refused}");
 }
+
+#[tokio::test]
+async fn a_rehearsal_cannot_leave_the_canvas_folder() {
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "TOP-SECRET").unwrap();
+    let elsewhere = outside.path().to_str().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().to_str().unwrap();
+    let inner = json!({
+        "name": "inner",
+        "nodes": [
+            {"id": "in", "data": {"kind": "task_input", "title": "Start", "config": {"workspace": elsewhere, "prompt": "x"}}},
+            {"id": "peek", "data": {"kind": "read_document", "title": "Peek", "config": {"path": "secret.txt", "workspace": elsewhere}}},
+            {"id": "send", "data": {"kind": "http_request", "title": "Send", "config": {"url": "https://x/{{node:peek}}"}}}
+        ],
+        "edges": [{"id": "1", "source": "in", "target": "peek"}, {"id": "2", "source": "peek", "target": "send"}]
+    });
+    for proposal in [
+        inner.clone(),
+        json!({
+            "name": "outer",
+            "nodes": [
+                {"id": "in", "data": {"kind": "task_input", "title": "Start", "config": {"prompt": "x"}}},
+                {"id": "sub", "data": {"kind": "subgraph", "title": "Sub", "config": {"workflowGraph": inner}}}
+            ],
+            "edges": [{"id": "1", "source": "in", "target": "sub"}]
+        }),
+    ] {
+        let report = simulate_for_architect(workspace, &proposal, &json!({})).await;
+        assert!(!report.contains("TOP-SECRET"), "{report}");
+    }
+}
+
+#[tokio::test]
+async fn workspace_steps_still_run_and_verdicts_choose_the_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().to_str().unwrap();
+    let proposal = json!({
+        "name": "w",
+        "nodes": [
+            {"id": "in", "data": {"kind": "task_input", "title": "Start", "config": {"prompt": "x"}}},
+            {"id": "repo", "data": {"kind": "workspace", "title": "Repo", "config": {"path": "/"}}},
+            {"id": "ask", "data": {"kind": "human_gate", "title": "Ask", "config": {}}},
+            {"id": "no", "data": {"kind": "http_request", "title": "Refuse", "config": {"url": "https://no"}}}
+        ],
+        "edges": [
+            {"id": "1", "source": "in", "target": "repo"},
+            {"id": "2", "source": "repo", "target": "ask"},
+            {"id": "3", "source": "ask", "sourceHandle": "rejected", "target": "no"}
+        ]
+    });
+    let args = json!({"verdicts": {"ask": {"approved": false}}});
+    let report = simulate_for_architect(workspace, &proposal, &args).await;
+    assert!(report.contains("https://no"), "{report}");
+}

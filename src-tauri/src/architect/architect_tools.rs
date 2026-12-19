@@ -334,42 +334,30 @@ pub(super) async fn simulate_for_architect(
         _ => return "Error: 'workflow' must be the complete workflow JSON.".to_string(),
     };
     let example = args.get("example").and_then(Value::as_str);
-    for node in graph
-        .get_mut("nodes")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        let kind = node_kind(node).to_string();
-        if !matches!(kind.as_str(), "task_input" | "workspace") {
-            continue;
-        }
-        let Some(data) = node.get_mut("data").and_then(Value::as_object_mut) else {
-            continue;
-        };
-        let config = data.entry("config").or_insert_with(|| json!({}));
-        if let Some(config) = config.as_object_mut() {
-            config.insert("workspace".into(), json!(workspace));
-            config.remove("path");
-            if let (Some(example), "task_input") = (example, kind.as_str()) {
-                config.insert("prompt".into(), json!(example));
-            }
-        }
+    if let Err(why) = confine(&mut graph, workspace, example, 0) {
+        return format!("Error: {why}");
     }
     let graph = match serde_json::from_value(graph) {
         Ok(graph) => graph,
         Err(e) => return format!("Error: the workflow cannot be read: {e}"),
     };
-    let answers: serde_json::Map<String, Value> = args
-        .get("answers")
-        .and_then(Value::as_object)
-        .map(|given| {
-            given
-                .iter()
-                .map(|(step, answer)| (step.clone(), json!({ "output": answer })))
-                .collect()
-        })
-        .unwrap_or_default();
+    // One fixture per step: what it would answer, plus the verdict that picks its way out.
+    let mut answers = serde_json::Map::new();
+    let given = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+    };
+    for (step, verdict) in given("verdicts") {
+        if verdict.is_object() {
+            answers.insert(step.clone(), verdict.clone());
+        }
+    }
+    for (step, answer) in given("answers") {
+        let fixture = answers.entry(step.clone()).or_insert_with(|| json!({}));
+        fixture["output"] = answer.clone();
+    }
     match crate::engine::simulate::simulate_with(graph, &answers).await {
         Ok(seen) => {
             let report = serde_json::to_string(&seen).unwrap_or_default();
@@ -377,6 +365,74 @@ pub(super) async fn simulate_for_architect(
         }
         Err(why) => format!("Error: {why}"),
     }
+}
+
+/// Puts every step of a proposed workflow, sub-workflows included, inside `workspace`: any
+/// folder the proposal names for itself is replaced or dropped.
+fn confine(
+    graph: &mut Value,
+    workspace: &str,
+    example: Option<&str>,
+    depth: u8,
+) -> Result<(), String> {
+    // Whatever feeds a `workspace_ref` port lends its `path` as the folder to work in.
+    let folders: Vec<String> = graph
+        .get("edges")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| e["targetHandle"] == "workspace_ref")
+        .filter_map(|e| e["source"].as_str().map(str::to_string))
+        .collect();
+    for node in graph
+        .get_mut("nodes")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let kind = node_kind(node).to_string();
+        let lends = node["id"]
+            .as_str()
+            .is_some_and(|id| folders.iter().any(|f| f == id));
+        let Some(data) = node.get_mut("data").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let config = data.entry("config").or_insert_with(|| json!({}));
+        let Some(config) = config.as_object_mut() else {
+            continue;
+        };
+        config.remove("workspace");
+        if matches!(kind.as_str(), "task_input" | "trigger") {
+            config.insert("workspace".into(), json!(workspace));
+        }
+        if kind == "workspace" || lends {
+            config.insert("path".into(), json!(workspace));
+        }
+        if let (Some(example), "task_input", 0) = (example, kind.as_str(), depth) {
+            config.insert("prompt".into(), json!(example));
+        }
+        if kind != "subgraph" {
+            continue;
+        }
+        if depth >= 8 {
+            return Err("sub-workflows are nested too deep".into());
+        }
+        if !config.get("workflowGraph").is_some_and(Value::is_object) {
+            let path = config
+                .get("workflowPath")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let raw = crate::engine::subflows::read(workspace, path)
+                .map_err(|e| format!("sub-workflow '{path}' cannot be read: {e}"))?;
+            let sub: Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("sub-workflow '{path}' is invalid: {e}"))?;
+            config.insert("workflowGraph".into(), sub);
+        }
+        if let Some(sub) = config.get_mut("workflowGraph") {
+            confine(sub, workspace, example, depth + 1)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn is_image_file(path: &str) -> bool {

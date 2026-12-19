@@ -494,7 +494,8 @@ pub(super) fn architect_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "workflow": { "type": "object", "description": "The complete workflow JSON. Omit it to rehearse the one on the canvas." },
                     "example": { "type": "string", "description": "The user's example input; it becomes the task of the run." },
-                    "answers": { "type": "object", "description": "What steps that call a model or the outside would answer, by node id, e.g. {\"extract\": {\"amount\": 1200}}. Steps without one answer empty." }
+                    "answers": { "type": "object", "description": "What steps that call a model or the outside would answer, by node id, e.g. {\"extract\": {\"amount\": 1200}}. Steps without one answer empty." },
+                    "verdicts": { "type": "object", "description": "Which way out a deciding step takes, by node id: {\"route\": name} for llm_dispatcher, {\"passed\": false} for llm_judge or verifier, {\"approved\": false} for human_gate. Without one the success way is taken (dispatcher: fallback)." }
                 }
             }
         }
