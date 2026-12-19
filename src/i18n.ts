@@ -31,12 +31,12 @@ const TRANSLATIONS = {
     "canvas.autoScroll": "Auto",
     "canvas.consoleEmpty": "Press Run to see live thinking, token streaming, tool calls, and stdout/stderr.",
     "sidebar.searchNode": "Search node…",
-    "sidebar.essentials": "Essentials",
-    "sidebar.flowData": "Flow & Data",
-    "sidebar.research": "Research & Computation",
-    "sidebar.contextResources": "Context & Resources",
-    "sidebar.advanced": "Advanced & Integrations",
-    "sidebar.documents": "Documents",
+    "sidebar.receive": "Receive",
+    "sidebar.read": "Read",
+    "sidebar.decide": "Decide",
+    "sidebar.approve": "Approve",
+    "sidebar.send": "Send",
+    "sidebar.technical": "Technical",
     "sidebar.customNodes": "Custom Nodes",
     "sidebar.create": "Create",
 
@@ -126,7 +126,7 @@ const TRANSLATIONS = {
     "architect.queuePlaceholder": "Write another message to queue it… (Enter to queue)",
     "architect.emptyIntro": "Ask me to design a workflow from scratch or improve the current canvas. You can attach files, folders, or screenshots.",
     "architect.p1": "Improve this workflow and add a Devil's Advocate reviewer before the Judge.",
-    "architect.p2": "Create an autonomous TDD workflow (Coder -> Tests -> Loop Guard -> Human Gate).",
+    "architect.p2": "Create an autonomous TDD workflow (Coder -> Tests -> Repetir hasta -> Human Gate).",
     "architect.p3": "Create a Jira-connected workflow that reads a ticket, fixes the code, and posts a comment.",
     "architect.p4": "Review the prompts and tools of the agents in my current workflow and optimize them.",
     "architect.noModels": "No local models or connected APIs.",
@@ -193,12 +193,12 @@ const TRANSLATIONS = {
     "canvas.autoScroll": "Auto",
     "canvas.consoleEmpty": "Pulsa Ejecutar para ver el pensamiento, transmisión de tokens, llamadas a herramientas y stdout/stderr en vivo.",
     "sidebar.searchNode": "Buscar nodo…",
-    "sidebar.essentials": "Esenciales",
-    "sidebar.flowData": "Flujo y Datos",
-    "sidebar.research": "Investigación y Cálculo",
-    "sidebar.contextResources": "Contexto y Recursos",
-    "sidebar.advanced": "Avanzados e Integraciones",
-    "sidebar.documents": "Documentos",
+    "sidebar.receive": "Recibir",
+    "sidebar.read": "Leer",
+    "sidebar.decide": "Decidir",
+    "sidebar.approve": "Aprobar",
+    "sidebar.send": "Enviar",
+    "sidebar.technical": "Técnico",
     "sidebar.customNodes": "Nodos Custom",
     "sidebar.create": "Crear",
 
@@ -288,7 +288,7 @@ const TRANSLATIONS = {
     "architect.queuePlaceholder": "Escribe otro mensaje para encolarlo… (Enter para encolar)",
     "architect.emptyIntro": "Pídeme que diseñe un flujo de trabajo desde cero o que mejore el flujo de trabajo actual del lienzo. Puedes adjuntar archivos, carpetas o capturas.",
     "architect.p1": "Mejora este flujo de trabajo y añade un nodo revisor crítico (Devil's Advocate) antes del LLM Judge.",
-    "architect.p2": "Crea un flujo de trabajo TDD autónomo (Coder -> Tests -> Loop Guard -> Human Gate).",
+    "architect.p2": "Crea un flujo de trabajo TDD autónomo (Coder -> Tests -> Repetir hasta -> Human Gate).",
     "architect.p3": "Crea un flujo de trabajo conectado a Jira que lea un ticket, corrija el código y comente el resultado.",
     "architect.p4": "Revisa los prompts y tools de los agentes de mi flujo de trabajo actual y optimízalos.",
     "architect.noModels": "No hay modelos locales ni APIs conectadas.",
@@ -336,6 +336,14 @@ export function translate(locale: AppLocale, key: TranslationKey): string {
   return TRANSLATIONS[locale][key] ?? TRANSLATIONS.en[key] ?? key;
 }
 
+// Plain names for steps whose blueprint label is jargon. Only the shown name changes.
+const NODE_LABELS_EN: Partial<Record<LoorsNodeKind, string>> = {
+  loop_guard: "Repeat Until",
+  swarm: "Team",
+  verifier: "Check",
+  parallel_fanout: "In Parallel",
+};
+
 // Node names are English in the blueprints; only these have a Spanish name.
 const NODE_LABELS_ES: Partial<Record<LoorsNodeKind, string>> = {
   data_transform: "Transformar datos",
@@ -350,9 +358,11 @@ const NODE_LABELS_ES: Partial<Record<LoorsNodeKind, string>> = {
   workspace: "Workspace / Proyecto",
   subgraph: "Sub-flujo",
   database: "Base de datos (SQL)",
-  swarm: "Equipo de agentes",
+  loop_guard: "Repetir hasta",
+  swarm: "Equipo",
+  verifier: "Comprobar",
   select: "Seleccionar resultado",
-  parallel_fanout: "Ramas paralelas",
+  parallel_fanout: "En paralelo",
   knowledge_rag: "Búsqueda de conocimiento",
   memory_file: "Archivo de estado",
 };
@@ -457,8 +467,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Define una regla (ej. exit_code == 0 o contains:PASS) y conecta 'true' al éxito y 'false' para reintentar o manejar fallos.",
   },
   llm_judge: {
-    en: "Connect a Model node to 'model', write your grading rubric, and wire 'pass' to finish or 'fail' to Loop Guard.",
-    es: "Conecta un nodo Model a 'model', escribe la rúbrica de evaluación y conecta 'pass' al final o 'fail' a Loop Guard.",
+    en: "Connect a Model node to 'model', write your grading rubric, and wire 'pass' to finish or 'fail' to Repeat Until.",
+    es: "Conecta un nodo Model a 'model', escribe la rúbrica de evaluación y conecta 'pass' al final o 'fail' a Repetir hasta.",
   },
   llm_dispatcher: {
     en: "Connect a Model node to 'model', define your routes and descriptions, and wire each route port to its target branch.",
@@ -513,8 +523,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Usa rutas JSON Pointer como /results o /metadata/title. Deja la ruta raíz vacía para usar la entrada completa. Las rutas de los campos parten del valor seleccionado o de cada elemento de la lista. Usa la variable de salida del nodo para pasar el resultado a For Each.",
   },
   json_validator: {
-    en: "Set expected JSON type and comma-separated required keys. Wire 'valid' to continue and 'invalid' to a Loop Guard for automatic repair.",
-    es: "Define el tipo JSON esperado y las claves obligatorias separadas por comas. Conecta 'valid' para seguir e 'invalid' a un Loop Guard para auto-reparación.",
+    en: "Set expected JSON type and comma-separated required keys. Wire 'valid' to continue and 'invalid' to a Repeat Until for automatic repair.",
+    es: "Define el tipo JSON esperado y las claves obligatorias separadas por comas. Conecta 'valid' para seguir e 'invalid' a un Repetir hasta para auto-reparación.",
   },
   parallel_map: {
     en: "Connect 'each' to the steps every attempt runs (they run side by side, 'Concurrency' at a time) and 'merged' to a Select Result node. Give it a number of attempts, or one variant per line to make each attempt try a different approach ({{variant}}, {{branch_index}}). Put a Verifier at the end of the attempt so Select can rank them. Attempts share the project folder unless you turn on worktrees: have each one write to its own subfolder (e.g. attempt-{{branch_index}}).",
@@ -537,8 +547,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Elige 'record' para escribir una entrada (dale una clave para que repetir el run la actualice en vez de duplicarla) o 'digest' para leer un resumen en {{custom_output}}. Cualquier nodo puede leer el cuaderno con {{research:digest}}, y los agentes pueden usar las herramientas research_record y research_recall.",
   },
   verifier: {
-    en: "Put a 'baseline' Verifier before the agent to protect files (tests, specs), and a 'check' Verifier after it. 'pass' continues; 'fail' means the work is not good enough; 'violation' means a rule was broken (a protected file changed, a forbidden pattern appeared, a quote is not on the page). Wire 'fail' and 'violation' to a Loop Guard to retry with the reasons in {{judge_reason}}.",
-    es: "Pon un Verifier en fase 'baseline' antes del agente para proteger ficheros (tests, especificaciones) y otro en 'check' después. 'pass' continúa; 'fail' significa que el trabajo no es suficiente; 'violation' que se rompió una regla (cambió un fichero protegido, apareció un patrón prohibido, una cita no está en la página). Conecta 'fail' y 'violation' a un Loop Guard para reintentar con los motivos en {{judge_reason}}.",
+    en: "Put a 'baseline' Verifier before the agent to protect files (tests, specs), and a 'check' Verifier after it. 'pass' continues; 'fail' means the work is not good enough; 'violation' means a rule was broken (a protected file changed, a forbidden pattern appeared, a quote is not on the page). Wire 'fail' and 'violation' to a Repeat Until to retry with the reasons in {{judge_reason}}.",
+    es: "Pon un Verifier en fase 'baseline' antes del agente para proteger ficheros (tests, especificaciones) y otro en 'check' después. 'pass' continúa; 'fail' significa que el trabajo no es suficiente; 'violation' que se rompió una regla (cambió un fichero protegido, apareció un patrón prohibido, una cita no está en la página). Conecta 'fail' y 'violation' a un Repetir hasta para reintentar con los motivos en {{judge_reason}}.",
   },
   git_checkpoint: {
     en: "Choose 'diff' to inspect changes, 'snapshot' to save a commit before edits, or 'revert' to roll back on failure.",
@@ -588,7 +598,7 @@ export function getNodeLabel(kind: LoorsNodeKind, locale: AppLocale): string {
   if (locale === "es" && NODE_LABELS_ES[kind]) {
     return NODE_LABELS_ES[kind]!;
   }
-  return NODE_BLUEPRINTS[kind]?.label ?? kind;
+  return (locale === "en" ? NODE_LABELS_EN[kind] : undefined) ?? NODE_BLUEPRINTS[kind]?.label ?? kind;
 }
 
 export function getNodeDescription(kind: LoorsNodeKind, locale: AppLocale): string {
