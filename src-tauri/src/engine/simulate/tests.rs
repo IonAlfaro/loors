@@ -85,3 +85,41 @@ async fn the_request_of_a_sub_workflow_is_held_back_too() {
     );
     assert!(seen.calls.iter().all(|c| !c.from_fixture));
 }
+
+#[tokio::test]
+async fn a_rehearsal_leaves_the_workspace_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().to_str().unwrap();
+    std::fs::write(dir.path().join("notes.md"), "hello").unwrap();
+    let flow: WorkflowGraph = serde_json::from_value(json!({
+        "name": "w",
+        "nodes": [
+            {"id": "in", "data": {"kind": "task_input", "title": "Start", "config": {"workspace": ws, "prompt": "hi"}}},
+            {"id": "find", "data": {"kind": "knowledge_rag", "title": "Search", "config": {}}},
+            {"id": "note", "data": {"kind": "research_state", "title": "Note", "config": {"op": "record", "kind": "claim", "key": "c", "text": "t"}}},
+            {"id": "split", "data": {"kind": "parallel_fanout", "title": "Split", "config": {}}},
+            {"id": "call", "data": {"kind": "http_request", "title": "Call", "config": {"url": "https://erp", "method": "POST"}}}
+        ],
+        "edges": [
+            {"id": "1", "source": "in", "target": "find"},
+            {"id": "2", "source": "find", "target": "note"},
+            {"id": "3", "source": "note", "target": "split"},
+            {"id": "4", "source": "split", "sourceHandle": "branch_a", "target": "call"}
+        ]
+    }))
+    .unwrap();
+    let seen = simulate(flow).await.unwrap();
+    let kinds: Vec<&str> = seen.calls.iter().map(|c| c.kind.as_str()).collect();
+    // The branch ran although this folder is not a repository: no worktree was asked for.
+    assert_eq!(
+        kinds,
+        ["knowledge_rag", "research_state", "http_request"],
+        "{}",
+        seen.summary
+    );
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["notes.md"]);
+}
