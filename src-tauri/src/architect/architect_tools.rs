@@ -187,6 +187,7 @@ pub(super) async fn execute_architect_tool(
     workspace: &str,
     attached: &[std::path::PathBuf],
     skill_info: &ArchitectSkillInfo,
+    current_graph_json: &str,
     name: &str,
     args: &Value,
 ) -> String {
@@ -269,6 +270,12 @@ pub(super) async fn execute_architect_tool(
 
             sections.join("\n\n")
         }
+        "simulate_workflow" => {
+            // Without a workflow of its own, the one on the canvas is rehearsed.
+            let given = args.get("workflow").filter(|v| !v.is_null());
+            let canvas = Value::String(current_graph_json.to_string());
+            simulate_for_architect(workspace, given.unwrap_or(&canvas), args).await
+        }
         "read_node_reference" => {
             let kinds: Vec<String> = match args.get("kinds") {
                 Some(Value::Array(items)) => items
@@ -307,6 +314,125 @@ pub(super) async fn execute_architect_tool(
         }
         other => format!("Tool not allowed for the Architect: {other}"),
     }
+}
+
+const MAX_REHEARSAL_CHARS: usize = 8_000;
+
+/// Rehearses a proposed workflow for the Architect. Every step works in the canvas's folder,
+/// whatever the proposal says, so a rehearsal cannot read files from elsewhere.
+pub(super) async fn simulate_for_architect(
+    workspace: &str,
+    workflow: &Value,
+    args: &Value,
+) -> String {
+    let parsed = match workflow {
+        Value::String(text) => serde_json::from_str::<Value>(text),
+        other => Ok(other.clone()),
+    };
+    let mut graph = match parsed {
+        Ok(graph) if graph.is_object() => graph,
+        _ => return "Error: 'workflow' must be the complete workflow JSON.".to_string(),
+    };
+    let example = args.get("example").and_then(Value::as_str);
+    if let Err(why) = confine(&mut graph, workspace, example, 0) {
+        return format!("Error: {why}");
+    }
+    let graph = match serde_json::from_value(graph) {
+        Ok(graph) => graph,
+        Err(e) => return format!("Error: the workflow cannot be read: {e}"),
+    };
+    // One fixture per step: what it would answer, plus the verdict that picks its way out.
+    let mut answers = serde_json::Map::new();
+    let given = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+    };
+    for (step, verdict) in given("verdicts") {
+        if verdict.is_object() {
+            answers.insert(step.clone(), verdict.clone());
+        }
+    }
+    for (step, answer) in given("answers") {
+        let fixture = answers.entry(step.clone()).or_insert_with(|| json!({}));
+        fixture["output"] = answer.clone();
+    }
+    match crate::engine::simulate::simulate_with(graph, &answers).await {
+        Ok(seen) => {
+            let report = serde_json::to_string(&seen).unwrap_or_default();
+            report.chars().take(MAX_REHEARSAL_CHARS).collect()
+        }
+        Err(why) => format!("Error: {why}"),
+    }
+}
+
+/// Puts every step of a proposed workflow, sub-workflows included, inside `workspace`: any
+/// folder the proposal names for itself is replaced or dropped.
+fn confine(
+    graph: &mut Value,
+    workspace: &str,
+    example: Option<&str>,
+    depth: u8,
+) -> Result<(), String> {
+    // Whatever feeds a `workspace_ref` port lends its `path` as the folder to work in.
+    let folders: Vec<String> = graph
+        .get("edges")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| e["targetHandle"] == "workspace_ref")
+        .filter_map(|e| e["source"].as_str().map(str::to_string))
+        .collect();
+    for node in graph
+        .get_mut("nodes")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let kind = node_kind(node).to_string();
+        let lends = node["id"]
+            .as_str()
+            .is_some_and(|id| folders.iter().any(|f| f == id));
+        let Some(data) = node.get_mut("data").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let config = data.entry("config").or_insert_with(|| json!({}));
+        let Some(config) = config.as_object_mut() else {
+            continue;
+        };
+        config.remove("workspace");
+        if matches!(kind.as_str(), "task_input" | "trigger") {
+            config.insert("workspace".into(), json!(workspace));
+        }
+        if kind == "workspace" || lends {
+            config.insert("path".into(), json!(workspace));
+        }
+        if let (Some(example), "task_input", 0) = (example, kind.as_str(), depth) {
+            config.insert("prompt".into(), json!(example));
+        }
+        if kind != "subgraph" {
+            continue;
+        }
+        if depth >= 8 {
+            return Err("sub-workflows are nested too deep".into());
+        }
+        if !config.get("workflowGraph").is_some_and(Value::is_object) {
+            let path = config
+                .get("workflowPath")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let raw = crate::engine::subflows::read(workspace, path)
+                .map_err(|e| format!("sub-workflow '{path}' cannot be read: {e}"))?;
+            let sub: Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("sub-workflow '{path}' is invalid: {e}"))?;
+            config.insert("workflowGraph".into(), sub);
+        }
+        if let Some(sub) = config.get_mut("workflowGraph") {
+            confine(sub, workspace, example, depth + 1)?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn is_image_file(path: &str) -> bool {
@@ -485,6 +611,7 @@ pub(super) async fn run_architect_tool_call(
     workspace: &str,
     attached: &[std::path::PathBuf],
     skill_info: &ArchitectSkillInfo,
+    current_graph_json: &str,
     call: &crate::inference::ToolCall,
     log_file: &mut Option<std::fs::File>,
     on_event: &mut impl FnMut(ArchitectStreamEvent),
@@ -507,6 +634,7 @@ pub(super) async fn run_architect_tool_call(
         workspace,
         attached,
         skill_info,
+        current_graph_json,
         &call.function.name,
         &args_val,
     )
@@ -682,6 +810,7 @@ where
                 &workspace,
                 &attached,
                 &skill_info,
+                &current_graph_json,
                 call,
                 &mut log_file,
                 &mut on_event,

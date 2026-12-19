@@ -3,6 +3,7 @@ import { summarizeGraphPatch } from "../../types/graph";
 import { MarkdownContent, ThinkingDisclosure, ToolCallGroup } from "../ChatActivity";
 import type { ArchitectChatState } from "./useArchitectChatState";
 import { getAttachTag } from "./useArchitectChatState";
+import { ProposalNextSteps } from "./ProposalNextSteps";
 
 export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
   const {
@@ -173,6 +174,8 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                     )}
                   </div>
 
+                  {m.applied && <ProposalNextSteps />}
+
                   {m.rawActionJson && (
                     <details className="architect-json-details">
                       <summary>
@@ -216,6 +219,8 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                       </button>
                     )}
                   </div>
+                  {m.applied && <ProposalNextSteps />}
+
                   {m.rawActionJson && (
                     <details className="architect-json-details">
                       <summary>
