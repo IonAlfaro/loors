@@ -64,6 +64,29 @@ fn a_swarm_inside_a_sub_workflow_is_found() {
 }
 
 #[tokio::test]
+async fn the_request_of_a_sub_workflow_is_held_back_too() {
+    let inner =
+        graph(json!({"id": "x", "data": {"kind": "output", "title": "Spare", "config": {}}}));
+    let outer: WorkflowGraph = serde_json::from_value(json!({
+        "name": "o",
+        "nodes": [
+            {"id": "in", "data": {"kind": "task_input", "title": "Start", "config": {"workspace": ".", "prompt": "hi"}}},
+            {"id": "sub", "data": {"kind": "subgraph", "title": "Inner", "config": {"workflowGraph": inner}}}
+        ],
+        "edges": [{"id": "1", "source": "in", "target": "sub"}]
+    }))
+    .unwrap();
+    let seen = simulate(outer).await.unwrap();
+    assert!(
+        seen.calls.iter().any(|c| c.kind == "http_request"),
+        "{:?} {}",
+        seen.calls,
+        seen.summary
+    );
+    assert!(seen.calls.iter().all(|c| !c.from_fixture));
+}
+
+#[tokio::test]
 async fn a_rehearsal_leaves_the_workspace_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().to_str().unwrap();
