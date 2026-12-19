@@ -58,7 +58,7 @@ pub(crate) async fn write_remote_rows(
 ) -> Result<String, String> {
     let items = row_items(rows)?;
     if crate::connections::preset_of(account)? == "google" {
-        return sheets::write_rows(super::drive_files::API, account, link, sheet, key, items).await;
+        return sheets::write_rows(sheets::API, account, link, sheet, key, items).await;
     }
     remote::write_rows(super::graph_files::GRAPH, account, link, sheet, key, items).await
 }

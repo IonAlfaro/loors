@@ -9,6 +9,9 @@ use reqwest::Method;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
+/// Sheets has a host of its own, apart from the one of Drive.
+pub(super) const API: &str = "https://sheets.googleapis.com";
+
 /// What to write, worked out from the cells that are in the sheet.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Plan {
@@ -19,12 +22,42 @@ pub(super) struct Plan {
     pub(super) updated: usize,
 }
 
-fn cell_text(value: &Value) -> String {
-    normal(&plain(value))
+/// What a cell shows. A formula is held as `{"formula": result}`.
+fn shown(value: &Value) -> String {
+    plain(value.get("formula").unwrap_or(value))
 }
 
 fn is_formula(value: &Value) -> bool {
-    value.as_str().is_some_and(|t| t.starts_with('='))
+    value.get("formula").is_some()
+}
+
+/// A cell as the API describes it. What was typed tells a formula from text starting with `=`.
+fn read_cell(cell: &Value) -> Value {
+    let inner = |of: &Value| {
+        ["stringValue", "numberValue", "boolValue"]
+            .iter()
+            .find_map(|k| of.get(*k).cloned())
+            .unwrap_or(Value::Null)
+    };
+    let typed = &cell["userEnteredValue"];
+    if typed.get("formulaValue").is_some() {
+        json!({ "formula": inner(&cell["effectiveValue"]) })
+    } else if typed.is_object() {
+        inner(typed)
+    } else {
+        inner(&cell["effectiveValue"])
+    }
+}
+
+/// A value as a new cell takes it; an empty object leaves the cell empty.
+fn new_cell(value: &Value) -> Value {
+    let kind = match value {
+        Value::Null => return json!({}),
+        Value::Number(_) => "numberValue",
+        Value::Bool(_) => "boolValue",
+        _ => "stringValue",
+    };
+    json!({ "userEnteredValue": { kind: value } })
 }
 
 /// The value as the sheet takes it: text stays text, so `=A1` is never turned into a formula.
@@ -41,7 +74,10 @@ pub(super) fn plan(
     key: &str,
     items: &[Map<String, Value>],
 ) -> Result<Plan, String> {
-    let has_value = |row: &Vec<Value>| row.iter().any(|v| !plain(v).trim().is_empty());
+    let has_value = |row: &Vec<Value>| {
+        row.iter()
+            .any(|v| is_formula(v) || !plain(v).trim().is_empty())
+    };
     let header_at = values
         .iter()
         .position(has_value)
@@ -49,7 +85,7 @@ pub(super) fn plan(
     let mut columns: HashMap<String, Vec<usize>> = HashMap::new();
     let mut names = Vec::new();
     for (column, cell) in values[header_at].iter().enumerate() {
-        let name = plain(cell);
+        let name = shown(cell);
         if !name.trim().is_empty() {
             names.push(name.trim().to_string());
             columns
@@ -78,8 +114,8 @@ pub(super) fn plan(
     let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
     if let Some(column) = key_column {
         for (at, row) in values.iter().enumerate().skip(header_at + 1) {
-            if let Some(cell) = row.get(column).filter(|c| !plain(c).trim().is_empty()) {
-                by_key.entry(cell_text(cell)).or_default().push(at);
+            if let Some(cell) = row.get(column).filter(|c| !shown(c).trim().is_empty()) {
+                by_key.entry(normal(&shown(cell))).or_default().push(at);
             }
         }
     }
@@ -195,7 +231,7 @@ pub(super) async fn write_rows(
 
     let book = send(
         Method::GET,
-        format!("{base}/v4/spreadsheets/{id}?fields=properties.title,sheets.properties.title"),
+        format!("{base}/v4/spreadsheets/{id}?fields=properties.title,sheets.properties.title,sheets.properties.sheetId"),
         None,
     )
     .await?;
@@ -224,18 +260,34 @@ pub(super) async fn write_rows(
         .as_str()
         .unwrap_or("Google Sheet");
 
-    let range = encode(&quoted(&title));
-    let read = send(
-        Method::GET,
-        format!("{base}/v4/spreadsheets/{id}/values/{range}?valueRenderOption=FORMULA"),
-        None,
-    )
-    .await?;
-    let values: Vec<Vec<Value>> = read["values"]
+    let sheet_id = book["sheets"]
         .as_array()
         .into_iter()
         .flatten()
-        .map(|row| row.as_array().cloned().unwrap_or_default())
+        .find(|s| s["properties"]["title"].as_str() == Some(title.as_str()))
+        .and_then(|s| s["properties"]["sheetId"].as_i64())
+        // Google leaves out the id of the first sheet, which is 0.
+        .unwrap_or(0);
+
+    let range = encode(&quoted(&title));
+    let read = send(
+        Method::GET,
+        format!("{base}/v4/spreadsheets/{id}?ranges={range}&fields=sheets.data.rowData.values(userEnteredValue,effectiveValue)"),
+        None,
+    )
+    .await?;
+    let values: Vec<Vec<Value>> = read["sheets"][0]["data"][0]["rowData"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|row| {
+            row["values"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(read_cell)
+                .collect()
+        })
         .collect();
     let plan = plan(&values, key, &items)?;
 
@@ -258,12 +310,20 @@ pub(super) async fn write_rows(
         .await?;
     }
     if !plan.appended.is_empty() {
+        // Cell by cell from column A, so a table that starts further right stays aligned.
+        let rows: Vec<Value> = plan
+            .appended
+            .iter()
+            .map(|row| json!({"values": row.iter().map(new_cell).collect::<Vec<_>>()}))
+            .collect();
         send(
             Method::POST,
-            format!(
-                "{base}/v4/spreadsheets/{id}/values/{range}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS"
-            ),
-            Some(json!({"values": plan.appended})),
+            format!("{base}/v4/spreadsheets/{id}:batchUpdate"),
+            Some(json!({"requests": [{"appendCells": {
+                "sheetId": sheet_id,
+                "rows": rows,
+                "fields": "userEnteredValue",
+            }}]})),
         )
         .await?;
     }
