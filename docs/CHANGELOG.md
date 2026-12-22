@@ -6,6 +6,7 @@ All notable changes to **Loors** are documented in this file.
 
 ### Added
 
+- The Workflow Designer can rehearse the workflow it proposes against your example before handing it over, asks only for what is missing, and once a proposal is applied offers **Simulate** and **Publish**.
 - Four templates with sample data: email triage, expense approval, weekly report and employee onboarding.
 - The node palette is grouped by task (Receive, Read, Decide, Approve, Send, Technical), and some steps have plainer names: Repeat Until (Loop Guard), Team (Swarm), Check (Verifier), In Parallel (Fan-Out). Saved workflows do not change.
 - **Simulate** in Studio walks the whole workflow with nothing sent, written or run, and lists what each step would have done. It refuses workflows with a Swarm or an external knowledge search, whose work cannot be held back.

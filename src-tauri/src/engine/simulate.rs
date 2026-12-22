@@ -8,7 +8,7 @@ use super::effects::{Call, EffectPolicy, Mode};
 use super::types::{GraphNode, RunOutcomeKind};
 use super::{suite, WorkflowGraph};
 use serde::Serialize;
-use serde_json::Map;
+use serde_json::{Map, Value};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -106,6 +106,14 @@ pub fn unsimulated(graph: &WorkflowGraph) -> Vec<Unsimulated> {
 }
 
 pub async fn simulate(graph: WorkflowGraph) -> Result<Simulation, String> {
+    simulate_with(graph, &Map::new()).await
+}
+
+/// Like [`simulate`], with the answers some steps would have given, by node id or title.
+pub async fn simulate_with(
+    graph: WorkflowGraph,
+    answers: &Map<String, Value>,
+) -> Result<Simulation, String> {
     super::executor::validate_workflow_graph(&graph)?;
     let blocked = unsimulated(&graph);
     if !blocked.is_empty() {
@@ -118,7 +126,7 @@ pub async fn simulate(graph: WorkflowGraph) -> Result<Simulation, String> {
             names.join("; ")
         ));
     }
-    let policy = EffectPolicy::new(Mode::DryRun, &Map::new());
+    let policy = EffectPolicy::new(Mode::DryRun, answers);
     let seen = suite::observe(graph, &policy, TIMEOUT).await;
     let outcome = match seen.outcome {
         Some(RunOutcomeKind::Completed) => "completed",

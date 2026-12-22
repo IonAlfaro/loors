@@ -1,0 +1,21 @@
+import { useState } from "react";
+import { CloudUpload } from "lucide-react";
+import { useI18n } from "../../i18n";
+import { PublishModal } from "../PublishModal";
+import { SimulateButton } from "../SimulateButton";
+
+/** What to do with a proposal once it is on the canvas: rehearse it, then leave it running. */
+export function ProposalNextSteps() {
+  const { locale } = useI18n();
+  const [publishing, setPublishing] = useState(false);
+  return (
+    <div className="architect-patch-actions">
+      <SimulateButton />
+      <button type="button" className="btn-secondary" onClick={() => setPublishing(true)}>
+        <CloudUpload size={14} />
+        <span>{locale === "es" ? "Publicar" : "Publish"}</span>
+      </button>
+      {publishing && <PublishModal onClose={() => setPublishing(false)} />}
+    </div>
+  );
+}
