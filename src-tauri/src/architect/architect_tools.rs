@@ -644,7 +644,7 @@ pub(super) async fn run_architect_tool_call(
     // Cap tool output to keep architect context crisp
     if result.len() > 8000 {
         let end = result.floor_char_boundary(8000);
-        result = format!("{}\n... [truncado]", &result[..end]);
+        result = format!("{}\n... [truncated]", &result[..end]);
     }
     let status = if result.starts_with("Error:") || result.starts_with("Tool not allowed") {
         "error"

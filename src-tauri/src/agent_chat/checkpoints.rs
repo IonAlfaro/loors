@@ -61,7 +61,7 @@ pub fn undo_tool_call_in_dir(
         .ok_or_else(|| "Tool call not found.".to_string())?;
 
     if call.undone {
-        return Err("Ese cambio ya fue deshecho previamente.".to_string());
+        return Err("That change was already undone.".to_string());
     }
     let rel = call
         .file_path

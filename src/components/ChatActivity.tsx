@@ -1,6 +1,7 @@
-import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense } from "react";
 import { useI18n } from "../i18n";
 import { Clock, CornerDownRight, Paperclip, RefreshCw, X } from "lucide-react";
+import { useSmoothText } from "../lib/motion";
 import { QueuedMessageItem } from "./chatActivity/toolPresentation";
 
 export function MessageQueueTray({
@@ -75,21 +76,12 @@ export function MessageQueueTray({
 const ParsedMarkdown = lazy(() => import("./ChatMarkdown"));
 
 export const MarkdownContent = memo(function MarkdownContent({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  const [snapshot, setSnapshot] = useState(text);
-  const latest = useRef(text);
-  latest.current = text;
-  useEffect(() => {
-    if (!streaming) return;
-    const timer = setInterval(() => setSnapshot(latest.current), 120);
-    return () => clearInterval(timer);
-  }, [streaming]);
-  useEffect(() => {
-    if (!streaming) setSnapshot(text);
-  }, [streaming, text]);
+  const shown = useSmoothText(text, streaming);
+  const writing = streaming || shown.length < text.length;
   return (
-    <div className="md-root">
-      <Suspense fallback={<pre className="md-code-pre">{streaming ? snapshot : text}</pre>}>
-        <ParsedMarkdown text={streaming ? snapshot : text} />
+    <div className={`md-root${writing ? " is-writing" : ""}`}>
+      <Suspense fallback={<pre className="md-code-pre">{shown}</pre>}>
+        <ParsedMarkdown text={shown} partial={writing} />
       </Suspense>
     </div>
   );

@@ -80,7 +80,7 @@ pub(super) async fn run_database_node(
                                 .affected_rows
                                 .map(|n| format!(", {n} afectada(s)"))
                                 .unwrap_or_default(),
-                            if result.truncated { " (truncado)" } else { "" },
+                            if result.truncated { " (truncated)" } else { "" },
                             started.elapsed().as_millis()
                         ),
                     );

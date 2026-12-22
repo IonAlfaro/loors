@@ -252,6 +252,7 @@ pub(in super::super) fn append_user_message(
         timestamp: now_epoch_secs(),
         inference_ms: None,
         first_token_ms: None,
+        thinking_ms: None,
         tokens_per_second: None,
         prefill_ms: None,
         generation_ms: None,

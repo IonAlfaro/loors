@@ -1,0 +1,312 @@
+/* =====================================================================
+   The agent at work. How the conversation moves while a turn runs: things
+   open and close by height, new text fades in, and one status line stays
+   put above the composer. Shared by both styles.
+   ===================================================================== */
+
+/* ---- Open and close by height (lib/motion.tsx, Reveal) ---- */
+.reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  min-width: 0;
+  transition: grid-template-rows var(--reveal-ms, 260ms) cubic-bezier(0.4, 0, 0.2, 1), opacity 180ms ease-out;
+}
+.reveal.is-open { grid-template-rows: 1fr; opacity: 1; }
+.reveal > .reveal-clip { min-width: 0; min-height: 0; overflow: hidden; }
+/* Once open, focus rings and menus may leave the box again. */
+.reveal.is-settled > .reveal-clip { overflow: visible; }
+/* In a list with gaps, the gap belongs to the item, so it opens and closes with it. */
+.agent-feed-inner > .reveal--feed { margin-top: -18px; }
+.reveal--feed > .reveal-clip > * { margin-top: 18px; }
+.agent-assistant-row > .reveal { margin-top: -4px; }
+.agent-assistant-row > .reveal > .reveal-clip > * { margin-top: 4px; }
+
+/* ---- Arrivals: only what is new, only once ---- */
+@keyframes agent-arrive { from { opacity: 0; transform: translateY(6px); } }
+@keyframes agent-fade { from { opacity: 0; } }
+@keyframes agent-done { from { opacity: 0; transform: scale(0.4); } 60% { transform: scale(1.15); } }
+.agent-user-row.is-entering,
+.agent-assistant-row.is-entering { animation: agent-arrive 260ms var(--ease-emphasized) backwards; }
+.md-root.is-writing :is(p, li, h1, h2, h3, h4, blockquote, tr, .md-code-wrap, .md-table-wrap) {
+  animation: agent-fade 280ms ease-out backwards;
+}
+.activity-tool-group.is-running .activity-tool-done { animation: agent-done 240ms var(--ease-emphasized) backwards; }
+
+.chev { display: inline-flex; transition: transform 200ms var(--ease-emphasized); }
+.chev.is-down { transform: rotate(90deg); }
+
+/* ---- Feed ---- */
+/* The follower keeps the end in view; the browser anchors the text when reading further up. */
+.agent-feed-scroll { scrollbar-gutter: stable; }
+.agent-assistant-body { position: relative; white-space: normal; }
+.agent-assistant-row .activity-tool-list { gap: 0; }
+/* Everything folded: no line under the summary */
+.activity-tool-group .activity-tool-list:empty { display: none; }
+/* A lone row needs no card inside a card */
+.activity-tool-group.is-plain .activity-tool-list { border-top: 0; }
+:root[data-ui="modern"] .activity-tool-group.is-plain .activity-tool-list:has(> *) { border-top: 0; }
+.activity-tool-list .reveal--row + .reveal--row .activity-tool-row { border-top: 1px solid var(--border); }
+.activity-tool-group { transition: border-color 240ms ease; }
+.activity-tool-row { transition: background-color 240ms ease; }
+.activity-tool-group-head > svg.is-failed { color: var(--danger); }
+.activity-tool-group-head > svg.is-pending { color: var(--warning); }
+.activity-tool-awaiting { color: var(--warning); }
+
+/* Waiting for the person is not progress */
+:root[data-ui="modern"] .activity-tool-group.is-running:has(.activity-tool-awaiting)::before { display: none; }
+/* What is being approved must be readable in every theme */
+.permission-card .permission-preview { background: var(--panel); color: var(--text); }
+
+.md-root .md-table th { background: var(--panel-2); color: var(--text); }
+
+/* The copy button of a later step sits over its own text, never over the tools */
+.agent-assistant-body > .micro-action-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  background: var(--panel);
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.agent-assistant-row:hover .agent-assistant-body > .micro-action-btn,
+.agent-assistant-body > .micro-action-btn:focus-visible { opacity: 1; }
+
+/* Reasoning going by: three lines, the oldest fading out */
+.activity-think-peek {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 4.8em;
+  margin: 2px 0 6px 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border-strong);
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-mask-image: linear-gradient(to top, #000 55%, transparent 4.8em);
+  mask-image: linear-gradient(to top, #000 55%, transparent 4.8em);
+}
+.activity-think-peek > div { flex-shrink: 0; }
+
+/* The gap between blocks is the flex gap; the browser's own list margins doubled it */
+.agent-assistant-body .md-root :is(ul, ol) { margin-block: 0; }
+
+/* Code: one surface; the inner block used to cut its own corners over another colour */
+.agent-assistant-body .md-code-wrap { background: var(--panel); border-color: var(--border); }
+:root[data-ui="modern"] .agent-assistant-body .md-code-wrap { background: var(--md-surface-container); border-color: var(--md-outline-variant); }
+.agent-assistant-body .md-code-head { background: transparent; border-bottom-color: var(--border); }
+:root[data-ui="modern"] .agent-assistant-body .md-root pre.md-code-pre { background: transparent; border-radius: 0; }
+
+/* ---- The status line ---- */
+.agent-turn-dock {
+  flex: none;
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 0 20px;
+}
+.agent-workspace-root .agent-turn-dock .agent-turn-status {
+  align-items: center;
+  height: 28px;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.agent-turn-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  animation: agent-fade 200ms ease-out backwards;
+}
+.agent-workspace-root .agent-turn-status-label.is-waiting { color: var(--text); font-weight: 500; }
+.agent-workspace-root .agent-turn-spinner.is-waiting { display: inline-flex; justify-content: center; color: var(--warning); }
+.agent-workspace-root .agent-turn-dock .agent-prompt-progress-bar { flex: none; width: 120px; }
+.agent-turn-dock .agent-turn-status-detail { font-size: var(--fs-xs); }
+
+/* ---- Questions, tasks and artifacts, above the composer ---- */
+.agent-composer-aux .reveal-clip > .agent-aux-card { margin-bottom: 8px; }
+.agent-aux-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  font-size: var(--fs-sm);
+}
+.agent-aux-card.is-asking { padding: 12px 14px; border-color: var(--accent); }
+.agent-aux-card > .reveal { margin-top: -8px; }
+.agent-aux-card > .reveal > .reveal-clip > * { margin-top: 8px; }
+.agent-aux-head { display: flex; align-items: center; gap: 8px; }
+.agent-aux-head > .icon-btn { flex: none; width: 24px; height: 24px; margin-left: auto; }
+.agent-question-text { flex: 1; min-width: 0; font-size: var(--fs-md); font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; }
+.agent-question-options { display: flex; flex-wrap: wrap; gap: 6px; max-height: 30vh; overflow-y: auto; }
+.agent-question-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+.agent-todo-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agent-todo-toggle strong { color: var(--text); font-weight: 500; }
+.agent-todo-bar { flex: none; width: 72px; height: 4px; border-radius: var(--r-pill); overflow: hidden; background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.agent-todo-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width 320ms cubic-bezier(0.4, 0, 0.2, 1); }
+.agent-todo-now { animation: agent-fade 200ms ease-out backwards; }
+.agent-todo-list { display: flex; flex-direction: column; gap: 4px; max-height: 26vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.agent-todo-list li { display: flex; align-items: baseline; gap: 8px; color: var(--text-2); transition: color 240ms ease; }
+.agent-todo-list li.is-in_progress { color: var(--text); font-weight: 500; }
+.agent-todo-list li.is-done { color: var(--muted); text-decoration: line-through; }
+.agent-todo-list li.is-failed { color: var(--danger-fg); }
+.agent-todo-mark { display: inline-flex; flex: none; align-self: center; justify-content: center; width: 14px; color: var(--subtle); }
+.is-in_progress > .agent-todo-mark { color: var(--accent-fg); }
+.is-done > .agent-todo-mark { color: var(--success); animation: agent-done 240ms var(--ease-emphasized) backwards; }
+.is-failed > .agent-todo-mark { color: var(--danger-fg); }
+
+.agent-jump-latest button { transition: opacity 180ms ease, transform 180ms var(--ease-emphasized); }
+.agent-jump-latest:not(.is-shown) button { opacity: 0; transform: translateY(6px); pointer-events: none; }
+
+/* ---- Tools as light lines: only edits (their diff), failures and approvals look like a card ---- */
+.agent-assistant-row .activity-tool-group,
+:root[data-ui="modern"] .agent-assistant-row .activity-tool-group { margin-inline: -10px; border-color: transparent; background: transparent; }
+:root[data-ui="modern"] .agent-assistant-row .activity-tool-group.is-running::before { display: none; }
+.agent-assistant-row .activity-tool-group .activity-tool-list,
+.agent-assistant-row .activity-tool-list .reveal--row + .reveal--row .activity-tool-row { border-top-color: transparent; }
+.agent-assistant-row .activity-tool-row.status-running { background: transparent; }
+.agent-assistant-row :is(.activity-tool-row, .activity-tool-group-head) { border-radius: var(--r-md); }
+.agent-assistant-row .activity-tool-row { overflow: hidden; }
+.agent-assistant-row .activity-tool-body { border-top-color: transparent; background: transparent; }
+.agent-assistant-row .activity-tool-head { min-height: 28px; padding-block: 3px; }
+
+/* What a command is printing */
+.activity-live-output {
+  margin: 0 10px 8px 34px;
+  padding-left: 10px;
+  max-height: 6.2em;
+  border-left: 2px solid var(--border-strong);
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+
+/* ---- The end of a turn ---- */
+.turn-recap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 28px; color: var(--muted); font-size: var(--fs-sm); }
+.turn-recap-item, .turn-recap-actions { display: inline-flex; align-items: center; gap: 6px; }
+.turn-recap-item.is-passed > svg { color: var(--success); }
+.turn-recap-item.is-failed { color: var(--danger-fg); }
+.turn-recap-actions { gap: 4px; margin-left: auto; }
+.turn-recap .micro-action-btn.is-danger { color: var(--danger-fg); }
+
+/* ---- Approvals ---- */
+.permission-head { flex-wrap: wrap; }
+.permission-tool { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: var(--fs-xs); }
+.permission-path { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.permission-card .permission-preview { max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.permission-change > span { display: block; margin-bottom: 4px; color: var(--muted); font-size: var(--fs-xs); }
+.permission-change.is-before .permission-preview { border-left: 3px solid var(--danger); }
+.permission-change.is-after .permission-preview { border-left: 3px solid var(--success); }
+.permission-review { margin: 0; color: var(--text-2); font-size: var(--fs-sm); white-space: pre-wrap; }
+.permission-card kbd { margin-left: 4px; border: 0; background: transparent; color: inherit; font: inherit; font-size: var(--fs-xs); opacity: 0.7; }
+.permission-reject {
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.permission-reject:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger-fg); }
+
+/* ---- Starting out ---- */
+.agent-starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 28px; animation: agent-fade 320ms ease-out backwards; }
+.agent-starters button {
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.agent-starters button:hover { background: var(--hover); color: var(--text); }
+
+/* ---- Files that open in the side panel ---- */
+button.activity-tool-target { padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
+button.activity-tool-target:hover { color: var(--accent-fg); text-decoration: underline; text-underline-offset: 3px; }
+.md-file-link { display: inline; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+.md-file-link .md-inline-code { text-decoration: underline dotted; text-decoration-color: var(--muted); text-underline-offset: 3px; }
+.md-file-link:hover .md-inline-code { color: var(--accent-fg); text-decoration-style: solid; }
+
+/* ---- Finding the way in a long chat ---- */
+.agent-turn-nav { position: relative; z-index: 2; flex: none; height: 0; }
+.agent-pinned-question {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  display: flex;
+  max-width: min(640px, calc(100% - 96px));
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--panel);
+  box-shadow: 0 4px 16px color-mix(in srgb, #000 14%, transparent);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  transform: translateX(-50%);
+  transition: opacity 180ms ease, transform 180ms var(--ease-emphasized), color 140ms ease;
+}
+.agent-pinned-question:hover { color: var(--text); }
+.agent-pinned-question:not(.is-shown) { opacity: 0; transform: translate(-50%, -8px); pointer-events: none; }
+.agent-user-row { scroll-margin-top: 16px; }
+.agent-turn-marks { position: absolute; top: 56px; right: 12px; display: flex; flex-direction: column; align-items: flex-end; }
+.agent-turn-marks button { display: flex; align-items: center; justify-content: flex-end; width: 18px; height: 10px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.agent-turn-marks button::after { content: ""; width: 8px; height: 2px; border-radius: 1px; background: var(--border-strong); transition: width 160ms ease, background-color 160ms ease; }
+.agent-turn-marks button:hover::after { width: 14px; background: var(--text-2); }
+.agent-turn-marks button[aria-current="true"]::after { width: 14px; background: var(--accent); }
+
+/* ---- What each chat of the sidebar is up to ---- */
+.chat-state { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 14px; }
+.chat-state-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.chat-state.is-waiting { color: var(--warning); }
+.chat-state.is-running .chat-state-dot { width: 9px; height: 9px; border: 2px solid var(--info); background: transparent; animation: chat-working 1.6s ease-in-out infinite; }
+.chat-state.is-failed .chat-state-dot { background: var(--danger); }
+@keyframes chat-working { 50% { opacity: 0.3; transform: scale(0.75); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal, .chev, .agent-todo-bar > span, .activity-tool-group, .activity-tool-row, .agent-jump-latest button, .agent-pinned-question { transition: none; }
+  .agent-user-row.is-entering, .agent-assistant-row.is-entering, .agent-turn-now, .agent-todo-now, .agent-starters, .is-done > .agent-todo-mark,
+  .chat-state.is-running .chat-state-dot, .md-root.is-writing *, .activity-tool-group.is-running .activity-tool-done { animation: none; }
+}

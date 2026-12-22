@@ -241,7 +241,7 @@ pub fn compute_document_redline_diff(
 
     if diff_body.len() > 24_000 {
         let end = diff_body.floor_char_boundary(24_000);
-        diff_body = format!("{}\n... [redline truncado a 24KB]", &diff_body[..end]);
+        diff_body = format!("{}\n... [redline truncated a 24KB]", &diff_body[..end]);
     }
 
     format!(
