@@ -358,8 +358,10 @@ mod field_tests {
             }}
         }))
         .unwrap();
-        let mut ctx = ExecutionContext::default();
-        ctx.last_agent_output = "x; touch pwned".into();
+        let ctx = ExecutionContext {
+            last_agent_output: "x; touch pwned".into(),
+            ..Default::default()
+        };
         let template = with_node_fields("rg {{flags}} {{pattern}}", &node, &ctx);
         assert_eq!(template, "rg -i --hidden {{agent_output}}");
         let command = ctx
