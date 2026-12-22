@@ -168,6 +168,7 @@ fn session_persistence_and_undo_restore_previous_file_state() {
             timestamp: 1,
             inference_ms: None,
             first_token_ms: None,
+            thinking_ms: None,
             tokens_per_second: None,
             prefill_ms: None,
             generation_ms: None,

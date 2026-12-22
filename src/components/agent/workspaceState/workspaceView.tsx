@@ -107,6 +107,20 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     }
   };
 
+  /** Undoes several edits, newest first; stops at the first that cannot be undone. */
+  const undoEdits = async (edits: { messageId: string; callId: string }[]) => {
+    const id = session.id;
+    try {
+      for (const edit of edits) {
+        const updated = await invoke<AgentSession>("undo_agent_tool_call", { sessionId: id, ...edit });
+        if (activeSessionIdRef.current === updated.id) showSession(updated);
+      }
+    } catch (err) {
+      if (activeSessionIdRef.current === id) setError(String(err));
+    }
+    if (activeSessionIdRef.current === id) await refreshWorkspaceDiff(id, session.workspace);
+  };
+
   const handleOpenRightTab = async (tab: "files" | "diff" | "browser" | "terminals") => {
     if (rightPanelOpen && rightPanelTab === tab) {
       setRightPanelOpen(false);
@@ -135,6 +149,12 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     } catch (err) {
       if (current()) setSelectedPreviewContent(`${locale === "es" ? "Error leyendo archivo" : "Error reading file"}: ${String(err)}`);
     }
+  };
+
+  const openFile = (path: string) => {
+    setRightPanelOpen(true);
+    setRightPanelTab("files");
+    void handlePreviewWorkspaceFile(path);
   };
 
   const copyText = async (id: string, text: string) => {
@@ -276,16 +296,20 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     if (index < 0 || current.executionCheckpoint || current.messages.slice(index + 1).some(m => m.role === "user" || m.toolCalls.length > 0)) return;
     void retryUserMessageRef.current(msg.content, false, msg.attachments ?? [], undefined, undefined, msg);
   }, [sessionRef]);
-  const assistantActions = useRef({ copyText, handleUndoToolCall });
-  assistantActions.current = { copyText, handleUndoToolCall };
+  const assistantActions = useRef({ copyText, handleUndoToolCall, openFile });
+  assistantActions.current = { copyText, handleUndoToolCall, openFile };
   const assistantCopy = useCallback((id: string, content: string) => { void assistantActions.current.copyText(id, content); }, []);
   const assistantUndo = useCallback((id: string, callId: string) => { void assistantActions.current.handleUndoToolCall(id, callId); }, []);
+  const fileOpener = useMemo(() => (session.workspace && session.workspace !== "."
+    ? { workspace: session.workspace, open: (path: string) => assistantActions.current.openFile(path) } : null), [session.workspace]);
   const assistantToggleThinking = useCallback((id: string, next: boolean) => setExpandedThinking(p => ({ ...p, [id]: next })), [setExpandedThinking]);
   const assistantToggleTool = useCallback((id: string, next: boolean) => setExpandedTools(p => ({ ...p, [id]: next })), [setExpandedTools]);
   return {
     handlePermission,
     answerQuestion,
     handleUndoToolCall,
+    undoEdits,
+    fileOpener,
     handleOpenRightTab,
     handlePreviewWorkspaceFile,
     copyText,

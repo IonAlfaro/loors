@@ -1,4 +1,4 @@
-import { memo, type CSSProperties } from "react";
+import { memo, useState, type CSSProperties } from "react";
 import { Copy, RotateCcw } from "lucide-react";
 import { hasTextSelection, useContextMenu } from "./ContextMenu";
 import type { AgentChatMessage } from "../types/graph";
@@ -19,8 +19,12 @@ export function getAttachmentBadge(pathOrName: string): { tag: string; cls: stri
   };
 }
 
-export const AgentUserMessage = memo(function AgentUserMessage({ msg, locale, canRetry, deferred, onRetry }: {
+export const AgentUserMessage = memo(function AgentUserMessage({ msg, index, live = false, locale, canRetry, deferred, onRetry }: {
   msg: AgentChatMessage;
+  /** Its place in the conversation, for the marks at the side (TurnNav). */
+  index?: number;
+  /** Sent just now: it comes in moving, unlike the ones already in the conversation. */
+  live?: boolean;
   locale: string;
   canRetry: boolean;
   deferred: boolean;
@@ -28,6 +32,7 @@ export const AgentUserMessage = memo(function AgentUserMessage({ msg, locale, ca
 }) {
   const historyStyle: CSSProperties | undefined = deferred ? { contentVisibility: "auto", containIntrinsicSize: "auto 160px" } : undefined;
   const contextMenu = useContextMenu();
+  const [entering] = useState(live);
   const es = locale === "es";
   if (msg.content.startsWith(BG_NOTICE_MARKER)) {
     const field = (name: string) => msg.content.match(new RegExp(`^${name}: (.*)$`, "m"))?.[1] ?? "";
@@ -41,7 +46,7 @@ export const AgentUserMessage = memo(function AgentUserMessage({ msg, locale, ca
     );
   }
   return (
-    <div className="agent-user-row" style={historyStyle}
+    <div className={`agent-user-row${entering ? " is-entering" : ""}`} data-index={index} style={historyStyle}
       onContextMenu={(event) => {
         if (hasTextSelection()) return;
         contextMenu.open(event, [

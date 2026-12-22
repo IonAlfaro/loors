@@ -49,11 +49,31 @@ All notable changes to **Loors** are documented in this file.
 
 ### Changed
 
+- Watching the agent work is smoother: its text flows at an even pace, the conversation glides instead of jumping, and tools, reasoning and permission requests open and close instead of appearing and vanishing.
+- One status line above the composer says what the agent is doing now (reading a file, thinking, writing, waiting for your approval). It stays in place, also when you read further up.
+- The latest tool calls stay in view while the agent works and fold into a summary when it moves on. An edit is shown after the text that announces it, no longer before.
+- Scrolling up during a reply leaves the conversation where you are reading.
+- The task list has a progress bar and, when folded, names the task under way.
+- A finished turn ends with one line: files changed, whether the tests passed and how long it took, with buttons to view the changes or undo them.
+- Approvals say in plain words what the agent wants to do and show every argument. Alt+Y approves once and Alt+N rejects.
+- Commands show their latest output while they run (on Windows, the output still appears when they end).
+- Tool calls are light lines; only diffs, failures and approvals stand out.
+- The task list folds by itself when every task is done.
+- An empty chat suggests ways to start, depending on whether a project is open and has uncommitted changes.
+- Files named in a reply or in a tool call open in the side panel with a click.
+- In a long chat, the question being answered stays at the top, and marks at the side jump to each of your messages.
+- Reasoning says how long it took.
+- The sidebar shows which chats are working, waiting for you, finished but not read yet, or ended with a problem.
 - Loop edges are routed under the nodes, unused resource ports are hidden, templates open zoomed out, and only Essentials is open in the palette.
 - A condition that is not understood is now rejected before the run instead of behaving like `exit_code == 0`. Conditions saved in an older form still run: `contains:PASS` means the step's output contains PASS, and `exit_code==0` without spaces is read as `exit_code == 0`.
 
 ### Fixed
 
+- Cut-off tool output and one undo error were always in Spanish; they are now in English.
+- The agent's questions and its task list are no longer in English when the app is in Spanish.
+- A command waiting for your permission no longer says that it is running.
+- In the light theme, the command you are asked to approve and the header of tables can be read again.
+- The Copy button no longer covers the activity counter, and code blocks no longer show broken corners.
 - In HTTP nodes, `${VAR}` inside data from the run (an e-mail subject, a model's answer) was expanded, so outside text could send an environment variable in a request. Only the node's own settings are expanded now.
 - Running a Slack trigger from Studio started a webhook instead.
 - Variables are filled in one pass: text that arrives from outside (an e-mail, a web page, a model's answer) can no longer pull in other variables or a custom node's settings.

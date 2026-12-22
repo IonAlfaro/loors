@@ -63,7 +63,7 @@ pub fn compute_compact_diff(
 
     if diff.len() > 4000 {
         let end = diff.floor_char_boundary(4000);
-        diff = format!("{}\n... [diff truncado]", &diff[..end]);
+        diff = format!("{}\n... [diff truncated]", &diff[..end]);
     }
 
     (diff.trim_end().to_string(), added, removed)

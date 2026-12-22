@@ -17,4 +17,5 @@
 @import "./styles/15-composer-model.css";
 @import "./styles/16-screens.css";
 @import "./styles/17-modern.css";
+@import "./styles/18-agent-motion.css";
 /* The "Terminal" style, themes/terminal.css, is injected by lib/theme.ts when chosen. */

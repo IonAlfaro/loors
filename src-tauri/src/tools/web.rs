@@ -235,7 +235,7 @@ pub(super) async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
     );
     Ok(if combined.len() > 16_000 {
         format!(
-            "{}... [truncado]",
+            "{}... [truncated]",
             &combined[..combined.floor_char_boundary(16_000)]
         )
     } else {
@@ -428,7 +428,7 @@ pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
             if cleaned.len() >= 150 && cleaned.contains("http") {
                 return Ok(if cleaned.len() > 10_000 {
                     let end = cleaned.floor_char_boundary(10_000);
-                    format!("{}... [truncado]", &cleaned[..end])
+                    format!("{}... [truncated]", &cleaned[..end])
                 } else {
                     cleaned
                 });

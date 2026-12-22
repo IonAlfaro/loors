@@ -109,7 +109,7 @@ pub(super) async fn git_log(workspace: &str, args: &Value) -> ToolResult {
             };
             let output = if combined.len() > 16_000 {
                 let end = combined.floor_char_boundary(16_000);
-                format!("{}... [truncado]", &combined[..end])
+                format!("{}... [truncated]", &combined[..end])
             } else {
                 combined
             };

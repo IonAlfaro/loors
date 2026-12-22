@@ -247,7 +247,7 @@ where
             *record = done;
             return output;
         }
-        dispatch_agent_tool(
+        let call = dispatch_agent_tool(
             self.state,
             call_id,
             &session.id,
@@ -263,8 +263,86 @@ where
             &self.mcp_tool_routes,
             &self.cancel,
             &self.emit,
-        )
+        );
+        if tc.function.name != "run_cmd" {
+            return call.await;
+        }
+        show_output_while(call, |tail| {
+            (self.emit)(AgentChatEvent::ToolOutput {
+                session_id: session.id.clone(),
+                call_id: call_id.to_owned(),
+                tail,
+            })
+        })
         .await
+    }
+}
+
+/// How much of the end of a command's output is shown while it runs.
+const LIVE_TAIL_BYTES: usize = 2048;
+
+/// Waits for `call` while showing the end of what its command prints, at most ten times a second.
+pub(super) async fn show_output_while(
+    call: impl std::future::Future<Output = String>,
+    show: impl Fn(String),
+) -> String {
+    let (live, mut printed) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let call = crate::tools::commands::with_live_output(live, call);
+    tokio::pin!(call);
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut tail: Vec<u8> = Vec::new();
+    let mut changed = false;
+    loop {
+        tokio::select! {
+            output = &mut call => return output,
+            Some(chunk) = printed.recv() => {
+                tail.extend_from_slice(&chunk);
+                let extra = tail.len().saturating_sub(LIVE_TAIL_BYTES);
+                tail.drain(..extra);
+                changed = true;
+            }
+            _ = tick.tick(), if changed => {
+                changed = false;
+                show(String::from_utf8_lossy(&tail).trim_start_matches('\u{fffd}').to_owned());
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod live_output_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_running_command_shows_its_output_and_keeps_its_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_str().unwrap().to_owned();
+        let shown = std::sync::Mutex::new(Vec::new());
+        let args = json!({"command": "echo first; sleep 0.5; echo second"});
+        let output = show_output_while(crate::tools::execute_tool(&ws, "run_cmd", &args), |tail| {
+            shown.lock().unwrap().push(tail)
+        })
+        .await;
+        let shown = shown.into_inner().unwrap();
+        assert_eq!(shown.first().map(String::as_str), Some("first\n"));
+        assert!(output.contains("first\nsecond"), "{output}");
+    }
+
+    #[tokio::test]
+    async fn a_noisy_command_shows_only_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_str().unwrap().to_owned();
+        let shown = std::sync::Mutex::new(Vec::new());
+        let args = json!({"command": "seq 1 20000; sleep 0.4"});
+        show_output_while(crate::tools::execute_tool(&ws, "run_cmd", &args), |tail| {
+            shown.lock().unwrap().push(tail)
+        })
+        .await;
+        let shown = shown.into_inner().unwrap();
+        assert!(shown.iter().all(|tail| tail.len() <= LIVE_TAIL_BYTES));
+        assert!(shown.last().unwrap().ends_with("20000\n"));
+        assert!(shown.len() < 10, "{}", shown.len());
     }
 }
 

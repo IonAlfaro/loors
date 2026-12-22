@@ -194,6 +194,8 @@ where
             step,
             started: inference_start,
             first_token_ms: None,
+            thinking_since: None,
+            thought_ms: 0,
             step_started_content: true,
         };
         let chat_res = if let Some(p) = self.port {
@@ -377,6 +379,9 @@ struct TokenSink<'s, E: Fn(AgentChatEvent)> {
     step: usize,
     started: Instant,
     first_token_ms: Option<u64>,
+    /// Since when it has been reasoning, and how long it did before that.
+    thinking_since: Option<Instant>,
+    thought_ms: u64,
     step_started_content: bool,
 }
 
@@ -388,7 +393,12 @@ impl<E: Fn(AgentChatEvent)> TokenSink<'_, E> {
         if let Some(last) = self.session.messages.last_mut() {
             if is_thinking {
                 last.thinking.push_str(tok);
+                let since = *self.thinking_since.get_or_insert_with(Instant::now);
+                last.thinking_ms = Some(self.thought_ms + since.elapsed().as_millis() as u64);
             } else {
+                if self.thinking_since.take().is_some() {
+                    self.thought_ms = last.thinking_ms.unwrap_or(0);
+                }
                 if !last.content.is_empty()
                     && !last.content.ends_with('\n')
                     && !last.content.ends_with(' ')

@@ -661,7 +661,7 @@ pub(in super::super) async fn read_file_result(
     }
     if output.len() > 18_000 {
         output.truncate(output.floor_char_boundary(18_000));
-        output.push_str("\n... [truncado a 18KB; usa start_line/end_line]");
+        output.push_str("\n... [truncated a 18KB; usa start_line/end_line]");
     }
     Ok(output)
 }

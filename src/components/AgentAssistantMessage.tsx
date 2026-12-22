@@ -1,8 +1,9 @@
 import { AgentContextMeter } from "./AgentContextMeter";
-import { memo, type CSSProperties, type ComponentProps } from "react";
-import { Bot, Check, Copy, RefreshCw } from "lucide-react";
+import { memo, useState, type CSSProperties, type ComponentProps } from "react";
+import { Bot, Check, Copy } from "lucide-react";
 import { MarkdownContent, ModelLoadInlineBar, ThinkingDisclosure, ToolCallGroup } from "./ChatActivity";
 import { invoke } from "../lib/bridge";
+import { Reveal } from "../lib/motion";
 import { hasTextSelection, useContextMenu } from "./ContextMenu";
 import type { AgentChatMessage } from "../types/graph";
 
@@ -13,6 +14,11 @@ interface Props {
   continuation: boolean;
   /** call id -> id of the message that issued it, when steps were merged into one block. */
   callOwners?: Record<string, string>;
+  /** In a merged block, the reasoning of its last step and how many of the calls are its own. */
+  ownThinking?: string;
+  ownCalls?: number;
+  ownThinkingMs?: number;
+  awaitingCallId?: string;
   deferred: boolean;
   locale: string;
   modelPath: string;
@@ -27,16 +33,21 @@ interface Props {
   onUndo: (messageId: string, callId: string) => void;
 }
 
-export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, sessionId, active, continuation, callOwners, deferred, locale, modelPath, thinkingOpen, copied, modelLoadProgress, expandedTools, savedShots, onCopy, onToggleThinking, onToggleTool, onUndo }: Props) {
+export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, sessionId, active, continuation, callOwners, ownThinking, ownCalls, ownThinkingMs, awaitingCallId, deferred, locale, modelPath, thinkingOpen, copied, modelLoadProgress, expandedTools, savedShots, onCopy, onToggleThinking, onToggleTool, onUndo }: Props) {
   const contextMenu = useContextMenu();
+  const [entering] = useState(active);
   const historyStyle: CSSProperties | undefined = deferred ? { contentVisibility: "auto", containIntrinsicSize: "auto 160px" } : undefined;
-                const isLastMsg = active;
                 const hasMetrics = [msg.tokensPerSecond, msg.promptTokens, msg.prefillMs, msg.generationMs, msg.inferenceMs].some(value => value != null);
-                const isThinkingLive =
-                  active &&
-                  isLastMsg &&
-                  !msg.content &&
-                  !msg.toolCalls.length;
+                // What the last step said and did comes after its text; earlier steps come before it.
+                const own = msg.content ? ownCalls ?? msg.toolCalls.length : 0;
+                const callsBefore = msg.toolCalls.slice(0, msg.toolCalls.length - own);
+                const callsAfter = msg.toolCalls.slice(msg.toolCalls.length - own);
+                const stepThinking = callOwners ? ownThinking ?? "" : msg.thinking;
+                const isThinkingLive = active && !msg.content && !(callOwners ? ownCalls : msg.toolCalls.length) && Boolean(stepThinking);
+                // Reasoning that follows tools is shown where the work is happening, below them,
+                // and joins the block's reasoning when it ends.
+                const tailThinking = isThinkingLive && callsBefore.length > 0;
+                const headThinking = tailThinking ? msg.thinking.slice(0, msg.thinking.length - stepThinking.length).trimEnd() : msg.thinking;
                 const thinkOpen = thinkingOpen;
                 const es = locale === "es";
                 // Cloud URIs are "cloud::provider::model"; local models are file paths.
@@ -45,11 +56,13 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                   : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "").replace(/-\d{5}-of-\d{5}$/i, "") || (es ? "Agente Loors" : "Loors Agent");
                 const seconds = (ms: number) => (ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`);
 
-                const toolsNode = msg.toolCalls.length > 0 ? (
+                const tools = (calls: typeof msg.toolCalls, live: boolean) => calls.length > 0 ? (
 
                       <ToolCallGroup
                         collapseSuccessful
-                        calls={msg.toolCalls}
+                        live={live}
+                        awaitingCallId={awaitingCallId}
+                        calls={calls}
                         expandedTools={expandedTools}
                         onToggleTool={(id, next) =>
                           onToggleTool(id, next)
@@ -80,8 +93,19 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                     
                 ) : null;
 
+                const copyButton = msg.content && (
+                        <button
+                          type="button"
+                          className="micro-action-btn"
+                          onClick={() => onCopy(msg.id, msg.content)}
+                        >
+                          {copied ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copied ? (locale === "es" ? "Copiado" : "Copied") : (locale === "es" ? "Copiar" : "Copy")}</span>
+                        </button>
+                      );
+
                 return (
-                  <div style={historyStyle} className={`agent-assistant-row${continuation ? " agent-assistant-continuation" : ""}`}
+                  <div style={historyStyle} className={`agent-assistant-row${continuation ? " agent-assistant-continuation" : ""}${entering ? " is-entering" : ""}`}
                     onContextMenu={(event) => {
                       if (hasTextSelection()) return;
                       contextMenu.open(event, [{
@@ -107,22 +131,14 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                       {msg.inferenceMs != null && <span className="agent-model-tag" title={es ? "Duración de inferencia / primer fragmento" : "Inference duration / first chunk"}>{seconds(msg.inferenceMs)}{msg.firstTokenMs != null ? ` · TTFT ${seconds(msg.firstTokenMs)}` : ""}</span>}
                         </div>
                       </details>}
-                      {msg.content && (
-                        <button
-                          type="button"
-                          className="micro-action-btn"
-                          onClick={() => onCopy(msg.id, msg.content)}
-                        >
-                          {copied ? <Check size={12} /> : <Copy size={12} />}
-                          <span>{copied ? (locale === "es" ? "Copiado" : "Copied") : (locale === "es" ? "Copiar" : "Copy")}</span>
-                        </button>
-                      )}
+                      {!continuation && copyButton}
                     </div>
 
-                    {msg.thinking && (
+                    {headThinking && (
                       <ThinkingDisclosure
-                        text={msg.thinking}
-                        isStreaming={isThinkingLive}
+                        text={headThinking}
+                        ms={msg.thinkingMs == null ? undefined : msg.thinkingMs - (tailThinking ? ownThinkingMs ?? 0 : 0)}
+                        isStreaming={isThinkingLive && !tailThinking}
                         open={thinkOpen}
                         onToggle={() =>
                           onToggleThinking(msg.id, !thinkOpen)
@@ -130,29 +146,26 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                       />
                     )}
 
-                    {callOwners && toolsNode}
+                    {tools(callsBefore, active && !msg.content)}
+
+                    <Reveal open={tailThinking} appear>
+                      <ThinkingDisclosure text={stepThinking} isStreaming open={false} onToggle={() => onToggleThinking(msg.id, !thinkOpen)} />
+                    </Reveal>
 
                     {msg.content ? (
                       <div className="agent-assistant-body">
-                        <MarkdownContent text={msg.content} streaming={active && isLastMsg && !msg.toolCalls.length} />
+                        {continuation && copyButton}
+                        <MarkdownContent text={msg.content} streaming={active && !callsAfter.length} />
                       </div>
                     ) : (
-                      active &&
-                      active && !msg.toolCalls.length && (
-                        modelLoadProgress &&
+                      active && !msg.toolCalls.length && modelLoadProgress &&
                         (modelLoadProgress.stage === "unloading" ||
                           modelLoadProgress.stage === "starting" ||
-                          modelLoadProgress.stage === "loading") ? (
+                          modelLoadProgress.stage === "loading") && (
                           <ModelLoadInlineBar progress={modelLoadProgress} />
-                        ) : (
-                          <div className="agent-typing-hint">
-                            <RefreshCw size={12} className="spin" />
-                            <span>{locale === "es" ? "Generando respuesta…" : "Generating response…"}</span>
-                          </div>
                         )
-                      )
                     )}
-                    {!callOwners && toolsNode}
+                    {tools(callsAfter, active)}
 
                   </div>
                 );

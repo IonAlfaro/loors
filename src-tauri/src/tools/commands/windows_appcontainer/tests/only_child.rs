@@ -393,8 +393,8 @@ pub(super) async fn native_host_shell_preserves_output_exit_status_and_bounds() 
     super::super::super::restrict_shell_environment(&mut command);
     let output = host_shell_output(&command, 15, 5).await.unwrap();
     assert_eq!(output.status.code(), Some(17));
-    assert_eq!(output.stdout, b"01234\n... [truncado]");
-    assert_eq!(output.stderr, b"stder\n... [truncado]");
+    assert_eq!(output.stdout, b"01234\n... [truncated]");
+    assert_eq!(output.stderr, b"stder\n... [truncated]");
 }
 
 #[tokio::test]

@@ -641,7 +641,7 @@ impl AgentTurn<'_> {
         .into_model_message();
         if res.len() > 8000 {
             let end = res.floor_char_boundary(8000);
-            res = format!("{}\n... [truncado]", &res[..end]);
+            res = format!("{}\n... [truncated]", &res[..end]);
         }
         if tool_name == "write_file" {
             if let Some(warning) = self.deliverable_format_warning(args) {

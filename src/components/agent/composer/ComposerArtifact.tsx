@@ -1,5 +1,6 @@
-import { Check, ChevronDown, ChevronRight, Copy, FileText, X } from "lucide-react";
+import { Check, ChevronRight, Copy, FileText, X } from "lucide-react";
 import { MarkdownContent } from "../../ChatActivity";
+import { Reveal } from "../../../lib/motion";
 import { saveAgentAuxMap } from "../agentHelpers";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
 
@@ -16,7 +17,7 @@ export function ComposerArtifact({ ctx }: { ctx: AgentWorkspaceCtx }) {
     copyText,
   } = ctx;
   return (
-    <>
+    <Reveal open={Boolean(activeArtifact)} appear>
             {activeArtifact && (
               <div className={`agent-artifact-card ${artifactExpanded ? "expanded" : ""}`}>
                 <div className="agent-artifact-head">
@@ -26,11 +27,7 @@ export function ComposerArtifact({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     title={activeArtifact.path || activeArtifact.title}
                     onClick={() => setArtifactExpanded((v) => !v)}
                   >
-                    {artifactExpanded ? (
-                      <ChevronDown size={14} className="agent-artifact-chev" />
-                    ) : (
-                      <ChevronRight size={14} className="agent-artifact-chev" />
-                    )}
+                    <span className={`chev${artifactExpanded ? " is-down" : ""}`}><ChevronRight size={14} className="agent-artifact-chev" /></span>
                     <FileText size={14} className="agent-artifact-icon" />
                     <span className="agent-artifact-title truncate-text">
                       {activeArtifact.title}
@@ -76,7 +73,7 @@ export function ComposerArtifact({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     </button>
                   </div>
                 </div>
-                {artifactExpanded && (
+                <Reveal open={artifactExpanded} appear>
                   <div className="agent-artifact-body">
                     {activeArtifact.kind === "html" ? (
                       <iframe
@@ -91,9 +88,9 @@ export function ComposerArtifact({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       </div>
                     )}
                   </div>
-                )}
+                </Reveal>
               </div>
             )}
-    </>
+    </Reveal>
   );
 }

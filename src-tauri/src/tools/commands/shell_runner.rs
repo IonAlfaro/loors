@@ -262,6 +262,19 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
     Ok(cmd)
 }
 
+tokio::task_local! {
+    /// Where a running command's output also goes while it runs, for whoever is watching.
+    static LIVE_OUTPUT: tokio::sync::mpsc::UnboundedSender<Vec<u8>>;
+}
+
+/// Runs `work`, sending `live` a copy of what its commands print as they print it.
+pub(crate) async fn with_live_output<T>(
+    live: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    LIVE_OUTPUT.scope(live, work).await
+}
+
 /// Drain a pipe without retaining more than the configured byte limit.
 #[cfg(not(windows))]
 pub(super) async fn bounded_read<R: tokio::io::AsyncRead + Unpin>(
@@ -277,13 +290,14 @@ pub(super) async fn bounded_read<R: tokio::io::AsyncRead + Unpin>(
         if n == 0 {
             break;
         }
+        let _ = LIVE_OUTPUT.try_with(|live| live.send(buf[..n].to_vec()));
         let take = n.min(limit.saturating_sub(kept.len()));
         kept.extend_from_slice(&buf[..take]);
         truncated |= take < n;
     }
     let mut result = String::from_utf8_lossy(&kept).into_owned();
     if truncated {
-        result.push_str("\n... [truncado]");
+        result.push_str("\n... [truncated]");
     }
     Ok(result)
 }

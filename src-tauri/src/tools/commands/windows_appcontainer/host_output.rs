@@ -420,7 +420,7 @@ pub(in crate::tools::commands) async fn collect_job_output(
             let output = |pipe: OutputPipe| {
                 let mut text = String::from_utf8_lossy(&pipe.bytes).into_owned();
                 if pipe.truncated {
-                    text.push_str("\n... [truncado]");
+                    text.push_str("\n... [truncated]");
                 }
                 text.into_bytes()
             };

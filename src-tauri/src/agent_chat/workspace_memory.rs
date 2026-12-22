@@ -28,7 +28,7 @@ pub fn read_workspace_memory_files(workspace: &str) -> Vec<WorkspaceMemoryFileIn
             let size_bytes = raw.len();
             let content = if raw.len() > 40_000 {
                 let end = raw.floor_char_boundary(40_000);
-                format!("{}\n\n... [truncado a 40KB]", &raw[..end])
+                format!("{}\n\n... [truncated at 40KB]", &raw[..end])
             } else {
                 raw
             };

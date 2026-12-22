@@ -84,7 +84,6 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     clearHarnessProgress,
     setContextUsage,
     setContextProfile,
-    liveBrowserFrame,
     setLiveBrowserFrame,
     chatMenuId,
     setChatMenuId,
@@ -93,10 +92,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     setRenamingDraft,
     setSavedShots,
     setPermissions,
-    permissionReq,
     setPermissionReq,
-    feedRef,
-    stickToBottomRef,
     modelPickerRef,
     attachMenuRef,
     compactPopoverRef,
@@ -398,13 +394,6 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
       setRightPanelTab("browser");
     },
   });
-
-  useEffect(() => {
-    const el = feedRef.current;
-    if (el && stickToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [session.messages, permissionReq, liveBrowserFrame, feedRef, stickToBottomRef]);
 
   // Serialize full-session writes per ID. Each queued edit inherits the
   // revision returned by the previous write, never a revision from another chat.

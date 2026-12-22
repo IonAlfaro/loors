@@ -17,6 +17,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { ChatState, chatState, topChatState } from "./ChatState";
 import { type AgentSessionSummary } from "../../types/graph";
 import { normWs, displaySessionTitle, formatRelativeAge } from "./agentHelpers";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
@@ -123,8 +124,8 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                         </button>
                       )}
                       <span className="project-chat-right">
-                        {isLive ? (
-                          <span className="chat-active-dot" />
+                        {chatState(ctx, s.id) ? (
+                          <ChatState kind={chatState(ctx, s.id)!} locale={locale} />
                         ) : (
                           <span className="project-chat-age tabular-nums">
                             {formatRelativeAge(s.updatedAt, locale)}
@@ -248,6 +249,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                         ...savedChats,
                       ]
                     : savedChats;
+                const foldedState = isProjCollapsed ? topChatState(chatList.map((s) => chatState(ctx, s.id))) : null;
 
                 return (
                   <div key={key} className="project-group">
@@ -270,6 +272,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       <span className="project-group-name truncate-text">
                         {projectLabels.get(projPath) ?? projName}
                       </span>
+                      {foldedState && <ChatState kind={foldedState} locale={locale} />}
                       <div className="project-group-actions">
                         <button
                           type="button"
@@ -385,9 +388,9 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                                   </button>
                                 )}
                                 <span className="project-chat-right">
-                                  {isLive ? (
-                                    <span className="chat-active-dot" />
-                                  ) : (
+                                  {chatState(ctx, s.id) ? (
+                          <ChatState kind={chatState(ctx, s.id)!} locale={locale} />
+                        ) : (
                                     <span className="project-chat-age tabular-nums">
                                       {formatRelativeAge(s.updatedAt, locale)}
                                     </span>
