@@ -39,6 +39,10 @@ enum Quote {
     Single,
     Double,
     Comment,
+    /// Bash's `$'…'`, where `\'` does not end the string.
+    AnsiC,
+    /// PowerShell's `<# … #>`.
+    BlockComment,
 }
 
 const TOP: Quote = Quote::Code {
@@ -68,6 +72,7 @@ enum Place {
     SingleQuoted,
     Comment,
     Arithmetic,
+    AnsiC,
     Heredoc { literal: bool },
 }
 
@@ -137,6 +142,12 @@ impl Script<'_> {
                 Dialect::Posix => value.replace('\'', "'\\''"),
                 Dialect::PowerShell => quote_powershell(&value),
             },
+            Place::AnsiC => {
+                return Err(format!(
+                    "{{{{{name}}}}} sits inside $'…', where it cannot be inserted safely. Use \"…\" \
+                     instead."
+                ));
+            }
             Place::Heredoc { literal: true } => {
                 return Err(format!(
                     "{{{{{name}}}}} sits in a here-document that takes its text literally, where \
@@ -161,10 +172,18 @@ impl Script<'_> {
                 Quote::Code {
                     arithmetic: true, ..
                 } => Place::Arithmetic,
+                // Bash evaluates the operands of `[[ a -eq b ]]` as arithmetic, which runs
+                // `a[$(…)]`: only whole numbers go there.
+                Quote::Code { .. } | Quote::Double
+                    if posix && in_arithmetic_test(&self.out, rest) =>
+                {
+                    Place::Arithmetic
+                }
                 Quote::Code { .. } => Place::Bare,
                 Quote::Single => Place::SingleQuoted,
                 Quote::Double => Place::DoubleQuoted,
-                Quote::Comment => Place::Comment,
+                Quote::Comment | Quote::BlockComment => Place::Comment,
+                Quote::AnsiC => Place::AnsiC,
             };
             if let Some(used) = self.variable(rest, place)? {
                 i += used;
@@ -185,6 +204,26 @@ impl Script<'_> {
                         continue;
                     }
                     self.out.push(c);
+                }
+                Quote::AnsiC => {
+                    self.out.push(c);
+                    if c == '\\' {
+                        if let Some(n) = rest[used..].chars().next() {
+                            self.out.push(n);
+                            used += n.len_utf8();
+                        }
+                    } else if c == '\'' {
+                        stack.pop();
+                    }
+                }
+                Quote::BlockComment => {
+                    if rest.starts_with("#>") {
+                        used = 2;
+                        self.out.push_str("#>");
+                        stack.pop();
+                    } else {
+                        self.out.push(c);
+                    }
                 }
                 _ if c == escape => {
                     let next = &rest[used..];
@@ -242,6 +281,23 @@ impl Script<'_> {
                         .is_none_or(|p| p.is_whitespace() || ";&|(".contains(p));
                     if !posix && (rest.starts_with("@'") || rest.starts_with("@\"")) {
                         used = self.here_string(rest)?;
+                    } else if !posix && rest.starts_with("<#") {
+                        used = 2;
+                        self.out.push_str("<#");
+                        stack.push(Quote::BlockComment);
+                    } else if posix && rest.starts_with("$'") {
+                        used = 2;
+                        self.out.push_str("$'");
+                        stack.push(Quote::AnsiC);
+                    } else if posix && !arithmetic && word_start && rest.starts_with("((") {
+                        // Bash's arithmetic command, read like `$(( ))`.
+                        used = 2;
+                        self.out.push_str("((");
+                        stack.push(Quote::Code {
+                            closer: Some(')'),
+                            depth: 1,
+                            arithmetic: true,
+                        });
                     } else if posix && rest.starts_with("<<<") {
                         used = 3;
                         self.out.push_str("<<<");
@@ -407,6 +463,24 @@ fn heredoc_start(rest: &str) -> (usize, Option<Heredoc>) {
     (len, heredoc)
 }
 
+/// Whether the text about to be written sits in a `[[ … ]]` that compares numbers.
+fn in_arithmetic_test(written: &str, rest: &str) -> bool {
+    let Some(open) = written.rfind("[[") else {
+        return false;
+    };
+    let before = &written[open..];
+    if before.contains("]]") {
+        return false;
+    }
+    let after = rest.split("]]").next().unwrap_or(rest);
+    ["-eq", "-ne", "-lt", "-le", "-gt", "-ge"].iter().any(|op| {
+        before
+            .split_whitespace()
+            .chain(after.split_whitespace())
+            .any(|w| w == *op)
+    })
+}
+
 pub(crate) fn render(
     template: &str,
     dialect: Dialect,
@@ -511,6 +585,28 @@ mod tests {
             "cat <<'EOF'\nok\nEOF"
         );
         assert!(render_one("echo $(({{v}} + 1))", "a[$(id)]", Dialect::Posix).is_err());
+        for template in ["printf %s $'{{v}}'", "printf %s $'it\\'s {{v}}'"] {
+            assert!(
+                render_one(template, "a b", Dialect::Posix).is_err(),
+                "{template}"
+            );
+        }
+        for template in [
+            "(( {{v}} > 1 )) && echo big",
+            "[[ {{v}} -eq 1 ]] && echo one",
+            "[[ \"{{v}}\" -gt 1 ]] && echo big",
+        ] {
+            assert!(
+                render_one(template, "a[$(id)]", Dialect::Posix).is_err(),
+                "{template}"
+            );
+            assert!(
+                render_one(template, "3", Dialect::Posix).is_ok(),
+                "{template}"
+            );
+        }
+        // A string comparison takes any text.
+        assert!(render_one("[[ \"{{v}}\" == x ]]", "a b", Dialect::Posix).is_ok());
         assert_eq!(
             render_one("echo $(({{v}} + 1))", "41", Dialect::Posix).unwrap(),
             "echo $((41 + 1))"
@@ -528,5 +624,13 @@ mod tests {
             render_one("echo '{{v}}'", value, Dialect::PowerShell).unwrap(),
             "echo 'a''; Remove-Item x; '''"
         );
+        // An apostrophe in a block comment opens nothing.
+        let rendered = render_one(
+            "<# don't touch #>\nWrite-Output {{v}}",
+            "x; Remove-Item -Recurse C:\\data",
+            Dialect::PowerShell,
+        )
+        .unwrap();
+        assert!(rendered.ends_with("Write-Output ${LOORS_V1}"), "{rendered}");
     }
 }

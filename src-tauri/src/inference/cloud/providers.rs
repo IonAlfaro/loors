@@ -249,13 +249,7 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
 }
 
 pub(super) fn providers_config_path() -> PathBuf {
-    if let Some(custom) = std::env::var_os("LOORS_DATA_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(custom).join("providers.json");
-    }
-    dirs::data_local_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("loors")
-        .join("providers.json")
+    crate::loors_data_dir().join("providers.json")
 }
 
 pub(super) static PROVIDER_CONFIG_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

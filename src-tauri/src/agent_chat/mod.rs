@@ -296,6 +296,8 @@ where
     }
 
     let mut lp = TurnLoop {
+        prefetched: HashMap::new(),
+        transient_retries: 0,
         _spanish,
         adaptive_tools,
         bounded_context,

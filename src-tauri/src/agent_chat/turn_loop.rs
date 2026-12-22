@@ -38,12 +38,16 @@ where
     /// Plan mode presented its plan: the turn ends after this round.
     pub(super) plan_presented: bool,
     pub(super) port: Option<u16>,
+    /// Results of this round's reads, run together before the calls are taken one by one.
+    pub(super) prefetched: HashMap<String, (String, AgentToolCallRecord)>,
     pub(super) profile: crate::inference::ModelTuningProfile,
     pub(super) rag_index: Option<KnowledgeIndex>,
     pub(super) rejected_commands: RejectedCommands,
     pub(super) rejected_tool_recoveries: usize,
     pub(super) repeat_count: u32,
     pub(super) replans: usize,
+    /// Steps repeated this turn after the connection to the model failed.
+    pub(super) transient_retries: u32,
     pub(super) retried_tool_summary: bool,
     pub(super) stagnant: bool,
     pub(super) state: &'a AgentTurnState,

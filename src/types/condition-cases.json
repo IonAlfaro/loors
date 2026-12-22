@@ -11,12 +11,15 @@
     "{{agent_output}} contains DONE",
     "{{email_from}} == \"a@b.com\"",
     "{{node:invoice.note}} is empty",
-    "{{node:invoice.note}} is not empty"
+    "{{node:invoice.note}} is not empty",
+    "contains:PASS",
+    "exit_code==0",
+    "iteration<=3",
+    "output contains \"ok\""
   ],
   "invalid": [
     "exit_code = 0",
     "iteration <= three",
-    "contains:PASS",
     "{{node:invoice.total}}",
     "{{node:invoice.total}} > a lot",
     "{{node:invoice.total}} =",

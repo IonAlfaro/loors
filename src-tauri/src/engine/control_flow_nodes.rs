@@ -66,7 +66,29 @@ pub(crate) fn advance_for_each(node: &GraphNode, ctx: &mut ExecutionContext) -> 
 }
 
 pub(crate) fn condition_expression(node: &GraphNode) -> String {
-    config_str(node, "expression", "exit_code == 0")
+    current_form(&config_str(node, "expression", "exit_code == 0"))
+}
+
+/// Conditions saved in an older form, written as today's. `contains:PASS` was offered by the
+/// first Studio and never understood (it ran as `exit_code == 0`); it means the step's output
+/// contains the text. `exit_code==0` without spaces is the same as `exit_code == 0`.
+pub(crate) fn current_form(expr: &str) -> String {
+    let trimmed = expr.trim();
+    if let Some(needle) = trimmed.strip_prefix("contains:") {
+        return format!("output contains {}", needle.trim());
+    }
+    for name in ["exit_code", "iteration"] {
+        let Some(rest) = trimmed.strip_prefix(name) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        for operator in ["==", "!=", "<=", ">=", "<", ">"] {
+            if let Some(value) = rest.strip_prefix(operator) {
+                return format!("{name} {operator} {}", value.trim());
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 const NUMERIC_CONDITIONS: [&str; 7] = [
@@ -78,7 +100,8 @@ const NUMERIC_CONDITIONS: [&str; 7] = [
     "iteration <",
     "iteration >",
 ];
-const TEXT_CONDITIONS: [&str; 3] = [
+const TEXT_CONDITIONS: [&str; 4] = [
+    "output contains",
     "stdout contains",
     "stderr contains",
     "agent_output contains",
@@ -86,7 +109,8 @@ const TEXT_CONDITIONS: [&str; 3] = [
 
 /// Whether `evaluate_condition` understands `expr` (blank means the default, `exit_code == 0`).
 pub(crate) fn is_valid_condition(expr: &str) -> bool {
-    let trimmed = expr.trim();
+    let current = current_form(expr);
+    let trimmed = current.as_str();
     if trimmed.starts_with("{{") {
         return super::conditions::parse(trimmed).is_some();
     }
@@ -139,6 +163,10 @@ pub(crate) fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
         if let Ok(expected) = rhs.trim().parse::<u32>() {
             return ctx.iteration == expected;
         }
+    }
+    if let Some(rhs) = trimmed.strip_prefix("output contains") {
+        let needle = rhs.trim().trim_matches('"').trim_matches('\'');
+        return ctx.last_stdout.contains(needle) || ctx.last_agent_output.contains(needle);
     }
     if let Some(rhs) = trimmed.strip_prefix("stdout contains") {
         let needle = rhs.trim().trim_matches('"').trim_matches('\'');
@@ -386,6 +414,14 @@ mod tests {
         ctx.iteration = 3;
         ctx.last_stdout = "verified output".into();
         assert!(evaluate_condition("exit_code == 7", &ctx));
+        // Older forms still run, as what they meant.
+        assert_eq!(current_form("contains:PASS"), "output contains PASS");
+        assert_eq!(current_form("exit_code==0"), "exit_code == 0");
+        assert_eq!(current_form("iteration<=3"), "iteration <= 3");
+        assert!(is_valid_condition(&current_form("contains:PASS")));
+        assert!(evaluate_condition(&current_form("contains:verified"), &ctx));
+        assert!(!evaluate_condition(&current_form("contains:absent"), &ctx));
+        assert!(evaluate_condition(&current_form("exit_code==7"), &ctx));
         assert!(evaluate_condition("exit_code != 0", &ctx));
         assert!(evaluate_condition("iteration <= 3", &ctx));
         assert!(evaluate_condition("iteration < 4", &ctx));

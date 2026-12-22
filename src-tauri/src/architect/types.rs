@@ -134,10 +134,7 @@ impl ArchitectState {
 }
 
 pub(super) fn workflows_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("loors")
-        .join("workflows")
+    crate::workflows_dir()
 }
 
 pub fn extract_workspace_from_graph(graph_json: &str) -> String {
@@ -523,8 +520,8 @@ pub(super) fn architect_tool_definitions() -> Vec<Value> {
 }
 
 pub(super) fn open_architect_log() -> Option<std::fs::File> {
-    let dir = dirs::data_local_dir()?.join("loors").join("logs");
-    fs::create_dir_all(&dir).log_failure("seeding the architect skill");
+    let dir = crate::loors_data_dir().join("logs");
+    fs::create_dir_all(&dir).log_failure("opening the architect log");
     std::fs::OpenOptions::new()
         .create(true)
         .write(true)

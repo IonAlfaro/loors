@@ -264,9 +264,8 @@ pub(in crate::engine::executor) async fn run_custom_node(
         }
 
         _ => {
-            let cmd_tpl = config_str(node, "commandTemplate", "");
-            let rendered =
-                ctx.render_command(&cmd_tpl, Dialect::of(""), |name| node_field(node, name));
+            let cmd_tpl = with_node_fields(&config_str(node, "commandTemplate", ""), node, ctx);
+            let rendered = ctx.render_command(&cmd_tpl, Dialect::of(""), |_| None);
             let cmd_str = match rendered {
                 Ok(command) => command,
                 Err(message) => {
@@ -316,5 +315,59 @@ pub(in crate::engine::executor) async fn run_custom_node(
                 }
             }
         }
+    }
+}
+
+/// The node's own settings, written in where its command names them: the author's text, like the
+/// rest of the command, so `{{flags}}` = `-i --hidden` stays two arguments. A run value named in
+/// a setting is still left to `render_command`, which never runs it.
+fn with_node_fields(template: &str, node: &GraphNode, ctx: &ExecutionContext) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = &after[..end];
+        match node_field(node, name).filter(|_| ctx.lookup(name).is_none()) {
+            Some(text) => out.push_str(&text),
+            None => {
+                out.push_str("{{");
+                out.push_str(name);
+                out.push_str("}}");
+            }
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_the_authors_text_and_a_run_value_in_it_stays_a_value() {
+        let node: GraphNode = serde_json::from_value(serde_json::json!({
+            "id": "n", "data": {"kind": "custom", "title": "Search", "config": {
+                "flags": "-i --hidden", "pattern": "{{agent_output}}"
+            }}
+        }))
+        .unwrap();
+        let mut ctx = ExecutionContext::default();
+        ctx.last_agent_output = "x; touch pwned".into();
+        let template = with_node_fields("rg {{flags}} {{pattern}}", &node, &ctx);
+        assert_eq!(template, "rg -i --hidden {{agent_output}}");
+        let command = ctx
+            .render_command(&template, Dialect::Posix, |_| None)
+            .unwrap();
+        assert!(
+            command.contains("rg -i --hidden \"${LOORS_V1}\""),
+            "{command}"
+        );
     }
 }
