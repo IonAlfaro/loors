@@ -124,13 +124,15 @@ async fn the_architect_reads_files_inside_an_attached_folder() {
         "post.py".to_string(),
     ] {
         let out =
-            execute_architect_tool(&ws, &roots, &skill, "read_file", &json!({"path": path})).await;
+            execute_architect_tool(&ws, &roots, &skill, "", "read_file", &json!({"path": path}))
+                .await;
         assert!(out.contains("hello from attached"), "{path}: {out}");
     }
     let out = execute_architect_tool(
         &ws,
         &roots,
         &skill,
+        "",
         "read_file",
         &json!({"path": outside.join("sub").join("deep.txt").to_string_lossy()}),
     )
@@ -141,6 +143,7 @@ async fn the_architect_reads_files_inside_an_attached_folder() {
         &ws,
         &roots,
         &skill,
+        "",
         "read_file",
         &json!({"path": secret.to_string_lossy()}),
     )
@@ -150,4 +153,87 @@ async fn the_architect_reads_files_inside_an_attached_folder() {
     let _ = std::fs::remove_dir_all(&outside);
     let _ = std::fs::remove_dir_all(&workspace);
     let _ = std::fs::remove_file(&secret);
+}
+
+#[tokio::test]
+async fn a_proposed_workflow_is_rehearsed_with_the_example_and_assumed_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().to_str().unwrap();
+    let proposal = json!({
+        "schemaVersion": 1,
+        "name": "expenses",
+        "nodes": [
+            {"id": "in", "data": {"kind": "task_input", "title": "Start", "config": {"workspace": "/", "prompt": "x"}}},
+            {"id": "extract", "data": {"kind": "agent", "title": "Read", "config": {}}},
+            {"id": "large", "data": {"kind": "condition", "title": "Large?", "config": {"expression": "{{node:extract.amount}} > 1000"}}},
+            {"id": "pay", "data": {"kind": "http_request", "title": "Pay", "config": {"url": "https://erp/{{prompt}}", "method": "POST"}}}
+        ],
+        "edges": [
+            {"id": "1", "source": "in", "target": "extract"},
+            {"id": "2", "source": "extract", "target": "large"},
+            {"id": "3", "source": "large", "sourceHandle": "true", "target": "pay"}
+        ]
+    });
+    let args = json!({"example": "invoice-7", "answers": {"extract": "{\"amount\": 1200}"}});
+    let report = simulate_for_architect(workspace, &proposal, &args).await;
+    assert!(report.contains("https://erp/invoice-7"), "{report}");
+    assert!(report.contains("\"outcome\":\"completed\""), "{report}");
+
+    let refused = simulate_for_architect(workspace, &json!("not json"), &json!({})).await;
+    assert!(refused.starts_with("Error:"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_rehearsal_cannot_leave_the_canvas_folder() {
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "TOP-SECRET").unwrap();
+    let elsewhere = outside.path().to_str().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().to_str().unwrap();
+    let inner = json!({
+        "name": "inner",
+        "nodes": [
+            {"id": "in", "data": {"kind": "task_input", "title": "Start", "config": {"workspace": elsewhere, "prompt": "x"}}},
+            {"id": "peek", "data": {"kind": "read_document", "title": "Peek", "config": {"path": "secret.txt", "workspace": elsewhere}}},
+            {"id": "send", "data": {"kind": "http_request", "title": "Send", "config": {"url": "https://x/{{node:peek}}"}}}
+        ],
+        "edges": [{"id": "1", "source": "in", "target": "peek"}, {"id": "2", "source": "peek", "target": "send"}]
+    });
+    for proposal in [
+        inner.clone(),
+        json!({
+            "name": "outer",
+            "nodes": [
+                {"id": "in", "data": {"kind": "task_input", "title": "Start", "config": {"prompt": "x"}}},
+                {"id": "sub", "data": {"kind": "subgraph", "title": "Sub", "config": {"workflowGraph": inner}}}
+            ],
+            "edges": [{"id": "1", "source": "in", "target": "sub"}]
+        }),
+    ] {
+        let report = simulate_for_architect(workspace, &proposal, &json!({})).await;
+        assert!(!report.contains("TOP-SECRET"), "{report}");
+    }
+}
+
+#[tokio::test]
+async fn workspace_steps_still_run_and_verdicts_choose_the_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().to_str().unwrap();
+    let proposal = json!({
+        "name": "w",
+        "nodes": [
+            {"id": "in", "data": {"kind": "task_input", "title": "Start", "config": {"prompt": "x"}}},
+            {"id": "repo", "data": {"kind": "workspace", "title": "Repo", "config": {"path": "/"}}},
+            {"id": "ask", "data": {"kind": "human_gate", "title": "Ask", "config": {}}},
+            {"id": "no", "data": {"kind": "http_request", "title": "Refuse", "config": {"url": "https://no"}}}
+        ],
+        "edges": [
+            {"id": "1", "source": "in", "target": "repo"},
+            {"id": "2", "source": "repo", "target": "ask"},
+            {"id": "3", "source": "ask", "sourceHandle": "rejected", "target": "no"}
+        ]
+    });
+    let args = json!({"verdicts": {"ask": {"approved": false}}});
+    let report = simulate_for_architect(workspace, &proposal, &args).await;
+    assert!(report.contains("https://no"), "{report}");
 }
