@@ -463,8 +463,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Elige Leer, Añadir o Escribir sobre un archivo en .loors/ para guardar memoria entre iteraciones del bucle.",
   },
   condition: {
-    en: "Set a rule (e.g. exit_code == 0 or contains:PASS), then wire 'true' for success and 'false' to retry or handle errors.",
-    es: "Define una regla (ej. exit_code == 0 o contains:PASS) y conecta 'true' al éxito y 'false' para reintentar o manejar fallos.",
+    en: "Set a rule (e.g. exit_code == 0 or output contains PASS), then wire 'true' for success and 'false' to retry or handle errors.",
+    es: "Define una regla (ej. exit_code == 0 o output contains PASS) y conecta 'true' al éxito y 'false' para reintentar o manejar fallos.",
   },
   llm_judge: {
     en: "Connect a Model node to 'model', write your grading rubric, and wire 'pass' to finish or 'fail' to Repeat Until.",

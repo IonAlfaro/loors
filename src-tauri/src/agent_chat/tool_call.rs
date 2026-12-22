@@ -103,6 +103,34 @@ where
                 )
                 .await;
         }
+        // A new site is asked about even where reading is free: the address itself can carry
+        // what the agent has read to whoever owns the site.
+        let sites = SitePolicy::of(session);
+        let new_site = (tool_name == "fetch_url")
+            .then(|| fetch_host(&parsed_args))
+            .flatten()
+            .filter(|host| !sites.permits(host));
+        if let Ok(mut slot) = self.state.sites.lock() {
+            *slot = sites;
+        }
+        if let Some(host) = new_site {
+            return self
+                .ask_permission_and_dispatch(
+                    &ToolCallRef {
+                        assistant_msg_id,
+                        call_id,
+                        tc,
+                        parsed_args: &parsed_args,
+                        tool_name,
+                    },
+                    commands,
+                    format!("Open {host}"),
+                    denied,
+                    record,
+                    session,
+                )
+                .await;
+        }
         if !reapproval && !self.needs_permission_prompt(session, &tc.function.name) {
             return self
                 .dispatch_call(call_id, session, tc, &parsed_args, record)
@@ -215,6 +243,10 @@ where
         parsed_args: &Value,
         record: &mut AgentToolCallRecord,
     ) -> String {
+        if let Some((output, done)) = self.prefetched.remove(call_id) {
+            *record = done;
+            return output;
+        }
         dispatch_agent_tool(
             self.state,
             call_id,
@@ -404,7 +436,15 @@ where
                                             )
             }
         } else {
-            if decision.always_allow_tool
+            let site = (tool_name == "fetch_url")
+                .then(|| fetch_host(parsed_args))
+                .flatten();
+            if let (true, Some(host)) = (decision.always_allow_tool, &site) {
+                let allowance = site_allowance(host);
+                if !session.allowed_session_tools.contains(&allowance) {
+                    session.allowed_session_tools.push(allowance);
+                }
+            } else if decision.always_allow_tool
                 && session_allowable(&tc.function.name)
                 && !session.allowed_session_tools.contains(&tc.function.name)
             {
@@ -471,7 +511,7 @@ where
                 needs_user_approval = false;
             } else {
                 summary = if reason.is_empty() {
-                    format!("AI Safety Review: confirmar {}", tc.function.name)
+                    format!("AI Safety Review: confirm {}", tc.function.name)
                 } else {
                     format!("AI Safety Review ({}): {}", tc.function.name, reason)
                 };

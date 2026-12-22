@@ -146,7 +146,7 @@ where
             let source = if measured_tokens.is_some() {
                 "measured by the tokenizer"
             } else {
-                "estimado"
+                "estimated"
             };
             self.final_summary = format!(
                     "The {source} context ({prompt_tokens} tokens) leaves no room for the reply ({} tokens). Reduce the content of the turn or adjust the agent's budget to the server's active context.", self.context_size
@@ -335,6 +335,25 @@ where
                 "user",
                 format!("{err}. No tool from that response was executed. Send the call again with arguments that follow the tool's schema."),
             );
+            return StepFlow::Continue;
+        }
+        // The connection dropped or the provider was busy: the same step is asked again, as a
+        // new message, rather than losing the turn. What arrived before the drop stays shown.
+        if crate::inference::cloud::is_transient_failure(&err)
+            && !self.cancel.load(Ordering::SeqCst)
+            && step < self.max_steps
+            && self.transient_retries < MAX_TRANSIENT_RETRIES
+            && self.state.inference_count.load(Ordering::SeqCst)
+                < self.state.budget.total_inferences
+        {
+            self.transient_retries += 1;
+            if let Some(last) = session.messages.last_mut() {
+                if !last.content.is_empty() {
+                    last.content.push_str("\n\n");
+                }
+                last.content
+                    .push_str("[Connection to the model lost; repeating this step]");
+            }
             return StepFlow::Continue;
         }
         self.execution.finish(TurnOutcome::Error);
@@ -690,6 +709,7 @@ where
 
         self.execution.execute_tools();
         let mut attach_shots: Vec<String> = Vec::new();
+        self.prefetch_reads(&tool_calls, session).await;
 
         let mut pending = tool_calls.into_iter();
         while let Some(tc) = pending.next() {
@@ -723,12 +743,98 @@ where
             }
         }
 
+        self.prefetched.clear();
         if self.settle_after_tools(attach_shots) {
             return Ok(StepFlow::Break);
         }
         Ok(StepFlow::Next(()))
     }
 }
+
+impl<'a, F> TurnLoop<'a, F>
+where
+    F: Fn(AgentChatEvent) + Send + Sync + 'static,
+{
+    /// When every call of a reply only reads, runs them together; each call then goes through
+    /// its usual checks, events and records one by one, and takes its result from here instead
+    /// of running. A reply that also changes something runs in order, as written.
+    async fn prefetch_reads(
+        &mut self,
+        tool_calls: &[crate::inference::ToolCall],
+        session: &AgentSession,
+    ) {
+        if tool_calls.len() < 2
+            || self.work_mode == AgentWorkMode::Chat
+            || self.strict_isolation
+            || crate::tools::commands::isolated_tools_required()
+            || !tool_calls.iter().all(|tc| reads_only(&tc.function.name))
+        {
+            return;
+        }
+        self.prefetched = read_together(
+            &session.workspace,
+            tool_calls,
+            &self.rag_index,
+            &self.cancel,
+        )
+        .await;
+    }
+}
+
+/// Runs read-only calls side by side; each result is keyed by its call id, with the record
+/// the call would have left had it run alone.
+pub(super) async fn read_together(
+    workspace: &str,
+    tool_calls: &[crate::inference::ToolCall],
+    rag_index: &Option<KnowledgeIndex>,
+    cancel: &Arc<AtomicBool>,
+) -> HashMap<String, (String, AgentToolCallRecord)> {
+    let reads = tool_calls.iter().filter_map(|tc| {
+        let args = if tc.function.arguments.trim().is_empty() {
+            json!({})
+        } else {
+            serde_json::from_str::<Value>(&tc.function.arguments).ok()?
+        };
+        Some(async move {
+            let mut record = tool_round::new_call_record(tc);
+            let output = tool_dispatch::run_single_tool(
+                workspace,
+                &tc.function.name,
+                &args,
+                &mut record,
+                rag_index,
+                cancel,
+            )
+            .await;
+            (tc.id.clone(), (output, record))
+        })
+    });
+    futures_util::future::join_all(reads)
+        .await
+        .into_iter()
+        .collect()
+}
+
+/// Tools that only read the workspace or the knowledge index, and so may run side by side.
+pub(super) fn reads_only(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "list_files"
+            | "find_files"
+            | "grep_search"
+            | "code_symbols"
+            | "git_diff"
+            | "git_log"
+            | "compare_documents"
+            | "binary_inspect"
+            | "search_knowledge"
+            | "knowledge_tree"
+    )
+}
+
+/// Times one turn repeats a step after the model's connection failed.
+const MAX_TRANSIENT_RETRIES: u32 = 2;
 
 /// The output cap for one request. A reply cut off by the cap loses its tool calls, so each
 /// retry doubles it (up to 8x); a configured 0 means "whatever the context leaves".
@@ -750,6 +856,76 @@ pub(super) fn output_limit(
         Some(limit)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod read_together_tests {
+    use super::*;
+    use crate::inference::{ToolCall, ToolCallFunction};
+
+    fn call(id: &str, name: &str, args: Value) -> ToolCall {
+        ToolCall {
+            id: id.into(),
+            call_type: "function".into(),
+            function: ToolCallFunction {
+                name: name.into(),
+                arguments: args.to_string(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_run_together_give_what_each_gives_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "beta needle\n").unwrap();
+        let calls = [
+            call("1", "read_file", json!({"path": "a.txt"})),
+            call("2", "grep_search", json!({"pattern": "needle"})),
+            call("3", "list_files", json!({"path": "."})),
+            call("4", "read_file", json!({"path": "missing.txt"})),
+        ];
+        let cancel = Arc::new(AtomicBool::new(false));
+        let together = read_together(ws, &calls, &None, &cancel).await;
+        assert_eq!(together.len(), calls.len());
+        for tc in &calls {
+            let args: Value = serde_json::from_str(&tc.function.arguments).unwrap();
+            let mut record = tool_round::new_call_record(tc);
+            let alone = tool_dispatch::run_single_tool(
+                ws,
+                &tc.function.name,
+                &args,
+                &mut record,
+                &None,
+                &cancel,
+            )
+            .await;
+            let (output, done) = &together[&tc.id];
+            assert_eq!(output, &alone, "{}", tc.id);
+            assert_eq!(done.status, record.status, "{}", tc.id);
+        }
+        assert!(together["1"].0.contains("alpha"));
+        assert!(together["2"].0.contains("b.txt"));
+    }
+
+    #[test]
+    fn only_reads_may_run_together() {
+        for name in ["read_file", "grep_search", "list_files", "git_diff"] {
+            assert!(reads_only(name), "{name}");
+        }
+        for name in [
+            "write_file",
+            "edit_file",
+            "run_cmd",
+            "fetch_url",
+            "browser_action",
+            "mcp__x__read",
+            "spawn_subagent",
+        ] {
+            assert!(!reads_only(name), "{name}");
+        }
     }
 }
 

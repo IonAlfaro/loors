@@ -18,9 +18,9 @@ export function explainServerError(message: string, spanish: boolean): string {
       .replace(/folder (.*?) \(used by/g, "la carpeta $1 (la usa");
     return `A este servidor le falta: ${list}`;
   }
-  const steps = /These steps run commands or write files on the server: (.*?)\. Publishing them/.exec(message);
+  const steps = /These steps run commands or reach files on the server: (.*?)\. Publishing them/.exec(message);
   if (steps) {
-    return `Estos pasos ejecutan comandos o escriben archivos en el servidor: ${steps[1]}. Para publicarlos hace falta permiso total (loors server enroll --role full --name …) o, para Run Command y Agent, aislamiento estricto en el servidor (LOORS_REQUIRE_ISOLATED_TOOLS=1).`;
+    return `Estos pasos ejecutan comandos o acceden a archivos del servidor: ${steps[1]}. Para publicarlos hace falta permiso total (loors server enroll --role full --name …) o, para Run Command y Agent, aislamiento estricto en el servidor (LOORS_REQUIRE_ISOLATED_TOOLS=1).`;
   }
   return message;
 }

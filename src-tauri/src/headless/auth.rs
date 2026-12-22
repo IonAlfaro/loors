@@ -24,6 +24,16 @@ impl AuthFailures {
         *count += 1;
         true
     }
+
+    /// Whether `peer` has used up its failures, without counting a new one.
+    pub(super) fn exhausted(&mut self, peer: std::net::IpAddr, now: std::time::Instant) -> bool {
+        self.peers
+            .retain(|_, (start, _)| now.saturating_duration_since(*start) < AUTH_WINDOW);
+        match self.peers.get(&peer) {
+            Some((_, count)) => *count >= AUTH_FAILURE_LIMIT,
+            None => self.peers.len() >= AUTH_TRACKED_PEERS,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,4 +304,19 @@ pub(super) fn authenticate_request(
         role = role.cap(map.role_for(req.headers.get(&map.header).map(String::as_str)));
     }
     Some(AuthenticatedClient { principal, role })
+}
+
+#[cfg(test)]
+#[test]
+fn a_peer_that_used_up_its_failures_is_refused_without_another_try() {
+    let mut failures = AuthFailures::default();
+    let peer: std::net::IpAddr = "10.0.0.7".parse().unwrap();
+    let now = std::time::Instant::now();
+    assert!(!failures.exhausted(peer, now));
+    for _ in 0..AUTH_FAILURE_LIMIT {
+        assert!(failures.record(peer, now));
+    }
+    assert!(failures.exhausted(peer, now));
+    assert!(!failures.exhausted("10.0.0.8".parse().unwrap(), now));
+    assert!(!failures.exhausted(peer, now + AUTH_WINDOW));
 }

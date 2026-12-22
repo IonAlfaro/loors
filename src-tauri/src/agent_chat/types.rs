@@ -553,6 +553,8 @@ pub(super) struct AgentTurnState {
     pub(super) pending_question: Mutex<Option<(String, oneshot::Sender<QuestionDecision>)>>,
     /// Messages the user sent while the turn runs, delivered at the model's next step.
     pub(super) steering: Mutex<SteeringInbox>,
+    /// The sites a subagent may open, as the conversation stands when it is started.
+    pub(super) sites: Mutex<SitePolicy>,
     #[cfg(windows)]
     pub(super) isolated_receipt:
         Mutex<Option<crate::tools::commands::pending_review::ReviewReceipt>>,

@@ -6,9 +6,17 @@ const REQUIRED_CONFIG = Object.fromEntries(
     "requiredConfig" in spec ? [[kind, spec.requiredConfig as string[]]] : []),
 );
 
+/** Older forms, written as today's: same as `current_form` in the engine. */
+function currentForm(expression: string) {
+  const expr = expression.trim();
+  if (expr.startsWith("contains:")) return `output contains ${expr.slice("contains:".length).trim()}`;
+  const legacy = /^(exit_code|iteration)\s*(==|!=|<=|>=|<|>)\s*(.*)$/.exec(expr);
+  return legacy ? `${legacy[1]} ${legacy[2]} ${legacy[3].trim()}` : expr;
+}
+
 /** Same grammar as `is_valid_condition` in the engine. Blank means `exit_code == 0`. */
 export function isValidCondition(expression: string) {
-  const expr = expression.trim();
+  const expr = currentForm(expression);
   if (expr.startsWith("{{")) {
     const match = /^\{\{(?=[^{}]*[^{}\s])[^{}]*\}\}\s*(?:(==|!=|>=|<=|>|<|contains)\s*(\S[\s\S]*)|is(?: not)? empty$)/.exec(expr);
     if (!match) return false;
@@ -17,7 +25,7 @@ export function isValidCondition(expression: string) {
     return Number.isFinite(Number(value.replace(/^(["'])(.*)\1$/, "$2")));
   }
   return expr === ""
-    || /^(stdout|stderr|agent_output) contains/.test(expr)
+    || /^(output|stdout|stderr|agent_output) contains/.test(expr)
     || /^(exit_code (==|!=)\s*-?\d+|iteration (<=|>=|==|<|>)\s*\d+)$/.test(expr);
 }
 

@@ -1,0 +1,1 @@
+Rename the function calc to compute_total everywhere in this project, and make sure it still works.

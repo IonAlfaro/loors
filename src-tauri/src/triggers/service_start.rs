@@ -147,10 +147,21 @@ async fn bind_trigger_listener(spec: &TriggerSpec) -> Result<Option<TcpListener>
             if *port > 0 =>
         {
             let addr = format!("{host}:{port}");
-            let listener = TcpListener::bind(&addr)
-                .await
-                .map_err(|e| format!("Failed to bind trigger listener on {addr}: {e}"))?;
-            Ok(Some(listener))
+            // A new version of a running service starts as the old one stops; the old listener
+            // is let go by its own task a moment later, so a port still in use is tried again.
+            let mut attempts = 0;
+            loop {
+                match TcpListener::bind(&addr).await {
+                    Ok(listener) => return Ok(Some(listener)),
+                    Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && attempts < 30 => {
+                        attempts += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    Err(e) => {
+                        return Err(format!("Failed to bind trigger listener on {addr}: {e}"))
+                    }
+                }
+            }
         }
         _ => Ok(None),
     }
@@ -390,4 +401,25 @@ impl ServiceLaunch {
             }
         });
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_port_let_go_a_moment_later_is_still_taken() {
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    let spec = TriggerSpec::Webhook {
+        host: "127.0.0.1".into(),
+        port,
+        auth_token: String::new(),
+        signing_secret: None,
+        signature_scheme: super::http::SignatureScheme::Loors,
+    };
+    // The old version's listener goes away while the new one is starting.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        drop(held);
+    });
+    let listener = bind_trigger_listener(&spec).await.unwrap();
+    assert!(listener.is_some());
 }

@@ -165,55 +165,71 @@ impl Subagent<'_> {
         let name = tc.function.name.as_str();
         let allowed =
             READONLY_TOOLS.contains(&name) || matches!(name, "search_knowledge" | "knowledge_tree");
-        let mut message =
-            if (self.strict_isolation && !isolated_subagent_tool_allowed(name)) || !allowed {
-                plain_message("tool", "Denied: subagent tools are read-only.".into())
-            } else {
-                let parsed = serde_json::from_str::<Value>(&tc.function.arguments)
-                    .unwrap_or_else(|_| json!({}));
-                let mut record = AgentToolCallRecord {
-                    id: tc.id.clone(),
-                    name: tc.function.name.clone(),
-                    args_json: tc.function.arguments.clone(),
-                    status: "running".into(),
-                    output_preview: String::new(),
-                    duration_ms: 0,
-                    exit_code: None,
-                    task_id: None,
-                    file_path: None,
-                    previous_content: None,
-                    undo_expected_state: None,
-                    file_existed: false,
-                    diff_preview: None,
-                    added_lines: 0,
-                    removed_lines: 0,
-                    screenshot_path: None,
-                    cursor_x: None,
-                    cursor_y: None,
-                    undone: false,
-                };
-                let out = run_single_tool(
-                    self.workspace,
-                    &tc.function.name,
-                    &parsed,
-                    &mut record,
-                    self.rag_index,
-                    self.cancel,
-                )
-                .await;
-                plain_message(
+        let parsed =
+            serde_json::from_str::<Value>(&tc.function.arguments).unwrap_or_else(|_| json!({}));
+        let closed_site = (name == "fetch_url")
+            .then(|| fetch_host(&parsed))
+            .flatten()
+            .filter(|host| {
+                !self
+                    .state
+                    .sites
+                    .lock()
+                    .is_ok_and(|sites| sites.permits(host))
+            });
+        let mut message = if (self.strict_isolation && !isolated_subagent_tool_allowed(name))
+            || !allowed
+        {
+            plain_message("tool", "Denied: subagent tools are read-only.".into())
+        } else if let Some(host) = closed_site {
+            plain_message(
                     "tool",
-                    format!(
-                        "[Tool status: {}]\n{}",
-                        if record.status == "running" {
-                            "success"
-                        } else {
-                            &record.status
-                        },
-                        tool_result_for_model(&out, 4500)
-                    ),
+                    format!("Denied: {host} has not been allowed in this conversation. Say in your report that it needs to be opened; the main agent can ask the user."),
                 )
+        } else {
+            let mut record = AgentToolCallRecord {
+                id: tc.id.clone(),
+                name: tc.function.name.clone(),
+                args_json: tc.function.arguments.clone(),
+                status: "running".into(),
+                output_preview: String::new(),
+                duration_ms: 0,
+                exit_code: None,
+                task_id: None,
+                file_path: None,
+                previous_content: None,
+                undo_expected_state: None,
+                file_existed: false,
+                diff_preview: None,
+                added_lines: 0,
+                removed_lines: 0,
+                screenshot_path: None,
+                cursor_x: None,
+                cursor_y: None,
+                undone: false,
             };
+            let out = run_single_tool(
+                self.workspace,
+                &tc.function.name,
+                &parsed,
+                &mut record,
+                self.rag_index,
+                self.cancel,
+            )
+            .await;
+            plain_message(
+                "tool",
+                format!(
+                    "[Tool status: {}]\n{}",
+                    if record.status == "running" {
+                        "success"
+                    } else {
+                        &record.status
+                    },
+                    tool_result_for_model(&out, 4500)
+                ),
+            )
+        };
         message.tool_call_id = Some(tc.id);
         message
     }
@@ -311,8 +327,10 @@ pub(super) async fn run_subagent_loop(
             Err(e) => return stopped(role, format!("Error: {e}")),
         };
 
+        // A reply cut off by the length limit loses its tool calls; what was inspected so far
+        // still makes a report, asked for below.
         if resp.finish_reason.as_deref() == Some("length") {
-            return stopped(role, "Truncated response.");
+            break;
         }
         let mut tcs = resp.tool_calls.clone();
         if tcs.is_empty() && resp.content.contains("<tool_call>") {
@@ -330,15 +348,16 @@ pub(super) async fn run_subagent_loop(
         asked.tool_calls = Some(tcs.clone());
         messages.push(asked);
 
-        for tc in tcs {
-            if agent.cancelled() {
-                return stopped(role, "Cancelled.");
-            }
-            messages.push(agent.run_tool(tc).await);
+        // Every tool a subagent has only reads, so the calls of one reply run together.
+        let results =
+            futures_util::future::join_all(tcs.into_iter().map(|tc| agent.run_tool(tc))).await;
+        if agent.cancelled() {
+            return stopped(role, "Cancelled.");
         }
+        messages.extend(results);
     }
 
-    // Out of steps while still calling tools: a report from the evidence gathered so far
+    // Out of steps, or cut off, while still calling tools: a report from the evidence gathered so far
     // beats discarding all of it, so ask once more, without tools, for the final answer.
     if final_reply.trim().is_empty()
         && !messages.is_empty()
@@ -347,7 +366,7 @@ pub(super) async fn run_subagent_loop(
     {
         messages.push(plain_message(
             "user",
-            "Your step budget is used up. Do not call any more tools. Reply now with your final report based only on what you already inspected; if the evidence is not enough to be sure, say exactly what is missing."
+            "Stop here and do not call any more tools. Reply now with your final report based only on what you already inspected; if the evidence is not enough to be sure, say exactly what is missing."
                 .to_string(),
         ));
         if let Ok(mut req) = agent.next_request(&messages).await {

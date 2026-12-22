@@ -114,7 +114,8 @@ pub(super) fn open_run_checkpoint(
     safety_steps: u32,
     run_started: tokio::time::Instant,
 ) -> Option<String> {
-    if !crate::runstore::enabled() {
+    // A test or rehearsal has no row in the history, so it keeps no checkpoint either.
+    if !crate::runstore::enabled() || crate::engine::effects::rehearsing() {
         return None;
     }
     match (graph_fingerprint(graph), serde_json::to_string(graph)) {

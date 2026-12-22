@@ -307,13 +307,16 @@ pub fn save_connection(connection: Connection) -> Result<Connection, String> {
     store_connection(connection, false)
 }
 
-/// What a publisher may add to a server: a new account whose secret is a named one. Changing an
-/// existing account could send its credentials somewhere else, and `${VAR}` could name the
-/// server's own tokens.
+/// What a publisher may add to a server: a new account with no client secret. Changing an
+/// existing account could send its credentials somewhere else, and a stored secret would be sent
+/// to whatever token address the publisher wrote, where they could read it.
 pub fn create_connection(connection: Connection) -> Result<Connection, String> {
-    let secret = connection.client_secret.as_str();
-    if !secret.is_empty() && !secret.starts_with("${secret:") {
-        return Err("Without the full role the client secret must be a ${secret:name}".into());
+    if !connection.client_secret.trim().is_empty() {
+        return Err(
+            "Without the full role an account cannot carry a client secret: ask someone with the \
+             full role to add it"
+                .into(),
+        );
     }
     store_connection(connection, true)
 }

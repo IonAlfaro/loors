@@ -877,6 +877,9 @@ pub async fn chatgpt_access_token() -> Result<String, String> {
         plan_allowed()?;
         return Ok(token);
     }
+    // The app and the CLI share the sign-in: one renews at a time, and the next reads the
+    // account again, so it sends the refresh token that renewal left and not the used one.
+    let _renewing = lock_renewal().await?;
     let mut account = plan_allowed()?;
     let binding = credential_binding(&account.client_id);
     let refresh = {
@@ -935,6 +938,29 @@ pub async fn chatgpt_access_token() -> Result<String, String> {
         return Err("Your ChatGPT sign-in no longer allows Loors to use your plan. Sign in again and allow plan usage.".into());
     }
     Ok(token.access_token)
+}
+
+/// Held while the sign-in is renewed, across processes. OpenAI ends a sign-in whose refresh
+/// token is sent twice, so two processes renewing at once would sign the person out.
+async fn lock_renewal() -> Result<fs::File, String> {
+    let path = account_path().with_extension("json.lock");
+    tokio::task::spawn_blocking(move || {
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("Could not lock the ChatGPT sign-in: {e}"))?;
+        file.lock()
+            .map_err(|e| format!("Could not lock the ChatGPT sign-in: {e}"))?;
+        Ok(file)
+    })
+    .await
+    .map_err(|_| "Credential worker failed".to_string())?
 }
 
 pub(crate) fn is_dead_refresh(code: &str) -> bool {
@@ -1015,4 +1041,22 @@ async fn revoke(client_id: &str, refresh: &str) -> Result<(), String> {
         }
     }
     Err(last)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn one_renewal_at_a_time_even_from_another_process() {
+    let first = lock_renewal().await.unwrap();
+    let second = tokio::spawn(async { lock_renewal().await.map(|_| ()) });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !second.is_finished(),
+        "a second renewal must wait for the first"
+    );
+    drop(first);
+    tokio::time::timeout(Duration::from_secs(5), second)
+        .await
+        .expect("the second renewal goes on once the first ends")
+        .unwrap()
+        .unwrap();
 }
