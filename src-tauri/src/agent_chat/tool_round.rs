@@ -359,7 +359,7 @@ where
     }
 }
 
-fn new_call_record(tc: &crate::inference::ToolCall) -> AgentToolCallRecord {
+pub(super) fn new_call_record(tc: &crate::inference::ToolCall) -> AgentToolCallRecord {
     AgentToolCallRecord {
         id: tc.id.clone(),
         name: tc.function.name.clone(),

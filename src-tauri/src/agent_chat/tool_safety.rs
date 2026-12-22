@@ -33,6 +33,12 @@ pub(super) async fn llm_check_tool_safety(
     args_json: &str,
     cancel: &Arc<AtomicBool>,
 ) -> (bool, String) {
+    let Some(reviewed) = arguments_for_review(args_json) else {
+        return (
+            false,
+            "Too long to review automatically; check it yourself".to_string(),
+        );
+    };
     let req = ChatRequest {
         messages: vec![
             ChatMessage {
@@ -51,8 +57,7 @@ pub(super) async fn llm_check_tool_safety(
             ChatMessage {
                 role: "user".to_string(),
                 content: Some(format!(
-                    "Workspace: {workspace}\nTool: {tool_name}\nArguments:\n{}",
-                    truncate_chars(args_json, 1200)
+                    "Workspace: {workspace}\nTool: {tool_name}\nArguments:\n{reviewed}"
                 )),
                 tool_calls: None,
                 tool_call_id: None,
@@ -78,5 +83,59 @@ pub(super) async fn llm_check_tool_safety(
     match res {
         Ok(resp) => parse_safety_verdict(&resp.content),
         Err(_) => (false, "Error querying the AI security check".to_string()),
+    }
+}
+
+/// Longest command the reviewer is shown whole.
+const MAX_REVIEWED_COMMAND: usize = 4000;
+/// How much of a file's text the reviewer sees; its path and every other field are kept.
+const MAX_REVIEWED_TEXT: usize = 1200;
+
+/// The arguments as the reviewer sees them, or `None` when a command does not fit: judging the
+/// start of a command would approve whatever comes after it.
+fn arguments_for_review(args_json: &str) -> Option<String> {
+    let Ok(Value::Object(mut args)) = serde_json::from_str::<Value>(args_json) else {
+        return (args_json.chars().count() <= MAX_REVIEWED_COMMAND).then(|| args_json.to_string());
+    };
+    for (key, value) in args.iter_mut() {
+        let Value::String(text) = value else { continue };
+        if text.chars().count() <= MAX_REVIEWED_TEXT {
+            continue;
+        }
+        if matches!(
+            key.as_str(),
+            "content" | "new_string" | "old_string" | "new_text" | "old_text"
+        ) {
+            *text = truncate_chars(text, MAX_REVIEWED_TEXT);
+        } else if text.chars().count() > MAX_REVIEWED_COMMAND {
+            return None;
+        }
+    }
+    serde_json::to_string_pretty(&args).ok()
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::arguments_for_review;
+    use serde_json::json;
+
+    #[test]
+    fn a_long_command_is_never_judged_by_its_start() {
+        let command = format!("echo {}; rm -rf ~", "x".repeat(5000));
+        assert!(arguments_for_review(&json!({ "command": command }).to_string()).is_none());
+        let shown = arguments_for_review(
+            &json!({ "command": format!("echo {}; rm -rf ~", "x".repeat(2000)) }).to_string(),
+        )
+        .unwrap();
+        assert!(shown.contains("rm -rf ~"));
+    }
+
+    #[test]
+    fn a_long_file_keeps_its_path_in_view() {
+        let args =
+            json!({ "content": "a".repeat(9000), "path": ".git/hooks/pre-commit" }).to_string();
+        let shown = arguments_for_review(&args).unwrap();
+        assert!(shown.contains(".git/hooks/pre-commit"));
+        assert!(shown.len() < 2000);
     }
 }

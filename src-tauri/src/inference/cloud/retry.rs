@@ -45,10 +45,21 @@ pub(super) fn classify_failure(err: &str) -> Failure {
     ]
     .iter()
     .any(|code| err.contains(code));
-    if server_error || err.starts_with("Could not connect") || err.contains("timed out") {
+    if server_error
+        || err.starts_with("Could not connect")
+        || err.starts_with("Could not reach")
+        || err.starts_with("Could not read the API stream")
+        || err.contains("timed out")
+    {
         return Failure::Unavailable;
     }
     Failure::Fatal
+}
+
+/// A failure that may well not happen again: a dropped connection, an overloaded provider or a
+/// rate limit. The agent repeats its step instead of ending the turn on one of these.
+pub fn is_transient_failure(err: &str) -> bool {
+    !matches!(classify_failure(err), Failure::Fatal)
 }
 
 /// `LOORS_MODEL_FALLBACKS="cloud::a::big>cloud::b::backup>cloud::c::last;other>..."`: for each
@@ -71,6 +82,8 @@ pub(super) fn fallback_chain(spec: &str, model_path: &str) -> Vec<String> {
 }
 
 pub(super) const MAX_RATE_LIMIT_RETRIES: u32 = 2;
+/// Tries of the same model when it fails before answering, before its fallbacks.
+pub(super) const MAX_UNAVAILABLE_RETRIES: u32 = 2;
 pub(super) const MAX_RATE_LIMIT_WAIT_SECS: u64 = 30;
 
 /// Calls a cloud model. When it is rate limited the call waits (honouring `Retry-After`) and
@@ -98,6 +111,7 @@ where
     let mut last_err = String::new();
     for (position, model) in models.iter().enumerate() {
         let mut rate_limit_retries = 0;
+        let mut unavailable_retries = 0;
         loop {
             let mut emitted = false;
             let result = {
@@ -126,6 +140,11 @@ where
                     let secs = wait
                         .unwrap_or(1u64 << rate_limit_retries)
                         .clamp(1, MAX_RATE_LIMIT_WAIT_SECS);
+                    cloud_wait(tokio::time::sleep(Duration::from_secs(secs)), cancel).await?;
+                }
+                Failure::Unavailable if unavailable_retries < MAX_UNAVAILABLE_RETRIES => {
+                    unavailable_retries += 1;
+                    let secs = 1u64 << unavailable_retries;
                     cloud_wait(tokio::time::sleep(Duration::from_secs(secs)), cancel).await?;
                 }
                 Failure::RateLimited(_) | Failure::Unavailable => {
@@ -367,6 +386,15 @@ mod fallback_tests {
             Failure::Fatal
         );
         assert_eq!(classify_failure("__CANCELLED__"), Failure::Fatal);
+        assert_eq!(
+            classify_failure("Could not read the API stream: error decoding response body"),
+            Failure::Unavailable
+        );
+        assert!(is_transient_failure(
+            "Could not read the API stream: error decoding response body"
+        ));
+        assert!(!is_transient_failure("API error 401 Unauthorized (m)"));
+        assert!(is_transient_failure("Could not reach OpenAI: error sending request for url (https://auth.openai.com/api/accounts/oauth/token)"));
     }
 
     #[test]

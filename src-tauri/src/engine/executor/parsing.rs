@@ -343,3 +343,21 @@ pub(super) fn parse_attachment_paths(
     }
     Ok(paths)
 }
+
+#[cfg(test)]
+mod rows_tests {
+    use super::parse_json_output;
+
+    #[test]
+    fn rows_in_a_code_fence_or_after_a_sentence_are_read_as_a_list() {
+        for raw in [
+            "```json\n[{\"Sku\":\"A1\"},{\"Sku\":\"B2\"}]\n```",
+            "Here are the rows:\n[{\"Sku\":\"A1\"},{\"Sku\":\"B2\"}]",
+        ] {
+            let rows = parse_json_output(raw, "any").unwrap();
+            assert_eq!(rows.as_array().map(Vec::len), Some(2), "{raw}");
+        }
+        let one = parse_json_output("```json\n{\"Sku\":\"A1\"}\n```", "any").unwrap();
+        assert_eq!(one["Sku"], "A1");
+    }
+}

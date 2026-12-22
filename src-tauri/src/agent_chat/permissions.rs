@@ -268,3 +268,107 @@ pub(super) fn auto_review_may_decide(name: &str) -> bool {
 pub(super) fn session_allowable(name: &str) -> bool {
     !requires_explicit_approval(name) || auto_review_may_decide(name)
 }
+
+/// The site a `fetch_url` call would open, without `www.`.
+pub(super) fn fetch_host(args: &Value) -> Option<String> {
+    let url = reqwest::Url::parse(args.get("url")?.as_str()?.trim()).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    Some(host.strip_prefix("www.").unwrap_or(&host).to_string())
+}
+
+/// How "always allow" for one site is kept among the session's allowed tools.
+pub(super) fn site_allowance(host: &str) -> String {
+    format!("fetch_url:{host}")
+}
+
+/// Which sites may be opened without asking: those the user allowed this session or named in
+/// one of their own messages. A page the agent read cannot widen this, so text planted in it
+/// cannot send what the agent saw to a site of its choosing. The default allows none.
+#[derive(Clone, Default)]
+pub(super) struct SitePolicy {
+    /// Every site: the session does not ask before running tools.
+    pub(super) any: bool,
+    allowed: Vec<String>,
+    user_text: String,
+}
+
+impl SitePolicy {
+    pub(super) fn of(session: &AgentSession) -> Self {
+        Self {
+            any: !matches!(
+                session.permission_mode,
+                PermissionMode::Ask | PermissionMode::AutoReview
+            ),
+            allowed: session.allowed_session_tools.clone(),
+            user_text: session
+                .messages
+                .iter()
+                .filter(|message| message.role == "user")
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }
+    }
+
+    pub(super) fn permits(&self, host: &str) -> bool {
+        self.any
+            || self.allowed.contains(&site_allowance(host))
+            || mentions_host(&self.user_text, host)
+    }
+}
+
+fn mentions_host(text: &str, host: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let part_of_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    // "docs.rs" must not match inside "mydocs.rs", "evil.docs.rs" or "docs.rsx"; a full stop
+    // that ends the sentence is fine.
+    text.match_indices(host).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let mut after = text[at + host.len()..].chars();
+        let next = after.next();
+        before.is_none_or(|c| !part_of_name(c) && c != '.')
+            && match next {
+                None => true,
+                Some('.') => after.next().is_none_or(|c| !part_of_name(c)),
+                Some(c) => !part_of_name(c),
+            }
+    })
+}
+
+#[cfg(test)]
+mod site_tests {
+    use super::*;
+
+    #[test]
+    fn a_site_is_named_by_its_host_without_www() {
+        assert_eq!(
+            fetch_host(&json!({"url": "https://www.Example.com/a?b=c"})).as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(fetch_host(&json!({"url": "not a url"})), None);
+    }
+
+    #[test]
+    fn nothing_is_allowed_until_the_conversation_says_so() {
+        assert!(!SitePolicy::default().permits("example.com"));
+        let policy = SitePolicy {
+            any: false,
+            allowed: vec![site_allowance("allowed.org")],
+            user_text: "read https://docs.rs/serde".into(),
+        };
+        assert!(policy.permits("allowed.org") && policy.permits("docs.rs"));
+        assert!(!policy.permits("attacker.example"));
+    }
+
+    #[test]
+    fn only_the_host_itself_counts_as_mentioned() {
+        assert!(mentions_host(
+            "lee https://docs.rs/tokio por favor",
+            "docs.rs"
+        ));
+        assert!(mentions_host("mira docs.rs.", "docs.rs"));
+        assert!(!mentions_host("mydocs.rs", "docs.rs"));
+        assert!(!mentions_host("docs.rsx", "docs.rs"));
+        assert!(!mentions_host("evil.docs.rs", "docs.rs"));
+    }
+}

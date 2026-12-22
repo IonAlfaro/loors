@@ -52,10 +52,7 @@ fn default_accent() -> String {
 }
 
 pub fn global_custom_nodes_dir() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("loors")
-        .join("custom_nodes")
+    crate::loors_data_dir().join("custom_nodes")
 }
 
 pub fn list_custom_nodes(workspace: &str) -> Vec<CustomNodeDef> {

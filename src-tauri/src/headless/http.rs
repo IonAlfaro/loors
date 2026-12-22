@@ -232,15 +232,29 @@ pub(super) async fn handle_request(
     if req.method == "POST" && req.path == "/api/enroll" {
         let body = serde_json::from_slice::<Value>(&req.body).unwrap_or_default();
         let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default();
-        let redeemed = super::enroll::redeem(text("code"), text("device"));
-        let allowed = !matches!(redeemed, Ok(None))
-            || peer_ip.is_some_and(|ip| {
-                state
-                    .auth_failures
-                    .lock()
-                    .map(|mut f| f.record(ip, std::time::Instant::now()))
-                    .unwrap_or(false)
-            });
+        // A client that used up its attempts is refused before its code is looked at, so
+        // guessing on past the limit can never pair.
+        let exhausted = peer_ip.is_some_and(|ip| {
+            state
+                .auth_failures
+                .lock()
+                .map(|mut f| f.exhausted(ip, std::time::Instant::now()))
+                .unwrap_or(true)
+        });
+        let redeemed = if exhausted {
+            Ok(None)
+        } else {
+            super::enroll::redeem(text("code"), text("device"))
+        };
+        let allowed = !exhausted
+            && (!matches!(redeemed, Ok(None))
+                || peer_ip.is_some_and(|ip| {
+                    state
+                        .auth_failures
+                        .lock()
+                        .map(|mut f| f.record(ip, std::time::Instant::now()))
+                        .unwrap_or(false)
+                }));
         let mut new_access = None;
         let (status, body) = match redeemed {
             Ok(Some(paired)) => {

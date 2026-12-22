@@ -524,3 +524,35 @@ pub(super) fn renders_node_outputs_and_loop_ledger_and_rescues_inline_tool_calls
     assert_eq!(rescued[0].function.name, "read_file");
     assert!(rescued[0].function.arguments.contains("a.rs"));
 }
+
+#[tokio::test]
+pub(super) async fn a_rehearsal_opens_no_checkpoint() {
+    let db = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let store = Arc::new(crate::runstore::RunStore::open(&db.path().join("loors.db")).unwrap());
+    let graph = checkpoint_graph(
+        ws.path(),
+        json!({"data":{"kind":"output","title":"Done","config":{"label":"ok"}}}),
+    );
+    let ctx = ExecutionContext::default();
+    let open = || {
+        super::super::run_steps::open_run_checkpoint(
+            &graph,
+            "run-x",
+            &ctx,
+            "input",
+            0,
+            tokio::time::Instant::now(),
+        )
+    };
+    let policy = crate::engine::effects::EffectPolicy::new(
+        crate::engine::effects::Mode::DryRun,
+        &serde_json::Map::new(),
+    );
+    let (real, rehearsed) = crate::runstore::with_store(store.clone(), async {
+        (open(), policy.scope(async { open() }).await)
+    })
+    .await;
+    assert!(real.is_some());
+    assert!(rehearsed.is_none());
+}

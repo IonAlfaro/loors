@@ -2,7 +2,9 @@
 
 All notable changes to **Loors** are documented in this file.
 
-## [Unreleased] — Enterprise readiness
+## [Unreleased]
+
+## [0.3.0] - 2026-12-22 — Enterprise readiness
 
 ### Added
 
@@ -34,11 +36,21 @@ All notable changes to **Loors** are documented in this file.
 - Named secrets (**Settings → Accounts**), used in node settings as `${secret:name}`; `connection` fields suggest the existing accounts.
 - History shows the output of every step that produces one (and a shell node's stdout); credential fields in JSON output are masked there.
 - Workflow Studio: a **History** tab with each earlier run's steps, outputs, durations, tokens and cost; **Activate** and **Test now** for workflows with a trigger; node durations and the path taken on the canvas.
+- The agent runs the reads of one reply side by side (reading, listing, searching files), and so do subagents.
+- `evals/agent/run.sh <model>`: four small tasks the agent must solve with a real model, each checked by a script.
+
+### Security
+
+- The agent asks before opening a site with `fetch_url` that you have not named or allowed in the conversation (Ask and Auto modes, Plan mode included); "always allow" holds for that site only. Subagents can only open sites already allowed. An address can carry what the agent has read to whoever owns the site.
+- Auto mode's safety reviewer saw only the first 1,200 characters of a call, so a long command was judged by its start. It now sees the whole command, and asks you when the command is too long; for file edits it always sees the path.
+- A value could still run as code in a shell command when written inside bash's `$'…'`, in `(( ))` or in `[[ … -eq … ]]`, or in PowerShell after an apostrophe inside a `<# … #>` comment. `$'…'` refuses variables, the arithmetic places take only whole numbers, and block comments are recognised.
+- A server publisher without the `full` role could read the server's secrets and settings by publishing a step that sends `${secret:…}` or `${VAR}` to an address of their own, or mail out any file on the server as an attachment. Such workflows now need the `full` role, and accounts a publisher adds cannot carry a client secret.
+- Pairing a server with a one-time code went on checking codes after the attempt limit was reached; it now refuses before looking at the code.
 
 ### Changed
 
 - Loop edges are routed under the nodes, unused resource ports are hidden, templates open zoomed out, and only Essentials is open in the palette.
-- A condition that is not understood is now rejected before the run instead of behaving like `exit_code == 0`.
+- A condition that is not understood is now rejected before the run instead of behaving like `exit_code == 0`. Conditions saved in an older form still run: `contains:PASS` means the step's output contains PASS, and `exit_code==0` without spaces is read as `exit_code == 0`.
 
 ### Fixed
 
@@ -47,6 +59,15 @@ All notable changes to **Loors** are documented in this file.
 - Variables are filled in one pass: text that arrives from outside (an e-mail, a web page, a model's answer) can no longer pull in other variables or a custom node's settings.
 - A value used in a `shell`, `verifier` or custom command could be run as code (for example an e-mail subject with `$(…)` in it). Such values are now passed as text. To run a value on purpose, write `{{raw:name}}`.
 - A Parallel Map whose attempts used tools could overflow the worker stack and close Loors.
+- The agent ended its turn on a dropped connection or a busy provider. The call is tried again, and a reply cut off half-way repeats its step.
+- A subagent whose reply was cut off by the length limit lost everything it had found; it now reports what it has.
+- If the app and the CLI renewed the ChatGPT sign-in at the same moment, the second could sign you out. Renewals now take turns.
+- Excel Rows failed when a model wrapped its rows in a code fence or a sentence.
+- "Test this step" fed later steps the shortened or masked copy the history keeps of an output; such outputs are now left out and named. The data picker missed the steps of long runs.
+- Publishing a new version of a running workflow with a webhook trigger could leave nothing running, because the old version still held the port; a deployment that could not start is no longer shown as running.
+- A custom node's own settings were passed as one quoted argument, so `-i --hidden` reached the program as a single word.
+- Rehearsals (Simulate, dry runs, the Designer) logged a database error each time.
+- The Workflow Designer, skills and custom nodes ignored `--data-dir` and read the default folder. Tests no longer write to the person's data folder.
 
 ## [0.2.1] - 2026-12-16
 

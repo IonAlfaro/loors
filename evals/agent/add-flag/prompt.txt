@@ -1,0 +1,1 @@
+Add a --upper option to greet.py that prints the greeting in capital letters. Without the option it must behave as now.

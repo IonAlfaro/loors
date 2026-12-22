@@ -5,7 +5,7 @@ mod an_mcp;
 use self::a_connection::*;
 
 #[tokio::test]
-async fn a_publisher_can_only_add_accounts_with_a_named_secret() {
+async fn a_publisher_can_only_add_accounts_without_a_secret() {
     let _env = a_connection::ENV_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     std::env::set_var("LOORS_DATA_DIR", dir.path());
@@ -19,8 +19,18 @@ async fn a_publisher_can_only_add_accounts_with_a_named_secret() {
         ..Default::default()
     };
     assert!(create_connection(connection("${LOORS_TOKEN}")).is_err());
-    create_connection(connection("${secret:erp}")).unwrap();
-    let again = create_connection(connection("${secret:erp}")).unwrap_err();
+    // A stored secret would go to the token address the publisher wrote.
+    assert!(create_connection(connection("${secret:erp}")).is_err());
+    // A person signing in needs no client secret.
+    let person = Connection {
+        id: "mail".into(),
+        preset: "ms365".into(),
+        grant: "device_code".into(),
+        client_id: "app".into(),
+        ..Default::default()
+    };
+    create_connection(person.clone()).unwrap();
+    let again = create_connection(person).unwrap_err();
     assert!(again.contains("already"), "{again}");
     save_connection(connection("${secret:other}")).unwrap();
 
@@ -34,6 +44,6 @@ async fn a_publisher_can_only_add_accounts_with_a_named_secret() {
         request,
     )
     .await;
-    assert!(refused.unwrap_err().contains("${secret:name}"));
+    assert!(refused.unwrap_err().contains("full role"));
     std::env::remove_var("LOORS_DATA_DIR");
 }

@@ -90,12 +90,9 @@ pub(crate) async fn execute(
 
     let source = ctx.render_template(&config_str(node, "sourceTemplate", "{{agent_output}}"));
     if kind == "excel_rows" {
-        let expect = if source.trim_start().starts_with('[') {
-            "array"
-        } else {
-            "object"
-        };
-        let rows = super::executor::parse_json_output(&source, expect)?;
+        // A list of rows or one row, whichever comes first: a model often wraps either in a code
+        // fence or a sentence.
+        let rows = super::executor::parse_json_output(&source, "any")?;
         let sheet = config_str(node, "sheet", "");
         let key = config_str(node, "keyColumn", "");
         // With an account, `path` is the link to a workbook in OneDrive or SharePoint.
