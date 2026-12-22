@@ -105,6 +105,9 @@ pub struct AgentChatMessage {
     pub inference_ms: Option<u64>,
     #[serde(default)]
     pub first_token_ms: Option<u64>,
+    /// How long the model spent writing its reasoning.
+    #[serde(default)]
+    pub thinking_ms: Option<u64>,
     #[serde(default)]
     pub tokens_per_second: Option<f64>,
     #[serde(default)]
@@ -208,6 +211,13 @@ pub enum AgentChatEvent {
         session_id: String,
         message_id: String,
         call: AgentToolCallRecord,
+    },
+    /// The end of what a running command has printed so far. Only for showing it: the call's
+    /// result carries the output itself.
+    ToolOutput {
+        session_id: String,
+        call_id: String,
+        tail: String,
     },
     ToolFinished {
         session_id: String,

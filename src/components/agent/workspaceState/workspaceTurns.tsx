@@ -1,3 +1,4 @@
+import { startTurnClock, stopTurnClock } from "../turnClock";
 import { useEffect, useRef } from "react";
 import { invoke } from "../../../lib/bridge";
 import { type QueuedMessageItem } from "../../ChatActivity";
@@ -28,6 +29,7 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
     setGpuBusyPrompt,
     activeTurnIds,
     setTurnOutcomes,
+    setUnreadChats,
     clearHarnessProgress,
     setPermissionReq,
     stickToBottomRef,
@@ -157,6 +159,13 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
       return next;
     });
     activeTurnIds.current.set(id, turnId);
+    startTurnClock(id);
+    setUnreadChats((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     runningTurns.current.set(id, nextSession);
     // The message is in the conversation now, so it leaves the queue tray right away
     // (it is put back below if the backend never accepted it).
@@ -233,6 +242,10 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
         .map((item) => item.sessionId === id && item.steering ? { ...item, steering: undefined } : item));
       discardBufferedTokens.current(id);
       activeTurnIds.current.delete(id);
+      stopTurnClock(id);
+      if (activeSessionIdRef.current !== id) {
+        setUnreadChats((prev) => ({ ...prev, [id]: turnErrors.current.has(id) ? "failed" : "unread" }));
+      }
       runningTurns.current.delete(id);
       clearHarnessProgress(id);
       setRunningSessionIds([...runningTurns.current.keys()]);

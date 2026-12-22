@@ -1,11 +1,20 @@
 import { AgentDiff } from "../AgentDiff";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
-import { AlertCircle, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Download, RefreshCw, Undo2 } from "lucide-react";
+import { Reveal, useSmoothText } from "../../lib/motion";
+import { useLiveOutput } from "../agent/liveOutputStore";
+import { useFileOpener } from "../agent/fileOpener";
+import { viewablePath } from "../../lib/filePaths";
+import { AlertCircle, Check, ChevronRight, ChevronUp, Clock, Copy, Download, LoaderCircle, Shield, Undo2 } from "lucide-react";
 import { ActivityToolItem, isDocumentTool, summarizeToolArgs, getToolPresentation, CATEGORY_LABELS_ES, CATEGORY_LABELS_EN, formatDuration, summarizeToolGroup } from "./toolPresentation";
 
 /** Number of tool rows kept visible when a group is collapsed. */
 export const GROUP_VISIBLE_TAIL = 3;
+
+/** Tools whose target is a file that is still there to be read. */
+const FILE_TOOLS = new Set(["read_file", "write_file", "edit_file"]);
+
+const FAILED = ["error", "rejected", "denied", "cancelled", "timeout"];
 
 export function ToolCallGroup({
   calls,
@@ -13,97 +22,87 @@ export function ToolCallGroup({
   onToggleTool,
   extras,
   collapseSuccessful = false,
+  live = false,
+  awaitingCallId,
 }: {
   calls: ActivityToolItem[];
   expandedTools: Record<string, boolean>;
   onToggleTool: (id: string, next: boolean) => void;
   extras?: (call: ActivityToolItem) => { shotB64?: string; onUndo?: () => void; onDownload?: (path: string) => Promise<void> };
   collapseSuccessful?: boolean;
+  /** The agent is still adding to this group: its latest calls stay in view until it moves on. */
+  live?: boolean;
+  /** The call that waits for the user's permission. */
+  awaitingCallId?: string;
 }) {
   const { locale } = useI18n();
   const [groupOpen, setGroupOpen] = useState(false);
+  // Rows that arrive while the group is on screen come in moving; a loaded history does not.
+  const [watched] = useState(live);
 
   if (calls.length === 0) return null;
 
   const isEs = locale === "es";
   const labels = isEs ? CATEGORY_LABELS_ES : CATEGORY_LABELS_EN;
   const running = calls.filter((c) => c.status === "running").length;
-  const failed = calls.filter((c) => ["error", "rejected", "denied", "cancelled", "timeout"].includes(c.status)).length;
+  const failed = calls.filter((c) => FAILED.includes(c.status)).length;
   const pending = calls.some((c) => c.status === "pending_review");
   const totalMs = calls.reduce((acc, c) => acc + (c.durationMs ?? 0), 0);
-  const collapsedCalls = collapseSuccessful
-    ? calls.filter((call) => call.status !== "success" || (isDocumentTool(call.name) && call.filePath && !call.undone))
-    : calls.slice(-GROUP_VISIBLE_TAIL);
-  const hiddenCount = calls.length - collapsedCalls.length;
-  const visible = groupOpen ? calls : collapsedCalls;
-
-  const renderRow = (call: ActivityToolItem) => {
-    const isOpen = expandedTools[call.id] ?? Boolean(call.diffPreview);
-    const extra = extras?.(call);
-    return (
-      <ToolActivityRow
-        key={call.id}
-        call={call}
-        open={isOpen}
-        shotB64={extra?.shotB64}
-        onUndo={extra?.onUndo}
-        onDownload={extra?.onDownload}
-        onToggle={() => onToggleTool(call.id, !isOpen)}
-      />
-    );
-  };
-
-  if (!hiddenCount) {
-    return <div className="activity-tool-list">{calls.map(renderRow)}</div>;
-  }
+  const tail = new Set(calls.slice(-GROUP_VISIBLE_TAIL).map((call) => call.id));
+  // A single call says more on its own row than behind a summary of one.
+  const stays = (call: ActivityToolItem) => calls.length === 1 || (collapseSuccessful
+    ? (live && tail.has(call.id)) || call.status !== "success" || Boolean(isDocumentTool(call.name) && call.filePath && !call.undone)
+    : tail.has(call.id));
+  const hiddenCount = calls.filter((call) => !stays(call)).length;
+  const grouped = hiddenCount > 0;
 
   return (
-    <div className={`activity-tool-group ${groupOpen ? "is-open" : ""} ${running > 0 ? "is-running" : ""}`}>
-      <button
-        type="button"
-        className="activity-tool-group-head"
-        aria-expanded={groupOpen}
-        onClick={() => setGroupOpen((v) => !v)}
-        title={
-          groupOpen
-            ? isEs
-              ? "Contraer actividad"
-              : "Collapse activity"
-            : isEs
-              ? "Expandir toda la actividad"
-              : "Expand all activity"
-        }
-      >
-        <span className="activity-tool-group-chev">
-          {groupOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-        </span>
-        {running > 0 ? (
-          <RefreshCw size={12} className="spin" />
-        ) : failed > 0 ? (
-          <AlertCircle size={12} />
-        ) : pending ? (
-          <Clock size={12} />
-        ) : (
-          <Check size={12} />
-        )}
-        <span className="activity-tool-group-title">
-          {running > 0 ? (isEs ? "Trabajando" : "Working") : isEs ? "Actividad" : "Activity"}
-        </span>
-        <span className="activity-tool-group-summary truncate-text">
-          {summarizeToolGroup(calls, labels)}
-        </span>
-        <span className="activity-tool-group-meta">
-          {failed > 0 && (
-            <em className="activity-tool-group-fail">
-              {failed} {failed === 1 ? (isEs ? "fallo" : "failure") : isEs ? "fallos" : "failures"}
-            </em>
+    <div className={`activity-tool-group${grouped ? "" : " is-plain"}${grouped && groupOpen ? " is-open" : ""}${live || running > 0 ? " is-running" : ""}`}>
+      <Reveal open={grouped} appear={watched}>
+        <button
+          type="button"
+          className="activity-tool-group-head"
+          aria-expanded={groupOpen}
+          onClick={() => setGroupOpen((v) => !v)}
+          title={
+            groupOpen
+              ? isEs
+                ? "Contraer actividad"
+                : "Collapse activity"
+              : isEs
+                ? "Expandir toda la actividad"
+                : "Expand all activity"
+          }
+        >
+          <span className={`activity-tool-group-chev chev${groupOpen ? " is-down" : ""}`}><ChevronRight size={12} /></span>
+          {running > 0 ? (
+            <LoaderCircle size={12} className="spin" />
+          ) : failed > 0 ? (
+            <AlertCircle size={12} className="is-failed" />
+          ) : pending ? (
+            <Clock size={12} className="is-pending" />
+          ) : (
+            <Check size={12} />
           )}
-          {totalMs > 0 && <span className="tabular-nums">{formatDuration(totalMs)}</span>}
-          <em className="activity-tool-group-count">{calls.length}</em>
-        </span>
-      </button>
+          <span className="activity-tool-group-title">
+            {live || running > 0 ? (isEs ? "Trabajando" : "Working") : isEs ? "Actividad" : "Activity"}
+          </span>
+          <span className="activity-tool-group-summary truncate-text">
+            {summarizeToolGroup(calls, labels)}
+          </span>
+          <span className="activity-tool-group-meta">
+            {failed > 0 && (
+              <em className="activity-tool-group-fail">
+                {failed} {failed === 1 ? (isEs ? "fallo" : "failure") : isEs ? "fallos" : "failures"}
+              </em>
+            )}
+            {totalMs > 0 && <span className="tabular-nums">{formatDuration(totalMs)}</span>}
+            <em className="activity-tool-group-count">{calls.length}</em>
+          </span>
+        </button>
+      </Reveal>
 
-      {!collapseSuccessful && !groupOpen && hiddenCount > 0 && (
+      {!collapseSuccessful && !groupOpen && grouped && (
         <button
           type="button"
           className="activity-tool-group-more"
@@ -120,9 +119,28 @@ export function ToolCallGroup({
         </button>
       )}
 
-      <div className="activity-tool-list activity-tool-list--grouped">{visible.map(renderRow)}</div>
+      <div className="activity-tool-list activity-tool-list--grouped">
+        {calls.map((call) => {
+          // The diff of an edit opens by itself while it is news, and folds when the agent moves on.
+          const isOpen = expandedTools[call.id] ?? Boolean(call.diffPreview && (live || !collapseSuccessful || groupOpen));
+          const extra = extras?.(call);
+          return (
+            <Reveal key={call.id} open={groupOpen || stays(call)} appear={watched} className="reveal--row">
+              <ToolActivityRow
+                call={call}
+                open={isOpen}
+                awaiting={call.id === awaitingCallId}
+                shotB64={extra?.shotB64}
+                onUndo={extra?.onUndo}
+                onDownload={extra?.onDownload}
+                onToggle={() => onToggleTool(call.id, !isOpen)}
+              />
+            </Reveal>
+          );
+        })}
+      </div>
 
-      {!collapseSuccessful && groupOpen && hiddenCount > 0 && (
+      {!collapseSuccessful && groupOpen && grouped && (
         <button
           type="button"
           className="activity-tool-group-more is-collapse"
@@ -142,11 +160,14 @@ export function ToolCallGroup({
 
 export function ThinkingDisclosure({
   text,
+  ms,
   isStreaming,
   open,
   onToggle,
 }: {
   text: string;
+  /** How long it took, when known. */
+  ms?: number;
   isStreaming: boolean;
   open: boolean;
   onToggle: () => void;
@@ -154,37 +175,39 @@ export function ThinkingDisclosure({
   const { locale } = useI18n();
   const preRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  const [watched] = useState(isStreaming);
+  const shown = useSmoothText(text, isStreaming);
 
   useEffect(() => {
     const el = preRef.current;
     if (open && isStreaming && el && stickRef.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [text, open, isStreaming]);
+  }, [shown, open, isStreaming]);
 
   const lines = text.split("\n").filter((l) => l.trim().length > 0);
-  const tailPreview = lines.length > 0 ? lines[lines.length - 1].trim() : "";
 
   return (
     <div className={`activity-think ${isStreaming ? "is-live" : ""}`}>
       <button type="button" className="activity-think-head" aria-expanded={open} onClick={onToggle}>
-        <span className="activity-think-chevron">
-          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        </span>
+        <span className={`activity-think-chevron chev${open ? " is-down" : ""}`}><ChevronRight size={14} /></span>
         {isStreaming && <span className="activity-think-dot" />}
         <span className="activity-think-label">
-          {isStreaming ? (locale === "es" ? "Pensando…" : "Thinking…") : (locale === "es" ? "Razonamiento" : "Reasoning")}
+          {isStreaming ? (locale === "es" ? "Pensando…" : "Thinking…") : ms === undefined ? (locale === "es" ? "Razonamiento" : "Reasoning")
+            : ms < 1000 ? (locale === "es" ? "Pensó un momento" : "Thought for a moment")
+            : locale === "es" ? `Pensó ${formatDuration(ms)}` : `Thought for ${formatDuration(ms)}`}
         </span>
-        {!open && isStreaming && tailPreview && (
-          <span className="activity-think-preview truncate-text">{tailPreview}</span>
-        )}
-        {!isStreaming && (
+        {!isStreaming && ms === undefined && (
           <span className="activity-think-meta">
             {Math.max(1, lines.length)} {locale === "es" ? (lines.length === 1 ? "línea" : "líneas") : (lines.length === 1 ? "line" : "lines")}
           </span>
         )}
       </button>
-      {open && (
+      {/* While it thinks, its last lines go by; the whole text is one click away. */}
+      <Reveal open={isStreaming && !open} appear={watched}>
+        <div className="activity-think-peek" aria-hidden="true"><div>{shown.slice(-600).trimStart()}</div></div>
+      </Reveal>
+      <Reveal open={open} appear>
         <div
           className="activity-think-body"
           ref={preRef}
@@ -195,11 +218,32 @@ export function ThinkingDisclosure({
               el.scrollHeight - el.scrollTop - el.clientHeight < 36;
           }}
         >
-          {text}
+          {shown}
         </div>
-      )}
+      </Reveal>
     </div>
   );
+}
+
+/** The last lines a command has printed, while it runs. Its result takes over when it ends. */
+function LiveOutput({ callId, running }: { callId: string; running: boolean }) {
+  const text = useLiveOutput(callId);
+  return (
+    <Reveal open={running && text !== ""} appear>
+      {text && <pre className="activity-live-output" aria-hidden="true">{text}</pre>}
+    </Reveal>
+  );
+}
+
+/** Seconds a running call has been going, once it is long enough to wonder. */
+function RunningTime() {
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = setInterval(() => setSecs(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return secs < 2 ? null : <span className="activity-tool-ms tabular-nums">{formatDuration(secs * 1000)}</span>;
 }
 
 export const ToolOutputPreview = memo(function ToolOutputPreview({ text, locale }: { text: string; locale: string }) {
@@ -235,9 +279,12 @@ export function ToolActivityRow({
   shotB64,
   onUndo,
   onDownload,
+  awaiting = false,
 }: {
   call: ActivityToolItem;
   open: boolean;
+  /** Not running yet: the user has to allow it first. */
+  awaiting?: boolean;
   onToggle: () => void;
   shotB64?: string;
   onUndo?: () => void;
@@ -251,12 +298,12 @@ export function ToolActivityRow({
     return () => clearTimeout(timer);
   }, [copyState]);
   const isRunning = call.status === "running";
-  const isError = ["error", "rejected", "denied", "cancelled", "timeout"].includes(call.status);
+  const isError = FAILED.includes(call.status);
   const isPending = call.status === "pending_review";
   const isUncertain = call.status === "uncertain";
   // A command that ran and returned a code is a result (e.g. "already published"), not a tool failure.
   const exitedWithCode = call.status === "error" && typeof call.exitCode === "number" && call.exitCode > 0;
-  const statusLabel = exitedWithCode ? (locale === "es" ? `Salió con código ${call.exitCode}` : `Exited with code ${call.exitCode}`)
+  const statusLabel = awaiting && isRunning ? (locale === "es" ? "Esperando permiso" : "Waiting for approval") : exitedWithCode ? (locale === "es" ? `Salió con código ${call.exitCode}` : `Exited with code ${call.exitCode}`)
     : isUncertain ? (locale === "es" ? "Resultado sin confirmar" : "Outcome unconfirmed") : locale === "es"
     ? ({ success: "Correcto", error: "Error", rejected: "Rechazado", denied: "Permiso denegado", cancelled: "Cancelado", timeout: "Tiempo agotado", pending_review: "Pendiente de revisión", running: "En ejecución" } as Record<string, string>)[call.status] ?? call.status
     : ({ success: "Succeeded", error: "Failed", rejected: "Rejected", denied: "Permission denied", cancelled: "Cancelled", timeout: "Timed out", pending_review: "Pending review", running: "Running" } as Record<string, string>)[call.status] ?? call.status;
@@ -266,7 +313,11 @@ export function ToolActivityRow({
   const filePath = call.filePath;
   const pres = getToolPresentation(call.name, isRunning, locale);
   const target = summarizeToolArgs(call.argsJson);
-  const hasBody = Boolean(call.diffPreview || shotB64 || call.outputPreview);
+  const opener = useFileOpener();
+  const file = opener && FILE_TOOLS.has(call.name) && !isRunning && !isError ? viewablePath(call.filePath || target, opener.workspace) : null;
+  // The diff already says what an edit did; its output only matters when something went wrong.
+  const outputPreview = call.diffPreview && call.status === "success" ? "" : call.outputPreview;
+  const hasBody = Boolean(call.diffPreview || shotB64 || outputPreview);
 
   return (
     <div className={`activity-tool-row status-${call.status}`}>
@@ -284,28 +335,36 @@ export function ToolActivityRow({
         }}
       >
         <span className="activity-tool-status" title={call.exitCode == null ? statusLabel : `${statusLabel} · exit ${call.exitCode}`} aria-label={statusLabel}>
-          {isRunning ? (
-            <RefreshCw size={12} className="spin" />
+          {isRunning && awaiting ? (
+            <Shield size={12} className="activity-tool-awaiting" />
+          ) : isRunning ? (
+            <LoaderCircle size={12} className="spin" />
           ) : isPending || call.status === "timeout" ? (
             <Clock size={12} />
           ) : isError ? (
             <AlertCircle size={12} />
           ) : call.status === "success" ? (
-            <Check size={12} />
+            <Check size={12} className="activity-tool-done" />
           ) : (
             <AlertCircle size={12} />
           )}
         </span>
         <span className="activity-tool-icon">{pres.icon}</span>
         <span className="activity-tool-verb">{documentTool && isError ? (locale === "es" ? "Error al crear documento" : "Document creation failed") : pres.verb}</span>
-        {target && (
+        {target && file && (
+          <button type="button" className="activity-tool-target is-file truncate-text" title={locale === "es" ? `Abrir ${file}` : `Open ${file}`}
+            onClick={(event) => { event.stopPropagation(); opener!.open(file); }}>
+            {target}
+          </button>
+        )}
+        {target && !file && (
           <span className="activity-tool-target truncate-text" title={target}>
             {target}
           </span>
         )}
 
         <div className="activity-tool-right">
-          {(isRunning || isPending || isError || isUncertain) && <span className="tool-state-label">{statusLabel}</span>}
+          {(awaiting || isPending || isError || isUncertain) && <span className="tool-state-label">{statusLabel}</span>}
           {((call.addedLines ?? 0) > 0 || (call.removedLines ?? 0) > 0) && (
             <span className="diff-count-badge">
               <em className="plus">+{call.addedLines ?? 0}</em>{" "}
@@ -348,6 +407,7 @@ export function ToolActivityRow({
             </button>
           )}
           {call.undone && <span className="undone-pill">{locale === "es" ? "Deshecho" : "Undone"}</span>}
+          {isRunning && !awaiting && <RunningTime />}
           {typeof call.durationMs === "number" && !isRunning && (
             <span className="activity-tool-ms tabular-nums">
               {call.durationMs >= 1000
@@ -356,19 +416,18 @@ export function ToolActivityRow({
             </span>
           )}
           {hasBody && (
-            <span className="activity-tool-chev">
-              {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            </span>
+            <span className={`activity-tool-chev chev${open ? " is-down" : ""}`}><ChevronRight size={12} /></span>
           )}
         </div>
       </div>
 
+      {call.name === "run_cmd" && <LiveOutput callId={call.id} running={isRunning} />}
       {downloadError && !call.undone && (
         <div className="activity-tool-body" role="alert">
           {locale === "es" ? "Error al descargar" : "Download failed"}: {downloadError}
         </div>
       )}
-      {open && hasBody && (
+      <Reveal open={open && hasBody} appear>
         <div className="activity-tool-body">
           {call.diffPreview && <AgentDiff diff={call.diffPreview} locale={locale} preview />}
           {shotB64 && (
@@ -384,14 +443,14 @@ export function ToolActivityRow({
               )}
             </div>
           )}
-          {call.outputPreview && (
+          {outputPreview && (
             <div className="tool-output-toolbar" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "4px 8px" }}>
-              <span style={{ fontSize: 11, color: isError ? "var(--text-primary)" : "var(--text-muted)" }}>
+              <span style={{ order: -2, fontSize: 11, color: isError ? "var(--text-primary)" : "var(--text-muted)" }}>
                 {isError ? (locale === "es" ? "Error de ejecución" : "Execution error") : (locale === "es" ? "Vista previa del resultado" : "Output preview")}
               </span>
               <button type="button" className="icon-btn" aria-label={locale === "es" ? "Copiar resultado" : "Copy output"} title={locale === "es" ? "Copiar resultado" : "Copy output"} onClick={async () => {
                 try {
-                  await navigator.clipboard.writeText(call.outputPreview ?? "");
+                  await navigator.clipboard.writeText(outputPreview);
                   setCopyState("copied");
                 } catch {
                   setCopyState("error");
@@ -399,15 +458,15 @@ export function ToolActivityRow({
               }}>
                 {copyState === "copied" ? <Check size={12} /> : <Copy size={12} />}
               </button>
-              <span role="status" style={{ fontSize: 11 }}>
+              <span role="status" style={{ fontSize: 11, order: -1, marginLeft: "auto" }}>
                 {copyState === "copied" ? (locale === "es" ? "Copiado" : "Copied") : copyState === "error" ? (locale === "es" ? "No se pudo copiar" : "Copy failed") : ""}
               </span>
             </div>
           )}
-          {call.outputPreview && (() => {
+          {outputPreview && (() => {
             if (call.name === "browser_action") {
               try {
-                const parsed = JSON.parse(call.outputPreview) as Record<string, unknown>;
+                const parsed = JSON.parse(outputPreview) as Record<string, unknown>;
                 const url = typeof parsed.url === "string" ? parsed.url : "";
                 const note = typeof parsed.action_note === "string" ? parsed.action_note : "";
                 const err = typeof parsed.error === "string" ? parsed.error : "";
@@ -443,10 +502,10 @@ export function ToolActivityRow({
                 // fallback to plain preview
               }
             }
-            return <ToolOutputPreview text={call.outputPreview} locale={locale} />;
+            return <ToolOutputPreview text={outputPreview} locale={locale} />;
           })()}
         </div>
-      )}
+      </Reveal>
     </div>
   );
 }

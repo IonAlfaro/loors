@@ -176,6 +176,16 @@ export function useAgentWorkspaceCore() {
       if (current()) setGitDiffText(`Error: ${(err instanceof Error ? err.message : String(err)).replace(/^Error:\s*/, "")}`);
     }
   };
+  /** Chats that finished while another one was open, until they are looked at. */
+  const [unreadChats, setUnreadChats] = useState<Record<string, "unread" | "failed">>({});
+  useEffect(() => {
+    setUnreadChats((prev) => {
+      if (!prev[session.id]) return prev;
+      const next = { ...prev };
+      delete next[session.id];
+      return next;
+    });
+  }, [session.id]);
   const [turnOutcomes, setTurnOutcomes] = useState<Record<string, Extract<AgentChatEvent, { type: "turn_finished" }>>>({});
   const [harnessProgress, setHarnessProgress] = useState<Record<string, Extract<AgentChatEvent, { type: "harness_progress" }>>>({});
   const clearHarnessProgress = (id: string) => setHarnessProgress(prev => {
@@ -472,6 +482,8 @@ export function useAgentWorkspaceCore() {
     pinRequestId,
     refreshWorkspaceDiff,
     turnOutcomes,
+    unreadChats,
+    setUnreadChats,
     setTurnOutcomes,
     harnessProgress,
     setHarnessProgress,

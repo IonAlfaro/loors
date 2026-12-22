@@ -4,9 +4,12 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { useI18n } from "../i18n";
+import { mentionedPath } from "../lib/filePaths";
+import { useFileOpener } from "./agent/fileOpener";
+import { settlePartialBlock, splitMarkdownBlocks } from "../lib/streamMarkdown";
 
 let diagramSequence = 0;
 function MermaidDiagram({ source }: { source: string }) {
@@ -70,6 +73,19 @@ function CodeBlock({ lang, code, highlighted }: { lang: string; code: string; hi
   );
 }
 
+/** Inline code; when it names a file of the project, a click opens it. */
+function InlineCode({ value, children }: { value: string; children: ReactNode }) {
+  const opener = useFileOpener();
+  const { locale } = useI18n();
+  const file = opener && mentionedPath(value, opener.workspace);
+  if (!file) return <code className="md-inline-code">{children}</code>;
+  return (
+    <button type="button" className="md-file-link" title={locale === "es" ? `Abrir ${file}` : `Open ${file}`} onClick={() => opener.open(file)}>
+      <code className="md-inline-code">{children}</code>
+    </button>
+  );
+}
+
 const markdownComponents: Components = {
   pre: ({ children }) => <>{children}</>,
   code: ({ className, children, node }) => {
@@ -82,7 +98,7 @@ const markdownComponents: Components = {
     const value = node ? plain(node) : String(children);
     return match || value.endsWith("\n")
       ? <CodeBlock lang={match?.[1] || ""} code={value.replace(/\n$/, "")} highlighted={children} />
-      : <code className="md-inline-code">{children}</code>;
+      : <InlineCode value={value}>{children}</InlineCode>;
   },
   table: ({ children }) => <div className="md-table-wrap"><table className="md-table">{children}</table></div>,
   a: ({ href, children }) => <a className="md-link" href={href} target="_blank" rel="noreferrer noopener">{children}</a>,
@@ -90,6 +106,14 @@ const markdownComponents: Components = {
   p: ({ children }) => <p className="md-p">{children}</p>,
 };
 
-export default function ChatMarkdown({ text }: { text: string }) {
+const Block = memo(function Block({ text }: { text: string }) {
   return <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex, rehypeHighlight]} components={markdownComponents}>{text}</ReactMarkdown>;
+});
+
+/** `partial`: the text is still being written, so its last block may be cut anywhere. */
+export default function ChatMarkdown({ text, partial = false }: { text: string; partial?: boolean }) {
+  const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
+  return <>{blocks.map((block, i) => (
+    <Block key={i} text={partial && i === blocks.length - 1 ? settlePartialBlock(block) : block} />
+  ))}</>;
 }

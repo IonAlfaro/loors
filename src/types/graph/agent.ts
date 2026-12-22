@@ -30,6 +30,8 @@ export interface AgentChatMessage {
   timestamp: number;
   inferenceMs?: number | null;
   firstTokenMs?: number | null;
+  /** How long it spent on `thinking`. */
+  thinkingMs?: number | null;
   tokensPerSecond?: number | null;
   prefillMs?: number | null;
   generationMs?: number | null;
@@ -155,6 +157,12 @@ export type AgentChatEvent = { turn_id?: string | null } & (
       session_id: string;
       message_id: string;
       call: AgentToolCallRecord;
+    }
+  | {
+      type: "tool_output";
+      session_id: string;
+      call_id: string;
+      tail: string;
     }
   | {
       type: "tool_finished";

@@ -10,6 +10,7 @@ import {
 } from "../../types/graph";
 import { saveAgentAuxMap } from "./agentHelpers";
 import { type QueuedMessageItem } from "../ChatActivity";
+import { clearLiveOutput, setLiveOutput } from "./liveOutputStore";
 import { clearPromptProgress, setPromptProgress } from "./promptProgressStore";
 
 export type PermissionRequest = {
@@ -96,7 +97,13 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
     let unlistenBrowser: (() => void) | undefined;
     let renderTimer: ReturnType<typeof setTimeout> | undefined;
     const pendingTokens = new Map<string, Map<string, { content: string; thinking: string }>>();
+    // The backend sends its own measure with the finished turn; this one is for while it runs.
+    const thinkingSince = new Map<string, number>();
     discardBufferedTokens.current = (id) => { pendingTokens.delete(id); };
+    const thoughtFor = (id: string, added: string) => {
+      const since = thinkingSince.get(id);
+      return added && since !== undefined ? Date.now() - since : undefined;
+    };
     const flushTokens = (publish = true) => {
       if (renderTimer !== undefined) clearTimeout(renderTimer);
       renderTimer = undefined;
@@ -108,10 +115,10 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         for (const [id, chunk] of chunks) {
           const idx = indices.get(id);
           if (idx === undefined) {
-            messages.push({ id, role: "assistant", content: chunk.content, thinking: chunk.thinking, toolCalls: [], timestamp: Math.floor(Date.now() / 1000) });
+            messages.push({ id, role: "assistant", content: chunk.content, thinking: chunk.thinking, thinkingMs: thoughtFor(id, chunk.thinking), toolCalls: [], timestamp: Math.floor(Date.now() / 1000) });
           } else {
             const m = messages[idx];
-            messages[idx] = { ...m, content: m.content + chunk.content, thinking: (m.thinking ?? "") + chunk.thinking };
+            messages[idx] = { ...m, content: m.content + chunk.content, thinking: (m.thinking ?? "") + chunk.thinking, thinkingMs: thoughtFor(id, chunk.thinking) ?? m.thinkingMs };
           }
         }
         const next = { ...current, messages };
@@ -125,6 +132,11 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       if (cancelled) return;
       const p = ev.payload;
       if (!runningTurns.current.has(p.session_id) || p.turn_id !== activeTurnIds.current.get(p.session_id)) return;
+      if (p.type === "tool_output") {
+        setLiveOutput(p.call_id, p.tail);
+        return;
+      }
+      if (p.type === "tool_finished") clearLiveOutput(p.call.id);
       if (p.type !== "token" && pendingTokens.size) flushTokens();
       if (p.type === "prompt_progress") {
         setPromptProgress(p.session_id, { processed: p.processed, total: p.total, cache: p.cache });
@@ -166,6 +178,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       }
       if (p.type === "turn_finished") {
         browserShownThisTurn.delete(p.session_id);
+        for (const m of runningTurns.current.get(p.session_id)?.messages ?? []) thinkingSince.delete(m.id);
         setTurnOutcomes(prev => ({ ...prev, [p.session_id]: p }));
         clearHarnessProgress(p.session_id);
         setPermissionReq(null, p.session_id);
@@ -222,7 +235,10 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         if (!chunks) { chunks = new Map(); pendingTokens.set(p.session_id, chunks); }
         let chunk = chunks.get(p.message_id);
         if (!chunk) { chunk = { content: "", thinking: "" }; chunks.set(p.message_id, chunk); }
-        if (p.is_thinking) chunk.thinking += p.token;
+        if (p.is_thinking) {
+          if (!thinkingSince.has(p.message_id)) thinkingSince.set(p.message_id, Date.now());
+          chunk.thinking += p.token;
+        }
         else chunk.content += p.token;
         if (renderTimer === undefined) renderTimer = setTimeout(() => flushTokens(), 40);
       } else if (p.type === "tool_started") {
