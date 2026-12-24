@@ -17,6 +17,35 @@
   border: 1px solid var(--border);
 }
 
+.sheet-load-failure {
+  display: grid;
+  gap: 6px;
+  color: var(--text);
+  border-color: var(--danger);
+}
+
+.sheet-load-failure p { margin: 0; }
+.sheet-load-failure .btn-secondary { justify-self: start; }
+.sheet-load-failure summary { cursor: pointer; color: var(--muted); }
+
+.sheet-load-failure pre {
+  margin: 6px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.sheet-load-progress {
+  display: grid;
+  gap: 6px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
 .sheet-footer {
   display: flex;
   flex-wrap: wrap;

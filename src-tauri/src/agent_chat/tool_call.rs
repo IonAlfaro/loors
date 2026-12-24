@@ -470,7 +470,7 @@ where
         let mut permission_timed_out = false;
         let response = tokio::select! {
             res = rx => res.ok(),
-            _ = tokio::time::sleep(Duration::from_secs(300)) => { permission_timed_out = true; None },
+            _ = tokio::time::sleep(Duration::from_secs(300)), if !self.owner_state.person_present => { permission_timed_out = true; None },
             _ = async {
                 while !self.cancel.load(Ordering::SeqCst) {
                     tokio::time::sleep(Duration::from_millis(90)).await;

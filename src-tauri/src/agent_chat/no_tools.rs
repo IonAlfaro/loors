@@ -86,6 +86,9 @@ where
         {
             self.execution.finish(TurnOutcome::Unverified);
             self.final_summary = summary.into();
+        } else if self.wrapping_up {
+            // It answered because it was told to: the limit is still why the turn ends.
+            self.execution.finish(TurnOutcome::StepLimit);
         } else {
             self.execution.finish(TurnOutcome::Completed);
             self.final_summary.clear();
@@ -93,6 +96,9 @@ where
         Ok(StepFlow::Next(()))
     }
 }
+
+/// Said before the last model call the limits of the turn allow.
+pub(super) const LAST_ROUND_NOTICE: &str = "This is your last round in this turn: another tool call would end it without an answer. Do not call tools. Answer the user now with what you have: what you found or changed, what you checked, and what is left to do.";
 
 /// Said once when the model finishes right after changing files without running anything.
 pub(super) const UNCHECKED_EDITS_REMINDER: &str = "Nothing has run successfully since your last change, so it is not known to work. Check it by running it: browser_action for a page (url = its path), the tests, or the program on a small example. Fix what fails, then finish. If it cannot be run here, say what is unverified.";

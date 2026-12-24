@@ -127,6 +127,9 @@ impl StartupDiagnostics {
             "out of memory",
             "out_of_memory",
             "outofmemory",
+            // How the Vulkan backend of llama.cpp spells it: `ErrorOutOfDeviceMemory`.
+            "outofdevicememory",
+            "outofhostmemory",
             "cuda_error_out_of_memory",
             "hiperroroutofmemory",
             "vk_error_out_of_device_memory",
@@ -142,6 +145,7 @@ impl StartupDiagnostics {
             .any(|marker| lower.contains(marker));
         if oom || failed_allocation {
             let explicit_host = lower.contains("out_of_host_memory")
+                || lower.contains("outofhostmemory")
                 || lower.contains("bad_alloc")
                 || lower.contains("cpu buffer")
                 || lower.contains("host buffer");
@@ -155,6 +159,7 @@ impl StartupDiagnostics {
                     "gpu",
                     "device memory",
                     "device_memory",
+                    "devicememory",
                 ]
                 .iter()
                 .any(|marker| lower.contains(marker));
@@ -211,4 +216,15 @@ pub(super) async fn finish_startup_diagnostics(reader: &mut Option<tokio::task::
             task.abort();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn vulkan_running_out_of_memory_is_recognised() {
+    let mut device = StartupDiagnostics::default();
+    device.record("ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfDeviceMemory".into());
+    assert!(device.retryable_gpu_oom());
+    let mut host = StartupDiagnostics::default();
+    host.record("ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfHostMemory".into());
+    assert!(host.host_memory_failure && !host.retryable_gpu_oom());
 }

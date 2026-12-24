@@ -202,7 +202,7 @@ pub(super) fn planning_and_delegation_tools() -> Vec<Value> {
                         "properties": {
                             "role": { "type": "string", "description": "Short role title, e.g. 'Codebase Researcher'" },
                             "task": { "type": "string", "description": "Detailed research prompt and what to return" },
-                            "max_steps": { "type": "integer", "description": "Max tool steps (default 8, max 15)" }
+                            "max_steps": { "type": "integer", "description": "Max tool steps (default 15, max 30)" }
                         },
                         "required": ["role", "task"]
                     }

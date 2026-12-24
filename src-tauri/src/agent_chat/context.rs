@@ -1,7 +1,7 @@
 use super::{truncate_chars, AgentChatMessage};
 use crate::engine::executor::{chat_prompt_tokens, local_tool_preview};
 use crate::inference::ChatMessage;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn is_deduplicable_readonly_tool(name: &str) -> bool {
     matches!(
@@ -100,7 +100,9 @@ pub(super) fn project_for_request(
 ) -> Vec<ChatMessage> {
     let mut deduplicated = messages.to_vec();
     deduplicate_file_reads(&mut deduplicated);
-    let overhead_bytes = tool_bytes.saturating_add(ephemeral_tail.len());
+    // Rounded up, so that a few bytes more or less from one step to the next do not move the
+    // point where older exchanges are dropped.
+    let overhead_bytes = tool_bytes.saturating_add(ephemeral_tail.len().next_multiple_of(1024));
     let mut projected = compact_for_request(&deduplicated, transcript, overhead_bytes, threshold);
     if bounded_context {
         crate::engine::executor::compact_local_agent_messages(
@@ -172,23 +174,26 @@ pub(super) fn compact_for_request(
         return messages.to_vec();
     };
 
-    let target = (threshold as usize).saturating_mul(65) / 100;
     let excerpt_limit = (threshold as usize / 8).clamp(80, 800);
-    let mut remaining = used;
-    let mut history_end = first_user;
-    for &next_turn in user_turns.iter().skip(1).take(historical_turns) {
-        remaining =
-            remaining.saturating_sub(chat_prompt_tokens(&messages[history_end..next_turn], 0));
-        history_end = next_turn;
-        if remaining <= target {
-            break;
-        }
-    }
-
+    let turn_starts = &user_turns[..=historical_turns];
+    let turns: Vec<usize> = turn_starts
+        .windows(2)
+        .map(|turn| chat_prompt_tokens(&messages[turn[0]..turn[1]], 0))
+        .collect();
     // Within a long single turn, discard entire older tool exchanges. Keep
     // the newest exchange in full and leave internal recovery messages intact.
     let active_start = current_user + 1;
-    let active = trim_tool_exchanges(&messages[active_start..], remaining, target);
+    // Room for what `earlier_session_evidence` adds once something is dropped.
+    let excerpts = if turns.is_empty() { 3 } else { 7 };
+    let evidence = (excerpts * excerpt_limit + 320) * 10 / 26;
+    let dropped = plan_drops(
+        &turns,
+        &messages[active_start..],
+        used,
+        (threshold as usize).saturating_sub(evidence),
+    );
+    let history_end = turn_starts[dropped.turns];
+    let active = without_exchanges(&messages[active_start..], dropped.exchanges);
     if history_end == first_user && active.len() == messages.len() - active_start {
         return messages.to_vec();
     }
@@ -209,6 +214,10 @@ pub(super) fn compact_for_request(
         );
     }
 
+    let visible: HashSet<String> = projected
+        .iter()
+        .filter_map(|message| message.tool_call_id.clone())
+        .collect();
     if let Some(system) = projected
         .first_mut()
         .filter(|message| message.role == "system")
@@ -216,6 +225,7 @@ pub(super) fn compact_for_request(
         let evidence = earlier_session_evidence(
             &messages[first_user..history_end],
             transcript,
+            &visible,
             excerpt_limit,
         );
         system
@@ -231,11 +241,13 @@ pub(super) fn compact_for_request(
     }
 }
 
-/// Excerpts of dropped history, the latest command result and recently changed paths, as
-/// reference data for the system prompt.
+/// Excerpts of dropped history and, from the calls that are no longer `visible`, the latest command
+/// result and the changed paths, as reference data for the system prompt. What is still visible is
+/// left out: it would change the beginning of the prompt, and so its cache, after every command.
 fn earlier_session_evidence(
     history: &[ChatMessage],
     transcript: &[AgentChatMessage],
+    visible: &HashSet<String>,
     excerpt_limit: usize,
 ) -> String {
     let mut evidence =
@@ -253,7 +265,9 @@ fn earlier_session_evidence(
         .iter()
         .rev()
         .flat_map(|message| message.tool_calls.iter().rev())
-        .find(|call| call.name == "run_cmd" && !call.output_preview.is_empty())
+        .find(|call| {
+            call.name == "run_cmd" && !call.output_preview.is_empty() && !visible.contains(&call.id)
+        })
     {
         evidence.push_str(&format!(
             "\nLatest command result ({}): {}\n{}",
@@ -268,7 +282,7 @@ fn earlier_session_evidence(
         .rev()
         .flat_map(|message| message.tool_calls.iter().rev())
     {
-        if call.undone || call.status != "success" {
+        if call.undone || call.status != "success" || visible.contains(&call.id) {
             continue;
         }
         if let Some(path) = call
@@ -289,38 +303,92 @@ fn earlier_session_evidence(
     evidence
 }
 
-pub(super) fn trim_tool_exchanges(
-    messages: &[ChatMessage],
-    mut used: usize,
-    target: usize,
-) -> Vec<ChatMessage> {
-    let last_tool = messages.iter().rposition(|message| message.role == "tool");
-    let mut projected = Vec::new();
+/// How much of the beginning of a conversation is left out of a request.
+#[derive(Default)]
+struct Drops {
+    turns: usize,
+    exchanges: usize,
+}
+
+/// End of the tool exchange (a call with its results) that starts at `start`, if one does.
+fn exchange_end(messages: &[ChatMessage], start: usize) -> Option<usize> {
+    let calls = messages[start].tool_calls.as_ref()?;
+    if messages[start].role != "assistant" || calls.is_empty() {
+        return None;
+    }
+    let results = messages[start + 1..]
+        .iter()
+        .take_while(|message| message.role == "tool")
+        .count();
+    (results > 0).then_some(start + 1 + results)
+}
+
+/// Decides what to drop by going through the conversation as it grew: each time it went over
+/// `threshold`, the oldest was dropped down to 65% of it. Between two of those moments the answer
+/// is the same, so the beginning of the prompt does not change and a local runtime reuses its
+/// cache. Dropping only what is over at each step would make it read everything again each time.
+fn plan_drops(turns: &[usize], active: &[ChatMessage], used: usize, threshold: usize) -> Drops {
+    let target = threshold.saturating_mul(65) / 100;
+    let mut size = used.saturating_sub(chat_prompt_tokens(active, 0));
+    let mut drops = Drops::default();
+    let mut exchanges = Vec::new();
+    let mut shrink = |size: &mut usize, exchanges: &[usize]| {
+        if *size <= threshold {
+            return;
+        }
+        while *size > target && drops.turns < turns.len() {
+            *size = size.saturating_sub(turns[drops.turns]);
+            drops.turns += 1;
+        }
+        // The newest exchange always stays.
+        while *size > target && drops.exchanges + 1 < exchanges.len() {
+            *size = size.saturating_sub(exchanges[drops.exchanges]);
+            drops.exchanges += 1;
+        }
+    };
+    shrink(&mut size, &exchanges);
+    let mut index = 0;
+    while index < active.len() {
+        let end = exchange_end(active, index);
+        let next = end.unwrap_or(index + 1);
+        let tokens = chat_prompt_tokens(&active[index..next], 0);
+        size += tokens;
+        if end.is_some() {
+            exchanges.push(tokens);
+        }
+        shrink(&mut size, &exchanges);
+        index = next;
+    }
+    drops
+}
+
+/// The messages without their first `count` tool exchanges.
+fn without_exchanges(messages: &[ChatMessage], mut count: usize) -> Vec<ChatMessage> {
+    let mut kept = Vec::new();
     let mut index = 0;
     while index < messages.len() {
-        let start = index;
-        index += 1;
-        let call = &messages[start];
-        if call.role == "assistant"
-            && call
-                .tool_calls
-                .as_ref()
-                .is_some_and(|calls| !calls.is_empty())
-        {
-            while messages
-                .get(index)
-                .is_some_and(|message| message.role == "tool")
-            {
-                index += 1;
-            }
-            if used > target && index > start + 1 && last_tool.is_some_and(|last| last >= index) {
-                used = used.saturating_sub(chat_prompt_tokens(&messages[start..index], 0));
-                continue;
-            }
+        let end = exchange_end(messages, index);
+        let next = end.unwrap_or(index + 1);
+        if end.is_some() && count > 0 {
+            count -= 1;
+        } else {
+            kept.extend_from_slice(&messages[index..next]);
         }
-        projected.extend_from_slice(&messages[start..index]);
+        index = next;
     }
-    projected
+    kept
+}
+
+/// Drops older tool exchanges when `used` is over `threshold`.
+pub(super) fn trim_tool_exchanges(
+    messages: &[ChatMessage],
+    used: usize,
+    threshold: usize,
+) -> Vec<ChatMessage> {
+    without_exchanges(
+        messages,
+        plan_drops(&[], messages, used, threshold).exchanges,
+    )
 }
 
 #[cfg(test)]
@@ -584,5 +652,49 @@ mod tests {
         assert_eq!(projected[4].tool_call_id.as_deref(), Some("new-0"));
         assert_eq!(projected[5].tool_call_id.as_deref(), Some("new-1"));
         assert_eq!(messages[3].tool_call_id.as_deref(), Some("old-0"));
+    }
+
+    /// The part of two consecutive requests that a runtime can reuse from its cache.
+    fn same_beginning(a: &[ChatMessage], b: &[ChatMessage]) -> bool {
+        // The last message carries the state of its step, so it is not compared.
+        a[..a.len() - 1]
+            .iter()
+            .zip(b)
+            .all(|(a, b)| a.content == b.content && a.tool_call_id == b.tool_call_id)
+    }
+
+    #[test]
+    fn a_full_context_is_trimmed_now_and_then_and_not_at_every_step() {
+        let mut messages = vec![message("system", "system"), message("user", "Fix it.")];
+        let mut saved = vec![saved_message("user", "Fix it.")];
+        let threshold = 10_000;
+        let mut previous: Option<Vec<ChatMessage>> = None;
+        let mut rewritten = 0;
+        for step in 0..100 {
+            let id = format!("c{step}");
+            let output = format!(
+                "[Tool status: success]\n{step} {}",
+                "line of output ".repeat(80)
+            );
+            messages.extend(tool_exchange(&id, "run_cmd", "{}", &output));
+            let mut turn = saved_message("assistant", "");
+            turn.tool_calls.push(
+                serde_json::from_value(json!({
+                    "id": id, "name": "run_cmd", "argsJson": "{}", "status": "success",
+                    "outputPreview": output, "durationMs": 1, "filePath": format!("f{step}")
+                }))
+                .unwrap(),
+            );
+            saved.push(turn);
+            let tail = format!("\n\nSTATE {}", "x".repeat(step % 7));
+            let request = project_for_request(&messages, &saved, 0, threshold, true, &tail);
+            assert!(chat_prompt_tokens(&request, 0) <= threshold as usize);
+            assert_eq!(request.last().unwrap().tool_call_id, Some(id));
+            if previous.is_some_and(|previous| !same_beginning(&previous, &request)) {
+                rewritten += 1;
+            }
+            previous = Some(request);
+        }
+        assert!((1..=15).contains(&rewritten), "rewritten {rewritten} times");
     }
 }

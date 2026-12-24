@@ -287,15 +287,19 @@ pub struct AgentChatState {
     pub(super) reviewing_sessions: Mutex<HashSet<String>>,
     #[cfg(windows)]
     pub(super) desktop_isolated_enabled: bool,
+    /// Someone sits at the app, so a question waits for them instead of expiring.
+    pub(super) person_present: bool,
 }
 
 impl AgentChatState {
     // The headless server uses Default and must not open native dialogs
     // or advertise the desktop-only isolated review tool.
     pub(crate) fn desktop() -> Self {
-        // Only mutated by the Windows isolated-execution path.
         #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut state = Self::default();
+        let mut state = Self {
+            person_present: true,
+            ..Self::default()
+        };
         #[cfg(windows)]
         {
             state.desktop_isolated_enabled = true;

@@ -95,13 +95,17 @@ impl Subagent<'_> {
 
     /// The request for the next step: the history trimmed to fit, and how many tokens the
     /// answer may take. `Err` is the report to give when nothing more fits.
-    async fn next_request(&self, messages: &[ChatMessage]) -> Result<ChatRequest, SubagentReport> {
+    async fn next_request(
+        &self,
+        messages: &[ChatMessage],
+        output_limit: u32,
+    ) -> Result<ChatRequest, SubagentReport> {
         let mut projected = messages.to_vec();
         context::deduplicate_file_reads(&mut projected);
         let capacity = self.capacity;
-        let mut max_tokens = self.output_limit;
+        let mut max_tokens = output_limit;
         if capacity > 0 {
-            let target = capacity.saturating_sub(self.output_limit);
+            let target = capacity.saturating_sub(output_limit);
             projected = context::trim_tool_exchanges(
                 &projected,
                 chat_prompt_tokens(&projected, self.tool_bytes),
@@ -306,6 +310,7 @@ pub(super) async fn run_subagent_loop(
     ];
 
     let mut final_reply = String::new();
+    let mut problem = String::new();
     for _step in 0..max_steps {
         if agent.cancelled() {
             return stopped(role, "Cancelled.");
@@ -313,7 +318,7 @@ pub(super) async fn run_subagent_loop(
         if !agent.state.reserve_inference() {
             return stopped(role, "Global inference budget exhausted.");
         }
-        let req = match agent.next_request(&messages).await {
+        let req = match agent.next_request(&messages, agent.output_limit).await {
             Ok(req) => req,
             Err(report) => return report,
         };
@@ -369,27 +374,64 @@ pub(super) async fn run_subagent_loop(
             "Stop here and do not call any more tools. Reply now with your final report based only on what you already inspected; if the evidence is not enough to be sure, say exactly what is missing."
                 .to_string(),
         ));
-        if let Ok(mut req) = agent.next_request(&messages).await {
-            req.tools = Vec::new();
-            if let Ok(resp) = agent.ask(req).await {
-                if resp.tool_calls.is_empty() && resp.finish_reason.as_deref() != Some("length") {
-                    final_reply = resp.content;
+        // Only the report is wanted now, so no room goes to reasoning, and a report cut at the
+        // end is still worth more than none.
+        let limit = agent.output_limit.saturating_mul(2);
+        match agent.next_request(&messages, limit).await {
+            Ok(mut req) => {
+                req.tools = Vec::new();
+                req.reasoning_effort = Some("off".into());
+                match agent.ask(req).await {
+                    Ok(resp) if resp.tool_calls.is_empty() => final_reply = resp.content,
+                    Ok(_) => problem = "it kept calling tools".into(),
+                    Err(error) => problem = error,
                 }
             }
+            Err(report) => problem = report.text,
         }
+    }
+    if let Some(call) = final_reply.find("<tool_call>") {
+        final_reply.truncate(call);
     }
 
     if final_reply.trim().is_empty() {
-        stopped(
-            role,
-            format!("Finished {max_steps} steps without a final text summary."),
-        )
+        let inspected = inspected_paths(&messages);
+        let mut text = format!("Used its {max_steps} steps without writing a report");
+        if !problem.is_empty() {
+            text.push_str(&format!(" ({})", truncate_chars(&problem, 300)));
+        }
+        text.push('.');
+        if !inspected.is_empty() {
+            text.push_str(&format!(" It read: {}.", inspected.join(", ")));
+        }
+        text.push_str(" Do this part yourself or give it a narrower task.");
+        stopped(role, text)
     } else {
         SubagentReport {
             completed: true,
             text: format!("[Subagent: {role}]\n{}", truncate_chars(&final_reply, 6000)),
         }
     }
+}
+
+/// Files a subagent opened, for whoever has to go on without its report.
+fn inspected_paths(messages: &[ChatMessage]) -> Vec<String> {
+    let mut paths = Vec::new();
+    for call in messages
+        .iter()
+        .filter_map(|m| m.tool_calls.as_ref())
+        .flatten()
+    {
+        let path = serde_json::from_str::<Value>(&call.function.arguments)
+            .ok()
+            .filter(|_| call.function.name == "read_file")
+            .and_then(|args| args.get("path")?.as_str().map(str::to_owned));
+        if let Some(path) = path.filter(|path| !paths.contains(path)) {
+            paths.push(path);
+        }
+    }
+    paths.truncate(20);
+    paths
 }
 
 #[cfg(test)]
