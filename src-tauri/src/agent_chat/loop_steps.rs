@@ -1,3 +1,4 @@
+use super::no_tools::LAST_ROUND_NOTICE;
 use super::*;
 
 impl<'a, F> TurnLoop<'a, F>
@@ -63,7 +64,8 @@ where
             &self.llm_messages,
             &session.messages,
             tool_bytes,
-            self.effective_compact_budget,
+            self.tightened_budget
+                .unwrap_or(self.effective_compact_budget),
             self.bounded_context,
             &ephemeral_state,
         );
@@ -112,6 +114,7 @@ where
                     {
                         if tokens < measured {
                             request_messages = candidate;
+                            self.tightened_budget = Some(threshold);
                             measured_tokens = Some(tokens);
                         }
                     }
@@ -526,6 +529,13 @@ where
         true
     }
 
+    fn inferences_exhausted(&self) -> String {
+        format!(
+            "Total model call budget exhausted ({}); work may be incomplete. Send a follow-up to continue, or raise the limit in the conversation settings under \"Agent limits\" (CLI: --max-inferences).",
+            self.state.budget.total_inferences,
+        )
+    }
+
     /// Records how the turn ended on the session and tells the UI.
     pub(super) fn conclude(mut self, session: &mut AgentSession) -> Result<(), String> {
         if self.cancel.load(Ordering::SeqCst) && self.execution.outcome() == TurnOutcome::StepLimit
@@ -619,16 +629,23 @@ where
         }
         if !self.state.reserve_inference() {
             self.execution.finish(TurnOutcome::Incomplete);
-            self.final_summary = format!(
-                "Total model call budget exhausted ({}); work may be incomplete. Send a follow-up to continue, or raise the limit in the conversation settings under \"Agent limits\" (CLI: --max-inferences).",
-                self.state.budget.total_inferences,
-            );
+            self.final_summary = self.inferences_exhausted();
             return Ok(StepFlow::Break);
         }
         // The first step answers into the message created with the turn, so steering waits
         // for the second, where it lands between two assistant messages.
         if step > 1 {
             self.deliver_steering(&mut *session);
+        }
+        // Without this the turn is cut in the middle and what it found out is never told.
+        let out_of_inferences =
+            self.state.inference_count.load(Ordering::SeqCst) >= self.state.budget.total_inferences;
+        if step > 1 && (step == self.max_steps || out_of_inferences) {
+            self.wrapping_up = true;
+            if out_of_inferences {
+                self.final_summary = self.inferences_exhausted();
+            }
+            self.push_chat_text("user", LAST_ROUND_NOTICE.into());
         }
         self.emit_progress(&session.id);
         // Preserve each model iteration as its own chronological assistant message.

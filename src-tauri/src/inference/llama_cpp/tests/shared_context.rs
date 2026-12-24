@@ -119,7 +119,7 @@ pub(super) async fn shared_context_admits_small_requests_and_queues_full_window_
     let first = reserve_shared_context(budget.clone(), 32, Some(5), Some(3))
         .await
         .unwrap();
-    let mut second = Box::pin(reserve_shared_context(budget.clone(), 32, Some(6), Some(3)));
+    let mut second = std::pin::pin!(reserve_shared_context(budget.clone(), 32, Some(6), Some(3)));
     let second_permit = match futures_util::poll!(second.as_mut()) {
         std::task::Poll::Ready(Ok(permit)) => permit,
         other => panic!("small request should fit alongside the first: {other:?}"),

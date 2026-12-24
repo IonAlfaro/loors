@@ -154,13 +154,22 @@ pub(super) async fn run_agent_turn(
         retry_message_id,
         locale.as_deref() == Some("es"),
         move |ev| {
-            if let crate::agent_chat::AgentChatEvent::TurnFinished { status, .. } = &ev {
+            if let crate::agent_chat::AgentChatEvent::TurnFinished {
+                status, summary, ..
+            } = &ev
+            {
                 let (level, message) = match status.as_str() {
                     "error" | "failed" => ("ERROR", "Agent turn failed"),
                     "cancelled" => ("WARN", "Agent turn cancelled"),
                     _ => ("INFO", "Agent turn ended"),
                 };
-                let _ = crate::diagnostics::record(level, "agent", message);
+                // After an error the summary is the error itself, never the model's text.
+                let message = if status == "error" {
+                    format!("{message}: {}", crate::diagnostics::reason(summary))
+                } else {
+                    message.to_owned()
+                };
+                let _ = crate::diagnostics::record(level, "agent", &message);
             }
             if let Ok(mut payload) = serde_json::to_value(ev) {
                 if let Some(object) = payload.as_object_mut() {

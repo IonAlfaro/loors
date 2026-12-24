@@ -318,6 +318,33 @@ pub(super) fn build_server_command(
     Ok((cmd, model_id))
 }
 
+/// Errors logged for one running server, so that one that repeats itself cannot fill the log.
+const MAX_SERVER_ERRORS: usize = 40;
+
+/// llama-server marks each line with its level: `0.12.345.678 E srv  update_slots: …`.
+fn is_server_error(line: &str) -> bool {
+    line.split_whitespace().take(3).any(|word| word == "E")
+}
+
+#[cfg(test)]
+#[test]
+fn only_error_lines_of_the_server_are_logged() {
+    assert!(is_server_error(
+        "0.19.700.331 E srv  update_slots: Compute error."
+    ));
+    assert!(!is_server_error(
+        "0.19.700.331 I srv  server_on_li: listening on E"
+    ));
+}
+
+/// The desktop app has a log of its own; without it, what the server says goes to stderr.
+fn log_server_error(line: &str) {
+    #[cfg(feature = "desktop")]
+    let _ = crate::diagnostics::record("ERROR", "llama-server", &crate::diagnostics::reason(line));
+    #[cfg(not(feature = "desktop"))]
+    eprintln!("[llama-server] {line}");
+}
+
 /// Turns llama-server's stderr into load progress and keeps a bounded tail for diagnostics.
 pub(super) fn spawn_stderr_reader(
     stderr: tokio::process::ChildStderr,
@@ -332,6 +359,7 @@ pub(super) fn spawn_stderr_reader(
         let mut pending_line = BoundedStderrLine::default();
         let mut dot_count: u32 = 0;
         let mut last_pct: u8 = 10;
+        let mut logged = 0;
 
         while let Ok(n) = reader.read(&mut buf).await {
             if n == 0 {
@@ -397,6 +425,12 @@ pub(super) fn spawn_stderr_reader(
                     );
                 }
 
+                // Once it is running, nothing else reports what the server complains about.
+                let running = gate.lock().is_ok_and(|open| !*open);
+                if running && logged < MAX_SERVER_ERRORS && is_server_error(&line) {
+                    logged += 1;
+                    log_server_error(&line);
+                }
                 if let Ok(mut diagnostics) = tail_clone.lock() {
                     diagnostics.record(line);
                 }

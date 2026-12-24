@@ -251,32 +251,6 @@ fn projector_beside(model: &Path) -> Option<String> {
         })
 }
 
-#[cfg(test)]
-mod projector_tests {
-    use super::*;
-
-    #[test]
-    fn a_projector_downloaded_with_the_model_is_used_unless_turned_off() {
-        let root = std::env::temp_dir().join(format!("loors-mmproj-{}", std::process::id()));
-        let quant = root.join("UD-Q4_K_M");
-        fs::create_dir_all(&quant).unwrap();
-        let model = quant.join("Model-Q4_K_M-00001-of-00002.gguf");
-        fs::write(&model, b"").unwrap();
-        let model = model.to_string_lossy().into_owned();
-        assert_eq!(selected_projector("", &model), None);
-        fs::write(root.join("mmproj-BF16.gguf"), b"").unwrap();
-        fs::write(root.join("mmproj-F16.gguf"), b"").unwrap();
-        let found = selected_projector("", &model).unwrap();
-        assert!(found.ends_with("mmproj-F16.gguf"), "{found}");
-        assert_eq!(selected_projector("none", &model), None);
-        assert_eq!(
-            selected_projector("/x/p.gguf", &model).as_deref(),
-            Some("/x/p.gguf")
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
-}
-
 pub(crate) fn resolve_load_config_from_profile(
     binary_path: String,
     model_path: &str,
@@ -645,5 +619,31 @@ pub fn inference_usage_snapshot() -> InferenceUsageSnapshot {
         prompt_tokens: INFERENCE_PROMPT_TOKENS_TOTAL.load(Ordering::Relaxed),
         completion_tokens: INFERENCE_COMPLETION_TOKENS_TOTAL.load(Ordering::Relaxed),
         estimated_cost_microusd: INFERENCE_ESTIMATED_COST_MICROUSD.load(Ordering::Relaxed),
+    }
+}
+
+#[cfg(test)]
+mod projector_tests {
+    use super::*;
+
+    #[test]
+    fn a_projector_downloaded_with_the_model_is_used_unless_turned_off() {
+        let root = std::env::temp_dir().join(format!("loors-mmproj-{}", std::process::id()));
+        let quant = root.join("UD-Q4_K_M");
+        fs::create_dir_all(&quant).unwrap();
+        let model = quant.join("Model-Q4_K_M-00001-of-00002.gguf");
+        fs::write(&model, b"").unwrap();
+        let model = model.to_string_lossy().into_owned();
+        assert_eq!(selected_projector("", &model), None);
+        fs::write(root.join("mmproj-BF16.gguf"), b"").unwrap();
+        fs::write(root.join("mmproj-F16.gguf"), b"").unwrap();
+        let found = selected_projector("", &model).unwrap();
+        assert!(found.ends_with("mmproj-F16.gguf"), "{found}");
+        assert_eq!(selected_projector("none", &model), None);
+        assert_eq!(
+            selected_projector("/x/p.gguf", &model).as_deref(),
+            Some("/x/p.gguf")
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

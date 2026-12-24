@@ -69,12 +69,23 @@ pub(super) fn tool_list_files(workspace: &str, args: &Value) -> ToolResult {
                         names.truncate(200);
                         ToolResult::success(names.join("\n"))
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        ToolResult::failed(match workspace_root(workspace) {
+                            Ok(root) => missing_path(&root, rel),
+                            Err(_) => format!("Could not list '{rel}': {e}"),
+                        })
+                    }
                     Err(e) => ToolResult::failed(format!("Could not list '{}': {e}", rel)),
                 }
             }
         }
         Err(e) => typed_read(Err(e)),
     }
+}
+
+/// A search that did not see everything must not pass for one that found nothing.
+fn partial_search() -> String {
+    format!("[Partial: only the first {PROJECT_SCAN_MAX_FILES} files were searched. Search inside a folder to cover the rest.]")
 }
 
 /// Finds files whose path contains the pattern, case-insensitively.
@@ -106,17 +117,20 @@ pub(super) fn tool_find_files(workspace: &str, args: &Value) -> ToolResult {
             if let Err(error) = fs::read_dir(&root) {
                 return ToolResult::failed(format!("Could not list the workspace: {error}"));
             }
-            walk_files(&root, &root, &mut all, 0, 1500);
-            let matches: Vec<String> = all
+            walk_files(&root, &root, &mut all, 0, PROJECT_SCAN_MAX_FILES);
+            let partial = all.len() >= PROJECT_SCAN_MAX_FILES;
+            let mut matches: Vec<String> = all
                 .into_iter()
                 .filter(|p| p.to_lowercase().contains(&needle))
                 .take(100)
                 .collect();
             if matches.is_empty() {
-                ToolResult::success(format!("No files found matching '{pattern}'."))
-            } else {
-                ToolResult::success(matches.join("\n"))
+                matches.push(format!("No files found matching '{pattern}'."));
             }
+            if partial {
+                matches.push(partial_search());
+            }
+            ToolResult::success(matches.join("\n"))
         }
         Err(e) => typed_read(Err(e)),
     }
@@ -152,11 +166,19 @@ pub(super) async fn tool_grep_search(workspace: &str, args: &Value) -> ToolResul
 
     match resolve_safe_path(workspace, rel) {
         Ok(target_path) => {
+            let mut partial = false;
             let file_pairs: Vec<(String, PathBuf)> = if target_path.is_file() {
                 vec![(rel.to_string(), target_path)]
             } else {
                 let mut files = Vec::new();
-                walk_files(&target_path, &target_path, &mut files, 0, 1500);
+                walk_files(
+                    &target_path,
+                    &target_path,
+                    &mut files,
+                    0,
+                    PROJECT_SCAN_MAX_FILES,
+                );
+                partial = files.len() >= PROJECT_SCAN_MAX_FILES;
                 files
                     .into_iter()
                     .map(|f| {
@@ -240,10 +262,12 @@ pub(super) async fn tool_grep_search(workspace: &str, args: &Value) -> ToolResul
                 }
             }
             if hits.is_empty() {
-                ToolResult::success(format!("No matches for '{pattern}'."))
-            } else {
-                ToolResult::success(hits.join("\n"))
+                hits.push(format!("No matches for '{pattern}'."));
             }
+            if partial {
+                hits.push(partial_search());
+            }
+            ToolResult::success(hits.join("\n"))
         }
         Err(e) => typed_read(Err(e)),
     }

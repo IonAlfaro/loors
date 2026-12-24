@@ -276,8 +276,8 @@ pub(super) async fn tool_spawn_parallel_subagents(
         let max_steps = item
             .get("max_steps")
             .and_then(|v| v.as_u64())
-            .unwrap_or(8)
-            .clamp(2, 15) as usize;
+            .unwrap_or(15)
+            .clamp(2, 30) as usize;
         let ws = workspace.to_string();
         let mp = model_path.to_string();
         let llama_clone = llama.clone();
@@ -367,8 +367,8 @@ pub(super) async fn tool_spawn_subagent(
     let max_steps = parsed_args
         .get("max_steps")
         .and_then(|v| v.as_u64())
-        .unwrap_or(8)
-        .clamp(2, 15) as usize;
+        .unwrap_or(15)
+        .clamp(2, 30) as usize;
     if task.trim().is_empty() {
         record.status = "error".to_string();
         return "spawn_subagent requires a non-empty 'task'.".to_string();

@@ -4,6 +4,18 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Model options** stays open while a model reloads and shows its progress. When it does not load, for example because it does not fit in memory, it says why in plain words and which model is running now, keeps the settings you tried and offers a smaller context.
+- With the Vulkan runtime, a model that runs out of GPU memory while loading is retried with less memory, as with the others.
+- Long agent turns with a local model are much faster: once the context was full, every step dropped a little more of its beginning and the model had to read all of it again. It is now trimmed in one go, now and then.
+- A subagent that uses all its steps writes its report instead of failing, and has 15 steps by default instead of 8. If there is still no report, it says why and which files it read.
+- In the app, a permission request waits for your answer instead of expiring after five minutes.
+- The agent's file and text searches saw nothing deeper than eight folders, such as the sources of an Android app, and answered that there were no results. They now reach them, cover 5,000 files instead of 1,500, and say so when they could not cover everything.
+- When the agent asks for a path that does not exist, it is told where a file of that name is, or that there is none.
+- Before its last round the agent is asked to write down what it found and what is left, instead of being cut off without an answer.
+- When a local model fails in the middle of a reply, the chat and the log say what llama-server reported.
+
 ## [0.3.1] - 2026-12-24 — New look and lasting downloads
 
 ### Added

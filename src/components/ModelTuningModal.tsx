@@ -7,6 +7,7 @@ import { ContextMemoryMeter } from "./modelTuning/ContextMemoryMeter";
 import { CacheSection } from "./modelTuning/CacheSection";
 import { PerformanceSection } from "./modelTuning/PerformanceSection";
 import { AdvancedSettings } from "./modelTuning/AdvancedSettings";
+import { LoadFailureNotice, LoadProgress } from "./modelTuning/LoadOutcome";
 import { useModelTuningState } from "./modelTuning/useModelTuningState";
 
 export function ModelTuningModal() {
@@ -21,6 +22,8 @@ export function ModelTuningModal() {
     profile,
     saving,
     statusMsg,
+    reloading,
+    loadFailure,
     modelMeta,
     mainModels,
     patch,
@@ -109,6 +112,7 @@ export function ModelTuningModal() {
         </div>
 
         <div className="sheet-body">
+          {loadFailure && <LoadFailureNotice failure={loadFailure} s={state} />}
           {/* Model Switcher if multiple */}
           {mainModels.length > 1 && (
             <div className="sheet-row">
@@ -157,6 +161,8 @@ export function ModelTuningModal() {
 
           {statusMsg && <div className="sheet-status" role="status">{statusMsg}</div>}
         </div>
+
+        {reloading && <LoadProgress L={L} />}
 
         <div className="sheet-footer">
           <button

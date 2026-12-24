@@ -64,6 +64,25 @@ pub(crate) fn record(level: &str, source: &str, message: &str) -> std::io::Resul
     )
 }
 
+/// An error as one log line: user folders masked and, when it is long, its beginning and its end,
+/// because the output of a program that failed says why in the last lines.
+pub(crate) fn reason(error: &str) -> String {
+    const HEAD: usize = 160;
+    const TAIL: usize = 800;
+    let masked =
+        regex::Regex::new(r#"(?i)/(?:home|users)/[^/\s"']+|[a-z]:[\\/]+users[\\/]+[^\\/\s"']+"#)
+            .map(|re| re.replace_all(error, "<home>").into_owned())
+            .unwrap_or_default();
+    let line = masked.split_whitespace().collect::<Vec<_>>().join(" ");
+    let length = line.chars().count();
+    if length <= HEAD + TAIL {
+        return line;
+    }
+    let head: String = line.chars().take(HEAD).collect();
+    let tail: String = line.chars().skip(length - TAIL).collect();
+    format!("{head} … {tail}")
+}
+
 fn debug_setting() -> &'static std::sync::atomic::AtomicBool {
     DEBUG.get_or_init(|| {
         std::sync::atomic::AtomicBool::new(
@@ -128,4 +147,16 @@ pub(crate) fn record_webview_diagnostic(level: String, event: String) {
         _ => return,
     }
     let _ = record(&level, "webview", &event);
+}
+
+#[cfg(test)]
+#[test]
+fn a_reason_keeps_the_end_and_hides_user_folders() {
+    assert_eq!(
+        reason("cannot open /home/ana/models/a.gguf\n  or C:\\Users\\Ana\\b"),
+        "cannot open <home>/models/a.gguf or <home>\\b"
+    );
+    let long = reason(&format!("exited {} out of memory", "x ".repeat(2000)));
+    assert!(long.starts_with("exited") && long.ends_with("out of memory"));
+    assert!(long.chars().count() < 1000);
 }

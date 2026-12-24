@@ -287,7 +287,7 @@ where
     let tool_catalog = tool_catalog::ToolCatalog::new(tool_defs, adaptive_tools, &initial_tools);
     let execution = ExecutionState::new(max_steps);
     let final_summary =
-        format!("Iteration budget exhausted ({max_steps}); work may be incomplete.");
+        format!("Iteration budget exhausted ({max_steps}); work may be incomplete. Send a follow-up to continue, or raise the limit in the conversation settings under \"Agent limits\".");
 
     // Freeze the system prompt once before the loop so local KV-cache and
     // provider prompt-cache prefixes remain invariant across steps.
@@ -349,6 +349,8 @@ where
         trimmed_prompt,
         used_chars: 0,
         work_mode,
+        wrapping_up: false,
+        tightened_budget: None,
     };
     for step in 1..=lp.max_steps {
         if let StepFlow::Break = lp.run_round(step, &assistant_msg_id, &mut session).await? {

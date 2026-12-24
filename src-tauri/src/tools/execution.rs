@@ -282,6 +282,9 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
         .into_message()
 }
 
+/// Deep enough for the source folders of a Java or Kotlin app inside a larger project.
+const MAX_WALK_DEPTH: usize = 24;
+
 pub(super) fn walk_files(
     root: &Path,
     dir: &Path,
@@ -289,7 +292,7 @@ pub(super) fn walk_files(
     depth: usize,
     limit: usize,
 ) {
-    if depth > 8 || out.len() >= limit {
+    if depth > MAX_WALK_DEPTH || out.len() >= limit {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -393,6 +396,47 @@ pub fn scan_project_files(workspace: &str, query: &str) -> Result<Vec<String>, S
         queue.extend(subdirs.into_iter().map(|d| (d, depth + 1)));
     }
     Ok(finish_scan(out))
+}
+
+/// Said when a path does not exist: where a file or folder of that name is, or that there is none,
+/// so that the model neither guesses again nor keeps asking for something that was removed.
+pub(super) fn missing_path(root: &Path, rel: &str) -> String {
+    let wanted = rel.replace('\\', "/").to_lowercase();
+    let wanted = wanted.trim_matches('/').trim_start_matches("./");
+    let name = wanted.rsplit('/').next().unwrap_or_default();
+    let mut files = Vec::new();
+    walk_files(root, root, &mut files, 0, PROJECT_SCAN_MAX_FILES);
+    let partial = files.len() >= PROJECT_SCAN_MAX_FILES;
+    let mut found = std::collections::BTreeSet::new();
+    for file in &files {
+        // The file itself and each of the folders it is in.
+        let mut path = file.as_str();
+        loop {
+            if !name.is_empty()
+                && path.rsplit('/').next().unwrap_or_default().to_lowercase() == name
+            {
+                found.insert(path.to_owned());
+            }
+            match path.rsplit_once('/') {
+                Some((parent, _)) => path = parent,
+                None => break,
+            }
+        }
+    }
+    let mut found: Vec<_> = found.into_iter().collect();
+    // First the ones that end like what was asked for: usually only the beginning is missing.
+    found.sort_by_key(|path| !path.to_lowercase().ends_with(wanted));
+    found.truncate(5);
+    if !found.is_empty() {
+        format!(
+            "'{rel}' does not exist in the workspace. With that name there is: {}",
+            found.join(", ")
+        )
+    } else if partial {
+        format!("'{rel}' does not exist in the workspace. Do not guess paths: use list_files or find_files to see what is there.")
+    } else {
+        format!("'{rel}' does not exist in the workspace, and nothing with that name does. If a document or an import mentions it, it was probably moved or removed: do not ask for it again.")
+    }
 }
 
 fn finish_scan(mut out: Vec<String>) -> Vec<String> {

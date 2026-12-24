@@ -465,6 +465,30 @@ struct LocalStreamState {
     completion_tokens: Option<u64>,
 }
 
+/// What llama-server says went wrong, bounded: it ends up in the chat and in the log.
+fn generation_error(error: &Value) -> String {
+    let said = error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| error.as_str())
+        .unwrap_or_default()
+        .trim();
+    let said: String = said.chars().take(600).collect();
+    if said.is_empty() {
+        "llama-server reported an error during generation".into()
+    } else {
+        format!("llama-server reported an error during generation: {said}")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_generation_error_says_what_the_server_said() {
+    let said = generation_error(&serde_json::json!({ "code": 500, "message": "Compute error." }));
+    assert!(said.ends_with("during generation: Compute error."));
+    assert!(generation_error(&serde_json::json!({ "code": 500 })).ends_with("generation"));
+}
+
 impl LocalStreamState {
     /// Applies one parsed `data:` event of llama-server's stream.
     fn apply_event<F>(
@@ -476,8 +500,8 @@ impl LocalStreamState {
     where
         F: FnMut(bool, &str),
     {
-        if parsed.get("error").is_some_and(|error| !error.is_null()) {
-            return Err("llama-server reported an error during generation".into());
+        if let Some(error) = parsed.get("error").filter(|error| !error.is_null()) {
+            return Err(generation_error(error));
         }
         if let Some(t) = parsed.get("timings") {
             self.apply_timings(t);

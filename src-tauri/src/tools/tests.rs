@@ -586,3 +586,32 @@ fn the_files_panel_scan_lists_hidden_folders_but_not_caches() {
         ]
     );
 }
+
+#[tokio::test]
+async fn searches_reach_deep_folders_and_a_missing_path_says_where_it_is() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let deep = root.join("android/app/src/main/kotlin/com/acme/android/ui/screens/home");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("HomeScreen.kt"), "fun HomeScreen() {}").unwrap();
+    std::fs::create_dir_all(root.join("docs/audit/2026")).unwrap();
+    std::fs::write(root.join("docs/audit/2026/INFORME.md"), "x").unwrap();
+    let workspace = root.to_str().unwrap();
+    let run = |name: &'static str, args: Value| async move {
+        super::execute_tool(workspace, name, &args).await
+    };
+
+    let found = run("find_files", json!({ "pattern": "homescreen" })).await;
+    assert!(found.contains("home/HomeScreen.kt"), "{found}");
+    let hits = run("grep_search", json!({ "pattern": "fun HomeScreen" })).await;
+    assert!(hits.contains("HomeScreen.kt:1"), "{hits}");
+    let read = run("read_file", json!({ "path": "audit/2026/INFORME.md" })).await;
+    assert!(
+        read.contains("there is: docs/audit/2026/INFORME.md"),
+        "{read}"
+    );
+    let listed = run("list_files", json!({ "path": "audit/2026" })).await;
+    assert!(listed.contains("there is: docs/audit/2026"), "{listed}");
+    let gone = run("read_file", json!({ "path": "src/Removed.java" })).await;
+    assert!(gone.contains("nothing with that name"), "{gone}");
+}
