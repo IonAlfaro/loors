@@ -174,7 +174,7 @@
 
 /* ---- Navigation drawer: extended FAB on top, pill items ------------------- */
 :root[data-ui="modern"] :is(.sidebar-new-conv-btn, .agent-workspace-root .sidebar-new-conv-btn.is-secondary) {
-  width: 100%;
+  width: auto;
   height: 40px;
   justify-content: flex-start;
   gap: 10px;
@@ -306,35 +306,35 @@
   color: var(--md-on-secondary-container);
 }
 
-/* ---- Segmented buttons: Files / Diff / Browser, and the Settings choices -- */
-:root[data-ui="modern"] :is(.workbench-tab-group, .settings-lang-grid) {
+/* ---- Switches (Files / Diff…, Inspector / Designer, language): a quiet track without lines, and the
+   chosen option as a raised pill on it */
+:root[data-ui="modern"] :is(.workbench-tab-group, .settings-lang-grid, .right-panel-tabs) {
   display: inline-flex;
-  gap: 0;
-  padding: 0;
-  border: 1px solid var(--md-outline);
+  gap: 2px;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--overlay) 7%, transparent);
+}
+:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card, .right-panel-tabs .right-panel-tab) {
+  border: 0;
   border-radius: var(--r-pill);
   background: transparent;
-  overflow: hidden;
-}
-:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card) {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--md-on-surface);
+  color: var(--muted);
   font-weight: 500;
   box-shadow: none;
 }
-:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card) + :is(.workbench-tab-btn, .settings-lang-card) {
-  border-left: 1px solid var(--md-outline);
-}
-:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card):hover:not(:disabled) {
+:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card, .right-panel-tabs .right-panel-tab):hover:not(:disabled) {
   background: var(--state-hover);
   color: var(--md-on-surface);
 }
-:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card):is(.active, [aria-pressed="true"]) {
+:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card, .right-panel-tabs .right-panel-tab):is(.active, [aria-pressed="true"]) {
   background: var(--md-secondary-container);
   color: var(--md-on-secondary-container);
-  box-shadow: none;
+  box-shadow: var(--elev-1);
+}
+:root[data-ui="modern"] :is(.workbench-tab-group .workbench-tab-btn, .settings-lang-grid .settings-lang-card, .right-panel-tabs .right-panel-tab):is(.active, [aria-pressed="true"]) > svg {
+  color: var(--md-primary);
 }
 :root[data-ui="modern"] .settings-choice-stack {
   display: flex;
@@ -343,39 +343,6 @@
   justify-content: flex-end;
 }
 
-/* ---- Inspector / Workflow designer: the same segmented buttons as
-   Files / Diff / Browser, so both side panels switch views alike ---------- */
-:root[data-ui="modern"] .right-panel-tabs {
-  display: inline-flex;
-  align-self: center;
-  gap: 0;
-  padding: 0;
-  border: 1px solid var(--md-outline);
-  border-radius: var(--r-pill);
-  background: transparent;
-  overflow: hidden;
-}
-:root[data-ui="modern"] .right-panel-tab {
-  position: relative;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--md-on-surface);
-  font-weight: 500;
-  box-shadow: none;
-}
-:root[data-ui="modern"] .right-panel-tab + .right-panel-tab {
-  border-left: 1px solid var(--md-outline);
-}
-:root[data-ui="modern"] .right-panel-tab:hover:not(:disabled) {
-  background: var(--state-hover);
-  color: var(--md-on-surface);
-}
-:root[data-ui="modern"] .right-panel-tab.active {
-  background: var(--md-secondary-container);
-  color: var(--md-on-secondary-container);
-  box-shadow: none;
-}
 :root[data-ui="modern"] .right-panel-tab.active::after {
   content: none;
 }
@@ -912,9 +879,9 @@
   --canvas-bg: var(--md-surface);
 }
 :root[data-theme="light"][data-ui="modern"] {
-  --chrome: #eef1f5;
-  --sheet: #ffffff;
-  --canvas-bg: #f7f8fa;
+  --chrome: var(--md-surface-container);
+  --sheet: var(--md-surface-container-lowest);
+  --canvas-bg: var(--md-surface);
 }
 :root[data-ui="modern"] :is(.loors-shell, .agent-mode-shell, .agent-workspace-root, .loors-workspace) {
   background: var(--chrome);
@@ -963,7 +930,7 @@
   background: var(--md-surface-container-high);
 }
 :root[data-theme="light"][data-ui="modern"] .loors-sidebar .sidebar-search input {
-  background: #ffffff;
+  background: var(--sheet);
   box-shadow: inset 0 0 0 1px var(--md-outline-variant);
 }
 :root[data-ui="modern"] .loors-sidebar .sidebar-search input:focus {
@@ -973,11 +940,11 @@
 /* Composer: a card that floats over the conversation; the controls inside are
    quiet text chips, so the text you write is what stands out */
 :root[data-theme="light"][data-ui="modern"] .floating-composer {
-  background: #ffffff;
-  box-shadow: 0 0 0 1px var(--md-outline-variant), 0 4px 16px rgb(16 24 40 / 0.08);
+  background: var(--sheet);
+  box-shadow: 0 0 0 1px var(--md-outline-variant), 0 4px 16px color-mix(in srgb, var(--md-on-surface) 8%, transparent);
 }
 :root[data-theme="light"][data-ui="modern"] .floating-composer:focus-within {
-  box-shadow: 0 0 0 1px var(--md-outline), 0 6px 20px rgb(16 24 40 / 0.10);
+  box-shadow: 0 0 0 1px var(--md-outline), 0 6px 20px color-mix(in srgb, var(--md-on-surface) 10%, transparent);
 }
 :root[data-ui="modern"] :is(.composer-model-btn, .effort-pill-btn) {
   border-color: transparent;
@@ -1005,7 +972,7 @@
 }
 
 /* Dark theme: a calmer bubble for your messages (a hint of the primary over
-   the raised surface), so long conversations are not a wall of saturated blue */
+   the raised surface), so long conversations are not a wall of saturated colour */
 :root[data-theme="dark"][data-ui="modern"] .agent-user-bubble {
   background: color-mix(in srgb, var(--md-primary) 16%, var(--md-surface-container-high));
   color: var(--md-on-surface);
@@ -1081,11 +1048,13 @@
   height: 34px;
   min-height: 34px;
 }
-/* Files / Diff / Browser span the panel, buttons of equal width, as the
-   Inspector / Workflow designer tabs do in Studio */
+/* Files / Diff / Browser sit centred in the heading, as the
+   Inspector / Workflow designer tabs do in Studio. As wide as in the narrowest
+   panel (MIN_PANEL_WIDTH), so they stay put when it grows */
 .workbench-panel-heading .workbench-tab-group {
   display: flex;
-  flex: 1 1 auto;
+  flex: 0 1 353px;
+  margin-inline: auto;
   min-width: 0;
 }
 .workbench-panel-heading .workbench-tab-btn {
@@ -1384,7 +1353,7 @@
   border: 1px solid var(--md-outline);
   border-radius: var(--r-sm);
   background: var(--sheet, var(--md-surface)) no-repeat right 12px center / 16px
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23747775' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23746f69' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   color: var(--md-on-surface);
   font: inherit;
   cursor: pointer;
@@ -1451,13 +1420,11 @@
   appearance: none;
   padding-right: 32px;
   background: transparent no-repeat right 10px center / 14px
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23747775' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23746f69' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 :root[data-ui="modern"] .ctx-mem:not([data-fit="tight"], [data-fit="over"]) :is(.ctx-mem-cache, .ctx-mem-dot.is-cache) {
-  background: var(--mem-cache, #146c2e);
+  background: var(--success);
 }
-[data-theme="dark"] { --mem-cache: #6dd58c; }
-[data-theme="light"] { --mem-cache: #146c2e; }
 
 /* New workflow launcher */
 :root[data-ui="modern"] .harness-launcher-prompt {
@@ -1570,7 +1537,7 @@
 :root[data-ui="modern"] select:not([multiple]):not([size]) {
   appearance: none;
   padding-right: 32px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23747775' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23746f69' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
   background-size: 14px;

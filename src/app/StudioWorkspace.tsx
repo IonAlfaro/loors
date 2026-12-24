@@ -1,6 +1,6 @@
 import { PanelResizer } from "../components/PanelResizer";
 import { Suspense, useEffect, useState } from "react";
-import { Background, MiniMap, Panel, ReactFlow } from "@xyflow/react";
+import { Background, MiniMap, Panel, ReactFlow, useStore } from "@xyflow/react";
 import {
   AlertTriangle,
   CloudUpload,
@@ -53,8 +53,14 @@ function useViewportWidth() {
   return width;
 }
 
+/** Its own component so that zooming re-renders this number and nothing else. */
+function CanvasZoom({ label }: { label: string }) {
+  const percent = useStore((flow) => Math.round(flow.transform[2] * 100));
+  return <output className="canvas-zoom tabular-nums" aria-label={label}>{percent}%</output>;
+}
+
 export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
-  const { locale, t, resolvedTheme, fitView, zoomIn, zoomOut, setLauncherOpen, setStudioWelcome, setIoOpen, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, renamingHarness, setRenamingHarness, harnessNotice, setHarnessNotice, canvasZoom, setCanvasZoom, setInspectorEdgeId, closingHarnessId, triggerArmed, quickAdd, setQuickAdd, justSaved, canvasRef, harnessViewports, appMode, draftPersistenceError, rightPanelTab, setRightPanelTab, dimResourceEdges, setDimResourceEdges, selectedNodeId, workflowName, setWorkflowName, nodes, onNodesChange, onEdgesChange, onConnect, addNode, autoLayout, harnessTabs, activeHarnessTabId, switchHarnessTab, savedLibraryName, dirty, pendingGate, setSelectedNodeId, importWorkflow, runStatus, setConsoleOpen, sidebarCollapsed, rightPanelCollapsed, paletteHidden, setBanner, addNodeConnected, focusHarnessNode, displayNodes, displayEdges, readiness, openSetupChecklist, handleRun, handleStop, handleCanvasDrop, handlePaneDoubleClick, isRunning, saveHarness, saveFailure, handleSaveWorkflow, requestHarnessClose, statusCluster, screenToFlowPosition } = ctx;
+  const { locale, t, resolvedTheme, fitView, zoomIn, zoomOut, setLauncherOpen, setStudioWelcome, setIoOpen, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, renamingHarness, setRenamingHarness, harnessNotice, setHarnessNotice, canvasFar, setInspectorEdgeId, closingHarnessId, triggerArmed, quickAdd, setQuickAdd, justSaved, canvasRef, harnessViewports, appMode, draftPersistenceError, rightPanelTab, setRightPanelTab, dimResourceEdges, setDimResourceEdges, selectedNodeId, workflowName, setWorkflowName, nodes, onNodesChange, onEdgesChange, onConnect, addNode, autoLayout, harnessTabs, activeHarnessTabId, switchHarnessTab, savedLibraryName, dirty, pendingGate, setSelectedNodeId, importWorkflow, runStatus, setConsoleOpen, sidebarCollapsed, rightPanelCollapsed, paletteHidden, setBanner, addNodeConnected, focusHarnessNode, displayNodes, displayEdges, readiness, openSetupChecklist, handleRun, handleStop, handleCanvasDrop, handlePaneDoubleClick, isRunning, saveHarness, saveFailure, handleSaveWorkflow, requestHarnessClose, statusCluster, screenToFlowPosition } = ctx;
   const contextMenu = useContextMenu();
   const [publishing, setPublishing] = useState(false);
   const es = locale === "es";
@@ -339,7 +345,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   <span>{t("nav.run")}</span>
                 </button>
               )}
-              <SimulateButton disabled={isRunning} />
+              {readiness.ready && <SimulateButton disabled={isRunning} />}
               <PanelToggle side="right" locale={locale} />
             </div>
           </div>
@@ -382,7 +388,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
               </div>
             )}
             <ReactFlow
-              className={canvasZoom < 0.7 ? "canvas-overview" : undefined}
+              className={canvasFar ? "canvas-overview" : undefined}
               nodes={displayNodes}
               edges={displayEdges}
               nodeTypes={nodeTypes}
@@ -438,7 +444,6 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                 );
                 return false;
               }}
-              onViewportChange={(viewport) => setCanvasZoom(viewport.zoom)}
               onMoveEnd={(_, viewport) => {
                 if (appMode === "harness" && canvasRef.current?.clientWidth) {
                   harnessViewports.current.set(activeHarnessTabId, viewport);
@@ -463,9 +468,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Alejar" : "Zoom out"} aria-label={locale === "es" ? "Alejar" : "Zoom out"} onClick={() => zoomOut({ duration: 160 })}>
                     <Minus size={16} />
                   </button>
-                  <output className="canvas-zoom tabular-nums" aria-label={locale === "es" ? "Zoom del lienzo" : "Canvas zoom"}>
-                    {Math.round(canvasZoom * 100)}%
-                  </output>
+                  <CanvasZoom label={locale === "es" ? "Zoom del lienzo" : "Canvas zoom"} />
                   <button type="button" className="canvas-tool-btn" title={locale === "es" ? "Acercar" : "Zoom in"} aria-label={locale === "es" ? "Acercar" : "Zoom in"} onClick={() => zoomIn({ duration: 160 })}>
                     <Plus size={16} />
                   </button>

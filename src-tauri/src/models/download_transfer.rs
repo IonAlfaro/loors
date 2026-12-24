@@ -273,6 +273,7 @@ pub(crate) fn manage_model_partials(
             fs::remove_file(&path)
                 .map_err(|e| format!("Partial cleanup stopped after {removed} removals: {e}"))?;
         }
+        super::pending_downloads::PendingDownloads::open().partials_cleared();
     }
     Ok(stats)
 }

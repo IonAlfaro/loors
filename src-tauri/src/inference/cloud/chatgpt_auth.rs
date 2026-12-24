@@ -614,8 +614,8 @@ pub(crate) fn result_page(outcome: Result<&str, &str>) -> String {
 <title>Loors · ChatGPT</title>
 <link rel="icon" href="data:image/png;base64,{logo}">
 <style>
-:root{{--bg:#070b09;--card:#0e1512;--border:rgba(216,228,220,.11);--text:#d8e4dc;--muted:#8fa197;--ok:#62f2a8;--err:#ff5d73;color-scheme:dark}}
-@media (prefers-color-scheme:light){{:root{{--bg:#e4e6e1;--card:#f4f5f2;--border:rgba(22,32,26,.12);--text:#16201a;--muted:#5b6a61;--ok:#16a34a;--err:#dc2626;color-scheme:light}}}}
+:root{{--bg:#191513;--card:#25201f;--border:rgba(238,232,222,.11);--text:#efe8e2;--muted:#afa8a2;--ok:#7cd591;--err:#fa94ad;color-scheme:dark}}
+@media (prefers-color-scheme:light){{:root{{--bg:#fffbf6;--card:#f2eae3;--border:rgba(73,64,62,.14);--text:#2c2423;--muted:#655b58;--ok:#176933;--err:#ac064f;color-scheme:light}}}}
 *{{box-sizing:border-box}}
 body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(60rem 30rem at 50% -10%,color-mix(in srgb,var(--ok) 10%,transparent),transparent 70%),var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}}
 main{{width:min(440px,100%);background:var(--card);border:1px solid var(--border);border-radius:18px;padding:36px 32px 28px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.25);animation:in .35s ease-out}}

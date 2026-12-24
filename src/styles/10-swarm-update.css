@@ -95,85 +95,37 @@
 
 
 /* =====================================================================
-   Background Multi-Model Downloads Dock (LM Studio-style)
+   Model downloads: a button in the side rail and its list
    ===================================================================== */
-.downloads-dock {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 1400;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-  pointer-events: none;
-}
+.downloads-rail { position: relative; }
 
-.downloads-dock > * {
-  pointer-events: auto;
+/* Progress ring around the icon; it starts at twelve o'clock */
+.downloads-ring { position: absolute; inset: 0; pointer-events: none; }
+.downloads-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.downloads-ring circle { fill: none; stroke: var(--border-strong); stroke-width: 2.4; }
+.downloads-ring circle + circle {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.3s ease;
 }
+.downloads-ring.is-paused circle + circle { stroke: var(--muted); }
+.app-rail-dot.is-error { background: var(--danger); }
 
-.downloads-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 13px;
-  border-radius: var(--r-pill);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  color: var(--text);
+.downloads-empty {
+  margin: 0;
+  padding: 14px 14px 4px;
+  color: var(--muted);
   font-size: var(--fs-sm);
-  font-weight: 500;
-  cursor: pointer;
-  box-shadow: 0 10px 28px color-mix(in srgb, var(--shadow) 42%, transparent);
-  backdrop-filter: none;
-  transition: border-color 0.15s ease, transform 0.15s ease;
-}
-
-.downloads-pill:hover {
-  border-color: color-mix(in srgb, var(--info) 55%, transparent);
-  transform: translateY(-1px);
-}
-
-.downloads-pill.is-active {
-  border-color: color-mix(in srgb, var(--info) 42%, transparent);
-}
-
-.downloads-pill-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--info);
-}
-
-.dl-pulse-icon {
-  animation: dlPulse 1.4s ease-in-out infinite;
-}
-
-@keyframes dlPulse {
-  0%, 100% { opacity: 1; transform: translateY(0); }
-  50% { opacity: 0.55; transform: translateY(1.5px); }
-}
-
-.downloads-pill-bar {
-  width: 54px;
-  height: 4px;
-  border-radius: var(--r-pill);
-  background: var(--panel-2);
-  overflow: hidden;
-}
-
-.downloads-pill-bar > span {
-  display: block;
-  height: 100%;
-  border-radius: var(--r-pill);
-  background: var(--accent);
-  transition: width 0.25s ease;
+  line-height: 1.5;
 }
 
 .downloads-drawer {
-  width: min(410px, calc(100vw - 32px));
-  max-height: 360px;
+  position: absolute;
+  left: calc(100% + 10px);
+  bottom: 0;
+  z-index: 80;
+  width: min(410px, calc(100vw - var(--rail-w) - 24px));
+  max-height: min(420px, calc(100vh - 80px));
   display: flex;
   flex-direction: column;
   border-radius: var(--r-lg);
@@ -893,6 +845,7 @@
   --xy-edge-stroke: var(--muted);
   --xy-edge-stroke-width: 1.7;
   --xy-edge-stroke-selected: var(--accent-fg);
+  --xy-background-color: var(--bg);
 }
 
 .loors-canvas .react-flow__edge.is-connected-to-selection .react-flow__edge-path {

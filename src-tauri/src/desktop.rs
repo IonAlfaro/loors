@@ -40,8 +40,12 @@ mod architect_commands;
 mod model_cmds;
 mod notify;
 mod picker_guard;
+#[cfg(target_os = "linux")]
+mod pinch_zoom;
 mod recovery;
 mod settings_cmds;
+#[cfg(target_os = "linux")]
+mod shortcut_icon;
 mod tray;
 mod trigger_cmds;
 #[cfg(target_os = "linux")]

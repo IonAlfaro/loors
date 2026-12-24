@@ -7,7 +7,6 @@ import {
   Zap,
 } from "lucide-react";
 import { PermissionCard } from "./PermissionCard";
-import { StarterPrompts } from "./StarterPrompts";
 import { FileOpenerContext } from "./fileOpener";
 import { TurnNav } from "./TurnNav";
 import { TurnRecap } from "./TurnRecap";
@@ -33,7 +32,6 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
               {session.messages.length === 0 && (
                 <div className="agent-zero-minimal">
                   <LoorsWordmark className="agent-zero-logo" />
-                  <StarterPrompts key={session.workspace} ctx={ctx} />
                 </div>
               )}
 

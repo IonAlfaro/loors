@@ -20,6 +20,7 @@ import {
 import { ChatState, chatState, topChatState } from "./ChatState";
 import { type AgentSessionSummary } from "../../types/graph";
 import { normWs, displaySessionTitle, formatRelativeAge } from "./agentHelpers";
+import { useSidebarMinWidth } from "./useAgentWorkspaceLayout";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 
 export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
@@ -60,13 +61,15 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
     // Removing a project also deletes its conversations: this only arms the inline confirmation.
     { id: "remove", danger: true, separatorBefore: true, icon: <Trash2 size={14} />, label: es ? "Quitar proyecto…" : "Remove project…", onSelect: () => setConfirmRemoveProj(projPath) },
   ];
+  const { labelRef, minWidth } = useSidebarMinWidth(sidebarOpen);
+  const width = Math.max(sidebarWidth, minWidth);
   return (
     <>
       {sidebarOpen && (
         <>
           <aside
             className="agent-sidebar"
-            style={{ width: sidebarWidth, minWidth: sidebarWidth }}
+            style={{ width, minWidth: width }}
           >
           <div className="sidebar-top-action">
             <button
@@ -75,7 +78,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
               onClick={() => handleNewSession("")}
             >
               <Plus size={14} />
-              <span>{t("agent.newConversation")}</span>
+              <span ref={labelRef} className="sidebar-new-conv-label">{t("agent.newConversation")}</span>
             </button>
           </div>
 
@@ -469,8 +472,8 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
           <PanelResizer
             label={locale === "es" ? "Ajustar panel izquierdo" : "Resize left panel"}
             side="left"
-            width={sidebarWidth}
-            min={190}
+            width={width}
+            min={minWidth}
             max={420}
             defaultWidth={252}
             storageKey="loors_agent_left_w"

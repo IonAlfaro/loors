@@ -1,9 +1,9 @@
 <div align="center">
-  <h1><img src="docs/logo.svg" alt="Loors" width="360" /></h1>
+  <h1><img src="docs/logo.svg" alt="Loors" width="420" /></h1>
   <p><strong>Local-first AI agents and repeatable workflows.</strong><br />
   A desktop studio, a command line and a self-hosted web panel, on your models or a provider's.</p>
   <p>
-    <a href="https://github.com/IonAlfaro/loors/releases/latest"><img src="https://img.shields.io/github/v/release/IonAlfaro/loors?label=release&color=00b898" alt="Latest release" /></a>
+    <a href="https://github.com/IonAlfaro/loors/releases/latest"><img src="https://img.shields.io/github/v/release/IonAlfaro/loors?label=release&color=de5336" alt="Latest release" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-FSL--1.1--MIT-555" alt="FSL-1.1-MIT license" /></a>
   </p>
   <p>

@@ -879,8 +879,9 @@
   border-bottom: 1px solid color-mix(in srgb, var(--overlay) 10%, transparent);
 }
 
+/* Its own size: a wider sidebar gives room to the titles, not to the button */
 .sidebar-new-conv-btn {
-  flex: 1;
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -896,6 +897,10 @@
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
+
+/* One line at its natural width: useSidebarMinWidth measures it to limit how narrow the bar gets */
+.sidebar-new-conv-label { flex: none; white-space: nowrap; }
+.sidebar-new-conv-btn > svg { flex: none; }
 
 .sidebar-new-conv-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--info) 70%, transparent);

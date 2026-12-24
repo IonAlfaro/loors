@@ -1,8 +1,7 @@
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   Check,
-  ChevronDown,
-  ChevronUp,
   Download,
   Pause,
   Play,
@@ -12,9 +11,10 @@ import {
 } from "lucide-react";
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
+import { usePopover } from "../lib/usePopover";
 import { isDownloadInFlight, parseGgufMetadata, type ModelDownloadItem } from "../types/graph";
 
-interface DownloadsDockProps {
+interface DownloadsButtonProps {
   onNotice?: (msg: string) => void;
 }
 
@@ -54,11 +54,12 @@ function formatEta(item: ModelDownloadItem): string | null {
   return `~${hrs}h ${mins % 60}m`;
 }
 
-export function DownloadsDock({ onNotice }: DownloadsDockProps) {
+/** Model downloads in the side rail: a ring that fills as they advance, and the list on click. */
+export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
   const { locale } = useI18n();
   const modelDownloads = useGraphStore((s) => s.modelDownloads);
-  const downloadsDockOpen = useGraphStore((s) => s.downloadsDockOpen);
-  const setDownloadsDockOpen = useGraphStore((s) => s.setDownloadsDockOpen);
+  const { open, setOpen, rootRef } = usePopover();
+  const [seenAt, setSeenAt] = useState(() => Date.now());
   const startModelDownload = useGraphStore((s) => s.startModelDownload);
   const cancelModelDownload = useGraphStore((s) => s.cancelModelDownload);
   const pauseModelDownload = useGraphStore((s) => s.pauseModelDownload);
@@ -75,8 +76,6 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
     const bActive = isDownloadInFlight(b.stage) ? 0 : 1;
     return aActive - bActive;
   });
-
-  if (items.length === 0) return null;
 
   const activeItems = items.filter((d) => isDownloadInFlight(d.stage));
   const pausedCount = activeItems.filter((d) => d.stage === "paused").length;
@@ -100,18 +99,52 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
     return Math.round(pcts.reduce((a, b) => a + b, 0) / pcts.length);
   })();
 
-  const totalSpeedBps = activeItems.reduce((acc, d) => acc + (d.speed_bps ?? 0), 0);
-  const totalSpeedLabel = formatSpeed(totalSpeedBps);
+  const speedLabel = formatSpeed(activeItems.reduce((acc, d) => acc + (d.speed_bps ?? 0), 0));
+
+  // A dot for what ended while the list was closed.
+  const lastEnd = Math.max(0, ...items.filter((d) => !isDownloadInFlight(d.stage)).map((d) => d.updatedAt));
+  useEffect(() => {
+    if (open) setSeenAt(Date.now());
+  }, [open, lastEnd]);
+  const unseen = !open && items.some((d) => !isDownloadInFlight(d.stage) && d.stage !== "cancelled" && d.updatedAt > seenAt);
+  const unseenError = unseen && items.some((d) => d.stage === "error" && d.updatedAt > seenAt);
+
+  const name = locale === "es" ? "Descargas" : "Downloads";
+  const title = activeItems.length === 0
+    ? name
+    : [
+        name,
+        `${aggregatePct}%`,
+        allPaused ? (locale === "es" ? "en pausa" : "paused") : speedLabel,
+      ].filter(Boolean).join(" · ");
 
   return (
-    <div className={`downloads-dock ${downloadsDockOpen ? "is-open" : ""}`}>
-      {downloadsDockOpen && (
-        <div className="downloads-drawer" role="region" aria-label="Model downloads">
+    <div className="downloads-rail" ref={rootRef}>
+      <button
+        type="button"
+        className="app-rail-btn"
+        aria-label={title}
+        aria-expanded={open}
+        title={title}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Download size={18} />
+        {activeItems.length > 0 && (
+          <span className={`downloads-ring${allPaused ? " is-paused" : ""}`} aria-hidden="true">
+            <svg viewBox="0 0 36 36">
+              <circle cx="18" cy="18" r="16" />
+              <circle cx="18" cy="18" r="16" pathLength="100" strokeDasharray={`${Math.max(3, aggregatePct)} 100`} />
+            </svg>
+          </span>
+        )}
+        {unseen && <span className={`app-rail-dot${unseenError ? " is-error" : ""}`} />}
+      </button>
+      {open && (
+        <div className="downloads-drawer" role="dialog" aria-label={locale === "es" ? "Descargas de modelos" : "Model downloads"}>
           <div className="downloads-drawer-head">
             <div className="downloads-drawer-title">
-              <Download size={14} className="u-info" />
               <span>
-                {locale === "es" ? "Descargas de modelos" : "Model Downloads"}
+                {locale === "es" ? "Descargas de modelos" : "Model downloads"}
               </span>
               {activeItems.length > 0 && (
                 <span className="downloads-count-pill">
@@ -136,17 +169,16 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
                   <span>{locale === "es" ? "Limpiar" : "Clear"}</span>
                 </button>
               )}
-              <button
-                type="button"
-                className="icon-btn"
-                title={locale === "es" ? "Minimizar" : "Minimize"}
-                onClick={() => setDownloadsDockOpen(false)}
-              >
-                <ChevronDown size={14} />
-              </button>
             </div>
           </div>
 
+          {items.length === 0 && (
+            <p className="downloads-empty">
+              {locale === "es"
+                ? "Nada por aquí. Los modelos que descargues en Configuración → Modelos locales aparecerán en esta lista."
+                : "Nothing here yet. Models you download in Settings → Local models show up in this list."}
+            </p>
+          )}
           <div className="downloads-list">
             {items.map((item) => {
               const meta = parseGgufMetadata(item.filename, item.total_bytes ?? 0);
@@ -284,7 +316,10 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
                         <span>
                           {[
                             `${pct.toFixed(1)}%`,
-                            isPaused ? (locale === "es" ? "En pausa" : "Paused") : speed,
+                            isPaused ? (locale === "es" ? "En pausa" : "Paused")
+                              : item.stage === "starting" && item.downloaded_bytes > 0
+                                ? (locale === "es" ? "Comprobando lo descargado…" : "Checking what is already here…")
+                                : speed,
                             isPaused ? null : eta,
                           ]
                             .filter(Boolean)
@@ -322,46 +357,6 @@ export function DownloadsDock({ onNotice }: DownloadsDockProps) {
           </div>
         </div>
       )}
-
-      <button
-        type="button"
-        className={`downloads-pill ${activeItems.length > 0 ? "is-active" : "is-idle"}`}
-        onClick={() => setDownloadsDockOpen(!downloadsDockOpen)}
-        title={
-          locale === "es"
-            ? "Ver descargas de modelos en segundo plano"
-            : "View background model downloads"
-        }
-      >
-        <span className="downloads-pill-icon">
-          {allPaused ? (
-            <Pause size={14} />
-          ) : activeItems.length > 0 ? (
-            <Download size={14} className="dl-pulse-icon" />
-          ) : (
-            <Check size={14} className="u-success" />
-          )}
-        </span>
-        <span className="downloads-pill-text tabular-nums">
-          {allPaused
-            ? locale === "es"
-              ? `${activeItems.length} ${activeItems.length === 1 ? "descarga en pausa" : "descargas en pausa"} · ${aggregatePct}%`
-              : `${activeItems.length} ${activeItems.length === 1 ? "download paused" : "downloads paused"} · ${aggregatePct}%`
-            : activeItems.length > 0
-            ? locale === "es"
-              ? `Descargando ${activeItems.length - pausedCount} ${activeItems.length - pausedCount === 1 ? "modelo" : "modelos"} · ${aggregatePct}%${totalSpeedLabel ? ` · ${totalSpeedLabel}` : ""}${pausedCount > 0 ? ` · ${pausedCount} en pausa` : ""}`
-              : `Downloading ${activeItems.length - pausedCount} ${activeItems.length - pausedCount === 1 ? "model" : "models"} · ${aggregatePct}%${totalSpeedLabel ? ` · ${totalSpeedLabel}` : ""}${pausedCount > 0 ? ` · ${pausedCount} paused` : ""}`
-            : locale === "es"
-              ? `${items.length} ${items.length === 1 ? "descarga lista" : "descargas listas"}`
-              : `${items.length} ${items.length === 1 ? "download ready" : "downloads ready"}`}
-        </span>
-        {activeItems.length > 0 && (
-          <span className="downloads-pill-bar">
-            <span style={{ width: `${Math.max(4, aggregatePct)}%` }} />
-          </span>
-        )}
-        {downloadsDockOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-      </button>
     </div>
   );
 }

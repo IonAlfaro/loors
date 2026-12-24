@@ -1,3 +1,4 @@
+use super::pending_downloads::{PendingDownloads, ProgressNotes};
 use super::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -108,10 +109,18 @@ impl ModelDownloadManager {
         if let Ok(guard) = self.active.lock() {
             if let Some(entry) = guard.get(&key) {
                 entry.pause.store(paused, Ordering::SeqCst);
+                drop(guard);
+                PendingDownloads::open().set_paused(repo_id, filename, paused);
                 return true;
             }
         }
         false
+    }
+
+    pub(super) fn is_active(&self, repo_id: &str, filename: &str) -> bool {
+        self.active
+            .lock()
+            .is_ok_and(|guard| guard.contains_key(&Self::key(repo_id, filename)))
     }
 
     pub fn update(&self, ev: &ModelDownloadEvent) {
@@ -130,6 +139,8 @@ impl ModelDownloadManager {
         }
     }
 
+    /// Cancels a running download. One left by an earlier session is not running: it is
+    /// dropped here, partial file included, and the answer is false.
     pub fn cancel(&self, repo_id: &str, filename: &str) -> bool {
         let key = Self::key(repo_id, filename);
         if let Ok(guard) = self.active.lock() {
@@ -137,6 +148,10 @@ impl ModelDownloadManager {
                 entry.cancel.store(true, Ordering::SeqCst);
                 return true;
             }
+        }
+        // Held by another Loors process: its partial file is in use.
+        if let Ok(_transfer) = lock_model_transfer(repo_id, filename) {
+            PendingDownloads::open().discard(repo_id, filename);
         }
         false
     }
@@ -210,18 +225,47 @@ where
         repo_id,
         filename,
     };
-    let result = download_hf_model_at_revision(
-        repo_id,
-        filename,
-        revision,
-        cancel.clone(),
-        pause,
-        |event| {
-            manager.update(&event);
-            on_progress(event);
+    let pending = PendingDownloads::open();
+    let notes = ProgressNotes::new();
+    // Continue the same commit the partial file belongs to, even if the repository moved on.
+    let revision = match revision
+        .map(str::to_owned)
+        .or_else(|| pending.find(repo_id, filename).map(|item| item.revision))
+    {
+        Some(revision) => Ok(revision),
+        None => tokio::select! {
+            result = resolve_hf_revision(repo_id) => result,
+            _ = wait_for_download_cancel(&cancel) => Err("Download cancelled by the user.".into()),
         },
-    )
-    .await;
+    };
+    let result = match revision {
+        Ok(revision) => {
+            pending.begin(repo_id, filename, &revision, &pause);
+            download_hf_model_at_revision(
+                repo_id,
+                filename,
+                Some(&revision),
+                cancel.clone(),
+                pause,
+                |event| {
+                    manager.update(&event);
+                    notes.observe(&event);
+                    on_progress(event);
+                },
+            )
+            .await
+        }
+        Err(message) => Err(message),
+    };
+    // A failed download stays on the list: the next attempt continues from its partial file.
+    if result.is_ok() {
+        pending.forget(repo_id, filename);
+    } else if cancel.load(Ordering::SeqCst) {
+        // Unless another Loors process has taken it over in the meantime.
+        if let Ok(_transfer) = lock_model_transfer(repo_id, filename) {
+            pending.discard(repo_id, filename);
+        }
+    }
 
     if let Err(message) = &result {
         if let Some(mut latest) = manager.list_active().into_iter().find(|event| {
