@@ -74,28 +74,6 @@ impl<'de> Deserialize<'de> for WorkflowGraph {
     }
 }
 
-#[cfg(test)]
-mod workflow_graph_version_tests {
-    use super::*;
-
-    #[test]
-    fn workflow_versions_are_checked_and_legacy_files_remain_supported() {
-        let legacy: WorkflowGraph = serde_json::from_str(r#"{"nodes":[],"edges":[]}"#).unwrap();
-        assert_eq!(legacy.name, "");
-        let current: WorkflowGraph =
-            serde_json::from_str(r#"{"schemaVersion":1,"nodes":[],"edges":[]}"#).unwrap();
-        assert!(serde_json::to_value(current).unwrap()["schemaVersion"] == 1);
-        let error =
-            serde_json::from_str::<WorkflowGraph>(r#"{"schemaVersion":2,"nodes":[],"edges":[]}"#)
-                .unwrap_err();
-        assert!(error.to_string().contains("schemaVersion 2"));
-        assert!(serde_json::from_str::<WorkflowGraph>(
-            r#"{"schemaVersion":"1","nodes":[],"edges":[]}"#
-        )
-        .is_err());
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphNode {
     pub id: String,
@@ -438,5 +416,27 @@ impl RunCheckpoint {
             ));
         }
         serde_json::from_value(value).map_err(|e| format!("Invalid checkpoint: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod workflow_graph_version_tests {
+    use super::*;
+
+    #[test]
+    fn workflow_versions_are_checked_and_legacy_files_remain_supported() {
+        let legacy: WorkflowGraph = serde_json::from_str(r#"{"nodes":[],"edges":[]}"#).unwrap();
+        assert_eq!(legacy.name, "");
+        let current: WorkflowGraph =
+            serde_json::from_str(r#"{"schemaVersion":1,"nodes":[],"edges":[]}"#).unwrap();
+        assert!(serde_json::to_value(current).unwrap()["schemaVersion"] == 1);
+        let error =
+            serde_json::from_str::<WorkflowGraph>(r#"{"schemaVersion":2,"nodes":[],"edges":[]}"#)
+                .unwrap_err();
+        assert!(error.to_string().contains("schemaVersion 2"));
+        assert!(serde_json::from_str::<WorkflowGraph>(
+            r#"{"schemaVersion":"1","nodes":[],"edges":[]}"#
+        )
+        .is_err());
     }
 }

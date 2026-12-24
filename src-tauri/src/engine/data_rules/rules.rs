@@ -334,10 +334,7 @@ pub fn valid_nif(id: &str) -> bool {
 pub fn valid_nie(id: &str) -> bool {
     let id = id.to_ascii_uppercase();
     let b = id.as_bytes();
-    if b.len() != 9
-        || !matches!(b[0], b'X' | b'Y' | b'Z')
-        || !b[1..8].iter().all(u8::is_ascii_digit)
-    {
+    if b.len() != 9 || !matches!(b[0], b'X'..=b'Z') || !b[1..8].iter().all(u8::is_ascii_digit) {
         return false;
     }
     let prefix = match b[0] {

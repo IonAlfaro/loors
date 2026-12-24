@@ -337,6 +337,14 @@ fn only_error_lines_of_the_server_are_logged() {
     ));
 }
 
+/// The desktop app has a log of its own; without it, what the server says goes to stderr.
+fn log_server_error(line: &str) {
+    #[cfg(feature = "desktop")]
+    let _ = crate::diagnostics::record("ERROR", "llama-server", &crate::diagnostics::reason(line));
+    #[cfg(not(feature = "desktop"))]
+    eprintln!("[llama-server] {line}");
+}
+
 /// Turns llama-server's stderr into load progress and keeps a bounded tail for diagnostics.
 pub(super) fn spawn_stderr_reader(
     stderr: tokio::process::ChildStderr,
@@ -421,11 +429,7 @@ pub(super) fn spawn_stderr_reader(
                 let running = gate.lock().is_ok_and(|open| !*open);
                 if running && logged < MAX_SERVER_ERRORS && is_server_error(&line) {
                     logged += 1;
-                    let _ = crate::diagnostics::record(
-                        "ERROR",
-                        "llama-server",
-                        &crate::diagnostics::reason(&line),
-                    );
+                    log_server_error(&line);
                 }
                 if let Ok(mut diagnostics) = tail_clone.lock() {
                     diagnostics.record(line);
