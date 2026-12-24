@@ -1,3 +1,4 @@
+use super::pending_downloads::PendingDownloads;
 use super::*;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -447,6 +448,7 @@ where
                     && g.iter().any(|part| part.filename == filename)
             })
             .ok_or_else(|| "Incomplete split GGUF model on Hugging Face".to_string())?;
+        PendingDownloads::open().note_files(repo_id, filename, group.iter());
         let total: u64 = group.iter().map(|f| f.size_bytes).sum();
         let mut completed = 0u64;
         let mut first_path = None;
@@ -520,6 +522,7 @@ where
         .iter()
         .find(|f| f.filename == filename && f.size_bytes > 0)
         .ok_or_else(|| "Non-empty GGUF file not found in pinned revision".to_string())?;
+    PendingDownloads::open().note_files(repo_id, filename, std::iter::once(file));
     download_single_gguf(
         repo_id,
         &revision,

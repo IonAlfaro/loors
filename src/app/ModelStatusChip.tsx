@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Boxes, Cloud, MemoryStick, X } from "lucide-react";
 import { invoke, listen } from "../lib/bridge";
+import { usePopover } from "../lib/usePopover";
 import { parseGgufMetadata, type CloudProviderConfig } from "../types/graph";
 import type { StudioCtx } from "./useStudioState";
 
@@ -49,28 +50,6 @@ function ownerLabel(use: ModelUse, es: boolean): string {
     : "";
   if (kind && use.name) return `${kind} · ${use.name}`;
   return kind || use.name || (es ? "En uso" : "In use");
-}
-
-/** Closes a popover on an outside click or Escape. */
-function usePopover() {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-  return { open, setOpen, rootRef };
 }
 
 function UseList({ title, items }: { title: string; items: { key: string; main: ReactNode; sub: string }[] }) {

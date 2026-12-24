@@ -598,7 +598,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  width: fit-content;
+  max-width: 100%;
   padding: 8px 10px;
   border-radius: var(--r-md);
   background: var(--panel-2);

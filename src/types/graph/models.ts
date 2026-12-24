@@ -21,7 +21,7 @@ export interface ModelDownloadEvent {
   percent: number | null;
   speed_bps?: number | null;
   saved_path?: string | null;
-  stage: "starting" | "downloading" | "paused" | "done" | "error" | "cancelled" | string;
+  stage: "starting" | "downloading" | "paused" | "interrupted" | "done" | "error" | "cancelled" | string;
   message: string;
 }
 

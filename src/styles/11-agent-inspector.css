@@ -368,7 +368,8 @@
 }
 
 .right-panel-heading .right-panel-tabs {
-  flex: 1;
+  flex: 0 1 auto;
+  margin-inline: auto;
   min-width: 0;
   border-bottom: 0;
   background: transparent;

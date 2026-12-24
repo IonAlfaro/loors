@@ -16,7 +16,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   task_input: {
     kind: "task_input",
     label: "Task Input",
-    accent: "#38bdf8",
+    accent: "var(--node-receive)",
     description: "Define la tarea inicial y el workspace del proyecto.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -31,7 +31,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   trigger: {
     kind: "trigger",
     label: "Trigger",
-    accent: "#06b6d4",
+    accent: "var(--node-receive)",
     description:
       "Inicia el flujo de trabajo automáticamente mediante Cron, intervalo, Webhook HTTP, Bot de Telegram o Email entrante.",
     inputs: [],
@@ -63,7 +63,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   workspace: {
     kind: "workspace",
     label: "Workspace / Project",
-    accent: "#0ea5e9",
+    accent: "var(--node-technical)",
     description:
       "Carpeta de proyecto conectable: conéctala a Agent/Shell/RAG (workspace) o úsala en línea (exec) para cambiar de proyecto en mitad del flujo.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -79,7 +79,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   local_model: {
     kind: "local_model",
     label: "Model",
-    accent: "#a855f7",
+    accent: "var(--node-model)",
     description: "Carga un modelo GGUF en el runtime embebido de llama.cpp.",
     inputs: [],
     outputs: [{ id: "model_ref", label: "model", kind: "model" }],
@@ -97,7 +97,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   skill: {
     kind: "skill",
     label: "Skill (SKILL.md)",
-    accent: "#2dd4bf",
+    accent: "var(--node-skill)",
     description: "Conecta una skill (SKILL.md o en línea) a un Agent (inject u on_demand).",
     inputs: [],
     outputs: [{ id: "skill_ref", label: "skill", kind: "skill" }],
@@ -111,7 +111,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   mcp_server: {
     kind: "mcp_server",
     label: "MCP Server",
-    accent: "#fb923c",
+    accent: "var(--node-mcp)",
     description: "Conecta un servidor MCP por stdio (Jira, GitHub, Postgres, Playwright...) a un agente.",
     inputs: [],
     outputs: [{ id: "mcp_ref", label: "mcp", kind: "mcp" }],
@@ -126,7 +126,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   agent: {
     kind: "agent",
     label: "Agent Node",
-    accent: "#818cf8",
+    accent: "var(--node-decide)",
     description: "Ejecuta un agente con herramientas de código, skills y MCP conectados.",
     inputs: [
       { id: "exec", label: "exec", kind: "exec" },
@@ -165,7 +165,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   shell: {
     kind: "shell",
     label: "Run Command",
-    accent: "#f59e0b",
+    accent: "var(--node-technical)",
     description: "Ejecuta un comando de terminal (tests, build, lint) y captura stdout/stderr.",
     inputs: [
       { id: "exec", label: "exec", kind: "exec" },
@@ -183,7 +183,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   condition: {
     kind: "condition",
     label: "Condition",
-    accent: "#ec4899",
+    accent: "var(--node-decide)",
     description: "Evalúa una condición y bifurca el flujo en true o false.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -197,7 +197,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   loop_guard: {
     kind: "loop_guard",
     label: "Loop Guard",
-    accent: "#22c55e",
+    accent: "var(--node-technical)",
     description: "Controla el límite de iteraciones e inyecta feedback de vuelta al agente.",
     inputs: [
       { id: "exec", label: "exec", kind: "exec" },
@@ -218,7 +218,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   git_checkpoint: {
     kind: "git_checkpoint",
     label: "Git Snapshot",
-    accent: "#fb923c",
+    accent: "var(--node-technical)",
     description: "Captura git diff ({{git_diff}}), crea un snapshot o hace rollback seguro.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -229,7 +229,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   knowledge_rag: {
     kind: "knowledge_rag",
     label: "Knowledge Search",
-    accent: "#06b6d4",
+    accent: "var(--node-read)",
     description:
       "Índice RAG híbrido (BM25 + Embeddings semánticos) sobre código, PDFs y documentos Office con citas de página/cláusula.",
     inputs: [
@@ -254,7 +254,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   context_compactor: {
     kind: "context_compactor",
     label: "Context Compactor",
-    accent: "#06b6d4",
+    accent: "var(--node-technical)",
     description: "Compacta y formatea el contexto entre iteraciones para evitar saturación.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -267,7 +267,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   human_gate: {
     kind: "human_gate",
     label: "Human Gate",
-    accent: "#eab308",
+    accent: "var(--node-approve)",
     description: "Pausa el flujo de trabajo para revisar el git diff y aprobar o devolver feedback.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -281,7 +281,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   memory_file: {
     kind: "memory_file",
     label: "State File",
-    accent: "#60a5fa",
+    accent: "var(--node-technical)",
     description: "Lee, sobrescribe o añade entradas a BACKLOG.md / DECISIONS.md ({{memory}}).",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -295,7 +295,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   llm_judge: {
     kind: "llm_judge",
     label: "LLM Judge",
-    accent: "#f43f5e",
+    accent: "var(--node-decide)",
     description: "Evalúa calidad/mejora con IA local y decide pass (keep) o fail (revert/retry).",
     inputs: [
       { id: "exec", label: "exec", kind: "exec" },
@@ -315,7 +315,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   llm_dispatcher: {
     kind: "llm_dispatcher",
     label: "LLM Router",
-    accent: "#f59e0b",
+    accent: "var(--node-decide)",
     description: "Clasifica el contexto con IA y enruta dinámicamente el flujo hacia una de múltiples salidas.",
     inputs: [
       { id: "exec", label: "exec", kind: "exec" },
@@ -333,7 +333,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   email: {
     kind: "email",
     label: "Email (IMAP / SMTP / Draft)",
-    accent: "#38bdf8",
+    accent: "var(--node-send)",
     description:
       "Lee correos y adjuntos por IMAP, envía emails por SMTP o guarda borradores en Drafts / .eml.",
     inputs: [
@@ -375,7 +375,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   http_request: {
     kind: "http_request",
     label: "HTTP Request",
-    accent: "#2dd4bf",
+    accent: "var(--node-technical)",
     description: "Conecta el flujo de trabajo con Jira, GitHub, webhooks o APIs REST ({{http_response}}).",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -392,7 +392,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   database: {
     kind: "database",
     label: "Database (SQL)",
-    accent: "#a78bfa",
+    accent: "var(--node-technical)",
     description: "Consulta o escribe en SQLite, PostgreSQL, MySQL, SQL Server u Oracle con parámetros seguros ({{db_result}}).",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -415,7 +415,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   parallel_fanout: {
     kind: "parallel_fanout",
     label: "Parallel Branches",
-    accent: "#38bdf8",
+    accent: "var(--node-technical)",
     description: "Ejecuta Rama A y Rama B en paralelo en git worktrees aislados (Best-of-N) y fusiona resultados.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -430,7 +430,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   swarm: {
     kind: "swarm",
     label: "Agent Team",
-    accent: "#ec4899",
+    accent: "var(--node-technical)",
     description:
       "Equipo sincronizado de agentes especialistas con tablero de mensajes compartido (@menciones), concurrencia segura y worktrees opcionales.",
     inputs: [
@@ -460,7 +460,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   subgraph: {
     kind: "subgraph",
     label: "Sub-workflow",
-    accent: "#c084fc",
+    accent: "var(--node-technical)",
     description: "Ejecuta otro flujo .loors.json completo como un único bloque reutilizable.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -475,7 +475,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   custom: {
     kind: "custom",
     label: "Custom Node",
-    accent: "#f472b6",
+    accent: "var(--node-send)",
     description: "Nodo personalizado definido por el usuario (CLI, Prompt o HTTP).",
     inputs: [
       { id: "exec", label: "exec", kind: "exec" },
@@ -496,7 +496,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   notify: {
     kind: "notify",
     label: "Notify",
-    accent: "#38bdf8",
+    accent: "var(--node-send)",
     description:
       "Envía resultados o alertas por Teams, Telegram, Slack, Discord, correo o Webhook HTTP.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -512,7 +512,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   for_each: {
     kind: "for_each",
     label: "For Each / Iterator",
-    accent: "#a78bfa",
+    accent: "var(--node-technical)",
     description: "Itera sobre un array JSON o líneas de texto, emitiendo {{item}} por 'each' y cerrando por 'done'.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -528,7 +528,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   create_excel: {
     kind: "create_excel",
     label: "Create Excel",
-    accent: "#22c55e",
+    accent: "var(--node-send)",
     description: "Convierte una lista de objetos JSON en un archivo .xlsx.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -537,7 +537,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   excel_rows: {
     kind: "excel_rows",
     label: "Excel Rows",
-    accent: "#16a34a",
+    accent: "var(--node-send)",
     description: "Añade o actualiza filas de un .xlsx que ya existe, sin cambiar su formato.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -546,7 +546,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   cloud_file: {
     kind: "cloud_file",
     label: "Cloud File",
-    accent: "#0ea5e9",
+    accent: "var(--node-send)",
     description: "Trae un fichero de OneDrive o SharePoint a la carpeta de trabajo, o sube uno.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -555,7 +555,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   create_csv: {
     kind: "create_csv",
     label: "Create CSV",
-    accent: "#14b8a6",
+    accent: "var(--node-send)",
     description: "Convierte una lista de objetos JSON en un archivo CSV separado por comas.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -564,7 +564,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   create_word: {
     kind: "create_word",
     label: "Create Word",
-    accent: "#60a5fa",
+    accent: "var(--node-send)",
     description: "Genera un .docx editable desde Markdown (o título y secciones) con estilos reales, listas y tablas.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -573,7 +573,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   create_pdf: {
     kind: "create_pdf",
     label: "Create PDF",
-    accent: "#fb7185",
+    accent: "var(--node-send)",
     description: "Genera un PDF desde Markdown (o título y secciones) con títulos, listas, tablas y código.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -582,7 +582,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   read_document: {
     kind: "read_document",
     label: "Read Document",
-    accent: "#a78bfa",
+    accent: "var(--node-read)",
     description:
       "Extrae texto y tablas de .pdf (con páginas y OCR automático), .docx/.doc, .odt, .xlsx/.xls, .pptx/.ppt, .epub, .csv e imágenes.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -592,7 +592,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   compare_documents: {
     kind: "compare_documents",
     label: "Compare Documents",
-    accent: "#f472b6",
+    accent: "var(--node-read)",
     description:
       "Compara dos documentos (.pdf, .docx, .odt, .xlsx, .txt) y genera el diff estructurado (redline) por cláusulas y páginas.",
     inputs: [
@@ -605,7 +605,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   data_transform: {
     kind: "data_transform",
     label: "Transform Data",
-    accent: "#38bdf8",
+    accent: "var(--node-read)",
     description: "Extrae un valor JSON y selecciona o renombra campos de un objeto o de cada elemento de una lista.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -618,7 +618,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   json_validator: {
     kind: "json_validator",
     label: "JSON Validator",
-    accent: "#10b981",
+    accent: "var(--node-read)",
     description: "Extrae y valida JSON estricto + claves obligatorias; enruta a 'valid' o 'invalid'.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -634,7 +634,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   verifier: {
     kind: "verifier",
     label: "Verifier",
-    accent: "#f59e0b",
+    accent: "var(--node-technical)",
     description: "Comprueba el trabajo del agente de forma independiente: ejecuta un comando, repite el cálculo o confirma citas, y detecta manipulaciones e infracciones (tests editados, patrones prohibidos). Sale por 'pass', 'fail' o 'violation'.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -653,7 +653,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   research_state: {
     kind: "research_state",
     label: "Research Notebook",
-    accent: "#a78bfa",
+    accent: "var(--node-technical)",
     description: "Guarda o lee el cuaderno de investigación del run (hipótesis, evidencia, callejones sin salida, preguntas), compartido por todos los nodos y ramas paralelas.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
@@ -667,7 +667,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   knowledge_ingest: {
     kind: "knowledge_ingest",
     label: "Knowledge Ingest",
-    accent: "#34d399",
+    accent: "var(--node-technical)",
     description: "Descarga páginas web (o toma ficheros del proyecto), las guarda como texto con su origen y fecha, las anota como fuentes del cuaderno de investigación y reindexa el conocimiento.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -684,7 +684,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   kernel: {
     kind: "kernel",
     label: "Python Kernel",
-    accent: "#f59e0b",
+    accent: "var(--node-technical)",
     description: "Ejecuta Python en una sesión que conserva sus variables entre pasos (cálculos largos, datos, simulaciones). En Docker sin red, en un entorno virtual que crea Loors, en uno tuyo (venv, conda) o en el Python de este equipo.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -709,7 +709,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   parallel_map: {
     kind: "parallel_map",
     label: "Parallel Map",
-    accent: "#38bdf8",
+    accent: "var(--node-technical)",
     description: "Lanza N intentos en paralelo de los pasos conectados a 'each' (cada uno con su variante y su presupuesto) y recoge los resultados para un nodo Select.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -729,7 +729,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   select: {
     kind: "select",
     label: "Select Result",
-    accent: "#facc15",
+    accent: "var(--node-technical)",
     description: "Elige entre los intentos de un Parallel Map: el mejor puntuado, el primero que pasa, o los junta. Nunca elige un intento que haya incumplido una regla.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [
@@ -745,7 +745,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
   output: {
     kind: "output",
     label: "Output",
-    accent: "#14b8a6",
+    accent: "var(--node-send)",
     description: "Finaliza el flujo y resume iteraciones y cambios aplicados.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [],

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MarkerType, useNodesInitialized, useReactFlow, type Viewport } from "@xyflow/react";
+import { MarkerType, useNodesInitialized, useReactFlow, useStore, type Viewport } from "@xyflow/react";
 import { checkHeadlessHealth, invoke, listen, ignoreFailure} from "../../lib/bridge";
 import { useTheme } from "../../lib/theme";
 import type { SettingsTab } from "../../components/SettingsModal";
@@ -7,6 +7,19 @@ import { type UpdateCheckResult } from "../../components/UpdateModal";
 import { BOOT_REJECTED_DRAFTS, useGraphStore } from "../../store/useGraphStore";
 import { useI18n } from "../../i18n";
 import { isResourceKind, type EngineEvent, type ModelLoadProgressEvent, type RuntimeStatusSnapshot } from "../../types/graph";
+
+/** Workflows keep the colour their connections were created with: draw it with the current palette. */
+const EDGE_STROKES: Record<string, string> = {
+  "#a855f7": "var(--node-model)",
+  "#22c55e": "var(--node-yes)",
+  "#4ade80": "var(--node-yes)",
+  "#ef4444": "var(--node-no)",
+  "#2dd4bf": "var(--node-skill)",
+  "#fb923c": "var(--node-mcp)",
+  "#0ea5e9": "var(--node-technical)",
+  "#06b6d4": "var(--node-read)",
+};
+const edgeStroke = (stroke: string | undefined) => (stroke ? EDGE_STROKES[stroke.toLowerCase()] ?? stroke : undefined);
 
 export function useStudioCore() {
   const { locale, t } = useI18n();
@@ -147,7 +160,9 @@ export function useStudioCore() {
   }, [banner, bannerSeq, bannerHovered]);
   const [renamingHarness, setRenamingHarness] = useState(false);
   const [harnessNotice, setHarnessNotice] = useState<{ tabId: string; text: string } | null>(null);
-  const [canvasZoom, setCanvasZoom] = useState(1);
+  // Only whether the canvas is far away: the exact zoom changes on every wheel step, and state
+  // kept here re-renders the whole app.
+  const canvasFar = useStore((flow) => flow.transform[2] < 0.7);
   const [inspectorEdgeId, setInspectorEdgeId] = useState<string | null>(null);
   const [pendingHarnessClose, setPendingHarnessClose] = useState<string | null>(null);
   const [closeError, setCloseError] = useState<string | null>(null);
@@ -257,6 +272,7 @@ export function useStudioCore() {
         for (const ev of list) {
           upsertModelDownload(ev);
         }
+        return useGraphStore.getState().restoreModelDownloads();
       })
       .catch(() => {});
 
@@ -347,7 +363,7 @@ export function useStudioCore() {
     void fitView({ nodes: [{ id }], minZoom: 0.75, maxZoom: 1.15, padding: 0.4, duration: 200 });
   };
 
-  const showEdgeLabels = canvasZoom >= 0.7;
+  const showEdgeLabels = !canvasFar;
   // Selecting a node keeps it and the nodes wired to it at full strength and
   // fades everything else, so its neighbourhood reads at a glance.
   const focusIds = useMemo(() => {
@@ -388,7 +404,7 @@ export function useStudioCore() {
       const taken = !resource && nodeResults[edge.source]?.out_port === (edge.sourceHandle ?? "exec");
       const stroke = highlighted ? "var(--accent-fg)"
         : taken ? "var(--success)"
-        : edge.style?.stroke ?? (resource ? "var(--muted)" : "var(--text)");
+        : edgeStroke(edge.style?.stroke) ?? (resource ? "var(--muted)" : "var(--text)");
       const retryLabel = edge.sourceHandle === "retry" && (!edge.label || edge.label === "loop retry");
       return {
         ...edge,
@@ -525,8 +541,7 @@ export function useStudioCore() {
     setRenamingHarness,
     harnessNotice,
     setHarnessNotice,
-    canvasZoom,
-    setCanvasZoom,
+    canvasFar,
     inspectorEdgeId,
     setInspectorEdgeId,
     pendingHarnessClose,
