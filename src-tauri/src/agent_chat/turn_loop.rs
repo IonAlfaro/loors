@@ -60,6 +60,11 @@ where
     /// The model was reminded once to run what it changed.
     pub(super) verify_reminded: bool,
     pub(super) work_mode: AgentWorkMode,
+    /// The model was told that this is its last round.
+    pub(super) wrapping_up: bool,
+    /// A stricter threshold than the budget, once the tokenizer counted more than was estimated.
+    /// It stays for the turn: a new one at each step would move the beginning of the prompt.
+    pub(super) tightened_budget: Option<u32>,
 }
 
 /// Outcome of a loop phase that may end or skip the current iteration.

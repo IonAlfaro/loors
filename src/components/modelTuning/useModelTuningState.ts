@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { invoke } from "../../lib/bridge";
 import { useGraphStore } from "../../store/useGraphStore";
+import { explainLoadFailure, type LoadFailure } from "./loadFailure";
 import { isCloudModelPath, parseGgufMetadata, type HardwareProfile, type LocalModelFile, type ModelTuningProfile } from "../../types/graph";
 
 
@@ -108,14 +109,18 @@ export function useModelTuningState() {
   const [saving, setSaving] = useState(false);
   const [loadedProfilePath, setLoadedProfilePath] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  // A reload runs after the sheet has closed; if it fails, the sheet comes back showing why.
-  const reloadFailure = useRef<string | null>(null);
+  // The sheet stays open during a reload, but it can be closed and opened again meanwhile: this keeps
+  // the settings being tried, and why they failed. Only settings that load are saved.
+  const attempt = useRef<{ sheet: string; path: string; profile: ModelTuningProfile; failure?: LoadFailure } | null>(null);
+  const [reloading, setReloading] = useState(false);
+  const [loadFailure, setLoadFailure] = useState<LoadFailure | null>(null);
 
   useEffect(() => {
     if (!modelPath) return;
-    setActivePath(modelPath);
-    setStatusMsg(reloadFailure.current);
-    reloadFailure.current = null;
+    const tried = attempt.current?.sheet === modelPath ? attempt.current : null;
+    setActivePath(tried?.path ?? modelPath);
+    setStatusMsg(null);
+    setLoadFailure(tried?.failure ?? null);
     setAdvancedOpen(false);
     if (isCloudModelPath(modelPath)) return;
     invoke<LocalModelFile[]>("scan_local_models")
@@ -133,7 +138,9 @@ export function useModelTuningState() {
     invoke<ModelTuningProfile>("get_model_profile", { modelPath: activePath })
       .then((loaded) => {
         if (!current) return;
-        setProfile({ ...DEFAULT_PROFILE, ...loaded });
+        const tried = attempt.current?.path === activePath ? attempt.current : null;
+        if (tried?.failure) attempt.current = null;
+        setProfile({ ...DEFAULT_PROFILE, ...loaded, ...tried?.profile });
         setLoadedProfilePath(activePath);
       })
       .catch((err) => {
@@ -263,10 +270,14 @@ export function useModelTuningState() {
   const handleSave = async (reload: boolean) => {
     if (!profileReady) return;
     setSaving(true);
-    setStatusMsg(reload ? L("Reloading the model in llama.cpp…", "Recargando modelo en llama.cpp…") : null);
-    // Loading can take minutes and the rail shows its progress: do not hold the sheet open for it.
-    const reloadPath = activePath;
-    if (reload) openTuningModal(null);
+    setLoadFailure(null);
+    setStatusMsg(null);
+    const sheet = modelPath ?? activePath;
+    const sheetOpen = () => useGraphStore.getState().tuningModalModelPath === sheet;
+    if (reload) {
+      attempt.current = { sheet, path: activePath, profile };
+      setReloading(true);
+    }
     try {
       if (reload) {
         await invoke("reload_model_with_profile", {
@@ -283,7 +294,12 @@ export function useModelTuningState() {
       const updated = await invoke<ModelTuningProfile>("get_model_profile", {
         modelPath: activePath,
       });
-      setProfile({ ...DEFAULT_PROFILE, ...updated });
+      if (reload) {
+        attempt.current = null;
+        if (sheetOpen()) openTuningModal(null);
+      } else {
+        setProfile({ ...DEFAULT_PROFILE, ...updated });
+      }
       window.dispatchEvent(
         new CustomEvent("loors:model-profile-updated", {
           detail: { modelPath: activePath, profile: updated },
@@ -292,13 +308,20 @@ export function useModelTuningState() {
       if (!reload) setStatusMsg(L("Profile saved.", "Perfil guardado."));
     } catch (err) {
       if (reload) {
-        reloadFailure.current = `Error: ${String(err)}`;
-        openTuningModal(reloadPath);
+        const failure = explainLoadFailure(err);
+        if (sheetOpen()) {
+          attempt.current = null;
+          setLoadFailure(failure);
+        } else {
+          attempt.current = { sheet, path: activePath, profile, failure };
+          openTuningModal(sheet);
+        }
       } else {
         setStatusMsg(`Error: ${String(err)}`);
       }
     } finally {
       setSaving(false);
+      setReloading(false);
     }
   };
 
@@ -335,6 +358,8 @@ export function useModelTuningState() {
     setAdvancedOpen,
     saving,
     statusMsg,
+    reloading,
+    loadFailure,
     modelMeta,
     mmprojFiles,
     mainModels,

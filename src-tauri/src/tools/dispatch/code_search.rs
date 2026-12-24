@@ -8,7 +8,13 @@ pub(super) fn code_symbols(workspace: &str, args: &Value) -> ToolResult {
     match resolve_safe_path(workspace, rel) {
         Ok(start_dir) => {
             let mut files = Vec::new();
-            walk_files(&start_dir, &start_dir, &mut files, 0, 1500);
+            walk_files(
+                &start_dir,
+                &start_dir,
+                &mut files,
+                0,
+                PROJECT_SCAN_MAX_FILES,
+            );
             let mut defs_found = Vec::new();
             let mut refs_found = Vec::new();
             let def_keywords = [

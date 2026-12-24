@@ -67,14 +67,14 @@ export function recordDiagnostic(level: "DEBUG" | "INFO" | "WARN" | "ERROR", eve
   }
 }
 
-/** A short, privacy-safe reason for the log: one line, user folders masked, capped at 160 characters. */
+/** A privacy-safe reason for the log: one line, user folders masked. A long one keeps its beginning and its end, where a program that failed says why. */
 export function diagnosticReason(message: string): string {
   const oneLine = message
     .replace(/[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s"']+/gi, "<home>")
     .replace(/\/(?:home|Users)\/[^/\s"']+/g, "<home>")
     .replace(/\s+/g, " ")
     .trim();
-  return oneLine.length > 160 ? `${oneLine.slice(0, 160)}…` : oneLine;
+  return oneLine.length > 960 ? `${oneLine.slice(0, 160)} … ${oneLine.slice(-800)}` : oneLine;
 }
 
 export async function invoke<T>(
