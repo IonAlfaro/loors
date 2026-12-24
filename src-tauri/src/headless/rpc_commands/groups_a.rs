@@ -78,6 +78,13 @@ pub(in super::super) async fn rpc_group_1(
             )))
         }
         "list_active_model_downloads" => Ok(json!(state.downloads.list_active())),
+        "list_pending_model_downloads" => Ok(json!(state.downloads.list_pending())),
+        "forget_model_download" => {
+            let repo_id = get_str(args, &["repoId", "repo_id"]);
+            let filename = get_str(args, &["filename"]);
+            state.downloads.forget(&repo_id, &filename);
+            Ok(json!(null))
+        }
         "model_partial_stats" => {
             let stats = tokio::task::spawn_blocking(|| crate::models::manage_model_partials(None))
                 .await

@@ -2561,6 +2561,7 @@ dependencies = [
  "dirs 6.0.0",
  "futures-util",
  "getrandom 0.3.4",
+ "gtk",
  "hex",
  "hmac 0.12.1",
  "http-body-util",

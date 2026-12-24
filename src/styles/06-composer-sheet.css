@@ -1046,12 +1046,7 @@
 }
 
 .agent-zero-logo {
-  width: min(320px, 70%);
+  width: min(300px, 65%);
   height: auto;
   color: var(--text);
-}
-
-/* The brand teal is too faint on white */
-:root[data-theme="light"] .agent-zero-logo {
-  --logo-accent: #00a88a;
 }

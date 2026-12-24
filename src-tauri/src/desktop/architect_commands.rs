@@ -269,6 +269,8 @@ pub(super) fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             let _ = handle.emit("loors://model-uses", uses);
         });
     }
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(super::shortcut_icon::refresh);
     // A runtime orphaned by a crash or forced close would keep the model in RAM and VRAM.
     std::thread::spawn(|| {
         let dir = crate::runtime::runtimes_base_dir();
@@ -335,7 +337,10 @@ pub(super) fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         let _ = win.maximize();
     }
     #[cfg(target_os = "linux")]
-    super::webview_guard::install(app);
+    {
+        super::webview_guard::install(app);
+        super::pinch_zoom::install(app);
+    }
     if let Err(e) = super::tray::install(app) {
         let _ = record("WARN", "desktop", &format!("System tray unavailable: {e}"));
     }
@@ -442,6 +447,8 @@ pub(crate) fn run() {
             pause_model_download,
             resume_model_download,
             list_active_model_downloads,
+            list_pending_model_downloads,
+            forget_model_download,
             model_partial_stats,
             clear_model_partials,
             list_saved_workflows,

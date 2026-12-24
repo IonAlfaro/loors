@@ -228,6 +228,14 @@ const SUMMARY_KEYS: &[&str] = &[
     "prompt",
     "template",
     "channel",
+    // What decides whether a step reads, writes or undoes.
+    "mode",
+    "action",
+    "operation",
+    // The same things under the names some nodes give them.
+    "messageTemplate",
+    "commandTemplate",
+    "filePath",
 ];
 
 fn summarise(node: &GraphNode, ctx: &ExecutionContext) -> Map<String, Value> {

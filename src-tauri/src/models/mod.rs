@@ -10,6 +10,7 @@ mod download_transfer;
 mod downloads;
 mod gguf_download;
 mod hub_search;
+mod pending_downloads;
 #[cfg(test)]
 mod split_gguf_tests;
 pub use self::download_transfer::*;

@@ -669,10 +669,5 @@ input[type="checkbox"][role="switch"],
 .header-crumb-sep { color: var(--ember); }
 .settings-nav-btn.active::before { color: var(--ember); }
 .app-rail-dot { background: var(--ember); }
-.app-rail-brand {
-  border-radius: var(--r-sm);
-  border: 1px solid var(--tui-dim);
-  background: var(--tui-block);
-}
 
 

@@ -265,7 +265,7 @@
 }
 
 .right-panel-tabs {
-  flex: 1;
+  flex: 0 1 auto;
   display: flex;
   padding: 2px;
   gap: 2px;
@@ -275,8 +275,11 @@
 }
 
 .right-panel-tab {
-  flex: 1;
+  flex: 0 1 auto;
+  min-width: 0;
   height: 28px;
+  padding-inline: 11px;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;

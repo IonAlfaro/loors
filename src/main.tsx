@@ -32,6 +32,18 @@ if (isTauriDesktop() && import.meta.env.PROD) {
   });
 }
 
+// Nor does it zoom like one: Ctrl+wheel, a touchpad pinch and Ctrl +/-/0 would scale the whole
+// interface. The Studio canvas handles its own wheel before this.
+if (isTauriDesktop()) {
+  window.addEventListener("wheel", (event) => {
+    if (event.ctrlKey) event.preventDefault();
+  }, { passive: false });
+  window.addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && ["+", "-", "=", "_", "0"].includes(event.key)) event.preventDefault();
+  });
+  window.addEventListener("gesturestart", (event) => event.preventDefault());
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <PanelRoot />

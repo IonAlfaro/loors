@@ -3,8 +3,11 @@
    One source of truth for colour, type, radius and elevation. Components
    use only these tokens; [data-theme] switches the whole palette.
    ===================================================================== */
-/* Default style: Material 3. Colour roles follow Google's scheme: neutral
-   greys with a blue primary (green is kept for success); surfaces are told apart
+/* Default style: Material 3, seeded with the brand: coral #de5336, charcoal #49403e and cream
+   #fef7ef. Coral (hue 35 in OKLCH) is the primary; the secondary is the same hue almost grey, so
+   only one thing on screen shouts; blue, its opposite on the wheel, is for information; greys are
+   warm, from the charcoal and the cream. Errors go to crimson (hue 5) to stay apart from the
+   coral, and always come with an icon or words. Surfaces are told apart
    by tone instead of lines; shapes follow the M3 scale. The legacy names
    (--bg, --panel, --text…) map onto the roles so older rules keep working.
    The original terminal look lives in themes/terminal.css. */
@@ -13,27 +16,27 @@
   color-scheme: dark;
 
   /* M3 roles (dark scheme) */
-  --md-primary: #a8c7fa;
-  --md-on-primary: #062e6f;
-  --md-primary-container: #0842a0;
-  --md-on-primary-container: #d3e3fd;
-  --md-secondary-container: #004a77;
-  --md-on-secondary-container: #c2e7ff;
-  --md-tertiary-container: #0f5223;
-  --md-on-tertiary-container: #c4eed0;
-  --md-error: #ffb4ab;
-  --md-error-container: #93000a;
-  --md-on-error-container: #ffdad6;
-  --md-surface: #131314;
-  --md-surface-container-lowest: #0e0e0f;
-  --md-surface-container-low: #1b1c1d;
-  --md-surface-container: #1e1f20;
-  --md-surface-container-high: #282a2c;
-  --md-surface-container-highest: #333537;
-  --md-on-surface: #e3e3e3;
-  --md-on-surface-variant: #c4c7c5;
-  --md-outline: #8e918f;
-  --md-outline-variant: #444746;
+  --md-primary: #f9967d;
+  --md-on-primary: #3f140a;
+  --md-primary-container: #ac3a1d;
+  --md-on-primary-container: #fdf5ee;
+  --md-secondary-container: #4c3830;
+  --md-on-secondary-container: #f6e8de;
+  --md-tertiary-container: #134862;
+  --md-on-tertiary-container: #d2ecfc;
+  --md-error: #fa94ad;
+  --md-error-container: #761839;
+  --md-on-error-container: #fedee4;
+  --md-surface: #191513;
+  --md-surface-container-lowest: #13100f;
+  --md-surface-container-low: #221d1b;
+  --md-surface-container: #25201f;
+  --md-surface-container-high: #312b29;
+  --md-surface-container-highest: #3d3634;
+  --md-on-surface: #efe8e2;
+  --md-on-surface-variant: #cfc7c1;
+  --md-outline: #968d87;
+  --md-outline-variant: #4f4744;
   --md-inverse-surface: #e3e3e3;
   --md-inverse-on-surface: #303030;
 
@@ -46,59 +49,73 @@
   --surface-glass: var(--md-surface-container);
 
   /* Translucent bases: state layers and borders mix --overlay, shadows --shadow */
-  --overlay: #e3e3e3;
+  --overlay: #efe8e2;
   --shadow: #000000;
   --scrim: #000000;
 
   --text: var(--md-on-surface);
   --text-2: var(--md-on-surface-variant);
-  --muted: #a3a6a4;
-  --subtle: #75787a;
+  --muted: #afa8a2;
+  --subtle: #807973;
 
   --accent: var(--md-primary);
-  --accent-strong: #c2d7fb;
+  --accent-strong: #ffbba9;
   --accent-fg: var(--md-primary);
   --on-accent: var(--md-on-primary);
 
-  --success: #6dd58c;
-  --success-fg: #6dd58c;
-  --danger: #ffb4ab;
-  --danger-fg: #ffb4ab;
-  --warning: #f5bd62;
-  --warning-fg: #f5bd62;
-  --info: #a8c7fa;
-  --info-fg: #a8c7fa;
-  --pink: #f0b6f5;
+  --success: #7cd591;
+  --success-fg: #7cd591;
+  --danger: #fa94ad;
+  --danger-fg: #fa94ad;
+  --warning: #eec469;
+  --warning-fg: #eec469;
+  --info: #8acaf0;
+  --info-fg: #8acaf0;
+  --pink: #e3a6dd;
 
-  --ember: #f5bd62;
-  --ember-fg: #f5bd62;
+  --ember: #eec469;
+  --ember-fg: #eec469;
+
+  /* Studio: one hue per family of steps, all with the same lightness and chroma */
+  --node-receive: #5cb9ec;
+  --node-read: #39c4c4;
+  --node-decide: #a6a3f4;
+  --node-approve: #cfa851;
+  --node-send: #d793d1;
+  --node-technical: #baab9e;
+  --node-model: #a6a3f4;
+  --node-skill: #5dc59c;
+  --node-mcp: #acb75d;
+  --node-yes: #76c387;
+  --node-no: #f686a2;
+  --node-flow: #b8aba1;
 }
 
 [data-theme="light"] {
   color-scheme: light;
 
   /* M3 roles (light scheme) */
-  --md-primary: #0b57d0;
+  --md-primary: #b43818;
   --md-on-primary: #ffffff;
-  --md-primary-container: #d3e3fd;
-  --md-on-primary-container: #041e49;
-  --md-secondary-container: #c2e7ff;
-  --md-on-secondary-container: #001d35;
-  --md-tertiary-container: #c4eed0;
-  --md-on-tertiary-container: #072711;
-  --md-error: #ba1a1a;
-  --md-error-container: #ffdad6;
-  --md-on-error-container: #410002;
-  --md-surface: #ffffff;
-  --md-surface-container-lowest: #ffffff;
-  --md-surface-container-low: #f0f2f5;
-  --md-surface-container: #e9ecf0;
-  --md-surface-container-high: #e3e6ea;
-  --md-surface-container-highest: #dce0e5;
-  --md-on-surface: #1f1f1f;
-  --md-on-surface-variant: #444746;
-  --md-outline: #747775;
-  --md-outline-variant: #c3c7cc;
+  --md-primary-container: #fdd6c5;
+  --md-on-primary-container: #581d0f;
+  --md-secondary-container: #efdcc8;
+  --md-on-secondary-container: #3b2922;
+  --md-tertiary-container: #cceafc;
+  --md-on-tertiary-container: #012d41;
+  --md-error: #ac064f;
+  --md-error-container: #fddae1;
+  --md-on-error-container: #570926;
+  --md-surface: #fffbf6;
+  --md-surface-container-lowest: #fffdfb;
+  --md-surface-container-low: #f9f0e6;
+  --md-surface-container: #f2ece3;
+  --md-surface-container-high: #ede5db;
+  --md-surface-container-highest: #e5ddd2;
+  --md-on-surface: #2c2423;
+  --md-on-surface-variant: #4b413f;
+  --md-outline: #796f6b;
+  --md-outline-variant: #cfc5bd;
   --md-inverse-surface: #303030;
   --md-inverse-on-surface: #f2f2f2;
 
@@ -109,34 +126,51 @@
   --line: var(--md-outline-variant);
   --surface-glass: var(--md-surface-container-low);
 
-  --overlay: #1f1f1f;
+  --overlay: #2c2423;
   --shadow: #000000;
   --scrim: #000000;
 
   --text: var(--md-on-surface);
   --text-2: var(--md-on-surface-variant);
-  --muted: #5f6368;
-  --subtle: #80868b;
+  --muted: #655b58;
+  --subtle: #837975;
 
   --accent: var(--md-primary);
-  --accent-strong: #0842a0;
+  --accent-strong: #8c280d;
   --accent-fg: var(--md-primary);
   --on-accent: var(--md-on-primary);
 
-  --success: #146c2e;
-  --success-fg: #146c2e;
-  --danger: #ba1a1a;
-  --danger-fg: #ba1a1a;
-  --warning: #8a5100;
-  --warning-fg: #8a5100;
-  --info: #0b57d0;
-  --info-fg: #0b57d0;
-  --pink: #84468d;
-  --ember: #8a5100;
-  --ember-fg: #8a5100;
+  --success: #176933;
+  --success-fg: #176933;
+  --danger: #ac064f;
+  --danger-fg: #ac064f;
+  --warning: #815709;
+  --warning-fg: #815709;
+  --info: #03658e;
+  --info-fg: #03658e;
+  --pink: #884183;
+  --ember: #815709;
+  --ember-fg: #815709;
+
+  /* Studio: one hue per family of steps, all with the same lightness and chroma */
+  --node-receive: #0678a6;
+  --node-read: #067f7f;
+  --node-decide: #6862b4;
+  --node-approve: #8c6906;
+  --node-send: #965191;
+  --node-technical: #7b6b5f;
+  --node-model: #6862b4;
+  --node-skill: #02835e;
+  --node-mcp: #6d7604;
+  --node-yes: #2b8245;
+  --node-no: #b24163;
+  --node-flow: #796c62;
 }
 
 :root {
+  /* The coral of the logo, the same everywhere */
+  --logo-accent: #de5336;
+
   /* Derived colours (same formula in both themes) */
   --border: color-mix(in srgb, var(--overlay) 8%, transparent);
   --border-strong: color-mix(in srgb, var(--overlay) 14%, transparent);

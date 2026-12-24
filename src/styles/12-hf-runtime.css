@@ -819,7 +819,6 @@
   place-items: center;
   border-radius: var(--r-md);
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .app-rail-brand .brand-icon { color: inherit; }
@@ -1007,19 +1006,16 @@
   padding-left: 8px;
 }
 
-/* Follow the L while an agent or workflow runs. */
-@keyframes loors-flow {
-  to { stroke-dashoffset: -100; }
+/* The blades light up in turn while an agent or workflow runs. */
+@keyframes loors-turn {
+  0%, 60%, 100% { opacity: 0.35; }
+  25% { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .loors-mark.is-running .loors-mark-pulse {
-    animation: loors-flow 2.4s linear infinite;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .loors-mark-pulse { display: none; }
+  .loors-mark.is-running path { animation: loors-turn 1.8s ease-in-out infinite; }
+  .loors-mark.is-running path:nth-child(3) { animation-delay: 0.6s; }
+  .loors-mark.is-running path:nth-child(2) { animation-delay: 1.2s; }
 }
 
 .data-picker-step { display: grid; justify-items: start; gap: 2px; margin-top: 8px; min-width: 0; }

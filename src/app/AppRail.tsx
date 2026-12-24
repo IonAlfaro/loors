@@ -5,18 +5,19 @@ import {
   Settings,
   Workflow,
 } from "lucide-react";
+import { DownloadsButton } from "../components/DownloadsButton";
 import { LoorsMark } from "../components/LoorsMark";
 import { CloudModelsChip, ModelStatusChip, useModelUses } from "./ModelStatusChip";
 import type { StudioCtx } from "./useStudioState";
 
 export function AppRail({ ctx }: { ctx: StudioCtx }) {
-  const { locale, t, setSettingsOpen, setInboxOpen, setSettingsTab, updateInfo, appMode, setAppMode, agentRunning, anyHarnessRunning } = ctx;
+  const { locale, t, setSettingsOpen, setInboxOpen, setSettingsTab, updateInfo, appMode, setAppMode, agentRunning, anyHarnessRunning, setBanner } = ctx;
   const modelUses = useModelUses();
   return (
     <>
       <nav className="app-rail" aria-label={locale === "es" ? "Navegación principal" : "Main navigation"}>
         <div className="app-rail-brand" title="Loors">
-          <LoorsMark size={22} running={anyHarnessRunning || agentRunning} className="brand-icon" />
+          <LoorsMark size={26} running={anyHarnessRunning || agentRunning} className="brand-icon" />
         </div>
         <div className="app-rail-group" role="tablist" aria-orientation="vertical" aria-label={locale === "es" ? "Modo de trabajo" : "Work mode"}>
           <button
@@ -61,6 +62,7 @@ export function AppRail({ ctx }: { ctx: StudioCtx }) {
           <Inbox size={18} />
         </button>
         )}
+        <DownloadsButton onNotice={setBanner} />
         <button
           type="button"
           className="app-rail-btn"

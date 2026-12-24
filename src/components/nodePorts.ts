@@ -1,14 +1,14 @@
 import { getDispatcherRoutes, NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode, type LoorsNodeKind, type PortKind, type PortSpec } from "../types/graph";
 
 export const PORT_COLORS: Record<PortKind, string> = {
-  exec: "#94a3b8",
-  model: "#a855f7",
-  skill: "#2dd4bf",
-  mcp: "#fb923c",
-  data: "#38bdf8",
-  true: "#22c55e",
-  false: "#ef4444",
-  retry: "#4ade80",
+  exec: "var(--node-flow)",
+  model: "var(--node-model)",
+  skill: "var(--node-skill)",
+  mcp: "var(--node-mcp)",
+  data: "var(--node-receive)",
+  true: "var(--node-yes)",
+  false: "var(--node-no)",
+  retry: "var(--node-yes)",
 };
 
 const OPTIONAL_INPUTS = new Set(["skill_ref", "mcp_ref", "knowledge_ref", "workspace_ref"]);

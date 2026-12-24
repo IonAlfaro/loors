@@ -4,6 +4,25 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Model downloads survive closing Loors or turning the computer off: they continue where they were when it opens again, and the ones you paused stay paused.
+- Downloads have their own button in the side bar, above Settings, with a ring that shows the progress. It replaces the floating pill.
+
+### Changed
+
+- The empty conversation no longer suggests three example prompts.
+- The conversations sidebar cannot be made narrower than its "New conversation" button needs, and buttons and tabs keep their size when a side panel is widened. The tabs of both side panels are centred, on a quieter track.
+- New palette for the Material theme from the colours of the logo: coral for what matters most on each screen, warm greys and cream behind it, blue for information, amber for warnings and crimson for errors. In Studio each family of steps has its own hue.
+- **New logo**: three coral blades around a triangle, with the name in lower case. It is on the app icon, the installer, the web panel, the ChatGPT sign-in page and the README; the blades light up in turn while an agent or a workflow runs.
+- **Simulate** says in plain sentences what each step would do, and only shows when the workflow is ready and sends, writes or runs something.
+
+### Fixed
+
+- The desktop window no longer zooms like a web page (Ctrl+wheel, Ctrl +/- or a touchpad pinch). A pinch over the Studio canvas zooms the canvas.
+- Zooming in Studio no longer re-renders the whole app on every step.
+- Linux: the shortcut and window icon are refreshed after an update, and `install.sh` uses the large icon instead of the 32-pixel one.
+
 ## [0.3.0] - 2026-12-22 — Enterprise readiness
 
 ### Added

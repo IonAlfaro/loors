@@ -4,7 +4,6 @@ import { NewHarnessLauncher } from "../components/NewHarnessLauncher";
 import { X } from "lucide-react";
 import { ModalBackdrop } from "../components/ModalBackdrop";
 import { HumanGateModal } from "../components/HumanGateModal";
-import { DownloadsDock } from "../components/DownloadsDock";
 import { OperatorInbox, WorkflowIoModal, SettingsModal, ModelTuningModal } from "./appShared";
 import type { StudioCtx } from "./useStudioState";
 
@@ -61,7 +60,6 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
       <NewHarnessLauncher open={launcherOpen} welcome={studioWelcome} onClose={() => setLauncherOpen(false)} {...launcherHandlers} />
       <Suspense fallback={null}><ModelTuningModal /></Suspense>
       <HumanGateModal />
-      <DownloadsDock onNotice={(msg) => setBanner(msg)} />
       <div className="app-toast-region" role="status" aria-live="polite">
         {banner && (
           <div

@@ -270,31 +270,42 @@ pub(super) async fn download_hf_model(
     .await
 }
 
-#[tauri::command]
-pub(super) fn cancel_model_download(
-    downloads: State<'_, ModelDownloadManager>,
-    repo_id: String,
-    filename: String,
-) -> bool {
-    downloads.cancel(&repo_id, &filename)
+/// The list of unfinished downloads is saved to disk with every one of these: off the main thread,
+/// so a slow disk does not freeze the window.
+async fn with_downloads<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&ModelDownloadManager) -> T + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(move || work(&app.state::<ModelDownloadManager>()))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub(super) fn pause_model_download(
-    downloads: State<'_, ModelDownloadManager>,
+pub(super) async fn cancel_model_download(
+    app: AppHandle,
     repo_id: String,
     filename: String,
-) -> bool {
-    downloads.set_paused(&repo_id, &filename, true)
+) -> Result<bool, String> {
+    with_downloads(app, move |d| d.cancel(&repo_id, &filename)).await
 }
 
 #[tauri::command]
-pub(super) fn resume_model_download(
-    downloads: State<'_, ModelDownloadManager>,
+pub(super) async fn pause_model_download(
+    app: AppHandle,
     repo_id: String,
     filename: String,
-) -> bool {
-    downloads.set_paused(&repo_id, &filename, false)
+) -> Result<bool, String> {
+    with_downloads(app, move |d| d.set_paused(&repo_id, &filename, true)).await
+}
+
+#[tauri::command]
+pub(super) async fn resume_model_download(
+    app: AppHandle,
+    repo_id: String,
+    filename: String,
+) -> Result<bool, String> {
+    with_downloads(app, move |d| d.set_paused(&repo_id, &filename, false)).await
 }
 
 #[tauri::command]
@@ -302,6 +313,22 @@ pub(super) fn list_active_model_downloads(
     downloads: State<'_, ModelDownloadManager>,
 ) -> Vec<ModelDownloadEvent> {
     downloads.list_active()
+}
+
+#[tauri::command]
+pub(super) async fn list_pending_model_downloads(
+    app: AppHandle,
+) -> Result<Vec<ModelDownloadEvent>, String> {
+    with_downloads(app, ModelDownloadManager::list_pending).await
+}
+
+#[tauri::command]
+pub(super) async fn forget_model_download(
+    app: AppHandle,
+    repo_id: String,
+    filename: String,
+) -> Result<(), String> {
+    with_downloads(app, move |d| d.forget(&repo_id, &filename)).await
 }
 
 #[tauri::command]

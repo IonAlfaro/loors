@@ -103,10 +103,11 @@ install_linux() {
     mv -f "$app.new" "$app"
     link_command "$app"
 
-    # The icon comes from the image itself; extracting it needs no FUSE.
+    # The icon comes from the image itself; extracting it needs no FUSE. The folders are named by
+    # size, so a version sort leaves the largest last (a plain one leaves 32x32).
     icon="utilities-terminal"
     if (cd "$work" && "$app" --appimage-extract 'usr/share/icons/hicolor/*/apps/*.png' >/dev/null 2>&1); then
-        found=$(find "$work/squashfs-root/usr/share/icons" -name '*.png' 2>/dev/null | sort | tail -n 1)
+        found=$(find "$work/squashfs-root/usr/share/icons" -name '*.png' 2>/dev/null | sort -V | tail -n 1)
         if [ -n "$found" ]; then
             cp "$found" "$app_dir/loors.png"
             icon="$app_dir/loors.png"

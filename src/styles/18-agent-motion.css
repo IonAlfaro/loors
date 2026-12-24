@@ -246,21 +246,6 @@
 }
 .permission-reject:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger-fg); }
 
-/* ---- Starting out ---- */
-.agent-starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 28px; animation: agent-fade 320ms ease-out backwards; }
-.agent-starters button {
-  padding: 8px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-pill);
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-size: var(--fs-sm);
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-.agent-starters button:hover { background: var(--hover); color: var(--text); }
-
 /* ---- Files that open in the side panel ---- */
 button.activity-tool-target { padding: 0; border: 0; background: transparent; text-align: left; cursor: pointer; }
 button.activity-tool-target:hover { color: var(--accent-fg); text-decoration: underline; text-underline-offset: 3px; }
@@ -307,6 +292,6 @@ button.activity-tool-target:hover { color: var(--accent-fg); text-decoration: un
 
 @media (prefers-reduced-motion: reduce) {
   .reveal, .chev, .agent-todo-bar > span, .activity-tool-group, .activity-tool-row, .agent-jump-latest button, .agent-pinned-question { transition: none; }
-  .agent-user-row.is-entering, .agent-assistant-row.is-entering, .agent-turn-now, .agent-todo-now, .agent-starters, .is-done > .agent-todo-mark,
+  .agent-user-row.is-entering, .agent-assistant-row.is-entering, .agent-turn-now, .agent-todo-now, .is-done > .agent-todo-mark,
   .chat-state.is-running .chat-state-dot, .md-root.is-writing *, .activity-tool-group.is-running .activity-tool-done { animation: none; }
 }

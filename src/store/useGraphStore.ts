@@ -223,7 +223,6 @@ export interface GraphStoreState {
   loadedContextSize: number | null;
   modelLoadProgress: ModelLoadProgressEvent | null;
   modelDownloads: Record<string, ModelDownloadItem>;
-  downloadsDockOpen: boolean;
   swarmAgents: Record<string, SwarmAgentLiveStatus>;
   swarmMessages: SwarmBoardLiveMessage[];
   swarmByTab: SwarmRunsByTab;
@@ -252,9 +251,10 @@ export interface GraphStoreState {
   setRightPanelOpen: (open: boolean) => void;
   setActiveModelPath: (modelPath: string) => void;
   setModelLoadProgress: (ev: ModelLoadProgressEvent | null) => void;
-  setDownloadsDockOpen: (open: boolean) => void;
   upsertModelDownload: (ev: ModelDownloadEvent) => void;
   startModelDownload: (repoId: string, filename: string, totalBytesHint?: number | null, revision?: string) => Promise<string | null>;
+  /** Brings back the downloads an earlier session left unfinished and continues the ones nobody paused. */
+  restoreModelDownloads: () => Promise<void>;
   cancelModelDownload: (repoId: string, filename: string) => Promise<void>;
   pauseModelDownload: (repoId: string, filename: string) => Promise<void>;
   resumeModelDownload: (repoId: string, filename: string) => Promise<void>;
@@ -347,6 +347,12 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
   return rest;
 }
 
+/** A failed download comes back on the next start unless the person takes it off the list. */
+function forgetFailedDownload(item: ModelDownloadItem | undefined) {
+  if (item?.stage !== "error") return;
+  invoke("forget_model_download", { repoId: item.repo_id, filename: item.filename }).catch(() => {});
+}
+
 export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   ...createUiPreferencesSlice(set, get, api),
   ...createCustomNodesSlice(set, get, api),
@@ -382,7 +388,6 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   loadedContextSize: null,
   modelLoadProgress: null,
   modelDownloads: {},
-  downloadsDockOpen: false,
   swarmAgents: {},
   swarmMessages: [],
   swarmByTab: {},
@@ -411,16 +416,18 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   },
 
   setModelLoadProgress: (modelLoadProgress) => set({ modelLoadProgress }),
-  setDownloadsDockOpen: (downloadsDockOpen) => set({ downloadsDockOpen }),
   upsertModelDownload: (ev) => {
     const key = `${ev.repo_id}::${ev.filename}`;
     set((s) => {
       const prev = s.modelDownloads[key];
+      // Connecting and checking the partial file count from zero: the bar stays where it was.
+      const checking = ev.stage === "starting" && prev !== undefined && prev.downloaded_bytes > ev.downloaded_bytes;
       return {
         modelDownloads: {
           ...s.modelDownloads,
           [key]: {
             ...ev,
+            ...(checking ? { downloaded_bytes: prev.downloaded_bytes, percent: prev.percent } : {}),
             total_bytes: ev.total_bytes ?? prev?.total_bytes ?? null,
             saved_path: ev.saved_path ?? prev?.saved_path ?? null,
             key,
@@ -436,17 +443,18 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
     if (existing && isDownloadInFlight(existing.stage)) {
       return null;
     }
+    // Continuing an unfinished one keeps the bar where it was; the partial file is checked first.
+    const resuming = existing?.stage === "interrupted" || existing?.stage === "error";
     set((s) => ({
-      downloadsDockOpen: true,
       modelDownloads: {
         ...s.modelDownloads,
         [key]: {
           key,
           repo_id: repoId,
           filename,
-          downloaded_bytes: 0,
+          downloaded_bytes: resuming ? existing.downloaded_bytes : 0,
           total_bytes: totalBytesHint ?? null,
-          percent: 0,
+          percent: resuming ? existing.percent : 0,
           speed_bps: null,
           saved_path: null,
           stage: "starting",
@@ -509,6 +517,8 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
       return savedPath;
     } catch (err) {
       const msg = typeof err === "string" ? err : String(err);
+      // Another window of the same server got there first: its events keep this row up to date.
+      if (msg.includes("is already downloading")) return null;
       const isCancelled = msg.toLowerCase().includes("cancel");
       set((s) => {
         const cur = s.modelDownloads[key];
@@ -535,9 +545,28 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
       return null;
     }
   },
+  restoreModelDownloads: async () => {
+    let pending: ModelDownloadEvent[];
+    try {
+      pending = await invoke<ModelDownloadEvent[]>("list_pending_model_downloads");
+    } catch {
+      return;
+    }
+    if (!Array.isArray(pending)) return;
+    for (const ev of pending) {
+      // Already on screen: running, or restored by an earlier call.
+      if (get().modelDownloads[`${ev.repo_id}::${ev.filename}`]) continue;
+      get().upsertModelDownload(ev);
+      if (ev.stage === "interrupted") {
+        void get().startModelDownload(ev.repo_id, ev.filename, ev.total_bytes);
+      }
+    }
+  },
   cancelModelDownload: async (repoId, filename) => {
     try {
-      await invoke<boolean>("cancel_model_download", { repoId, filename });
+      const running = await invoke<boolean>("cancel_model_download", { repoId, filename });
+      // Paused since an earlier session: nothing is running that could report the cancellation.
+      if (running === false) get().dismissModelDownload(`${repoId}::${filename}`);
     } catch {
       // ignore
     }
@@ -551,12 +580,19 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   },
   resumeModelDownload: async (repoId, filename) => {
     try {
-      await invoke<boolean>("resume_model_download", { repoId, filename });
+      const running = await invoke<boolean>("resume_model_download", { repoId, filename });
+      const item = get().modelDownloads[`${repoId}::${filename}`];
+      if (running === false && item?.stage === "paused") {
+        // Paused since an earlier session: start it again, which continues from the partial file.
+        get().upsertModelDownload({ ...item, stage: "interrupted" });
+        void get().startModelDownload(repoId, filename, item.total_bytes);
+      }
     } catch {
       // ignore
     }
   },
   dismissModelDownload: (key) => {
+    forgetFailedDownload(get().modelDownloads[key]);
     set((s) => {
       const next = { ...s.modelDownloads };
       delete next[key];
@@ -564,6 +600,7 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
     });
   },
   clearFinishedDownloads: () => {
+    Object.values(get().modelDownloads).forEach(forgetFailedDownload);
     set((s) => {
       const next: Record<string, ModelDownloadItem> = {};
       for (const [k, v] of Object.entries(s.modelDownloads)) {
