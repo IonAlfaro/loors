@@ -4,6 +4,8 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24 — New look and lasting downloads
+
 ### Added
 
 - Model downloads survive closing Loors or turning the computer off: they continue where they were when it opens again, and the ones you paused stay paused.
