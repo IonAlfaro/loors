@@ -4,6 +4,8 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24 — Faster long turns with local models
+
 ### Fixed
 
 - **Model options** stays open while a model reloads and shows its progress. When it does not load, for example because it does not fit in memory, it says why in plain words and which model is running now, keeps the settings you tried and offers a smaller context.
