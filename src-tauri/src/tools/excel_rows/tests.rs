@@ -154,3 +154,78 @@ async fn a_workbook_made_here_grows_and_reads_back() {
         .await
         .is_err());
 }
+
+#[test]
+fn a_date_key_finds_its_row_whichever_way_the_cell_shows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gastos.xlsx");
+    designed(&file, "");
+    // 46001 is 2025-12-10.
+    let rows = objects(json!([
+        {"Date": "2025-12-10", "Who & why": "seen"},
+        {"Date": "2025-12-11", "Who & why": "new"},
+    ]));
+    assert_eq!(edit_file(&file, "Expenses", "Date", &rows).unwrap(), (1, 1));
+    assert_eq!(edit_file(&file, "Expenses", "Date", &rows).unwrap(), (0, 2));
+}
+
+#[test]
+fn formats_with_a_language_are_dates_and_quoted_words_are_not() {
+    let styles = |code: &str| {
+        date_styles(&format!(
+            r#"<styleSheet><numFmts><numFmt numFmtId="164" formatCode="{code}"/></numFmts><cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>"#
+        ))
+        .unwrap()
+        .contains(&0)
+    };
+    assert!(styles("[$-C0A]d mmm yyyy;@"));
+    assert!(styles("dd/mm/yyyy"));
+    assert!(!styles("0.00 &quot;días&quot;"));
+    assert!(!styles("#,##0;[Red]-#,##0"));
+}
+
+#[test]
+fn a_file_with_a_password_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("clave.xlsx");
+    let mut bytes = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    bytes.resize(1024, 0);
+    std::fs::write(&file, bytes).unwrap();
+    let rows = objects(json!([{"a": 1}]));
+    let error = edit_file(&file, "", "", &rows).unwrap_err();
+    assert!(error.contains("password"), "{error}");
+    let error = crate::tools::docs::read_document_or_text_sync(&file).unwrap_err();
+    assert!(error.contains("password"), "{error}");
+}
+
+#[test]
+fn date_keys_written_as_text_match_themselves_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gastos.xlsx");
+    designed(&file, "");
+    // Text in a column without a date format, one with spaces around it.
+    let rows = objects(json!([
+        {"Who & why": " 2026-03-15 "},
+        {"Who & why": "2026-03-15T08:30:15.100"},
+        {"Who & why": "2026-03-15T08:30:15.200"},
+        {"Who & why": "2026-03-15T08:30:15.2001"},
+        {"Who & why": "2026-03-15T08:30:15.2002"},
+    ]));
+    let write = || edit_file(&file, "Expenses", "Who & why", &rows).unwrap();
+    assert_eq!(write(), (5, 0));
+    assert_eq!(write(), (0, 5));
+}
+
+#[test]
+fn a_key_finer_than_a_millisecond_is_found_in_a_date_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gastos.xlsx");
+    designed(&file, "");
+    let rows = objects(json!([
+        {"Date": "2026-03-15T08:30:15.123456"},
+        {"Date": "2026-03-15T08:30:15.123556"},
+    ]));
+    let write = || edit_file(&file, "Expenses", "Date", &rows).unwrap();
+    assert_eq!(write(), (2, 0));
+    assert_eq!(write(), (0, 2));
+}

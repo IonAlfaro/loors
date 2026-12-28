@@ -27,7 +27,10 @@ pub fn fill_file(template: &Path, output: &Path, data: &Value) -> Result<BTreeSe
     let mut archive = zip::ZipArchive::new(
         std::fs::File::open(template).map_err(|e| format!("Cannot open the template: {e}"))?,
     )
-    .map_err(|e| format!("The template is not a valid document: {e}"))?;
+    .map_err(|e| match crate::tools::docs::is_ole_file(template) {
+        true => crate::tools::docs::PROTECTED.to_string(),
+        false => format!("The template is not a valid document: {e}"),
+    })?;
     if archive.len() > MAX_ENTRIES {
         return Err("The template has too many parts".into());
     }

@@ -397,7 +397,7 @@ const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
   create_excel: "Writes JSON objects to a styled .xlsx workbook (frozen header, filters, real dates, several sheets).",
   cloud_file: "Brings a file from OneDrive, SharePoint or Google Drive into the workspace, or uploads one to a folder there.",
   excel_rows: "Adds rows to an .xlsx that already exists, or updates them by a key column, keeping its format.",
-  create_csv: "Writes an array of JSON objects to a comma-separated CSV file.",
+  create_csv: "Writes an array of JSON objects to a CSV file, separated by commas or semicolons.",
   create_word: "Creates an editable .docx from Markdown (or title and sections) with real styles, lists, tables, and page numbers.",
   create_pdf: "Creates a PDF from Markdown (or title and sections), with headings, lists, tables, and code.",
   read_document: "Extracts text and tables from .pdf (with pages & automatic OCR), .docx/.doc, .odt, .xlsx/.xls, .pptx/.ppt, .epub, .csv, and images.",
@@ -499,8 +499,8 @@ const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
     es: "Pega el enlace de un fichero o carpeta (Compartir → Copiar vínculo) y elige la cuenta de Microsoft 365 o Google. Una hoja, documento o presentación de Google se descarga como .xlsx, .docx o .pptx. Descargar guarda el fichero en la carpeta de trabajo y devuelve su ruta; subir envía un fichero de la carpeta de trabajo y devuelve el enlace para abrirlo.",
   },
   create_csv: {
-    en: "Use a JSON array of objects. Columns are optional and default to all keys in alphabetical order. The CSV uses UTF-8 and commas. The output is the file path.",
-    es: "Usa una lista JSON de objetos. Las columnas son opcionales y por defecto se incluyen todas las claves en orden alfabético. El CSV usa UTF-8 y comas. La salida es la ruta del archivo.",
+    en: "Use a JSON array of objects. Columns are optional and default to all keys in alphabetical order. The CSV uses UTF-8 and commas; choose semicolons if Excel puts everything in one column (decimals are then written with a comma). The output is the file path.",
+    es: "Usa una lista JSON de objetos. Las columnas son opcionales y por defecto se incluyen todas las claves en orden alfabético. El CSV usa UTF-8 y comas; elige punto y coma si Excel lo pone todo en una columna (los decimales se escriben entonces con coma). La salida es la ruta del archivo.",
   },
   create_word: {
     en: "Use Markdown (headings, lists, bold, links, tables, code) or a JSON report with title and sections. The output is the file path.",

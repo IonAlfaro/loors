@@ -497,7 +497,11 @@ fn chart_to_markdown(root: &Elem) -> String {
     for (i, s) in series.iter().enumerate() {
         let name = s
             .child("tx")
-            .map(|t| t.text().trim().to_string())
+            // The name comes as a reference to a cell (`c:f`) with its value beside it.
+            .map(|t| match points(Some(t)).pop() {
+                Some((_, name)) => name.trim().to_string(),
+                None => t.text().trim().to_string(),
+            })
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("Series {}", i + 1));
         header.push(name);
@@ -516,7 +520,11 @@ fn chart_to_markdown(root: &Elem) -> String {
             .iter()
             .find(|(idx, _)| *idx == i)
             .map(|(_, v)| v.clone())
-            .unwrap_or_default();
+            // Without categories Office numbers the points.
+            .unwrap_or_else(|| match categories.is_empty() {
+                true => (i + 1).to_string(),
+                false => String::new(),
+            });
         let mut row = vec![cat];
         for col in &columns {
             row.push(
@@ -547,4 +555,5 @@ pub(super) use epub::epub_to_markdown;
 pub(super) use legacy::{doc_to_markdown, ppt_to_markdown, xls_to_markdown};
 pub(super) use odt::odt_to_markdown;
 pub(super) use pptx::pptx_to_markdown;
+pub(crate) use xlsx::is_date_code;
 pub(super) use xlsx::xlsx_to_markdown;

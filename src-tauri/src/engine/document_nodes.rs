@@ -137,7 +137,9 @@ pub(crate) async fn execute(
             .filter(|column| !column.is_empty())
             .collect();
         let format = if kind == "create_csv" {
-            crate::tools::spreadsheet::TableFormat::Csv
+            crate::tools::spreadsheet::TableFormat::Csv(
+                crate::tools::spreadsheet::Separator::parse(&config_str(node, "separator", ","))?,
+            )
         } else {
             crate::tools::spreadsheet::TableFormat::Excel
         };

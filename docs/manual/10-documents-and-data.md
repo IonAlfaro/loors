@@ -6,13 +6,13 @@
 
 ## Writing documents
 
-- `create_excel`, `create_csv`: from a JSON array of objects (`columnKeys` selects columns).
+- `create_excel`, `create_csv`: from a JSON array of objects (`columnKeys` selects columns). For a CSV that Excel opens in columns where the comma is the decimal mark (Spanish, most of Europe), set `separator` to `;`: numbers are then written as `1234,56`.
 - `create_word`, `create_pdf`: from a JSON report `{title, sections:[{heading, paragraphs, table}]}`.
 - Paths must be new and workspace-relative; existing files are never overwritten.
 
 ## Rows in an existing Excel
 
-`excel_rows` edits a workbook someone keeps, such as a register of expenses or new hires. The first row of the sheet names the columns; the data is a JSON object or a list of them, with those names (upper or lower case). Without `keyColumn` every item is added after the last row. With it, a row whose key is already in the sheet is updated (only the values given) and the rest are added, so running the step again does not repeat them.
+`excel_rows` edits a workbook someone keeps, such as a register of expenses or new hires. The first row of the sheet names the columns; the data is a JSON object or a list of them, with those names (upper or lower case). Without `keyColumn` every item is added after the last row. With it, a row whose key is already in the sheet is updated (only the values given) and the rest are added, so running the step again does not repeat them. A key that is a date is given as `2026-03-15`.
 
 Only the changed cells are rewritten: styles, formulas, charts and other sheets stay. New rows take the look of the row above, and a table or filter that ends at the data grows with it. Nothing is written if a name is not a column, a key matches several rows, a target cell holds a formula, the table has a totals row, or the file is open in Excel or LibreOffice. Formulas of the row above are not copied down, and conditional formatting or validation ranges are not extended.
 

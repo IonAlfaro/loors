@@ -114,7 +114,10 @@ fn edit_file(
         return Err("The workbook is open in another program: close it and run again".into());
     }
     let mut archive = zip::ZipArchive::new(std::fs::File::open(file).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("The file is not a valid workbook: {e}"))?;
+        .map_err(|e| match super::docs::is_ole_file(file) {
+        true => super::docs::PROTECTED.to_string(),
+        false => format!("The file is not a valid workbook: {e}"),
+    })?;
     if archive.len() > MAX_ENTRIES {
         return Err("The workbook has too many parts".into());
     }
@@ -324,13 +327,7 @@ fn shared_strings(xml: &str) -> Result<Vec<String>, String> {
 fn date_styles(xml: &str) -> Result<BTreeSet<usize>, String> {
     let custom: BTreeSet<String> = elements(xml, "numFmt")?
         .iter()
-        .filter(|f| {
-            let code = f
-                .attr("formatCode")
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            !code.contains('[') && (code.contains('y') || code.contains('d'))
-        })
+        .filter(|f| super::docs::is_date_code(f.attr("formatCode").unwrap_or_default()))
         .filter_map(|f| f.attr("numFmtId").map(str::to_string))
         .collect();
     let Some(list) = elements(xml, "cellXfs")?.into_iter().next() else {
@@ -514,6 +511,22 @@ fn normal(value: &str) -> String {
     }
 }
 
+/// A key that is a date, whichever way it is written, compared to the millisecond. A date cell
+/// holds a day number while the data brings `2026-03-15`.
+fn date_key(serial: f64) -> String {
+    format!("date {}", (serial * 86_400_000.0).round())
+}
+
+/// The key of a date written as text. One finer than a millisecond is only equal to itself.
+fn written_date_key(text: &str) -> Option<String> {
+    let text = text.trim();
+    let decimals = text.rsplit_once('.').map_or(0, |(_, rest)| {
+        rest.bytes().take_while(u8::is_ascii_digit).count()
+    });
+    let (serial, _) = super::spreadsheet::parse_iso_date(text)?;
+    (decimals <= 3).then(|| date_key(serial))
+}
+
 fn plain(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
@@ -641,6 +654,18 @@ fn edit_sheet(
         for (&number, row) in rows.range(header_row + 1..) {
             if let Some(cell) = row.cells.get(&column).filter(|c| !c.value.is_empty()) {
                 by_key.entry(normal(&cell.value)).or_default().push(number);
+                let in_date_style = cell
+                    .style
+                    .as_deref()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .is_some_and(|s| dates.contains(&s));
+                let stored = match cell.value.trim().parse::<f64>() {
+                    Ok(serial) => in_date_style.then(|| date_key(serial)),
+                    Err(_) => written_date_key(&cell.value),
+                };
+                if let Some(stored) = stored {
+                    by_key.entry(stored).or_default().push(number);
+                }
             }
         }
     }
@@ -655,7 +680,15 @@ fn edit_sheet(
                     .map(|(.., v)| plain(v))
                     .filter(|v| !v.trim().is_empty())
                     .ok_or_else(|| format!("Every row needs a value for the key column '{key}'"))?;
-                Some(normal(&value))
+                Some(written_date_key(&value).unwrap_or_else(|| {
+                    let text = normal(&value);
+                    // Too fine to compare by the millisecond: in a date column it is the exact
+                    // day number.
+                    super::spreadsheet::parse_iso_date(value.trim())
+                        .map(|(serial, _)| normal(&serial.to_string()))
+                        .filter(|number| !by_key.contains_key(&text) && by_key.contains_key(number))
+                        .unwrap_or(text)
+                }))
             }
             None => None,
         };

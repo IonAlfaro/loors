@@ -21,6 +21,11 @@ fn kind_from_builtin(id: u32) -> CellKind {
     }
 }
 
+/// Whether a number format shows a date, as `[$-C0A]d mmm yyyy` does and `0 "days"` does not.
+pub(crate) fn is_date_code(code: &str) -> bool {
+    matches!(kind_from_code(code), CellKind::Date | CellKind::DateTime)
+}
+
 fn kind_from_code(code: &str) -> CellKind {
     let lower = code.to_lowercase();
     if matches!(

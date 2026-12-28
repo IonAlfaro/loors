@@ -556,10 +556,10 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     kind: "create_csv",
     label: "Create CSV",
     accent: "var(--node-send)",
-    description: "Convierte una lista de objetos JSON en un archivo CSV separado por comas.",
+    description: "Convierte una lista de objetos JSON en un archivo CSV separado por comas o puntos y comas.",
     inputs: [{ id: "exec", label: "exec", kind: "exec" }],
     outputs: [{ id: "exec", label: "exec", kind: "exec" }],
-    defaultConfig: { path: "datos.csv", sourceTemplate: "{{agent_output}}", columnKeys: "" },
+    defaultConfig: { path: "datos.csv", sourceTemplate: "{{agent_output}}", columnKeys: "", separator: "," },
   },
   create_word: {
     kind: "create_word",
