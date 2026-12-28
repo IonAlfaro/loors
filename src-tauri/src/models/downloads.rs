@@ -53,9 +53,10 @@ pub struct DownloadControl {
     pub pause: Arc<AtomicBool>,
 }
 
-#[derive(Default)]
+/// Clones share the same list of downloads.
+#[derive(Clone, Default)]
 pub struct ModelDownloadManager {
-    pub(super) active: Mutex<HashMap<String, ActiveModelDownload>>,
+    pub(super) active: Arc<Mutex<HashMap<String, ActiveModelDownload>>>,
 }
 
 impl ModelDownloadManager {
@@ -217,7 +218,7 @@ pub async fn run_managed_download<F>(
     on_progress: F,
 ) -> Result<String, String>
 where
-    F: Fn(ModelDownloadEvent) + Send + Sync,
+    F: Fn(ModelDownloadEvent) + Send + Sync + 'static,
 {
     let control = manager.register(repo_id, filename)?;
     let registration = DownloadRegistration {
@@ -226,50 +227,65 @@ where
         filename,
     };
     let model_cancel = control.cancel.clone();
-    let (tell_revision, revision_known) = tokio::sync::oneshot::channel();
-    let started = std::sync::OnceLock::<String>::new();
-    let model = async {
-        let result = transfer_registered(
-            registration,
-            control,
-            revision,
-            Some(tell_revision),
-            &on_progress,
-        )
-        .await;
-        // Without its model the projector is of no use.
-        if result.is_err() && model_cancel.load(Ordering::SeqCst) {
-            if let Some(projector) = started.get() {
-                manager.cancel(repo_id, projector);
+    let on_progress = Arc::new(on_progress);
+    let (tell_revision, revision_known) = tokio::sync::oneshot::channel::<String>();
+    let started = Arc::new(std::sync::OnceLock::<String>::new());
+    // A vision model needs its projector to see images: it comes along as a download of its own.
+    // It runs apart, so neither a problem with it nor pausing it holds back the model.
+    tokio::spawn({
+        let manager = manager.clone();
+        let (repo_id, model) = (repo_id.to_owned(), filename.to_owned());
+        let (model_cancel, started) = (model_cancel.clone(), started.clone());
+        let on_progress = on_progress.clone();
+        async move {
+            let Ok(revision) = revision_known.await else {
+                return;
+            };
+            let Some(projector) = missing_projector(&manager, &repo_id, &model, &revision).await
+            else {
+                return;
+            };
+            if model_cancel.load(Ordering::SeqCst) {
+                return;
             }
+            let Ok(control) = manager.register(&repo_id, &projector) else {
+                return;
+            };
+            let registration = DownloadRegistration {
+                manager: &manager,
+                repo_id: &repo_id,
+                filename: &projector,
+            };
+            let _ = started.set(projector.clone());
+            // Cancelled between the check above and here: the model could not know of this one yet.
+            if model_cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = transfer_registered(
+                registration,
+                control,
+                Some(&revision),
+                None,
+                on_progress.as_ref(),
+            )
+            .await;
         }
-        result
-    };
-    // A vision model needs its projector to see images: it comes along as a download of its own,
-    // and a problem with it does not fail the model.
-    let projector = async {
-        let Ok(revision) = revision_known.await else {
-            return;
-        };
-        let Some(projector) = missing_projector(manager, repo_id, filename, &revision).await else {
-            return;
-        };
-        if model_cancel.load(Ordering::SeqCst) {
-            return;
+    });
+    let result = transfer_registered(
+        registration,
+        control,
+        revision,
+        Some(tell_revision),
+        on_progress.as_ref(),
+    )
+    .await;
+    // Without its model the projector is of no use.
+    if result.is_err() && model_cancel.load(Ordering::SeqCst) {
+        if let Some(projector) = started.get() {
+            manager.cancel(repo_id, projector);
         }
-        let Ok(control) = manager.register(repo_id, &projector) else {
-            return;
-        };
-        let registration = DownloadRegistration {
-            manager,
-            repo_id,
-            filename: &projector,
-        };
-        let _ = started.set(projector.clone());
-        let _ =
-            transfer_registered(registration, control, Some(&revision), None, &on_progress).await;
-    };
-    tokio::join!(model, projector).0
+    }
+    result
 }
 
 /// The projector to download with a model, or `None` when the repository has none for it, one is

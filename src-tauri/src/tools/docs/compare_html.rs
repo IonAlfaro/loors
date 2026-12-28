@@ -402,7 +402,7 @@ pub fn extract_html_page_meta(html: &str) -> String {
 
 /// Whole script, style, svg and noscript blocks. Each ends at its own closing tag: a script that
 /// mentions `</svg>` or `</style>` goes on after it.
-pub(in crate::tools) fn noise_blocks() -> Regex {
+fn noise_blocks() -> Regex {
     let blocks = ["script", "style", "svg", "noscript"]
         .map(|tag| format!(r"<{tag}\b[^>]*>.*?</{tag}\s*>"))
         .join("|");

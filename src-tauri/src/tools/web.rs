@@ -64,14 +64,26 @@ pub(super) async fn bounded_web_text(response: reqwest::Response) -> Result<Stri
 fn trim_cut_html(html: &str) -> &str {
     let open =
         regex::Regex::new(r"(?i)<(script|style|svg|noscript)\b").expect("static regex is valid");
-    let closed_until = docs::noise_blocks()
-        .find_iter(html)
-        .last()
-        .map_or(0, |m| m.end());
-    let html = match open.find(&html[closed_until..]) {
-        Some(m) => &html[..closed_until + m.start()],
-        None => html,
-    };
+    let close =
+        regex::Regex::new(r"(?i)</(script|style|svg|noscript)\s*>").expect("static regex is valid");
+    // Block by block, each up to its own closing tag: a whole block inside the text of an
+    // unfinished script does not end that script.
+    let mut end = html.len();
+    let mut from = 0;
+    while let Some(opened) = open.captures_at(html, from) {
+        let start = opened.get(0).map_or(from, |tag| tag.start());
+        let closing = close
+            .captures_iter(&html[start..])
+            .find(|closed| closed[1].eq_ignore_ascii_case(&opened[1]));
+        match closing.and_then(|closed| closed.get(0)) {
+            Some(tag) => from = start + tag.end(),
+            None => {
+                end = start;
+                break;
+            }
+        }
+    }
+    let html = &html[..end];
     match html.rfind('<') {
         Some(start) if !html[start..].contains('>') => &html[..start],
         _ => html,
@@ -592,6 +604,7 @@ mod tests {
         let head = "<script>a()</script><p>News</p>";
         for tail in [
             "<script>var x = 1 > 0;",
+            "<script>const tpl = '<style>.a{}</style>'; window.data = 1 > 0;",
             "<STYLE>.a{",
             "<a href=\"https://x",
             "</scr",
