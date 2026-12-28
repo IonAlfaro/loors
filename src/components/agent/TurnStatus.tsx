@@ -1,20 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Shield } from "lucide-react";
 import { Reveal, useSteady } from "../../lib/motion";
+import { LoorsMark } from "../LoorsMark";
 import { getToolPresentation, summarizeToolArgs } from "../chatActivity/toolPresentation";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 import { promptProgressFraction, usePromptProgress } from "./promptProgressStore";
 
-// Same glyph cycle as the Claude CLI spinner.
-const SPINNER_FRAMES = ["·", "✢", "✳", "∗", "✻", "✽", "✻", "∗", "✳", "✢"];
-
-function TurnSpinner() {
-  const [frame, setFrame] = useState(0);
-  useEffect(() => {
-    const timer = window.setInterval(() => setFrame((f) => (f + 1) % SPINNER_FRAMES.length), 120);
-    return () => window.clearInterval(timer);
-  }, []);
-  return <span className="agent-turn-spinner" aria-hidden="true">{SPINNER_FRAMES[frame]}</span>;
+/** The Loors logo with its blades lighting up in turn. */
+function TurnMark() {
+  return <span className="agent-turn-spinner" aria-hidden="true"><LoorsMark size={16} running /></span>;
 }
 
 function TurnElapsed({ since }: { since: number }) {
@@ -71,7 +65,8 @@ function describe(ctx: AgentWorkspaceCtx, prefill: ReturnType<typeof usePromptPr
   if (last?.role === "assistant" && last.content && !last.toolCalls.length) return { key: "writing", label: es ? "Escribiendo…" : "Writing…", detail };
   // Before the first phase or token the backend is evaluating the prompt, which can take long on local models.
   if (!progress && last?.role === "user") return { key: "prefill", label: es ? "Procesando prompt…" : "Processing prompt…", progress: null };
-  return { key: "thinking", label: es ? "Pensando…" : "Thinking…", detail };
+  // The reasoning block in the chat already says "Thinking…": do not repeat it here.
+  return { key: "working", label: es ? "Trabajando…" : "Working…", detail };
 }
 
 function RunningStatus({ ctx }: { ctx: AgentWorkspaceCtx }) {
@@ -83,7 +78,7 @@ function RunningStatus({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const [startedAt] = useState(() => Date.now());
   return (
     <>
-      {status.waiting ? <span className="agent-turn-spinner is-waiting" aria-hidden="true"><Shield size={13} /></span> : <TurnSpinner />}
+      {status.waiting ? <span className="agent-turn-spinner is-waiting" aria-hidden="true"><Shield size={13} /></span> : <TurnMark />}
       <span key={status.key} className="agent-turn-now" role="status">
         <span className={`agent-turn-status-label${status.waiting ? " is-waiting" : " is-shimmer"}`}>{status.label}</span>
         {status.progress !== undefined && (
@@ -117,7 +112,7 @@ export function TurnStatus({ ctx }: { ctx: AgentWorkspaceCtx }) {
         <div className="agent-turn-status is-running">
           {isCurrentRunning ? <RunningStatus key={`${session.id}:${turn.current}`} ctx={ctx} /> : (
             <>
-              <TurnSpinner />
+              <TurnMark />
               <span className="agent-turn-status-label" role="status">
                 {es
                   ? `${runningTasks} en segundo plano; el agente continuará al terminar`

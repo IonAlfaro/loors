@@ -236,14 +236,8 @@ fn projector_beside(model: &Path) -> Option<String> {
                 .map(|entry| entry.path())
                 .filter(|path| path.is_file() && crate::models::is_gguf_projector(&file_name(path)))
                 .collect();
-            // Several precisions of one projector: take the most compact that keeps quality.
             found.sort_by_key(|path| {
-                let name = file_name(path);
-                (
-                    !name.contains("f16") || name.contains("bf16"),
-                    !name.contains("bf16"),
-                    name,
-                )
+                crate::models::projector_rank(&file_name(path), &file_name(model))
             });
             found
                 .first()

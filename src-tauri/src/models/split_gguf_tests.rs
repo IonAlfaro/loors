@@ -307,6 +307,72 @@ fn projectors_are_classified_and_retained_for_download() {
 }
 
 #[test]
+fn a_model_brings_the_projector_of_its_repository() {
+    let pick = |names: &[&str], model: &str| {
+        let files: Vec<_> = names.iter().map(|name| file(name, 10)).collect();
+        projectors_for(&files, model)
+            .first()
+            .map(|found| found.filename.clone())
+    };
+    // The names real repositories use.
+    let unsloth = ["mmproj-BF16.gguf", "mmproj-F16.gguf", "mmproj-F32.gguf"];
+    let f16 = Some("mmproj-F16.gguf".to_string());
+    assert_eq!(pick(&unsloth, "gemma-3-4b-it-Q4_K_M.gguf"), f16);
+    assert_eq!(
+        pick(&unsloth, "UD-Q4/gemma-3-UD-Q4-00001-of-00002.gguf"),
+        f16
+    );
+    assert_eq!(
+        pick(
+            &[
+                "Qwen2.5-VL-7B.mmproj-Q8_0.gguf",
+                "Qwen2.5-VL-7B.mmproj-f16.gguf"
+            ],
+            "Qwen2.5-VL-7B.Q4_K_M.gguf"
+        )
+        .as_deref(),
+        Some("Qwen2.5-VL-7B.mmproj-f16.gguf")
+    );
+    // Several models in one repository: only the projector that names the model.
+    let several = ["mmproj-gemma-3-4b-f16.gguf", "mmproj-gemma-3-27b-f16.gguf"];
+    assert_eq!(
+        pick(&several, "gemma-3-27b-Q4_K_M.gguf").as_deref(),
+        Some("mmproj-gemma-3-27b-f16.gguf")
+    );
+    assert_eq!(pick(&several, "gemma-3-12b-Q4_K_M.gguf"), None);
+    // One that names something else is still the only one there is.
+    assert_eq!(
+        pick(&["mmproj-pixtral-f16.gguf"], "mistral-Q4.gguf").as_deref(),
+        Some("mmproj-pixtral-f16.gguf")
+    );
+    // Not where loading would find it, or no projector at all.
+    assert_eq!(pick(&["other/mmproj-F16.gguf"], "model-Q4.gguf"), None);
+    assert_eq!(pick(&["model-Q8.gguf"], "model-Q4.gguf"), None);
+}
+
+/// Resolves the projector of real repositories, without downloading any model.
+#[tokio::test]
+#[ignore = "needs the network"]
+async fn real_repositories_offer_their_projector() {
+    for (repo, model, expected) in [
+        (
+            "unsloth/gemma-3-4b-it-GGUF",
+            "gemma-3-4b-it-Q4_K_M.gguf",
+            "mmproj-F16.gguf",
+        ),
+        (
+            "ggml-org/SmolVLM2-2.2B-Instruct-GGUF",
+            "SmolVLM2-2.2B-Instruct-Q4_K_M.gguf",
+            "mmproj-SmolVLM2-2.2B-Instruct-f16.gguf",
+        ),
+    ] {
+        let revision = resolve_hf_revision(repo).await.unwrap();
+        let files = list_hf_raw_gguf_files(repo, &revision).await.unwrap();
+        assert_eq!(projectors_for(&files, model)[0].filename, expected);
+    }
+}
+
+#[test]
 fn groups_complete_shards_in_order_and_keeps_single_files() {
     let groups = complete_gguf_groups(vec![
         file("q4/model-00002-of-00002.gguf", 20),

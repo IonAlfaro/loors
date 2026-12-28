@@ -4,6 +4,19 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Downloading a vision model also downloads its projector (`mmproj`) when the repository has one, so it can see images without fetching a second file by hand. It shows as a download of its own.
+
+### Changed
+
+- The status line above the composer shows the Loors logo, its blades lighting up in turn, and says "Working…" instead of repeating the "Thinking…" of the reasoning above it.
+
+### Fixed
+
+- The Browser pane no longer shows the page cut off until the agent finishes: the page follows the size of the pane while the agent works, and a resize during another action is not lost.
+- Web pages of up to 8 MiB can be read (the limit was 2), and of a larger one the agent reads the first part instead of getting an error. Code in the page is no longer read as if it were text.
+
 ## [0.3.2] - 2026-12-24 — Faster long turns with local models
 
 ### Fixed
