@@ -4,6 +4,7 @@ import { invoke } from "../lib/bridge";
 import { formatDuration } from "../lib/formatDuration";
 import { useGraphStore } from "../store/useGraphStore";
 import { buildRunSteps, usageOutsideSteps, type RunStep, type StoredRunEvent, type UsageRow } from "../lib/runSteps";
+import { translator } from "../translations/translate.ts";
 
 interface RunRow {
   runId: string;
@@ -42,7 +43,7 @@ export function RunHistory({ onFocusNode }: { onFocusNode: (id: string) => void 
   const workflowName = useGraphStore((s) => s.workflowName);
   const nodes = useGraphStore((s) => s.nodes);
   const runStatus = useGraphStore((s) => s.runStatus);
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [runs, setRuns] = useState<RunRow[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [steps, setSteps] = useState<RunStep[] | null>(null);
@@ -90,10 +91,10 @@ export function RunHistory({ onFocusNode }: { onFocusNode: (id: string) => void 
     <div className="run-history">
       <div className="run-history-list">
         <button type="button" className="btn-secondary" onClick={() => void refresh()}>
-          <RefreshCw size={12} /> {L("Refresh", "Actualizar")}
+          <RefreshCw size={12} /> {L("Refresh")}
         </button>
         {error && <div className="hw-error">{error}</div>}
-        {runs?.length === 0 && <div className="hw-note">{L("This workflow has no runs yet.", "Este flujo aún no tiene ejecuciones.")}</div>}
+        {runs?.length === 0 && <div className="hw-note">{L("This workflow has no runs yet.")}</div>}
         {runs?.map((run) => (
           <button
             type="button"
@@ -110,16 +111,16 @@ export function RunHistory({ onFocusNode }: { onFocusNode: (id: string) => void 
         ))}
       </div>
       <div className="run-history-detail">
-        {!selected && <div className="hw-note">{L("Pick a run to see its steps.", "Elige una ejecución para ver sus pasos.")}</div>}
-        {selected && !steps && !error && <div className="hw-note">{L("Loading…", "Cargando…")}</div>}
+        {!selected && <div className="hw-note">{L("Pick a run to see its steps.")}</div>}
+        {selected && !steps && !error && <div className="hw-note">{L("Loading…")}</div>}
         {usage && (
           <div className="run-history-total">
-            {L("Tokens", "Tokens")}: {usage.promptTokens} → {usage.completionTokens}{cost(usage.costUsd)}
+            {L("Tokens")}: {usage.promptTokens} → {usage.completionTokens}{cost(usage.costUsd)}
           </div>
         )}
         {steps && usage && usageOutsideSteps(steps, usage.breakdown).map((row, index) => (
           <div key={`${row.nodeId}-${index}`} className="run-history-total">
-            {titleOf(row.nodeId)} ({L("inside parallel attempts or sub-steps", "dentro de intentos paralelos o subpasos")}):
+            {titleOf(row.nodeId)} ({L("inside parallel attempts or sub-steps")}):
             {" "}{row.promptTokens + row.completionTokens} tok{cost(row.costMicrousd / 1e6)}
           </div>
         ))}
@@ -134,17 +135,17 @@ export function RunHistory({ onFocusNode }: { onFocusNode: (id: string) => void 
               </small>
             </summary>
             <button type="button" className="btn-secondary" onClick={() => onFocusNode(step.nodeId)}>
-              {L("Show node", "Ver nodo")}
+              {L("Show node")}
             </button>
             {index > 0 && steps[index - 1].output && (
               <>
-                <h5>{L("Previous step's output", "Salida del paso anterior")} ({titleOf(steps[index - 1].nodeId)})</h5>
+                <h5>{L("Previous step's output")} ({titleOf(steps[index - 1].nodeId)})</h5>
                 <pre>{steps[index - 1].output}</pre>
               </>
             )}
-            <h5>{L("Output", "Salida")}</h5>
-            <pre>{step.output || L("(none recorded)", "(sin registro)")}</pre>
-            {step.truncated && <small>{L("Shortened.", "Recortada.")}</small>}
+            <h5>{L("Output")}</h5>
+            <pre>{step.output || L("(none recorded)")}</pre>
+            {step.truncated && <small>{L("Shortened.")}</small>}
           </details>
         ))}
       </div>

@@ -7,7 +7,7 @@ export function OutputSection({ ctx }: { ctx: InspectorCtx }) {
   return (
     <>
           <label className="field">
-            <span>{L("Output label", "Etiqueta de salida")}</span>
+            <span>{L("Output label")}</span>
             <input
               type="text"
               value={String(cfg.label ?? "")}

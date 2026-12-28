@@ -44,6 +44,7 @@ import { createHarnessTabsSlice } from "./harnessTabsSlice";
 import { createWorkflowIoSlice } from "./workflowIoSlice";
 import { createWorkflowLifecycleSlice } from "./workflowLifecycleSlice";
 import { createGraphCanvasSlice } from "./graphCanvasSlice";
+import { tr, type Locale } from "../translations/translate.ts";
 export type { HarnessTabState } from "./harnessRunState";
 
 const INITIAL_NODES: LoorsFlowNode[] = [
@@ -234,7 +235,7 @@ export interface GraphStoreState {
   pendingGate: HumanGatePrompt | null;
   customNodes: CustomNodeDef[];
   appMode: AppMode;
-  locale: "en" | "es";
+  locale: Locale;
   leftPanelOpen: boolean;
   rightPanelOpen: boolean;
   rightPanelTab: "inspector" | "architect";
@@ -248,7 +249,7 @@ export interface GraphStoreState {
   agentActiveTitle: string | null;
   activeModelPath: string;
   setAppMode: (mode: AppMode) => void;
-  setLocale: (locale: "en" | "es") => void;
+  setLocale: (locale: Locale) => void;
   setLeftPanelOpen: (open: boolean) => void;
   setRightPanelOpen: (open: boolean) => void;
   setActiveModelPath: (modelPath: string) => void;
@@ -462,9 +463,7 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
           saved_path: null,
           stage: "starting",
           message:
-            get().locale === "es"
-              ? `Iniciando descarga: ${filename}...`
-              : `Starting download: ${filename}...`,
+            tr(get().locale, "Starting download: {filename}...", { filename }),
           updatedAt: Date.now(),
         },
       },
@@ -493,9 +492,7 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
               saved_path: savedPath,
               stage: "done",
               message:
-                get().locale === "es"
-                  ? `Descargado: ${filename}`
-                  : `Downloaded: ${filename}`,
+                tr(get().locale, "Downloaded: {filename}", { filename }),
               updatedAt: Date.now(),
             },
           },

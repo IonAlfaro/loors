@@ -1,5 +1,6 @@
 import { type ReactNode } from "react";
 import { FileCode2, FileText, FolderSearch, Globe, Search, Terminal, Wrench } from "lucide-react";
+import { type Locale } from "../../translations/translate.ts";
 
 export interface ActivityToolItem {
   id: string;
@@ -75,10 +76,10 @@ export const TOOL_VERBS: Record<string, { en: [string, string]; es: [string, str
 export function getToolPresentation(
   name: string,
   isRunning: boolean,
-  locale: string,
+  locale: Locale,
 ): { verb: string; icon: ReactNode } {
   const s = 13;
-  const verb = (key: keyof typeof TOOL_VERBS) => TOOL_VERBS[key][locale === "es" ? "es" : "en"][isRunning ? 0 : 1];
+  const verb = (key: keyof typeof TOOL_VERBS) => TOOL_VERBS[key][locale][isRunning ? 0 : 1];
   switch (name) {
     case "read_file":
     case "read_skill":

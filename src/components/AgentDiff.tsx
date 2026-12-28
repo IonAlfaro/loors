@@ -2,6 +2,7 @@ import { useMemo, useRef } from "react";
 import { ChevronRight, ChevronsUpDown, FileCode2, GitCompareArrows } from "lucide-react";
 import hljs from "highlight.js/lib/common";
 import "./AgentDiff.css";
+import { tr, type Locale } from "../translations/translate.ts";
 
 const EXTENSION_LANGUAGES: Record<string, string> = {
   ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript",
@@ -99,10 +100,9 @@ function parseDiff(diff: string) {
   });
 }
 
-export function AgentDiff({ diff, locale, preview = false }: { diff: string; locale: string; preview?: boolean }) {
+export function AgentDiff({ diff, locale, preview = false }: { diff: string; locale: Locale; preview?: boolean }) {
   const files = useMemo(() => parseDiff(diff), [diff]);
   const viewerRef = useRef<HTMLDivElement>(null);
-  const spanish = locale === "es";
   const fileCount = files.filter((file) => file.path).length;
 
   function setAllFilesOpen(open: boolean) {
@@ -117,15 +117,15 @@ export function AgentDiff({ diff, locale, preview = false }: { diff: string; loc
         <div className="agent-diff-overview">
           <GitCompareArrows size={14} aria-hidden="true" />
           <span>
-            {fileCount} {spanish ? (fileCount === 1 ? "archivo modificado" : "archivos modificados") : (fileCount === 1 ? "changed file" : "changed files")}
+            {fileCount} {(fileCount === 1 ? tr(locale, "changed file") : tr(locale, "changed files"))}
           </span>
           {fileCount > 1 && (
             <div className="agent-diff-actions">
               <button type="button" className="btn-mini" onClick={() => setAllFilesOpen(false)}>
-                {spanish ? "Plegar todo" : "Collapse all"}
+                {tr(locale, "Collapse all")}
               </button>
               <button type="button" className="btn-mini" onClick={() => setAllFilesOpen(true)}>
-                {spanish ? "Expandir todo" : "Expand all"}
+                {tr(locale, "Expand all")}
               </button>
             </div>
           )}
@@ -137,7 +137,7 @@ export function AgentDiff({ diff, locale, preview = false }: { diff: string; loc
           <div
             className={`agent-diff-code${file.numbered ? " agent-diff-code--numbered" : ""}`}
             role="region"
-            aria-label={file.path || (spanish ? "Salida de Git" : "Git output")}
+            aria-label={file.path || (tr(locale, "Git output"))}
             tabIndex={0}
           >
             <div className="agent-diff-lines">
@@ -147,8 +147,8 @@ export function AgentDiff({ diff, locale, preview = false }: { diff: string; loc
                     <div className="agent-diff-gap">
                       <ChevronsUpDown size={14} aria-hidden="true" />
                       <span>
-                        {(row.count ?? 0).toLocaleString(spanish ? "es-ES" : "en-US")}{" "}
-                        {spanish ? (row.count === 1 ? "línea sin modificar" : "líneas sin modificar") : (row.count === 1 ? "unmodified line" : "unmodified lines")}
+                        {(row.count ?? 0).toLocaleString(locale === "es" ? "es-ES" : "en-US")}{" "}
+                        {(row.count === 1 ? tr(locale, "unmodified line") : tr(locale, "unmodified lines"))}
                       </span>
                       {row.text && <code>{row.text}</code>}
                     </div>
@@ -187,8 +187,8 @@ export function AgentDiff({ diff, locale, preview = false }: { diff: string; loc
               </span>
               {!preview && (file.added > 0 || file.removed > 0) && (
                 <span className="agent-diff-stats">
-                  <span aria-label={spanish ? `${file.added} líneas añadidas` : `${file.added} lines added`}>+{file.added}</span>
-                  <span aria-label={spanish ? `${file.removed} líneas eliminadas` : `${file.removed} lines removed`}>−{file.removed}</span>
+                  <span aria-label={tr(locale, "{added} lines added", { added: file.added })}>+{file.added}</span>
+                  <span aria-label={tr(locale, "{removed} lines removed", { removed: file.removed })}>−{file.removed}</span>
                 </span>
               )}
             </summary>

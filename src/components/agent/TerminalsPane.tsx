@@ -2,15 +2,16 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight, Square, X } from "lucide-react";
 import { invoke } from "../../lib/bridge";
 import type { BgTask } from "./backgroundTasks";
+import { tr, type Locale } from "../../translations/translate.ts";
 
 /** Colour and cursor sequences; the pane shows plain text. */
 // eslint-disable-next-line no-control-regex -- matching the escape character is the point
 const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*\u0007|[@-_])/g;
 const STDERR = "[stderr] ";
 
-function TerminalCard({ task, es, onStop, onDismiss }: {
+function TerminalCard({ task, locale, onStop, onDismiss }: {
   task: BgTask;
-  es: boolean;
+  locale: Locale;
   onStop: () => void;
   onDismiss: () => void;
 }) {
@@ -25,8 +26,8 @@ function TerminalCard({ task, es, onStop, onDismiss }: {
 
   const state = task.running ? "is-running" : task.exitCode === 0 ? "is-ok" : "is-failed";
   const status = task.running
-    ? (es ? "en marcha" : "running")
-    : task.exitCode === null ? (es ? "detenido" : "stopped") : `exit ${task.exitCode}`;
+    ? (tr(locale, "running"))
+    : task.exitCode === null ? (tr(locale, "stopped")) : `exit ${task.exitCode}`;
   const lines = task.output ? task.output.replace(ANSI, "").split("\n") : [];
 
   return (
@@ -39,11 +40,11 @@ function TerminalCard({ task, es, onStop, onDismiss }: {
         </button>
         <span className="terminal-meta tabular-nums">{status} · {task.elapsedSecs}s</span>
         {task.running ? (
-          <button type="button" className="terminal-action" title={es ? "Detener" : "Stop"} aria-label={es ? "Detener" : "Stop"} onClick={onStop}>
+          <button type="button" className="terminal-action" title={tr(locale, "Stop")} aria-label={tr(locale, "Stop")} onClick={onStop}>
             <Square size={11} />
           </button>
         ) : (
-          <button type="button" className="terminal-action" title={es ? "Quitar de la lista" : "Remove from the list"} aria-label={es ? "Quitar de la lista" : "Remove from the list"} onClick={onDismiss}>
+          <button type="button" className="terminal-action" title={tr(locale, "Remove from the list")} aria-label={tr(locale, "Remove from the list")} onClick={onDismiss}>
             <X size={12} />
           </button>
         )}
@@ -69,8 +70,7 @@ function TerminalCard({ task, es, onStop, onDismiss }: {
 }
 
 /** The commands the agent left running in the background, with their output. */
-export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale: string }) {
-  const es = locale === "es";
+export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale: Locale }) {
   const [tasks, setTasks] = useState<BgTask[]>([]);
 
   useEffect(() => {
@@ -98,7 +98,7 @@ export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale
   if (tasks.length === 0) {
     return (
       <div className="workbench-pane terminals-empty">
-        {es ? "El agente no ha dejado ningún comando en segundo plano." : "The agent has not left any command running in the background."}
+        {tr(locale, "The agent has not left any command running in the background.")}
       </div>
     );
   }
@@ -106,14 +106,14 @@ export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale
     <div className="workbench-pane terminals-pane">
       {tasks.some((task) => !task.running) && (
         <button type="button" className="btn-mini terminals-clear" onClick={() => dismiss(null)}>
-          {es ? "Limpiar terminados" : "Clear finished"}
+          {tr(locale, "Clear finished")}
         </button>
       )}
       {[...tasks].reverse().map((task) => (
         <TerminalCard
           key={task.id}
           task={task}
-          es={es}
+          locale={locale}
           onStop={() => void invoke("stop_bg_task", { sessionId, taskId: task.id })}
           onDismiss={() => dismiss(task.id)}
         />

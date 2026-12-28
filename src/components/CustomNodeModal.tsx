@@ -6,6 +6,7 @@ import { useI18n } from "../i18n";
 import { freeName } from "../lib/freeName";
 import { useGraphStore } from "../store/useGraphStore";
 import type { CustomFieldDef, CustomNodeDef } from "../types/graph";
+import { translator } from "../translations/translate.ts";
 
 
 interface CustomNodeModalProps {
@@ -24,20 +25,17 @@ export function CustomNodeModal({
   onCreated,
 }: CustomNodeModalProps) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
 
-  const [label, setLabel] = useState(() => L("My Custom Node", "Mi Nodo Custom"));
+  const [label, setLabel] = useState(() => L("My Custom Node"));
   const [description, setDescription] = useState(() =>
-    L("Runs a custom step", "Ejecuta un paso personalizado")
+    L("Runs a custom step")
   );
   const [accent, setAccent] = useState("#f472b6");
   const [runner, setRunner] = useState<"shell" | "prompt" | "http">("shell");
   const [commandTemplate, setCommandTemplate] = useState("echo {{message}}");
   const [promptTemplate, setPromptTemplate] = useState(() =>
-    L(
-      "Analyze the following diff and suggest improvements:\n{{git_diff}}\nExtra: {{criteria}}",
-      "Analiza el siguiente diff y responde con mejoras:\n{{git_diff}}\nExtra: {{criterio}}"
-    )
+    L("Analyze the following diff and suggest improvements:\n{{git_diff}}\nExtra: {{criteria}}")
   );
   const [httpMethod, setHttpMethod] = useState("POST");
   const [httpUrl, setHttpUrl] = useState("https://hooks.example.com/notify");
@@ -53,9 +51,9 @@ export function CustomNodeModal({
     if (!open) return;
     setError(null);
     if (initialDef) {
-      setLabel(initialDef.label || L("My Custom Node", "Mi Nodo Custom"));
+      setLabel(initialDef.label || L("My Custom Node"));
       setDescription(
-        initialDef.description || L("Runs a custom step", "Ejecuta un paso personalizado")
+        initialDef.description || L("Runs a custom step")
       );
       setAccent(initialDef.accent || "#f472b6");
       setRunner(initialDef.runner || "shell");
@@ -71,16 +69,13 @@ export function CustomNodeModal({
           : []
       );
     } else {
-      setLabel(L("My Custom Node", "Mi Nodo Custom"));
-      setDescription(L("Runs a custom step", "Ejecuta un paso personalizado"));
+      setLabel(L("My Custom Node"));
+      setDescription(L("Runs a custom step"));
       setAccent("#f472b6");
       setRunner("shell");
       setCommandTemplate("echo {{message}}");
       setPromptTemplate(
-        L(
-          "Analyze the following diff and suggest improvements:\n{{git_diff}}\nExtra: {{criteria}}",
-          "Analiza el siguiente diff y responde con mejoras:\n{{git_diff}}\nExtra: {{criterio}}"
-        )
+        L("Analyze the following diff and suggest improvements:\n{{git_diff}}\nExtra: {{criteria}}")
       );
       setHttpMethod("POST");
       setHttpUrl("https://hooks.example.com/notify");
@@ -89,9 +84,9 @@ export function CustomNodeModal({
       setFields([
         {
           key: "message",
-          label: L("Message", "Mensaje"),
+          label: L("Message"),
           fieldType: "text",
-          defaultValue: L("Hello from Loors", "Hola desde Loors"),
+          defaultValue: L("Hello from Loors"),
         },
       ]);
     }
@@ -105,7 +100,7 @@ export function CustomNodeModal({
       ...fields,
       {
         key: `field_${fields.length + 1}`,
-        label: L(`Field ${fields.length + 1}`, `Campo ${fields.length + 1}`),
+        label: L("Field {value}", { value: fields.length + 1 }),
         fieldType: "text",
         defaultValue: "",
       },
@@ -159,10 +154,7 @@ export function CustomNodeModal({
       setError(
         typeof err === "string"
           ? err
-          : L(
-              "Run Loors in desktop mode (Tauri) to save custom nodes to disk.",
-              "Ejecuta Loors en modo escritorio (Tauri) para guardar nodos custom en disco."
-            )
+          : L("Run Loors in desktop mode (Tauri) to save custom nodes to disk.")
       );
     } finally {
       setSaving(false);
@@ -170,15 +162,15 @@ export function CustomNodeModal({
   };
 
   return (
-    <ModalBackdrop label={L("Custom node", "Nodo personalizado")} onClose={onClose}>
+    <ModalBackdrop label={L("Custom node")} onClose={onClose}>
       <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <div className="modal-title">
             <Wrench size={18} style={{ color: accent }} />
             <span>
               {initialDef?.id
-                ? L("Edit Custom Node", "Editar Nodo Personalizado")
-                : L("Create Custom Node", "Crear Nodo Personalizado")}
+                ? L("Edit Custom Node")
+                : L("Create Custom Node")}
             </span>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}>
@@ -189,7 +181,7 @@ export function CustomNodeModal({
         <div className="modal-body">
           <div className="two-col">
             <label className="field">
-              <span>{L("Node name", "Nombre del nodo")}</span>
+              <span>{L("Node name")}</span>
               <input
                 type="text"
                 value={label}
@@ -197,7 +189,7 @@ export function CustomNodeModal({
               />
             </label>
             <div className="field">
-              <span>{L("Color", "Color")}</span>
+              <span>{L("Color")}</span>
               <div className="color-row">
                 {ACCENT_PRESETS.map((c) => (
                   <button
@@ -213,7 +205,7 @@ export function CustomNodeModal({
           </div>
 
           <label className="field">
-            <span>{L("Description", "Descripción")}</span>
+            <span>{L("Description")}</span>
             <input
               type="text"
               value={description}
@@ -222,7 +214,7 @@ export function CustomNodeModal({
           </label>
 
           <label className="field">
-            <span>{L("Execution type (Runner)", "Tipo de ejecución (Runner)")}</span>
+            <span>{L("Execution type (Runner)")}</span>
             <select
               value={runner}
               onChange={(e) =>
@@ -230,22 +222,13 @@ export function CustomNodeModal({
               }
             >
               <option value="shell">
-                {L(
-                  "Script / CLI (PowerShell, Python, Node, adb...)",
-                  "Script / CLI (PowerShell, Python, Node, adb...)"
-                )}
+                {L("Script / CLI (PowerShell, Python, Node, adb...)")}
               </option>
               <option value="prompt">
-                {L(
-                  "Agent Preset (reusable prompt with local/cloud model)",
-                  "Agent Preset (prompt reutilizable con modelo local/cloud)"
-                )}
+                {L("Agent Preset (reusable prompt with local/cloud model)")}
               </option>
               <option value="http">
-                {L(
-                  "HTTP / Webhook Preset (Slack, GitHub, Jira...)",
-                  "HTTP / Webhook Preset (Slack, GitHub, Jira...)"
-                )}
+                {L("HTTP / Webhook Preset (Slack, GitHub, Jira...)")}
               </option>
             </select>
           </label>
@@ -253,10 +236,7 @@ export function CustomNodeModal({
           {runner === "shell" && (
             <label className="field">
               <span>
-                {L(
-                  "Command template (use {{your_field}}, {{stderr}}, {{git_diff}})",
-                  "Plantilla de comando (usa {{tu_campo}}, {{stderr}}, {{git_diff}})"
-                )}
+                {L("Command template (use {{your_field}}, {{stderr}}, {{git_diff}})")}
               </span>
               <input
                 type="text"
@@ -269,10 +249,7 @@ export function CustomNodeModal({
           {runner === "prompt" && (
             <label className="field">
               <span>
-                {L(
-                  "Prompt template (use {{your_field}} and context variables)",
-                  "Plantilla de prompt (usa {{tu_campo}} y variables del contexto)"
-                )}
+                {L("Prompt template (use {{your_field}} and context variables)")}
               </span>
               <textarea
                 rows={4}
@@ -286,7 +263,7 @@ export function CustomNodeModal({
             <>
               <div className="two-col">
                 <label className="field">
-                  <span>{L("Method", "Método")}</span>
+                  <span>{L("Method")}</span>
                   <select
                     value={httpMethod}
                     onChange={(e) => setHttpMethod(e.target.value)}
@@ -328,11 +305,11 @@ export function CustomNodeModal({
           <div className="installed-list">
             <div className="section-head">
               <div className="panel-title">
-                {L("Editable Inspector fields", "Campos editables en el Inspector")}
+                {L("Editable Inspector fields")}
               </div>
               <button type="button" className="btn-secondary" onClick={addField}>
                 <Plus size={14} />
-                <span>{L("Add field", "Añadir campo")}</span>
+                <span>{L("Add field")}</span>
               </button>
             </div>
             {fields.map((f, idx) => (
@@ -345,7 +322,7 @@ export function CustomNodeModal({
                 />
                 <input
                   type="text"
-                  placeholder={L("Label", "Etiqueta")}
+                  placeholder={L("Label")}
                   value={f.label}
                   onChange={(e) => updateField(idx, { label: e.target.value })}
                 />
@@ -357,9 +334,9 @@ export function CustomNodeModal({
                     })
                   }
                 >
-                  <option value="text">{L("Text", "Texto")}</option>
-                  <option value="textarea">{L("Multiline", "Multilínea")}</option>
-                  <option value="number">{L("Number", "Número")}</option>
+                  <option value="text">{L("Text")}</option>
+                  <option value="textarea">{L("Multiline")}</option>
+                  <option value="number">{L("Number")}</option>
                 </select>
                 <input
                   type="text"
@@ -384,7 +361,7 @@ export function CustomNodeModal({
 
           <div className="modal-footer">
             <button type="button" className="btn-secondary" onClick={onClose}>
-              {L("Cancel", "Cancelar")}
+              {L("Cancel")}
             </button>
             <button
               type="button"
@@ -394,8 +371,8 @@ export function CustomNodeModal({
             >
               <span>
                 {saving
-                  ? L("Saving…", "Guardando…")
-                  : L("Save Custom Node", "Guardar Nodo Custom")}
+                  ? L("Saving…")
+                  : L("Save Custom Node")}
               </span>
             </button>
           </div>

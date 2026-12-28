@@ -9,20 +9,20 @@ export function MemoryFileSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("Mode", "Modo")}</span>
+              <span>{L("Mode")}</span>
               <select
                 value={String(cfg.mode ?? "read")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { mode: e.target.value })
                 }
               >
-                <option value="read">{L("Read file into {{memory}}", "Leer archivo en {{memory}}")}</option>
-                <option value="append">{L("Append entry (append)", "Añadir entrada (append)")}</option>
-                <option value="write">{L("Overwrite file (write)", "Sobrescribir archivo (write)")}</option>
+                <option value="read">{L("Read file into {{memory}}")}</option>
+                <option value="append">{L("Append entry (append)")}</option>
+                <option value="write">{L("Overwrite file (write)")}</option>
               </select>
             </label>
             <label className="field">
-              <span>{L("Relative path in workspace", "Ruta relativa en el workspace")}</span>
+              <span>{L("Relative path in workspace")}</span>
               <input
                 type="text"
                 value={String(cfg.filePath ?? "")}
@@ -32,7 +32,7 @@ export function MemoryFileSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Template (for append / write)", "Plantilla (para append / write)")}</span>
+              <span>{L("Template (for append / write)")}</span>
               <textarea
                 rows={4}
                 value={String(cfg.template ?? "")}
@@ -42,9 +42,9 @@ export function MemoryFileSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <WorkspaceField
-              label={L("Workspace override (optional, multi-project)", "Workspace override (opcional, multi-proyecto)")}
+              label={L("Workspace override (optional, multi-project)")}
               value={String(cfg.workspace ?? "")}
-              placeholder={L("Empty = inherit from Task Input", "Vacío = heredar de Task Input")}
+              placeholder={L("Empty = inherit from Task Input")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
           </>

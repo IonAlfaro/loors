@@ -5,6 +5,7 @@ import { isResourceKind } from "../../types/graph";
 import { useGraphStore } from "../../store/useGraphStore";
 import { useI18n } from "../../i18n";
 import { DataPicker } from "./DataPicker";
+import { tr, type Text } from "../../translations/translate.ts";
 
 
 export const TEMPLATE_VARS = [
@@ -47,14 +48,14 @@ export function VarInserter({
     <>
     <DataPicker onPick={(name) => onInsert(`{{${name}}}`)} />
     <details className="var-details">
-      <summary>{locale === "es" ? "Insertar variable" : "Insert variable"}</summary>
+      <summary>{tr(locale, "Insert variable")}</summary>
     <div className="var-bar">
       {TEMPLATE_VARS.map((v) => (
         <button
           key={v}
           type="button"
           className="var-chip"
-          title={locale === "es" ? `Insertar ${v}` : `Insert ${v}`}
+          title={tr(locale, "Insert {v}", { v })}
           onClick={() => onInsert(v)}
         >
           +{v.replace(/[{}]/g, "")}
@@ -70,9 +71,7 @@ export function VarInserter({
             type="button"
             className="var-chip var-chip-node"
             title={
-              locale === "es"
-                ? `Insertar salida de "${n.data.title}" ({{node:${n.id}}})`
-                : `Insert output from "${n.data.title}" ({{node:${n.id}}})`
+              tr(locale, "Insert output from \"{title}\" ({{node:{id}}})", { title: n.data.title, id: n.id })
             }
             onClick={() => onInsert(`{{node:${n.id}}}`)}
           >
@@ -86,10 +85,9 @@ export function VarInserter({
   );
 }
 
-export const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: string; label: string }[] }[] = [
+export const TOOL_GROUPS: { title: Text; tools: { id: string; label: string }[] }[] = [
   {
-    titleEn: "Code & Files",
-    titleEs: "Código y Archivos",
+    title: "Code & Files",
     tools: [
       { id: "read_file", label: "read_file" },
       { id: "compare_documents", label: "compare_documents" },
@@ -103,8 +101,7 @@ export const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: strin
     ],
   },
   {
-    titleEn: "Search & Git",
-    titleEs: "Búsqueda y Git",
+    title: "Search & Git",
     tools: [
       { id: "list_files", label: "list_files" },
       { id: "find_files", label: "find_files" },
@@ -113,13 +110,11 @@ export const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: strin
     ],
   },
   {
-    titleEn: "Terminal",
-    titleEs: "Terminal",
+    title: "Terminal",
     tools: [{ id: "run_cmd", label: "run_cmd" }],
   },
   {
-    titleEn: "Web & Browser",
-    titleEs: "Web y Navegador",
+    title: "Web & Browser",
     tools: [
       { id: "web_search", label: "web_search" },
       { id: "fetch_url", label: "fetch_url" },
@@ -127,21 +122,18 @@ export const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: strin
     ],
   },
   {
-    titleEn: "Research notebook",
-    titleEs: "Cuaderno de investigación",
+    title: "Research notebook",
     tools: [
       { id: "research_record", label: "research_record" },
       { id: "research_recall", label: "research_recall" },
     ],
   },
   {
-    titleEn: "Computation",
-    titleEs: "Cálculo",
+    title: "Computation",
     tools: [{ id: "python_exec", label: "python_exec" }],
   },
   {
-    titleEn: "Security & Reverse Engineering (Ghidra / Binary / Debug)",
-    titleEs: "Ingeniería Pro y Ciberseguridad (Ghidra / Binary / Debug)",
+    title: "Security & Reverse Engineering (Ghidra / Binary / Debug)",
     tools: [
       { id: "binary_inspect", label: "binary_inspect" },
       { id: "code_symbols", label: "code_symbols" },
@@ -151,8 +143,7 @@ export const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: strin
     ],
   },
   {
-    titleEn: "Data & Sandbox (SQL / Docker)",
-    titleEs: "Datos y Sandbox (SQL / Docker)",
+    title: "Data & Sandbox (SQL / Docker)",
     tools: [
       { id: "sql_query", label: "sql_query" },
       { id: "docker_exec", label: "docker_exec" },
@@ -247,8 +238,8 @@ export function WorkspaceField({
           type="button"
           className="btn-secondary"
           style={{ padding: "0 8px", flexShrink: 0 }}
-          title={locale === "es" ? "Elegir carpeta…" : "Choose folder…"}
-          aria-label={locale === "es" ? "Elegir carpeta" : "Choose folder"}
+          title={tr(locale, "Choose folder…")}
+          aria-label={tr(locale, "Choose folder")}
           onClick={handlePick}
         >
           <FolderOpen size={14} />

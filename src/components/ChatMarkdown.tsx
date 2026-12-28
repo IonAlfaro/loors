@@ -10,6 +10,7 @@ import { useI18n } from "../i18n";
 import { mentionedPath } from "../lib/filePaths";
 import { useFileOpener } from "./agent/fileOpener";
 import { settlePartialBlock, splitMarkdownBlocks } from "../lib/streamMarkdown";
+import { tr } from "../translations/translate.ts";
 
 let diagramSequence = 0;
 function MermaidDiagram({ source }: { source: string }) {
@@ -51,7 +52,7 @@ function CodeBlock({ lang, code, highlighted }: { lang: string; code: string; hi
         <span className="md-code-lang">{lang || "code"}</span>
         <div className="u-row-6 u-items-center">
           <button type="button" className="md-code-copy" aria-pressed={wrap} onClick={() => setWrap((value) => !value)}>
-            {locale === "es" ? "Ajustar líneas" : "Wrap lines"}
+            {tr(locale, "Wrap lines")}
           </button>
           <button type="button" className="md-code-copy" onClick={async () => {
             try {
@@ -61,7 +62,7 @@ function CodeBlock({ lang, code, highlighted }: { lang: string; code: string; hi
             } catch { setCopied(false); }
           }}>
             {copied ? <Check size={12} /> : <Copy size={12} />}
-            <span>{copied ? (locale === "es" ? "Copiado" : "Copied") : (locale === "es" ? "Copiar" : "Copy")}</span>
+            <span>{copied ? (tr(locale, "Copied")) : (tr(locale, "Copy"))}</span>
           </button>
         </div>
       </div>
@@ -80,7 +81,7 @@ function InlineCode({ value, children }: { value: string; children: ReactNode })
   const file = opener && mentionedPath(value, opener.workspace);
   if (!file) return <code className="md-inline-code">{children}</code>;
   return (
-    <button type="button" className="md-file-link" title={locale === "es" ? `Abrir ${file}` : `Open ${file}`} onClick={() => opener.open(file)}>
+    <button type="button" className="md-file-link" title={tr(locale, "Open {file}", { file })} onClick={() => opener.open(file)}>
       <code className="md-inline-code">{children}</code>
     </button>
   );

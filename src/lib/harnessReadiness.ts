@@ -1,3 +1,4 @@
+import type { Locale } from "../translations/translate.ts";
 import {
   validateGraphBeforeRun,
   type GraphValidationIssue,
@@ -24,7 +25,7 @@ export interface HarnessReadiness {
 export function getHarnessReadiness(
   nodes: LoorsFlowNode[],
   edges: LoorsFlowEdge[],
-  locale: "en" | "es" = "en",
+  locale: Locale = "en",
 ): HarnessReadiness {
   const issues = validateGraphBeforeRun(nodes, edges, locale);
   const taskNode = nodes.find((item) => item.data.kind === "task_input");

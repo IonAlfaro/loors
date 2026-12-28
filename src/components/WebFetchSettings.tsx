@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "../lib/bridge";
 import { useI18n } from "../i18n";
+import { tr } from "../translations/translate.ts";
 
 type Settings = { userAgent: string; headers: string };
 
@@ -8,7 +9,6 @@ const BUILT_IN_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/53
 
 export function WebFetchSettings({ onNotice }: { onNotice: (message: string) => void }) {
   const { locale } = useI18n();
-  const es = locale === "es";
   const [saved, setSaved] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Settings>({ userAgent: "", headers: "" });
   const [busy, setBusy] = useState(false);
@@ -21,7 +21,7 @@ export function WebFetchSettings({ onNotice }: { onNotice: (message: string) => 
       .catch(() => setLoadFailed(true));
   }, []);
 
-  if (loadFailed) return <p role="alert">{es ? "No se pudieron cargar los ajustes de lectura web." : "Could not load web fetch settings."}</p>;
+  if (loadFailed) return <p role="alert">{tr(locale, "Could not load web fetch settings.")}</p>;
   if (saved === null) return null;
   const dirty = draft.userAgent !== saved.userAgent || draft.headers !== saved.headers;
 
@@ -31,7 +31,7 @@ export function WebFetchSettings({ onNotice }: { onNotice: (message: string) => 
       await invoke("set_web_fetch_settings", { settings: next });
       setSaved(next);
       setDraft(next);
-      onNotice(es ? "Ajustes de lectura web guardados." : "Web fetch settings saved.");
+      onNotice(tr(locale, "Web fetch settings saved."));
     } catch (err) {
       onNotice(String(err));
     } finally {
@@ -41,11 +41,9 @@ export function WebFetchSettings({ onNotice }: { onNotice: (message: string) => 
 
   return (
     <div className="settings-group settings-preference-row web-fetch-settings">
-      <div className="settings-group-title">{es ? "Lectura de páginas web del agente" : "Agent web page requests"}</div>
+      <div className="settings-group-title">{tr(locale, "Agent web page requests")}</div>
       <small className="context-hint">
-        {es
-          ? "Identidad que usa la herramienta de lectura de URLs. Algunos sitios devuelven 403 a clientes automáticos. Se aplica a la siguiente petición."
-          : "Identity used by the URL-reading tool. Some sites return 403 to automated clients. Applies to the next request."}
+        {tr(locale, "Identity used by the URL-reading tool. Some sites return 403 to automated clients. Applies to the next request.")}
       </small>
       <label>
         <span>User-Agent</span>
@@ -60,7 +58,7 @@ export function WebFetchSettings({ onNotice }: { onNotice: (message: string) => 
         />
       </label>
       <label>
-        <span>{es ? "Cabeceras para todos los sitios (Accept y Accept-Language, una por línea)" : "Headers for all sites (Accept and Accept-Language, one per line)"}</span>
+        <span>{tr(locale, "Headers for all sites (Accept and Accept-Language, one per line)")}</span>
         <textarea
           rows={3}
           value={draft.headers}
@@ -74,10 +72,10 @@ export function WebFetchSettings({ onNotice }: { onNotice: (message: string) => 
       <div className="web-fetch-actions">
         <button type="button" className="btn-secondary btn-xs" disabled={busy || (!saved.userAgent && !saved.headers && !dirty)}
           onClick={() => void save({ userAgent: "", headers: "" })}>
-          {es ? "Restaurar valores" : "Reset to defaults"}
+          {tr(locale, "Reset to defaults")}
         </button>
         <button type="button" className="btn-secondary btn-xs" disabled={busy || !dirty} onClick={() => void save(draft)}>
-          {es ? "Guardar" : "Save"}
+          {tr(locale, "Save")}
         </button>
       </div>
     </div>

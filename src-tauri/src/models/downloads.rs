@@ -97,7 +97,7 @@ impl ModelDownloadManager {
                     speed_bps: None,
                     saved_path: None,
                     stage: "starting".into(),
-                    message: format!("Conectando con Hugging Face para descargar {filename}..."),
+                    message: format!("Connecting to Hugging Face to download {filename}..."),
                 },
             },
         );

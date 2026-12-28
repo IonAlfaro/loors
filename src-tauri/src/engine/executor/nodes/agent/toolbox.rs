@@ -96,7 +96,7 @@ impl AgentToolbox {
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "name": { "type": "string", "description": "Nombre exacto de la skill" }
+                            "name": { "type": "string", "description": "Exact name of the skill" }
                         },
                         "required": ["name"]
                     }

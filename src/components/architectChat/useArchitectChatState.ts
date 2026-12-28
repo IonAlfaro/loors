@@ -6,6 +6,7 @@ import { useGraphStore } from "../../store/useGraphStore";
 import { getNodeDescription, getNodeGuide, getNodeLabel, useI18n } from "../../i18n";
 import { applyGraphPatch, parseGraphPatch, parseWorkflowJson, summarizeGraphPatch, workflowRevision, type CloudProviderConfig, type LocalModelFile, type LoorsGraphPatch, type LoorsWorkflowFile } from "../../types/graph";
 import { type ActivityToolItem, type QueuedMessageItem } from "../ChatActivity";
+import { tr, translator } from "../../translations/translate.ts";
 
 export interface ChatMsg {
   id: string;
@@ -345,7 +346,7 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
         setPendingAttachments((prev) => Array.from(new Set([...prev, ...stagedPaths])));
       }
     } catch (err) {
-      setError(locale === "es" ? `Error adjuntando archivo: ${String(err)}` : `Couldn't attach the file: ${String(err)}`);
+      setError(tr(locale, "Couldn't attach the file: {err}", { err: String(err) }));
     } finally {
       setStagingFiles(false);
     }
@@ -468,7 +469,7 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
               id: `a-${Date.now()}`,
               tabId,
               role: "assistant",
-              content: locale === "es" ? "Generación detenida por el usuario." : "Generation stopped by the user.",
+              content: tr(locale, "Generation stopped by the user."),
               thinking: streamThinkingRef.current || undefined,
               toolCalls:
                 streamToolsRef.current.length > 0 ? [...streamToolsRef.current] : undefined,
@@ -502,22 +503,18 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     const revision = workflowRevision(current);
     setError(null);
     if (state.activeHarnessTabId !== message.tabId || state.runStatus === "running") {
-      setError(locale === "es"
-        ? "Abre la pestaña original y detén cualquier ejecución antes de cambiar el flujo de trabajo."
-        : "Open the original tab and stop any run before changing the workflow.");
+      setError(tr(locale, "Open the original tab and stop any run before changing the workflow."));
       return;
     }
     const applied = message.applied;
     if (undo && applied) {
       if (revision !== applied.revision) {
-        setError(locale === "es"
-          ? "El flujo de trabajo cambió después de aplicar la propuesta. Deshacer reemplazaría esas ediciones."
-          : "The workflow changed after the proposal was applied. Undo would replace those edits.");
+        setError(tr(locale, "The workflow changed after the proposal was applied. Undo would replace those edits."));
         return;
       }
       onApplyGraph(applied.workflow, {
         isPatch: Boolean(message.patch),
-        summary: locale === "es" ? "Cambios deshechos" : "Changes reverted",
+        summary: tr(locale, "Changes reverted"),
         restore: applied,
       });
       setMessages((prev) => prev.map((item) => item.id === message.id ? { ...item, applied: undefined } : item));
@@ -525,9 +522,7 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     }
     if (applied) return;
     if (revision !== message.baseRevision) {
-      setError(locale === "es"
-        ? "El flujo de trabajo cambió desde que se pidió la propuesta. Pide una nueva propuesta para el grafo actual."
-        : "The workflow changed since this proposal was requested. Ask for a new proposal for the current graph.");
+      setError(tr(locale, "The workflow changed since this proposal was requested. Ask for a new proposal for the current graph."));
       return;
     }
     const workflow = message.patch ? applyGraphPatch(current, message.patch) : message.workflow;
@@ -561,25 +556,17 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
       list.length > 0 ? list.map((p) => `${p.id} (${p.kind})`).join(", ") : "—";
     const reference = [
       `kind: ${kind}`,
-      `${locale === "es" ? "descripción" : "description"}: ${getNodeDescription(kind, locale)}`,
-      `${locale === "es" ? "guía" : "guide"}: ${getNodeGuide(kind, locale) || "—"}`,
+      `${tr(locale, "description")}: ${getNodeDescription(kind, locale)}`,
+      `${tr(locale, "guide")}: ${getNodeGuide(kind, locale) || "—"}`,
       `inputs: ${ports(bp.inputs)}`,
       `outputs: ${ports(bp.outputs)}`,
       `defaultConfig: ${JSON.stringify(bp.defaultConfig)}`,
     ].join("\n");
-    return locale === "es"
-      ? `Explícame el nodo «${label}»: qué es, para qué sirve, cómo se configura, cómo se conectan sus puertos y un ejemplo breve de uso en un flujo de trabajo. No modifiques el grafo.
-
-Referencia del nodo:
-${reference}`
-      : `Explain the "${label}" node: what it is, what it's for, how to configure it, how its ports connect, and a short example of using it in a workflow. Don't modify the graph.
-
-Node reference:
-${reference}`;
+    return tr(locale, "Explain the \"{label}\" node: what it is, what it's for, how to configure it, how its ports connect, and a short example of using it in a workflow. Don't modify the graph.\n\nNode reference:\n{reference}", { label, reference });
   };
 
   sendPromptRef.current = (text: string) => sendPrompt(text);
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
 
 
   const streamThinkOpen = expandedThinking["__stream__"] ?? false;

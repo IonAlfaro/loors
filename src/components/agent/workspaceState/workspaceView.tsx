@@ -6,6 +6,7 @@ import { useAgentContextMeter } from "../useAgentContextMeter";
 import type { AgentWorkspaceCore } from "./workspaceCore";
 import type { AgentWorkspaceSessions } from "./workspaceSessions";
 import type { AgentWorkspaceTurns } from "./workspaceTurns";
+import { tr } from "../../../translations/translate.ts";
 
 export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceSessions & AgentWorkspaceTurns) {
   const {
@@ -147,7 +148,7 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
       });
       if (current()) setSelectedPreviewContent(content);
     } catch (err) {
-      if (current()) setSelectedPreviewContent(`${locale === "es" ? "Error leyendo archivo" : "Error reading file"}: ${String(err)}`);
+      if (current()) setSelectedPreviewContent(`${tr(locale, "Error reading file")}: ${String(err)}`);
     }
   };
 

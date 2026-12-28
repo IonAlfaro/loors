@@ -262,7 +262,7 @@ pub async fn compare_documents_in_workspace(
     let a_trim = path_a.trim();
     let b_trim = path_b.trim();
     if a_trim.is_empty() || b_trim.is_empty() {
-        return Err("Debes indicar ambas rutas (path_a y path_b) para comparar documentos.".into());
+        return Err("Give both paths (path_a and path_b) to compare documents.".into());
     }
     let abs_a = crate::tools::resolve_safe_path(workspace, a_trim)?;
     let abs_b = crate::tools::resolve_safe_path(workspace, b_trim)?;

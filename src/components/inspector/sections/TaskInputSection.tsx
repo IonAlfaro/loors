@@ -3,6 +3,7 @@ import { ArrowUpRight } from "lucide-react";
 
 import { WorkspaceField } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
+import { tr } from "../../../translations/translate.ts";
 
 export function TaskInputSection({ ctx }: { ctx: InspectorCtx }) {
   const { locale, L, updateNodeConfig, modelNode, jumpToNode, cfg, fieldWarning, node } = ctx;
@@ -10,14 +11,14 @@ export function TaskInputSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <WorkspaceField
-              label={L("Project folder", "Carpeta del proyecto")}
+              label={L("Project folder")}
               value={String(cfg.workspace ?? "")}
-              placeholder={L("e.g. ~/projects/my-app", "Ej: ~/proyectos/mi-app")}
+              placeholder={L("e.g. ~/projects/my-app")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
             {fieldWarning("workspace", "Choose a valid project folder.")}
             <label className="field">
-              <span>{L("What should the agent do?", "¿Qué debe hacer el agente?")}</span>
+              <span>{L("What should the agent do?")}</span>
               <textarea
                 rows={5}
                 value={String(cfg.prompt ?? "")}
@@ -27,19 +28,19 @@ export function TaskInputSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Files to keep from this run", "Archivos a conservar de este run")}</span>
+              <span>{L("Files to keep from this run")}</span>
               <textarea
                 rows={2}
                 placeholder="report.pdf, out/*.csv"
                 value={String(cfg.artifacts ?? "")}
                 onChange={(e) => updateNodeConfig(node.id, { artifacts: e.target.value })}
               />
-              <small>{L("Paths inside the project folder; * works in the file name. Files the run creates or changes can be downloaded from the Inbox.", "Rutas dentro de la carpeta del proyecto; * vale en el nombre. Los archivos que el run cree o cambie se descargan desde la Bandeja.")}</small>
+              <small>{L("Paths inside the project folder; * works in the file name. Files the run creates or changes can be downloaded from the Inbox.")}</small>
             </label>
             <details className="inspector-disclosure">
-              <summary>{L("Publish for operators", "Publicar para operadores")}</summary>
+              <summary>{L("Publish for operators")}</summary>
               <label className="field">
-                <span>{L("Operators can launch this workflow from the Inbox", "Los operadores pueden lanzar este flujo desde la Bandeja")}</span>
+                <span>{L("Operators can launch this workflow from the Inbox")}</span>
                 <input
                   type="checkbox"
                   checked={cfg.publishedForOperators === true}
@@ -47,7 +48,7 @@ export function TaskInputSection({ ctx }: { ctx: InspectorCtx }) {
                 />
               </label>
               <label className="field">
-                <span>{L("Description", "Descripción")}</span>
+                <span>{L("Description")}</span>
                 <input
                   type="text"
                   value={String(cfg.description ?? "")}
@@ -55,26 +56,26 @@ export function TaskInputSection({ ctx }: { ctx: InspectorCtx }) {
                 />
               </label>
               <label className="field">
-                <span>{L("Inputs (JSON Schema)", "Entradas (JSON Schema)")}</span>
+                <span>{L("Inputs (JSON Schema)")}</span>
                 <textarea
                   rows={5}
                   placeholder={'{"type":"object","required":["month"],"properties":{"month":{"type":"string","title":"Month"}}}'}
                   value={String(cfg.inputSchema ?? "")}
                   onChange={(e) => updateNodeConfig(node.id, { inputSchema: e.target.value })}
                 />
-                <small>{L("Use {{input.name}} in the instructions above to place a value; otherwise the inputs are appended.", "Usa {{input.nombre}} en las instrucciones de arriba para colocar un valor; si no, se añaden al final.")}</small>
+                <small>{L("Use {{input.name}} in the instructions above to place a value; otherwise the inputs are appended.")}</small>
               </label>
             </details>
             {modelNode && (
               <button type="button" className="btn-secondary harness-next-step" onClick={() => jumpToNode(modelNode)}>
-                {L("Next: choose a model", "Siguiente: elegir un modelo")} <ArrowUpRight size={14} />
+                {L("Next: choose a model")} <ArrowUpRight size={14} />
               </button>
             )}
             <details className="inspector-disclosure">
-              <summary>{L("Run limits", "Límites de ejecución")}</summary>
+              <summary>{L("Run limits")}</summary>
               <div className="u-grid-2">
                 <label className="field">
-                  <span>{locale === "es" ? "Límite llamadas LLM (0 = ∞)" : "Max LLM calls (0 = ∞)"}</span>
+                  <span>{tr(locale, "Max LLM calls (0 = ∞)")}</span>
                   <input
                     type="number"
                     min="0"
@@ -88,7 +89,7 @@ export function TaskInputSection({ ctx }: { ctx: InspectorCtx }) {
                   />
                 </label>
                 <label className="field">
-                  <span>{locale === "es" ? "Timeout máx. min (0 = ∞)" : "Max run mins (0 = ∞)"}</span>
+                  <span>{tr(locale, "Max run mins (0 = ∞)")}</span>
                   <input
                     type="number"
                     min="0"

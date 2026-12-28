@@ -36,7 +36,7 @@ export function buildNodeView(state: InspectorState, node: LoorsFlowNode) {
     english: string
   ) => {
     const issue = nodeIssues.find((item) => item.field === field);
-    return issue && <small className="inspector-port-warning">{L(english, issue.message)}</small>;
+    return issue && <small className="inspector-port-warning">{locale === "es" ? issue.message : english}</small>;
   };
   const previousId = navigation?.current === node.id ? navigation.previous[navigation.previous.length - 1] : undefined;
   const previousNode = nodes.find((item) => item.id === previousId);
@@ -79,7 +79,7 @@ export function buildNodeView(state: InspectorState, node: LoorsFlowNode) {
                   <span>
                     {getPortLabel(port, locale, node.data.kind)}
                     {!incoming && isBranch && executionResult?.out_port === port.id && (
-                      <small className="inspector-port-result">{L("Last selected", "Última elegida")}</small>
+                      <small className="inspector-port-result">{L("Last selected")}</small>
                     )}
                   </span>
                 </span>
@@ -92,11 +92,10 @@ export function buildNodeView(state: InspectorState, node: LoorsFlowNode) {
                     const peerPort = peerHandle ? peerPorts.find((item) => item.id === peerHandle) : peerPorts[0];
                     return renderConnection(peer, edge.id, incoming, peerPort);
                   })}
-                  {!connections.length && !issue && <small className="inspector-port-empty">{L("Unconnected", "Sin conectar")}</small>}
-                  {issue && <small className="inspector-port-warning">{L(
-                    node.data.kind === "loop_guard" ? "Connect this port back to close the loop." : "Connect this port to the next step.",
-                    issue.message,
-                  )}</small>}
+                  {!connections.length && !issue && <small className="inspector-port-empty">{L("Unconnected")}</small>}
+                  {issue && <small className="inspector-port-warning">{locale === "es"
+                    ? issue.message
+                    : node.data.kind === "loop_guard" ? "Connect this port back to close the loop." : "Connect this port to the next step."}</small>}
                 </div>
               </li>
             );
@@ -116,7 +115,7 @@ export function buildNodeView(state: InspectorState, node: LoorsFlowNode) {
   const consumers = visiblePorts.outputs.filter((port) => isResourceKind(node.data.kind) && port.id.endsWith("_ref"));
   const outputs = visiblePorts.outputs.filter((port) => !consumers.includes(port));
   const hasBranches = outputs.length > 1 && !outputs.some((port) => port.kind === "exec");
-  const branches = hasBranches && renderPorts(L("Branches", "Ramas"), "output", outputs);
+  const branches = hasBranches && renderPorts(L("Branches"), "output", outputs);
   const valuePort = visiblePorts.outputs.find((port) => port.id === executionResult?.value_port);
   const selectedPort = visiblePorts.outputs.find((port) => port.id === executionResult?.out_port);
   const addModel = () => {

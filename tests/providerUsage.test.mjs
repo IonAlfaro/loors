@@ -32,8 +32,8 @@ test("rate limit resets read as a countdown from when the headers came", async (
   assert.equal(resetInSeconds("30", read, read + 10_000), 20);
   assert.equal(resetInSeconds("2026-12-13T10:00:30Z", 0, Date.parse("2026-12-13T10:00:00Z")), 30);
   assert.equal(resetInSeconds("soon", read, read), null);
-  assert.equal(formatResetIn(360, false), "Refills in 6 min");
-  assert.equal(formatResetIn(72, true), "Se recarga en 1 min 12 s");
-  assert.equal(formatResetIn(40, false), "Refills in 40 s");
-  assert.equal(formatResetIn(0.5, false), null);
+  assert.equal(formatResetIn(360, "en"), "Refills in 6 min");
+  assert.equal(formatResetIn(72, "es"), "Se recarga en 1 min 12 s");
+  assert.equal(formatResetIn(40, "en"), "Refills in 40 s");
+  assert.equal(formatResetIn(0.5, "en"), null);
 });

@@ -5,6 +5,7 @@ import { isComplete, lastOutputs, type LastOutput } from "../../lib/lastOutputs"
 import { useI18n } from "../../i18n";
 import { useGraphStore } from "../../store/useGraphStore";
 import { isResourceKind, type LoorsNodeKind } from "../../types/graph";
+import { translator } from "../../translations/translate.ts";
 
 /** Steps whose test does something outside the run: sends, writes, runs a program or spends. */
 const ACTS = new Set<LoorsNodeKind>([
@@ -15,7 +16,7 @@ const ACTS = new Set<LoorsNodeKind>([
 
 export function TestStepButton({ nodeId, kind }: { nodeId: string; kind: LoorsNodeKind }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const workflowName = useGraphStore((s) => s.workflowName);
   const running = useGraphStore((s) => s.runStatus === "running");
   const [confirming, setConfirming] = useState(false);
@@ -37,10 +38,7 @@ export function TestStepButton({ nodeId, kind }: { nodeId: string; kind: LoorsNo
       return useGraphStore.getState().nodes.find((n) => n.id === id)?.data.title ?? id;
     });
     setNote(left.length
-      ? L(
-        `Not passed to the test, as only part of it is kept: ${left.join(", ")}.`,
-        `No se pasa a la prueba porque solo se guarda una parte: ${left.join(", ")}.`,
-      )
+      ? L("Not passed to the test, as only part of it is kept: {value}.", { value: left.join(", ") })
       : "");
     const onlyStep = Object.fromEntries(usable.map(([id, output]) => [id, output.output]));
     window.dispatchEvent(new CustomEvent("loors:run-workflow", { detail: { startNodeId: nodeId, onlyStep } }));
@@ -52,12 +50,12 @@ export function TestStepButton({ nodeId, kind }: { nodeId: string; kind: LoorsNo
         type="button"
         className={confirming ? "btn-danger" : "btn-secondary"}
         disabled={running}
-        title={L("Runs only this step, with what earlier steps produced before", "Ejecuta solo este paso, con lo que produjeron antes los anteriores")}
+        title={L("Runs only this step, with what earlier steps produced before")}
         onClick={() => void test()}
         onBlur={() => setConfirming(false)}
       >
         <FlaskConical size={14} />{" "}
-        {confirming ? L("It really runs: confirm", "Se ejecuta de verdad: confirmar") : L("Test this step", "Probar este paso")}
+        {confirming ? L("It really runs: confirm") : L("Test this step")}
       </button>
       {note && <small>{note}</small>}
     </>

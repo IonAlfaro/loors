@@ -7,6 +7,7 @@ import {
   type AgentSession,
   type ModelTuningProfile,
 } from "../../types/graph";
+import { tr, type Locale } from "../../translations/translate.ts";
 
 interface ContextMeterInput {
   session: AgentSession;
@@ -19,7 +20,7 @@ interface ContextMeterInput {
   sessionRef: MutableRefObject<AgentSession>;
   runningTurns: MutableRefObject<Map<string, AgentSession>>;
   persistSession: (next: AgentSession) => Promise<boolean>;
-  locale: string;
+  locale: Locale;
 }
 
 /** What the context meter shows: tokens used, the compaction threshold and the wording around them. */
@@ -68,13 +69,13 @@ export function useAgentContextMeter({
   const poolUsedTokens = pool.usedTokens;
   const poolPct = effectiveMaxTokens ? (poolUsedTokens / effectiveMaxTokens) * 100 : 0;
   const formatTokens = (tokens: number) => tokens.toLocaleString(locale);
-  const contextLabel = locale === "es" ? "Contexto" : "Context";
+  const contextLabel = tr(locale, "Context");
   const contextLevel = usedPct >= 90 ? "high" : usedPct >= compactPct && compactPct > 0 ? "warn" : "ok";
   const contextHint = cloudContext
-    ? (locale === "es" ? "Entrada estimada. Configura la ventana del modelo en Ajustes de inferencia." : "Estimated input. Set the model context window in Inference settings.")
-    : (locale === "es" ? "Entrada estimada de la última solicitud. Puedes ajustar el contexto en las opciones del modelo." : "Estimated input for the latest request. You can adjust the context in model settings.");
+    ? (tr(locale, "Estimated input. Set the model context window in Inference settings."))
+    : (tr(locale, "Estimated input for the latest request. You can adjust the context in model settings."));
   const compactTokens = (tokens: number) => tokens >= 1000 ? `${(tokens / 1000).toFixed(tokens >= 100000 ? 0 : 1)}k` : String(tokens);
-  const compactLabel = locale === "es" ? "Umbral de compactación" : "Compaction threshold";
+  const compactLabel = tr(locale, "Compaction threshold");
   return {
     lastUsage,
     usage,

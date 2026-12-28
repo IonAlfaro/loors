@@ -7,6 +7,18 @@ import { useFileOpener } from "../agent/fileOpener";
 import { viewablePath } from "../../lib/filePaths";
 import { AlertCircle, Check, ChevronRight, ChevronUp, Clock, Copy, Download, LoaderCircle, Shield, Undo2 } from "lucide-react";
 import { ActivityToolItem, isDocumentTool, summarizeToolArgs, getToolPresentation, CATEGORY_LABELS_ES, CATEGORY_LABELS_EN, formatDuration, summarizeToolGroup } from "./toolPresentation";
+import { tr, type Locale, type Text } from "../../translations/translate.ts";
+
+const STATUS_TEXT: Record<string, Text> = {
+  success: "Succeeded",
+  error: "Failed",
+  rejected: "Rejected",
+  denied: "Permission denied",
+  cancelled: "Cancelled##tool",
+  timeout: "Timed out",
+  pending_review: "Pending review",
+  running: "Running##tool",
+};
 
 /** Number of tool rows kept visible when a group is collapsed. */
 export const GROUP_VISIBLE_TAIL = 3;
@@ -66,12 +78,8 @@ export function ToolCallGroup({
           onClick={() => setGroupOpen((v) => !v)}
           title={
             groupOpen
-              ? isEs
-                ? "Contraer actividad"
-                : "Collapse activity"
-              : isEs
-                ? "Expandir toda la actividad"
-                : "Expand all activity"
+              ? tr(locale, "Collapse activity")
+              : tr(locale, "Expand all activity")
           }
         >
           <span className={`activity-tool-group-chev chev${groupOpen ? " is-down" : ""}`}><ChevronRight size={12} /></span>
@@ -85,7 +93,7 @@ export function ToolCallGroup({
             <Check size={12} />
           )}
           <span className="activity-tool-group-title">
-            {live || running > 0 ? (isEs ? "Trabajando" : "Working") : isEs ? "Actividad" : "Activity"}
+            {live || running > 0 ? (tr(locale, "Working")) : tr(locale, "Activity")}
           </span>
           <span className="activity-tool-group-summary truncate-text">
             {summarizeToolGroup(calls, labels)}
@@ -93,7 +101,7 @@ export function ToolCallGroup({
           <span className="activity-tool-group-meta">
             {failed > 0 && (
               <em className="activity-tool-group-fail">
-                {failed} {failed === 1 ? (isEs ? "fallo" : "failure") : isEs ? "fallos" : "failures"}
+                {failed} {failed === 1 ? (tr(locale, "failure")) : tr(locale, "failures")}
               </em>
             )}
             {totalMs > 0 && <span className="tabular-nums">{formatDuration(totalMs)}</span>}
@@ -110,12 +118,8 @@ export function ToolCallGroup({
         >
           +{hiddenCount}{" "}
           {hiddenCount === 1
-            ? isEs
-              ? "acción anterior"
-              : "earlier action"
-            : isEs
-              ? "acciones anteriores"
-              : "earlier actions"}
+            ? tr(locale, "earlier action")
+            : tr(locale, "earlier actions")}
         </button>
       )}
 
@@ -148,9 +152,7 @@ export function ToolCallGroup({
         >
           <ChevronUp size={12} />
           <span>
-            {isEs
-              ? `Contraer a las ${GROUP_VISIBLE_TAIL} últimas`
-              : `Collapse to last ${GROUP_VISIBLE_TAIL}`}
+            {tr(locale, "Collapse to last {GROUP_VISIBLE_TAIL}", { GROUP_VISIBLE_TAIL })}
           </span>
         </button>
       )}
@@ -193,13 +195,13 @@ export function ThinkingDisclosure({
         <span className={`activity-think-chevron chev${open ? " is-down" : ""}`}><ChevronRight size={14} /></span>
         {isStreaming && <span className="activity-think-dot" />}
         <span className="activity-think-label">
-          {isStreaming ? (locale === "es" ? "Pensando…" : "Thinking…") : ms === undefined ? (locale === "es" ? "Razonamiento" : "Reasoning")
-            : ms < 1000 ? (locale === "es" ? "Pensó un momento" : "Thought for a moment")
-            : locale === "es" ? `Pensó ${formatDuration(ms)}` : `Thought for ${formatDuration(ms)}`}
+          {isStreaming ? (tr(locale, "Thinking…")) : ms === undefined ? (tr(locale, "Reasoning"))
+            : ms < 1000 ? (tr(locale, "Thought for a moment"))
+            : tr(locale, "Thought for {ms}", { ms: formatDuration(ms) })}
         </span>
         {!isStreaming && ms === undefined && (
           <span className="activity-think-meta">
-            {Math.max(1, lines.length)} {locale === "es" ? (lines.length === 1 ? "línea" : "líneas") : (lines.length === 1 ? "line" : "lines")}
+            {Math.max(1, lines.length)} {(lines.length === 1 ? tr(locale, "line") : tr(locale, "lines"))}
           </span>
         )}
       </button>
@@ -246,7 +248,7 @@ function RunningTime() {
   return secs < 2 ? null : <span className="activity-tool-ms tabular-nums">{formatDuration(secs * 1000)}</span>;
 }
 
-export const ToolOutputPreview = memo(function ToolOutputPreview({ text, locale }: { text: string; locale: string }) {
+export const ToolOutputPreview = memo(function ToolOutputPreview({ text, locale }: { text: string; locale: Locale }) {
   const [formatted, setFormatted] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const pretty = useMemo(() => {
@@ -263,11 +265,11 @@ export const ToolOutputPreview = memo(function ToolOutputPreview({ text, locale 
   const visible = !expanded && limited ? lines.slice(0, 100).join("\n").slice(0, 12000) : output;
   return <div>
     {pretty !== null && <button type="button" className="icon-btn" aria-pressed={formatted} onClick={() => setFormatted(v => !v)}>
-      {formatted ? (locale === "es" ? "JSON original" : "Raw JSON") : (locale === "es" ? "Formatear JSON" : "Format JSON")}
+      {formatted ? (tr(locale, "Raw JSON")) : (tr(locale, "Format JSON"))}
     </button>}
     <pre className="tool-output-pre" tabIndex={0}>{visible}</pre>
     {limited && <button type="button" className="icon-btn" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>
-      {expanded ? (locale === "es" ? "Mostrar menos" : "Show less") : (locale === "es" ? "Ver vista previa completa" : "Show full preview")}
+      {expanded ? (tr(locale, "Show less")) : (tr(locale, "Show full preview"))}
     </button>}
   </div>;
 });
@@ -303,10 +305,8 @@ export function ToolActivityRow({
   const isUncertain = call.status === "uncertain";
   // A command that ran and returned a code is a result (e.g. "already published"), not a tool failure.
   const exitedWithCode = call.status === "error" && typeof call.exitCode === "number" && call.exitCode > 0;
-  const statusLabel = awaiting && isRunning ? (locale === "es" ? "Esperando permiso" : "Waiting for approval") : exitedWithCode ? (locale === "es" ? `Salió con código ${call.exitCode}` : `Exited with code ${call.exitCode}`)
-    : isUncertain ? (locale === "es" ? "Resultado sin confirmar" : "Outcome unconfirmed") : locale === "es"
-    ? ({ success: "Correcto", error: "Error", rejected: "Rechazado", denied: "Permiso denegado", cancelled: "Cancelado", timeout: "Tiempo agotado", pending_review: "Pendiente de revisión", running: "En ejecución" } as Record<string, string>)[call.status] ?? call.status
-    : ({ success: "Succeeded", error: "Failed", rejected: "Rejected", denied: "Permission denied", cancelled: "Cancelled", timeout: "Timed out", pending_review: "Pending review", running: "Running" } as Record<string, string>)[call.status] ?? call.status;
+  const statusLabel = awaiting && isRunning ? (tr(locale, "Waiting for approval")) : exitedWithCode ? (tr(locale, "Exited with code {exitCode}", { exitCode: call.exitCode }))
+    : isUncertain ? (tr(locale, "Outcome unconfirmed")) : (call.status in STATUS_TEXT ? tr(locale, STATUS_TEXT[call.status]) : call.status);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState("");
   const documentTool = isDocumentTool(call.name);
@@ -350,9 +350,9 @@ export function ToolActivityRow({
           )}
         </span>
         <span className="activity-tool-icon">{pres.icon}</span>
-        <span className="activity-tool-verb">{documentTool && isError ? (locale === "es" ? "Error al crear documento" : "Document creation failed") : pres.verb}</span>
+        <span className="activity-tool-verb">{documentTool && isError ? (tr(locale, "Document creation failed")) : pres.verb}</span>
         {target && file && (
-          <button type="button" className="activity-tool-target is-file truncate-text" title={locale === "es" ? `Abrir ${file}` : `Open ${file}`}
+          <button type="button" className="activity-tool-target is-file truncate-text" title={tr(locale, "Open {file}", { file })}
             onClick={(event) => { event.stopPropagation(); opener!.open(file); }}>
             {target}
           </button>
@@ -390,7 +390,7 @@ export function ToolActivityRow({
               }}
             >
               <Download size={12} />
-              <span>{locale === "es" ? "Descargar" : "Download"}</span>
+              <span>{tr(locale, "Download")}</span>
             </button>
           )}
           {onUndo && call.filePath && call.status === "success" && !call.undone && (
@@ -403,10 +403,10 @@ export function ToolActivityRow({
               }}
             >
               <Undo2 size={12} />
-              <span>{locale === "es" ? "Deshacer" : "Undo"}</span>
+              <span>{tr(locale, "Undo")}</span>
             </button>
           )}
-          {call.undone && <span className="undone-pill">{locale === "es" ? "Deshecho" : "Undone"}</span>}
+          {call.undone && <span className="undone-pill">{tr(locale, "Undone")}</span>}
           {isRunning && !awaiting && <RunningTime />}
           {typeof call.durationMs === "number" && !isRunning && (
             <span className="activity-tool-ms tabular-nums">
@@ -424,7 +424,7 @@ export function ToolActivityRow({
       {call.name === "run_cmd" && <LiveOutput callId={call.id} running={isRunning} />}
       {downloadError && !call.undone && (
         <div className="activity-tool-body" role="alert">
-          {locale === "es" ? "Error al descargar" : "Download failed"}: {downloadError}
+          {tr(locale, "Download failed")}: {downloadError}
         </div>
       )}
       <Reveal open={open && hasBody} appear>
@@ -434,11 +434,11 @@ export function ToolActivityRow({
             <div className="shot-preview-box">
               <img
                 src={`data:image/png;base64,${shotB64}`}
-                alt={locale === "es" ? "Captura navegador" : "Browser screenshot"}
+                alt={tr(locale, "Browser screenshot")}
               />
               {call.cursorX != null && call.cursorY != null && (
                 <div className="shot-cursor-meta">
-                  {locale === "es" ? "Puntero en" : "Pointer at"} ({call.cursorX}, {call.cursorY})
+                  {tr(locale, "Pointer at")} ({call.cursorX}, {call.cursorY})
                 </div>
               )}
             </div>
@@ -446,9 +446,9 @@ export function ToolActivityRow({
           {outputPreview && (
             <div className="tool-output-toolbar" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "4px 8px" }}>
               <span style={{ order: -2, fontSize: 11, color: isError ? "var(--text-primary)" : "var(--text-muted)" }}>
-                {isError ? (locale === "es" ? "Error de ejecución" : "Execution error") : (locale === "es" ? "Vista previa del resultado" : "Output preview")}
+                {isError ? (tr(locale, "Execution error")) : (tr(locale, "Output preview"))}
               </span>
-              <button type="button" className="icon-btn" aria-label={locale === "es" ? "Copiar resultado" : "Copy output"} title={locale === "es" ? "Copiar resultado" : "Copy output"} onClick={async () => {
+              <button type="button" className="icon-btn" aria-label={tr(locale, "Copy output")} title={tr(locale, "Copy output")} onClick={async () => {
                 try {
                   await navigator.clipboard.writeText(outputPreview);
                   setCopyState("copied");
@@ -459,7 +459,7 @@ export function ToolActivityRow({
                 {copyState === "copied" ? <Check size={12} /> : <Copy size={12} />}
               </button>
               <span role="status" style={{ fontSize: 11, order: -1, marginLeft: "auto" }}>
-                {copyState === "copied" ? (locale === "es" ? "Copiado" : "Copied") : copyState === "error" ? (locale === "es" ? "No se pudo copiar" : "Copy failed") : ""}
+                {copyState === "copied" ? (tr(locale, "Copied")) : copyState === "error" ? (tr(locale, "Copy failed")) : ""}
               </span>
             </div>
           )}
@@ -494,7 +494,7 @@ export function ToolActivityRow({
                     )}
                     {note && <div>{note}</div>}
                     <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                      {interactiveCount} {locale === "es" ? "elementos interactivos" : "interactive elements"} · JS: {jsErrs} err · {locale === "es" ? "Red" : "Network"}: {netErrs} err
+                      {interactiveCount} {tr(locale, "interactive elements")} · JS: {jsErrs} err · {tr(locale, "Network")}: {netErrs} err
                     </div>
                   </div>
                 );

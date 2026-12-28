@@ -184,7 +184,7 @@ fn bind_params<'a>(query: &mut Query<'a>, params: &'a [Value]) {
 pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     let sql = strip_statement(&req.query)?;
     if !req.write && !is_read_statement(&sql) {
-        return Err("En modo lectura solo se permiten consultas SELECT o WITH.".into());
+        return Err("Read-only mode only allows SELECT or WITH queries.".into());
     }
     let max_rows = req.max_rows.clamp(1, MAX_ROWS_HARD);
     let config = config_from_url(url)?;

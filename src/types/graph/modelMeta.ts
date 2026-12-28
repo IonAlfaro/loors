@@ -1,4 +1,5 @@
 
+import { tr, type Locale } from "../../translations/translate.ts";
 export interface ParsedGgufMeta {
   filename: string;
   baseName: string;
@@ -162,7 +163,7 @@ export interface ModelReasoningCaps {
   hint: string;
 }
 
-export function detectModelReasoningCaps(modelPath: string, locale: "en" | "es" = "es"): ModelReasoningCaps {
+export function detectModelReasoningCaps(modelPath: string, locale: Locale = "es"): ModelReasoningCaps {
   const name = (modelPath.split(/[\\/]/).pop() ?? modelPath).toLowerCase();
   if (!name.trim()) {
     return { supported: false, allowOff: false, hint: "" };
@@ -171,7 +172,7 @@ export function detectModelReasoningCaps(modelPath: string, locale: "en" | "es" 
     return {
       supported: true,
       allowOff: false,
-      hint: locale === "es" ? "Niveles nativos bajo, medio y alto" : "Native low, medium, and high levels",
+      hint: tr(locale, "Native low, medium, and high levels"),
     };
   }
   if (
@@ -182,12 +183,12 @@ export function detectModelReasoningCaps(modelPath: string, locale: "en" | "es" 
     return {
       supported: true,
       allowOff: true,
-      hint: locale === "es" ? "Razonamiento con presupuesto de tokens" : "Reasoning with a token budget",
+      hint: tr(locale, "Reasoning with a token budget"),
     };
   }
   return {
     supported: false,
     allowOff: false,
-    hint: locale === "es" ? "Razonamiento no detectado para este modelo" : "Reasoning support not detected for this model",
+    hint: tr(locale, "Reasoning support not detected for this model"),
   };
 }

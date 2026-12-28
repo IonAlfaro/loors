@@ -3,6 +3,7 @@ import { Trash2 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { Notice } from "./Notice";
 import { serverCall } from "./serverCall";
+import { translator } from "../translations/translate.ts";
 
 interface Account {
   id: string;
@@ -23,7 +24,7 @@ const EMPTY = { id: "", preset: "ms365", grant: "device_code", service: "mail", 
 /** The accounts a server's steps sign in with. A server has no browser to come back to. */
 export function ServerAccounts({ serverId }: { serverId: string }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [draft, setDraft] = useState(EMPTY);
   const [code, setCode] = useState<DeviceAuthorization | null>(null);
@@ -66,7 +67,7 @@ export function ServerAccounts({ serverId }: { serverId: string }) {
           if (poll === "authorized") return;
           wait = poll.pending.interval;
         }
-        throw new Error(L("The code expired. Start again.", "El código ha caducado. Vuelve a empezar."));
+        throw new Error(L("The code expired. Start again."));
       } finally {
         setCode(null);
       }
@@ -83,71 +84,71 @@ export function ServerAccounts({ serverId }: { serverId: string }) {
 
   return (
     <details className="server-secrets" onToggle={(e) => { if (e.currentTarget.open) void run(); }}>
-      <summary>{L("Accounts", "Cuentas")}</summary>
+      <summary>{L("Accounts")}</summary>
       {error && <Notice className="mcp-settings-error">{error}</Notice>}
       {code && (
         <p className="mcp-settings-note" role="status">
-          {L("Open", "Abre")} <code>{code.verificationUri}</code> {L("and type the code", "y escribe el código")} <strong>{code.userCode}</strong>
+          {L("Open##step")} <code>{code.verificationUri}</code> {L("and type the code")} <strong>{code.userCode}</strong>
         </p>
       )}
       <ul>
         {accounts?.map((account) => (
           <li key={account.id}>
             <span>
-              <code>{account.id}</code> · {account.status === "ready" ? L("ready", "lista") : L("sign in needed", "falta autorizar")}
+              <code>{account.id}</code> · {account.status === "ready" ? L("ready") : L("sign in needed")}
             </span>
             <span>
               {account.grant === "device_code" && (
                 <button type="button" className="btn-secondary" disabled={code !== null} onClick={() => void authorize(account.id)}>
-                  {L("Authorize", "Autorizar")}
+                  {L("Authorize")}
                 </button>
               )}
-              <button type="button" className="icon-btn danger" aria-label={L("Delete", "Eliminar")} title={L("Delete", "Eliminar")} onClick={() => void run(() => serverCall(serverId, "delete_connection", { id: account.id }))}>
+              <button type="button" className="icon-btn danger" aria-label={L("Delete")} title={L("Delete")} onClick={() => void run(() => serverCall(serverId, "delete_connection", { id: account.id }))}>
                 <Trash2 size={14} />
               </button>
             </span>
           </li>
         ))}
       </ul>
-      {accounts?.length === 0 && <p className="mcp-settings-note">{L("This server has no accounts yet.", "Este servidor todavía no tiene cuentas.")}</p>}
+      {accounts?.length === 0 && <p className="mcp-settings-note">{L("This server has no accounts yet.")}</p>}
       <form className="mcp-add-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <div className="mcp-form-grid">
-          {field("id", L("Name (a-z, 0-9, -)", "Nombre (a-z, 0-9, -)"), "ms365-mail")}
+          {field("id", L("Name (a-z, 0-9, -)"), "ms365-mail")}
           <label className="field">
-            <span>{L("Provider", "Proveedor")}</span>
+            <span>{L("Provider")}</span>
             <select value={draft.preset} onChange={(e) => setDraft({ ...draft, preset: e.target.value, service: e.target.value ? draft.service : "" })}>
               <option value="ms365">Microsoft 365</option>
-              <option value="">{L("Other (OAuth)", "Otro (OAuth)")}</option>
+              <option value="">{L("Other (OAuth)")}</option>
             </select>
           </label>
         </div>
         <div className="mcp-form-grid">
           <label className="field">
-            <span>{L("How to sign in", "Cómo iniciar sesión")}</span>
+            <span>{L("How to sign in")}</span>
             <select value={draft.grant} onChange={(e) => setDraft({ ...draft, grant: e.target.value, service: e.target.value === "device_code" ? draft.service : "" })}>
-              <option value="device_code">{L("With a code", "Con un código")}</option>
-              <option value="client_credentials">{L("As the application", "Como aplicación")}</option>
+              <option value="device_code">{L("With a code")}</option>
+              <option value="client_credentials">{L("As the application")}</option>
             </select>
           </label>
           {!custom && draft.grant === "device_code" && (
             <label className="field">
-              <span>{L("Use it for", "Para qué")}</span>
+              <span>{L("Use it for")}</span>
               <select value={draft.service} onChange={(e) => set("service", e.target.value)}>
-                <option value="mail">{L("Mail (read and send)", "Correo (leer y enviar)")}</option>
-                <option value="">{L("Files and data (web APIs)", "Archivos y datos (APIs)")}</option>
+                <option value="mail">{L("Mail (read and send)")}</option>
+                <option value="">{L("Files and data (web APIs)")}</option>
               </select>
             </label>
           )}
         </div>
-        {field("clientId", L("Application (client) ID", "ID de aplicación (cliente)"))}
-        {draft.grant === "client_credentials" && field("clientSecret", L("Client secret (save it under Secrets first)", "Secreto de cliente (guárdalo antes en Secretos)"), "${secret:client-secret}")}
+        {field("clientId", L("Application (client) ID"))}
+        {draft.grant === "client_credentials" && field("clientSecret", L("Client secret (save it under Secrets first)"), "${secret:client-secret}")}
         {!custom && field("tenant", "Tenant", "contoso.onmicrosoft.com")}
         {custom && field("tokenUrl", "Token URL", "https://…")}
-        {custom && draft.grant === "device_code" && field("deviceUrl", L("Device code URL", "URL del código"), "https://…")}
-        {custom && field("allowedHosts", L("Hosts the token may go to", "Servidores que pueden recibir el token"), "api.example.com")}
-        {custom && field("scope", L("Permissions (scope)", "Permisos (scope)"))}
+        {custom && draft.grant === "device_code" && field("deviceUrl", L("Device code URL"), "https://…")}
+        {custom && field("allowedHosts", L("Hosts the token may go to"), "api.example.com")}
+        {custom && field("scope", L("Permissions (scope)"))}
         <div className="mcp-form-footer">
-          <button type="submit" className="btn-secondary" disabled={!draft.id.trim() || !draft.clientId.trim()}>{L("Add account", "Añadir cuenta")}</button>
+          <button type="submit" className="btn-secondary" disabled={!draft.id.trim() || !draft.clientId.trim()}>{L("Add account")}</button>
         </div>
       </form>
     </details>

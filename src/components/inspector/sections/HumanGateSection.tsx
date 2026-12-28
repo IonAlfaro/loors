@@ -9,7 +9,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("Message for human reviewer", "Mensaje para el revisor humano")}</span>
+              <span>{L("Message for human reviewer")}</span>
               <textarea
                 rows={3}
                 value={String(cfg.message ?? "")}
@@ -19,7 +19,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Content to preview (empty = Git diff or agent output)", "Contenido a previsualizar (vacío = Git diff o salida del agente)")}</span>
+              <span>{L("Content to preview (empty = Git diff or agent output)")}</span>
               <textarea
                 rows={3}
                 placeholder="{{agent_output}}"
@@ -37,7 +37,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Expiration timeout in minutes (0 = no timeout)", "Caducidad en minutos (0 = sin límite de tiempo)")}</span>
+              <span>{L("Expiration timeout in minutes (0 = no timeout)")}</span>
               <input
                 type="number"
                 min={0}
@@ -50,7 +50,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
             </label>
             <div className="u-grid-2">
               <label className="field">
-                <span>{L("Remind after (minutes, 0 = never)", "Recordar tras (minutos, 0 = nunca)")}</span>
+                <span>{L("Remind after (minutes, 0 = never)")}</span>
                 <input
                   type="number"
                   min={0}
@@ -60,7 +60,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
                 />
               </label>
               <label className="field">
-                <span>{L("Escalate after (minutes, 0 = never)", "Escalar tras (minutos, 0 = nunca)")}</span>
+                <span>{L("Escalate after (minutes, 0 = never)")}</span>
                 <input
                   type="number"
                   min={0}
@@ -71,7 +71,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               </label>
             </div>
             <label className="field">
-              <span>{L("Escalation e-mail recipients (comma-separated)", "Destinatarios del escalado por correo (separados por coma)")}</span>
+              <span>{L("Escalation e-mail recipients (comma-separated)")}</span>
               <input
                 type="text"
                 placeholder="boss@company.com, deputy@company.com"
@@ -80,7 +80,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Working hours for these times (optional, e.g. Mon-Fri 09:00-18:00)", "Horario laboral para estos plazos (opcional, ej. Mon-Fri 09:00-18:00)")}</span>
+              <span>{L("Working hours for these times (optional, e.g. Mon-Fri 09:00-18:00)")}</span>
               <input
                 type="text"
                 placeholder="Mon-Fri 09:00-18:00"
@@ -91,7 +91,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
             {String(cfg.businessHours ?? "").trim() !== "" && (
               <div className="u-grid-2">
                 <label className="field">
-                  <span>{L("Time zone (IANA)", "Zona horaria (IANA)")}</span>
+                  <span>{L("Time zone (IANA)")}</span>
                   <input
                     type="text"
                     placeholder="Europe/Madrid"
@@ -100,7 +100,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
                   />
                 </label>
                 <label className="field">
-                  <span>{L("Holidays (YYYY-MM-DD, comma-separated)", "Festivos (AAAA-MM-DD, separados por coma)")}</span>
+                  <span>{L("Holidays (YYYY-MM-DD, comma-separated)")}</span>
                   <input
                     type="text"
                     value={String(cfg.holidays ?? "")}
@@ -110,7 +110,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             )}
             <label className="field">
-              <span>{L("Form (JSON Schema, optional): the reviewer fills it in to approve", "Formulario (JSON Schema, opcional): el revisor lo rellena para aprobar")}</span>
+              <span>{L("Form (JSON Schema, optional): the reviewer fills it in to approve")}</span>
               <textarea
                 rows={5}
                 placeholder={'{"type":"object","required":["total"],"properties":{"total":{"type":"number"}}}'}
@@ -120,7 +120,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
             </label>
             {String(cfg.formSchema ?? "").trim() !== "" && (
               <label className="field">
-                <span>{L("Pre-filled values (JSON, supports {{vars}})", "Valores precargados (JSON, admite {{vars}})")}</span>
+                <span>{L("Pre-filled values (JSON, supports {{vars}})")}</span>
                 <textarea
                   rows={3}
                   placeholder={'{"total": 0}'}
@@ -130,7 +130,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               </label>
             )}
             <label className="field">
-              <span>{L("Four eyes: whoever started the run cannot decide", "Cuatro ojos: quien lanzó el run no puede decidir")}</span>
+              <span>{L("Four eyes: whoever started the run cannot decide")}</span>
               <input
                 type="checkbox"
                 checked={cfg.fourEyes === true}
@@ -138,13 +138,10 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <div className="hw-note">
-              {L(
-                "Optional: also ask on Telegram. The reviewer replies “aprobar CODE” or “rechazar CODE: reason” (approve / reject also work). Use a dedicated bot: it cannot be the same one used by a Telegram trigger.",
-                "Opcional: pedir también la decisión por Telegram. El revisor responde «aprobar CÓDIGO» o «rechazar CÓDIGO: motivo» (approve / reject también valen). Usa un bot dedicado: no puede ser el mismo que use un trigger de Telegram.",
-              )}
+              {L("Optional: also ask on Telegram. The reviewer replies “aprobar CODE” or “rechazar CODE: reason” (approve / reject also work). Use a dedicated bot: it cannot be the same one used by a Telegram trigger.")}
             </div>
             <label className="field">
-              <span>{L("Telegram bot token (supports ${ENV_VAR})", "Token del bot de Telegram (admite ${VAR_ENTORNO})")}</span>
+              <span>{L("Telegram bot token (supports ${ENV_VAR})")}</span>
               <input
                 type="text"
                 placeholder="${TELEGRAM_GATE_BOT_TOKEN}"
@@ -155,7 +152,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Allowed chat IDs (comma-separated)", "Chat IDs permitidos (separados por comas)")}</span>
+              <span>{L("Allowed chat IDs (comma-separated)")}</span>
               <input
                 type="text"
                 placeholder="123456789"
@@ -166,13 +163,10 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <div className="hw-note">
-              {L(
-                "Optional: also ask by email. The reply must come from a listed address and its first line must be “aprobar CODE” or “rechazar CODE: reason”. The subject must not change. SMTP sends the request, IMAP reads the reply.",
-                "Opcional: pedir también la decisión por correo. La respuesta debe venir de una dirección de la lista y su primera línea ser «aprobar CÓDIGO» o «rechazar CÓDIGO: motivo». El asunto no debe cambiar. SMTP envía la petición e IMAP lee la respuesta.",
-              )}
+              {L("Optional: also ask by email. The reply must come from a listed address and its first line must be “aprobar CODE” or “rechazar CODE: reason”. The subject must not change. SMTP sends the request, IMAP reads the reply.")}
             </div>
             <label className="field">
-              <span>{L("Email recipients (only they can reply)", "Destinatarios del correo (solo ellos pueden responder)")}</span>
+              <span>{L("Email recipients (only they can reply)")}</span>
               <input
                 type="text"
                 placeholder="ana@empresa.com, luis@empresa.com"
@@ -183,7 +177,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("From address (empty = SMTP user)", "Remitente (vacío = usuario SMTP)")}</span>
+              <span>{L("From address (empty = SMTP user)")}</span>
               <input
                 type="text"
                 placeholder="loors@empresa.com"
@@ -194,7 +188,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("SMTP host", "Servidor SMTP")}</span>
+              <span>{L("SMTP host")}</span>
               <input
                 type="text"
                 placeholder="smtp.empresa.com"
@@ -205,7 +199,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("SMTP port", "Puerto SMTP")}</span>
+              <span>{L("SMTP port")}</span>
               <input
                 type="number"
                 min={1}
@@ -218,7 +212,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("SMTP user", "Usuario SMTP")}</span>
+              <span>{L("SMTP user")}</span>
               <input
                 type="text"
                 placeholder="${GATE_SMTP_USER}"
@@ -229,7 +223,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("SMTP password (use ${ENV_VAR})", "Contraseña SMTP (usa ${VAR_ENTORNO})")}</span>
+              <span>{L("SMTP password (use ${ENV_VAR})")}</span>
               <input
                 type="text"
                 placeholder="${GATE_SMTP_PASSWORD}"
@@ -240,7 +234,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("IMAP host (to read the reply)", "Servidor IMAP (para leer la respuesta)")}</span>
+              <span>{L("IMAP host (to read the reply)")}</span>
               <input
                 type="text"
                 placeholder="imap.empresa.com"
@@ -251,7 +245,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("IMAP port", "Puerto IMAP")}</span>
+              <span>{L("IMAP port")}</span>
               <input
                 type="number"
                 min={1}
@@ -264,7 +258,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("IMAP user (empty = SMTP user)", "Usuario IMAP (vacío = usuario SMTP)")}</span>
+              <span>{L("IMAP user (empty = SMTP user)")}</span>
               <input
                 type="text"
                 placeholder=""
@@ -275,7 +269,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("IMAP password (empty = SMTP password)", "Contraseña IMAP (vacía = contraseña SMTP)")}</span>
+              <span>{L("IMAP password (empty = SMTP password)")}</span>
               <input
                 type="text"
                 placeholder=""
@@ -286,7 +280,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Include a content preview in the message (Telegram / email)", "Incluir vista previa del contenido en el mensaje (Telegram / correo)")}</span>
+              <span>{L("Include a content preview in the message (Telegram / email)")}</span>
               <input
                 type="checkbox"
                 checked={Boolean(cfg.includeDiffInMessage ?? false)}

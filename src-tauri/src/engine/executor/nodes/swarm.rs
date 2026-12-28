@@ -150,7 +150,7 @@ pub(in crate::engine::executor) async fn run_swarm_node(
                         iter,
                         LogStreamKind::System,
                         format!(
-                            "Swarm finished (converged={}). Result available in {{{{swarm_output}}}} y {{{{agent_output}}}}.",
+                            "Swarm finished (converged={}). Result available in {{{{swarm_output}}}} and {{{{agent_output}}}}.",
                             res.converged
                         ),
                     );

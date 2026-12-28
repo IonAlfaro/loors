@@ -18,6 +18,7 @@ import type {
   ModelsModalProps,
   HfSortMode,
 } from "./modelsHelpers";
+import { tr } from "../../translations/translate.ts";
 
 export function useModelsModalState({ open, embedded, initialTab, onClose, onNotice }: ModelsModalProps) {
   const { locale, t } = useI18n();
@@ -140,9 +141,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
         setError(
           typeof err === "string"
             ? err
-            : locale === "es"
-              ? "Ejecuta Loors en modo escritorio (Tauri) para buscar y descargar modelos de Hugging Face."
-              : "Run Loors in desktop mode (Tauri) to browse and download models from Hugging Face."
+            : tr(locale, "Run Loors in desktop mode (Tauri) to browse and download models from Hugging Face.")
         );
       } finally {
         setSearching(false);
@@ -317,7 +316,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
     const short = modelPath.startsWith("cloud::")
       ? modelPath.split("::").slice(1).join("/")
       : (modelPath.split(/[\\/]/).pop() ?? modelPath);
-    onNotice(locale === "es" ? `Modelo seleccionado: ${short}` : `Selected model: ${short}`);
+    onNotice(tr(locale, "Selected model: {short}", { short }));
   };
 
   const updateProvider = (
@@ -335,7 +334,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
       ...prev,
       {
         id,
-        name: locale === "es" ? "Endpoint personalizado" : "Custom endpoint",
+        name: tr(locale, "Custom endpoint"),
         kind: "openai_compat",
         baseUrl: "",
         apiKey: "",
@@ -385,9 +384,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
       return;
     }
     const label = prov.name.trim() || prov.baseUrl || prov.id;
-    const confirmed = window.confirm(locale === "es"
-      ? `¿Eliminar el proveedor "${label}"? Se borrará su configuración y su clave guardada.`
-      : `Remove provider "${label}"? Its configuration and saved key will be deleted.`);
+    const confirmed = window.confirm(tr(locale, "Remove provider \"{label}\"? Its configuration and saved key will be deleted.", { label }));
     if (!confirmed) return;
     setSavingCloud(true);
     setError(null);
@@ -402,7 +399,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
       if (expandedProviderId === prov.id) setExpandedProviderId(null);
       if (effectiveActivePath.startsWith(`cloud::${prov.id}::`)) setActiveModelPath("");
       window.dispatchEvent(new CustomEvent("loors:providers-changed"));
-      onNotice(locale === "es" ? `Proveedor eliminado: ${label}` : `Provider removed: ${label}`);
+      onNotice(tr(locale, "Provider removed: {label}", { label }));
     } catch (err) {
       setError(typeof err === "string" ? err : String(err));
     } finally {
@@ -449,15 +446,13 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
     try {
       const stats = await invoke<{ files: number; bytes: number }>("model_partial_stats");
       if (stats.files === 0) {
-        onNotice(locale === "es" ? "No hay descargas parciales guardadas." : "No saved partial downloads.");
+        onNotice(tr(locale, "No saved partial downloads."));
         return;
       }
-      const confirmed = window.confirm(locale === "es"
-        ? `¿Descartar todas las descargas parciales (${stats.files} archivos, ${formatBytes(stats.bytes)})? No se eliminarán modelos completos, pero perderás el progreso guardado.`
-        : `Discard all saved partial downloads (${stats.files} files, ${formatBytes(stats.bytes)})? Complete models will not be deleted, but saved progress will be lost.`);
+      const confirmed = window.confirm(tr(locale, "Discard all saved partial downloads ({files} files, {bytes})? Complete models will not be deleted, but saved progress will be lost.", { files: stats.files, bytes: formatBytes(stats.bytes) }));
       if (!confirmed) return;
       const removed = await invoke<{ files: number; bytes: number }>("clear_model_partials", { expected: stats });
-      onNotice(locale === "es" ? `Liberados ${formatBytes(removed.bytes)} de descargas parciales.` : `Freed ${formatBytes(removed.bytes)} of partial downloads.`);
+      onNotice(tr(locale, "Freed {bytes} of partial downloads.", { bytes: formatBytes(removed.bytes) }));
     } catch (err) {
       setError(typeof err === "string" ? err : String(err));
     } finally {
@@ -468,7 +463,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
   const handleDeleteLocalModel = async (file: LocalModelFile) => {
     if (
       !window.confirm(
-        (locale === "es" ? `¿Seguro que quieres eliminar permanentemente "${file.name}" del disco?` : `Permanently delete "${file.name}" from disk?`)
+        (tr(locale, "Permanently delete \"{name}\" from disk?", { name: file.name }))
       )
     ) {
       return;
@@ -481,7 +476,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
       }
       refreshLocal();
       window.dispatchEvent(new CustomEvent("loors:models-changed"));
-      onNotice(locale === "es" ? `Modelo eliminado: ${file.name}` : `Model deleted: ${file.name}`);
+      onNotice(tr(locale, "Model deleted: {name}", { name: file.name }));
     } catch (err) {
       setError(typeof err === "string" ? err : String(err));
     }
@@ -491,7 +486,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
     const filename = file.filename;
     const revision = getFileRevision(file);
     if (!revision) {
-      setError(locale === "es" ? "Revisión del modelo inválida. Actualiza el listado." : "Invalid model revision. Refresh the listing.");
+      setError(tr(locale, "Invalid model revision. Refresh the listing."));
       return;
     }
     setError(null);
@@ -499,9 +494,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
       if (savedPath) {
         refreshLocal();
         onNotice?.(
-          locale === "es"
-            ? `Modelo descargado: ${filename}`
-            : `Downloaded: ${filename}`
+          tr(locale, "Downloaded: {filename}", { filename })
         );
       }
     });
@@ -524,7 +517,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
   const gpuLabel = hardware?.gpus[0]
     ? `${hardware.gpus[0].name}${
         hardware.shared_memory_likely
-          ? ` · ${locale === "es" ? "memoria compartida" : "shared memory"}`
+          ? ` · ${tr(locale, "shared memory")}`
           : hardware.gpus[0].vram_mb
             ? ` (${Math.round(hardware.gpus[0].vram_mb / 1024)} GB VRAM)`
             : ""
@@ -533,15 +526,15 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
 
   const gtt = hardware?.largest_free_gtt_mb;
   const gttLabel = typeof gtt === "number" && Number.isFinite(gtt) && gtt >= 0
-    ? `${(gtt / 1024).toFixed(1)} GiB GTT ${locale === "es" ? "libre" : "free"}` : null;
+    ? `${(gtt / 1024).toFixed(1)} GiB GTT ${tr(locale, "free")}` : null;
 
   const metalLabel = memoryBudget.metalWorkingSet != null
-    ? `${memoryBudget.metalWorkingSet.toFixed(1)} GiB Metal ${locale === "es" ? "recomendados" : "recommended"}` : null;
+    ? `${memoryBudget.metalWorkingSet.toFixed(1)} GiB Metal ${tr(locale, "recommended")}` : null;
 
   const dxgi = hardware?.dxgi_memory_budgets ?? [];
   const fmtBudget = (value: number | null) => value == null ? "—" : `${(value / 1024).toFixed(1)} GiB`;
   const dxgiDetails = dxgi.map((adapter) =>
-    `${adapter.name}: ${locale === "es" ? "local uso/presupuesto" : "local usage/budget"} ${fmtBudget(adapter.local_usage_mb)} / ${fmtBudget(adapter.local_budget_mb)}; ${locale === "es" ? "no local" : "non-local"} ${fmtBudget(adapter.nonlocal_usage_mb)} / ${fmtBudget(adapter.nonlocal_budget_mb)}`
+    `${adapter.name}: ${tr(locale, "local usage/budget")} ${fmtBudget(adapter.local_usage_mb)} / ${fmtBudget(adapter.local_budget_mb)}; ${tr(locale, "non-local")} ${fmtBudget(adapter.nonlocal_usage_mb)} / ${fmtBudget(adapter.nonlocal_budget_mb)}`
   ).join("\n");
 
   return {

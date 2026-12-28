@@ -9,17 +9,18 @@ import { DownloadsButton } from "../components/DownloadsButton";
 import { LoorsMark } from "../components/LoorsMark";
 import { CloudModelsChip, ModelStatusChip, useModelUses } from "./ModelStatusChip";
 import type { StudioCtx } from "./useStudioState";
+import { tr } from "../translations/translate.ts";
 
 export function AppRail({ ctx }: { ctx: StudioCtx }) {
   const { locale, t, setSettingsOpen, setInboxOpen, setSettingsTab, updateInfo, appMode, setAppMode, agentRunning, anyHarnessRunning, setBanner } = ctx;
   const modelUses = useModelUses();
   return (
     <>
-      <nav className="app-rail" aria-label={locale === "es" ? "Navegación principal" : "Main navigation"}>
+      <nav className="app-rail" aria-label={tr(locale, "Main navigation")}>
         <div className="app-rail-brand" title="Loors">
           <LoorsMark size={26} running={anyHarnessRunning || agentRunning} className="brand-icon" />
         </div>
-        <div className="app-rail-group" role="tablist" aria-orientation="vertical" aria-label={locale === "es" ? "Modo de trabajo" : "Work mode"}>
+        <div className="app-rail-group" role="tablist" aria-orientation="vertical" aria-label={tr(locale, "Work mode")}>
           <button
             type="button"
             role="tab"
@@ -55,8 +56,8 @@ export function AppRail({ ctx }: { ctx: StudioCtx }) {
         <button
           type="button"
           className="app-rail-btn"
-          aria-label={locale === "es" ? "Bandeja" : "Inbox"}
-          title={locale === "es" ? "Bandeja: aprobaciones y flujos publicados" : "Inbox: approvals and published workflows"}
+          aria-label={tr(locale, "Inbox")}
+          title={tr(locale, "Inbox: approvals and published workflows")}
           onClick={() => setInboxOpen(true)}
         >
           <Inbox size={18} />
@@ -66,11 +67,11 @@ export function AppRail({ ctx }: { ctx: StudioCtx }) {
         <button
           type="button"
           className="app-rail-btn"
-          aria-label={locale === "es" ? "Configuración" : "Settings"}
+          aria-label={tr(locale, "Settings")}
           title={
             updateInfo?.updateAvailable
-              ? `${locale === "es" ? "Configuración" : "Settings"} · v${updateInfo.latestVersion}`
-              : locale === "es" ? "Configuración" : "Settings"
+              ? `${tr(locale, "Settings")} · v${updateInfo.latestVersion}`
+              : tr(locale, "Settings")
           }
           onClick={() => {
             setSettingsTab(updateInfo?.updateAvailable ? "updates" : "general");

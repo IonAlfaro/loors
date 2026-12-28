@@ -16,7 +16,7 @@ export function tr(locale: Locale, text: Text, values?: TextValues): string {
   const words = locale === "es" ? es[text] : text.replace(/##[a-z]+$/, "");
   if (!values) return words;
   return words.replace(/(?<!\{)\{(\w+)\}/g, (gap, name: string) =>
-    Object.hasOwn(values, name) ? String(values[name]) : gap);
+    name in values ? String(values[name]) : gap);
 }
 
 export function translator(locale: Locale): Translate {

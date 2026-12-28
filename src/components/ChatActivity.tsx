@@ -3,6 +3,7 @@ import { useI18n } from "../i18n";
 import { Clock, CornerDownRight, Paperclip, RefreshCw, X } from "lucide-react";
 import { useSmoothText } from "../lib/motion";
 import { QueuedMessageItem } from "./chatActivity/toolPresentation";
+import { tr } from "../translations/translate.ts";
 
 export function MessageQueueTray({
   items,
@@ -25,10 +26,8 @@ export function MessageQueueTray({
           {allSteering ? <CornerDownRight size={12} /> : <Clock size={12} />}
           <span>
             {allSteering
-              ? (locale === "es" ? "El agente lo leerá en su siguiente paso" : "The agent reads it at its next step")
-              : locale === "es"
-                ? `En cola (${items.length})`
-                : `Queued (${items.length})`}
+              ? (tr(locale, "The agent reads it at its next step"))
+              : tr(locale, "Queued ({count})", { count: items.length })}
           </span>
         </span>
         {!isBusy && onRunNext && (
@@ -37,30 +36,28 @@ export function MessageQueueTray({
             className="composer-queue-resume"
             onClick={onRunNext}
           >
-            <span>{locale === "es" ? "Enviar ahora" : "Send now"}</span>
+            <span>{tr(locale, "Send now")}</span>
           </button>
         )}
       </div>
       <div className="composer-queue-list">
         {items.map((item, idx) => (
           <div key={item.id} className={`composer-queue-item${idx === 0 ? ' is-first' : ''}${item.steering ? ' is-steering' : ''}`}
-            title={item.steering ? (locale === "es" ? "Para el agente, en su siguiente paso" : "For the agent, at its next step") : undefined}>
+            title={item.steering ? (tr(locale, "For the agent, at its next step")) : undefined}>
             <span className="composer-queue-idx">{item.steering ? <CornerDownRight size={11} /> : idx + 1}</span>
             {item.attachments && item.attachments.length > 0 && (
-              <span className="composer-queue-clip" title={locale === "es" ? `${item.attachments.length} archivo(s) adjunto(s)` : `${item.attachments.length} attached file(s)}`}>
+              <span className="composer-queue-clip" title={tr(locale, "{count} attached file(s)}", { count: item.attachments.length })}>
                 <Paperclip size={12} />
               </span>
             )}
             <span className="composer-queue-text truncate-text" title={item.text}>
               {item.text ||
-                (locale === "es"
-                  ? `${item.attachments?.length ?? 0} archivo(s) adjunto(s)`
-                  : `${item.attachments?.length ?? 0} attached file(s)`)}
+                (tr(locale, "{value} attached file(s)", { value: item.attachments?.length ?? 0 }))}
             </span>
             <button
               type="button"
               className="composer-queue-del"
-              title={locale === "es" ? "Quitar de la cola" : "Remove from queue"}
+              title={tr(locale, "Remove from queue")}
               onClick={() => onRemove(item.id)}
             >
               <X size={12} />

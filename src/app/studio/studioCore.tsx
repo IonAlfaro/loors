@@ -10,6 +10,7 @@ import { useTriggerProblems } from "./useTriggerProblems";
 import { BOOT_REJECTED_DRAFTS, useGraphStore } from "../../store/useGraphStore";
 import { useI18n } from "../../i18n";
 import { isResourceKind, type EngineEvent, type ModelLoadProgressEvent, type RuntimeStatusSnapshot } from "../../types/graph";
+import { tr } from "../../translations/translate.ts";
 
 /** Workflows keep the colour their connections were created with: draw it with the current palette. */
 const EDGE_STROKES: Record<string, string> = {
@@ -150,9 +151,7 @@ export function useStudioCore() {
   useEffect(() => {
     if (BOOT_REJECTED_DRAFTS.length === 0) return;
     const first = BOOT_REJECTED_DRAFTS[0];
-    setBanner(locale === "es"
-      ? `El flujo de trabajo «${first.name}» está mal formado y no se ha cargado: ${first.reason}`
-      : `The workflow "${first.name}" is malformed and was not loaded: ${first.reason}`);
+    setBanner(tr(locale, "The workflow \"{name}\" is malformed and was not loaded: {reason}", { name: first.name, reason: first.reason }));
     BOOT_REJECTED_DRAFTS.length = 0;
   }, [locale, setBanner]);
   useEffect(() => {
@@ -201,9 +200,7 @@ export function useStudioCore() {
       .catch(() => {});
   }, [launcherOpen, ioOpen, savedLibraryName]);
 
-  useTriggerProblems(triggerArmed, (workflowName, reason) => setBanner(locale === "es"
-    ? `El disparador de «${workflowName}» no recibe nada: ${reason}`
-    : `The trigger of "${workflowName}" is not receiving anything: ${reason}`));
+  useTriggerProblems(triggerArmed, (workflowName, reason) => setBanner(tr(locale, "The trigger of \"{workflowName}\" is not receiving anything: {reason}", { workflowName, reason })));
 
   useEffect(() => {
     invoke<RuntimeStatusSnapshot>("get_runtime_status")
@@ -457,7 +454,7 @@ export function useStudioCore() {
           type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15,
         }),
         label: retryLabel
-          ? (connected || showEdgeLabels ? (locale === "es" ? "Reintentar" : "Retry") : undefined)
+          ? (connected || showEdgeLabels ? (tr(locale, "Retry")) : undefined)
           : edge.label,
         className: connected
           ? [edge.className, "is-connected-to-selection"].filter(Boolean).join(" ")

@@ -75,16 +75,16 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
       return (
         <div className="loors-inspector harness-overview">
           <div className="harness-overview-head">
-            <h2>{L("Start a workflow", "Empieza un flujo de trabajo")}</h2>
-            <p>{L("Give an agent a task you can run again.", "Dale al agente una tarea que puedas volver a ejecutar.")}</p>
+            <h2>{L("Start a workflow")}</h2>
+            <p>{L("Give an agent a task you can run again.")}</p>
           </div>
           <div className="harness-overview-flow">
-            <span>{L("Task", "Tarea")}</span><ChevronRight size={12} />
-            <span>{L("Agent", "Agente")}</span><ChevronRight size={12} />
-            <span>{L("Output", "Salida")}</span>
+            <span>{L("Task")}</span><ChevronRight size={12} />
+            <span>{L("Agent")}</span><ChevronRight size={12} />
+            <span>{L("Output")}</span>
           </div>
           <button type="button" className="btn-primary harness-overview-action" onClick={onStartHarness}>
-            <Plus size={14} /> {L("Create a starter workflow", "Crear un flujo de trabajo básico")}
+            <Plus size={14} /> {L("Create a starter workflow")}
           </button>
         </div>
       );
@@ -114,15 +114,15 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
           <div className="harness-overview-title">
             <h2 title={workflowName}>{workflowName}</h2>
             <span className="harness-overview-status" data-state={running ? "running" : readiness.ready ? "ready" : "blocked"}>
-              {running ? L("Running", "En ejecución") : readiness.ready ? L("Ready to run", "Listo para ejecutar") : L("Setup needed", "Por configurar")}
+              {running ? L("Running") : readiness.ready ? L("Ready to run") : L("Setup needed")}
             </span>
           </div>
           {steps.length > 0 && (
-            <div className="setup-progress" aria-label={L(`${doneCount} of ${steps.length} steps done`, `${doneCount} de ${steps.length} pasos listos`)}>
+            <div className="setup-progress" aria-label={L("{doneCount} of {count} steps done", { doneCount, count: steps.length })}>
               <div className="setup-progress-track">
                 <span style={{ width: `${(doneCount / steps.length) * 100}%` }} />
               </div>
-              <small>{L(`${doneCount} of ${steps.length} ready`, `${doneCount} de ${steps.length} listos`)}</small>
+              <small>{L("{doneCount} of {count} ready", { doneCount, count: steps.length })}</small>
             </div>
           )}
         </div>
@@ -133,9 +133,9 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               {stepMark(hasProject, ++stepIndex)}
               <div className="setup-step-body">
                 <WorkspaceField
-                  label={L("Project folder", "Carpeta del proyecto")}
+                  label={L("Project folder")}
                   value={project === "." ? "" : project}
-                  placeholder={L("Folder the agent works in", "Carpeta en la que trabaja el agente")}
+                  placeholder={L("Folder the agent works in")}
                   onChange={(val) => updateNodeConfig(taskNode.id, { workspace: val })}
                 />
               </div>
@@ -146,10 +146,10 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               {stepMark(hasTask, ++stepIndex)}
               <div className="setup-step-body">
                 <label className="field">
-                  <span>{L("What should the agent do?", "¿Qué debe hacer el agente?")}</span>
+                  <span>{L("What should the agent do?")}</span>
                   <textarea
                     rows={4}
-                    placeholder={L("Fix the failing tests and make sure the build passes", "Arregla los tests que fallan y comprueba que el build pasa")}
+                    placeholder={L("Fix the failing tests and make sure the build passes")}
                     value={String(taskNode.data.config.prompt ?? "")}
                     onChange={(e) => updateNodeConfig(taskNode.id, { prompt: e.target.value })}
                   />
@@ -162,14 +162,14 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               {stepMark(!modelIssueNode, ++stepIndex)}
               <div className="setup-step-body">
                 <div className="field">
-                  <span>{L("Model", "Modelo")}</span>
+                  <span>{L("Model")}</span>
                   {modelIssueNode && modelIssueNode.data.kind !== "local_model" ? (
                     <button type="button" className="btn-secondary" onClick={() => jumpToNode(modelIssueNode)}>
-                      {L(`Connect a model to “${modelIssueNode.data.title}”`, `Conecta un modelo a «${modelIssueNode.data.title}»`)}
+                      {L("Connect a model to “{title}”", { title: modelIssueNode.data.title })}
                       <ChevronRight size={14} />
                     </button>
                   ) : modelNode ? (
-                    <div className="u-row-6">{renderModelSelect(modelNode, L("Model", "Modelo"))}</div>
+                    <div className="u-row-6">{renderModelSelect(modelNode, L("Model"))}</div>
                   ) : null}
                 </div>
               </div>
@@ -183,7 +183,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             <span>{otherIssue.message}</span>
             {otherIssueNode && (
               <button type="button" className="harness-overview-link" onClick={() => jumpToNode(otherIssueNode)}>
-                {L("Review", "Revisar")} <ChevronRight size={14} />
+                {L("Review")} <ChevronRight size={14} />
               </button>
             )}
           </div>
@@ -191,16 +191,16 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
 
         {running && (
           <button type="button" className="btn-secondary harness-overview-action" onClick={onShowConsole}>
-            <Play size={14} /> {L("Open console", "Abrir consola")}
+            <Play size={14} /> {L("Open console")}
           </button>
         )}
         {hasRun && !running && (
           <button type="button" className="harness-overview-link" onClick={onShowConsole}>
-            {L("View last run", "Ver última ejecución")}
+            {L("View last run")}
           </button>
         )}
         <button type="button" className="harness-overview-link" onClick={onStartHarness}>
-          <Plus size={14} /> {L("New workflow", "Nuevo flujo de trabajo")}
+          <Plus size={14} /> {L("New workflow")}
         </button>
       </div>
     );
@@ -215,7 +215,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
         <div className="inspector-identity">
           <span className="inspector-node-icon" style={{ color: blueprint.accent }}><NodeIcon kind={node.data.kind} /></span>
           <div>
-            <input className="inspector-name" type="text" aria-label={L("Node name", "Nombre del nodo")}
+            <input className="inspector-name" type="text" aria-label={L("Node name")}
               value={nodeTitle} onChange={(event) => updateNodeTitle(node.id, event.target.value)} />
             <span>{typeLabel}</span>
           </div>
@@ -223,16 +223,16 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
         <div className="inspector-head-actions">
           {!isResourceKind(node.data.kind) && (
             <button type="button" className="btn-secondary"
-              title={L("Reuses previous outputs", "Reutiliza salidas previas")}
+              title={L("Reuses previous outputs")}
               onClick={() => window.dispatchEvent(new CustomEvent("loors:run-workflow", {
                 detail: { startNodeId: node.id },
               }))}>
-              <Play size={14} /> {L("Run from here", "Ejecutar desde aquí")}
+              <Play size={14} /> {L("Run from here")}
             </button>
           )}
           <TestStepButton key={`test-${node.id}`} nodeId={node.id} kind={node.data.kind} />
           <details key={node.id} className="inspector-node-actions">
-            <summary className="icon-btn" title={L("Node actions", "Acciones del nodo")} aria-label={L("Node actions", "Acciones del nodo")}>
+            <summary className="icon-btn" title={L("Node actions")} aria-label={L("Node actions")}>
               <MoreHorizontal size={16} />
             </summary>
             <div className="inspector-node-menu" onClick={(event) => {
@@ -242,14 +242,14 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             }}>
               {canConvertCustom && (
                 <button type="button" onClick={handleConvertToCustom}>
-                  <Star size={14} /> {L("Save as reusable node", "Guardar como nodo reutilizable")}
+                  <Star size={14} /> {L("Save as reusable node")}
                 </button>
               )}
               <button type="button" onClick={() => duplicateNode(node.id)}>
-                <Copy size={14} /> {L("Duplicate", "Duplicar")}
+                <Copy size={14} /> {L("Duplicate")}
               </button>
               <button type="button" className="danger" onClick={() => deleteNode(node.id)}>
-                <Trash2 size={14} /> {L("Delete node", "Eliminar nodo")}
+                <Trash2 size={14} /> {L("Delete node")}
               </button>
             </div>
           </details>
@@ -258,47 +258,47 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
 
       <div className="inspector-body">
         <button type="button" className="harness-overview-link" onClick={() => setSelectedNodeId(null)}>
-          <ArrowDownLeft size={14} /> {L("Workflow overview", "Resumen del flujo de trabajo")}
+          <ArrowDownLeft size={14} /> {L("Workflow overview")}
         </button>
         {previousNode && (
           <button type="button" className="harness-overview-link" onClick={() => {
             setNavigation({ current: previousNode.id, previous: navigation?.previous.slice(0, -1) ?? [] });
             jumpToNode(previousNode);
           }}>
-            <ArrowLeft size={14} /> {L("Back to", "Volver a")} {displayTitle(previousNode)}
+            <ArrowLeft size={14} /> {L("Back to")} {displayTitle(previousNode)}
           </button>
         )}
         {requiresModel && (
           <div className="inspector-model-link" data-missing={!connectedModel}>
-            <span>{L("Model", "Modelo")}</span>
+            <span>{L("Model")}</span>
             {connectedModel && modelEdge ? renderConnection(connectedModel, modelEdge.id, true) : (
               <>
-                <strong>{L("Connect a model", "Falta conectar un modelo")}</strong>
+                <strong>{L("Connect a model")}</strong>
                 {nodes.some((item) => item.data.kind === "local_model") && (
-                  <select aria-label={L("Connect an existing model", "Conectar un modelo existente")} value="" onChange={(event) => {
+                  <select aria-label={L("Connect an existing model")} value="" onChange={(event) => {
                     if (event.target.value) connect({
                       source: event.target.value, sourceHandle: "model_ref",
                       target: node.id, targetHandle: "model_ref",
                     });
                   }}>
-                    <option value="" disabled>{L("Choose an existing model…", "Elegir un modelo existente…")}</option>
+                    <option value="" disabled>{L("Choose an existing model…")}</option>
                     {nodes.filter((item) => item.data.kind === "local_model").map((model) => (
-                      <option key={model.id} value={model.id}>{model.data.title} · {String(model.data.config.modelPath ?? "").split(/[\\/]/).pop() || L("Unconfigured", "Sin configurar")}</option>
+                      <option key={model.id} value={model.id}>{model.data.title} · {String(model.data.config.modelPath ?? "").split(/[\\/]/).pop() || L("Unconfigured")}</option>
                     ))}
                   </select>
                 )}
                 <button type="button" className="btn-secondary" onClick={addModel}>
-                  <Plus size={14} /> {L("Add model", "Añadir modelo")}
+                  <Plus size={14} /> {L("Add model")}
                 </button>
               </>
             )}
           </div>
         )}
-        {renderPorts(L("Resources", "Recursos"), "input", configuredResources)}
+        {renderPorts(L("Resources"), "input", configuredResources)}
         {availableResources.length > 0 && (
           <details key={`available-resources-${node.id}`} className="inspector-disclosure">
-            <summary>{L("Available resource ports", "Puertos de recursos disponibles")}</summary>
-            {renderPorts(L("Resources", "Recursos"), "input", availableResources)}
+            <summary>{L("Available resource ports")}</summary>
+            {renderPorts(L("Resources"), "input", availableResources)}
           </details>
         )}
 
@@ -362,7 +362,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
         {(createsDocument || readsDocument) && (
           <>
             <label className="field">
-              <span>{readsDocument ? L("Document path", "Ruta del documento") : L("Output path", "Ruta de salida")}</span>
+              <span>{readsDocument ? L("Document path") : L("Output path")}</span>
               <input
                 value={String(cfg.path ?? "")}
                 placeholder={readsDocument ? "informe.docx" : String(blueprint.defaultConfig.path)}
@@ -374,7 +374,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 <VarInserter onInsert={(path) => updateNodeConfig(node.id, { path })} />
                 <div className="u-grid-2">
                   <label className="field">
-                    <span>{L("Start page (0 = all)", "Página inicial (0 = todas)")}</span>
+                    <span>{L("Start page (0 = all)")}</span>
                     <input
                       type="number"
                       min={0}
@@ -385,7 +385,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                     />
                   </label>
                   <label className="field">
-                    <span>{L("End page (0 = end)", "Página final (0 = fin)")}</span>
+                    <span>{L("End page (0 = end)")}</span>
                     <input
                       type="number"
                       min={0}
@@ -397,18 +397,18 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   </label>
                 </div>
                 <label className="field">
-                  <span>{L("Render pages as images (PDF, for vision models)", "Renderizar páginas como imágenes (PDF, para modelos de visión)")}</span>
+                  <span>{L("Render pages as images (PDF, for vision models)")}</span>
                   <input
                     type="checkbox"
                     checked={cfg.renderPages === true}
                     onChange={(e) => updateNodeConfig(node.id, { renderPages: e.target.checked })}
                   />
-                  <small>{L("The output is a JSON list of image paths. Feed it to a For Each node and use {{item}} as the image of the next model node. Needs pdftoppm (poppler-utils).", "La salida es una lista JSON de rutas de imagen. Pásala a un nodo For Each y usa {{item}} como imagen del siguiente nodo de modelo. Necesita pdftoppm (poppler-utils).")}</small>
+                  <small>{L("The output is a JSON list of image paths. Feed it to a For Each node and use {{item}} as the image of the next model node. Needs pdftoppm (poppler-utils).")}</small>
                 </label>
                 {cfg.renderPages === true && (
                   <div className="u-grid-2">
                     <label className="field">
-                      <span>{L("Resolution (dpi, 50–300)", "Resolución (dpi, 50–300)")}</span>
+                      <span>{L("Resolution (dpi, 50–300)")}</span>
                       <input
                         type="number"
                         min={50}
@@ -418,7 +418,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                       />
                     </label>
                     <label className="field">
-                      <span>{L("Pages folder", "Carpeta de páginas")}</span>
+                      <span>{L("Pages folder")}</span>
                       <input
                         type="text"
                         placeholder=".loors/pages/{{run_id}}"
@@ -433,7 +433,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             {createsDocument && (
               <>
                 <label className="field">
-                  <span>{L("JSON source", "Fuente JSON")}</span>
+                  <span>{L("JSON source")}</span>
                   <textarea
                     rows={4}
                     value={String(cfg.sourceTemplate ?? "{{agent_output}}")}
@@ -442,23 +442,23 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 </label>
                 <VarInserter onInsert={(sourceTemplate) => updateNodeConfig(node.id, { sourceTemplate })} />
                 <details className="inspector-disclosure">
-                  <summary>{L("Input example", "Ejemplo de entrada")}</summary>
+                  <summary>{L("Input example")}</summary>
                   <pre>{JSON.stringify(createsTable
-                    ? [{ id: 42, title: L("Report", "Informe") }]
-                    : { title: L("Report", "Informe"), sections: [{
-                      heading: L("Results", "Resultados"),
-                      paragraphs: [L("Summary of the period.", "Resumen del período.")],
-                      table: { headers: [L("Metric", "Métrica"), L("Value", "Valor")], rows: [["Total", "42"]] },
+                    ? [{ id: 42, title: L("Report") }]
+                    : { title: L("Report"), sections: [{
+                      heading: L("Results"),
+                      paragraphs: [L("Summary of the period.")],
+                      table: { headers: [L("Metric"), L("Value")], rows: [["Total", "42"]] },
                     }] }, null, 2)}</pre>
                 </details>
               </>
             )}
             {createsTable && (
               <label className="field">
-                <span>{L("Columns in order (one key per line)", "Columnas en orden (una clave por línea)")}</span>
+                <span>{L("Columns in order (one key per line)")}</span>
                 <textarea
                   rows={3}
-                  placeholder={L("Blank uses all keys", "Vacío para usar todas las claves")}
+                  placeholder={L("Blank uses all keys")}
                   value={String(cfg.columnKeys ?? "")}
                   onChange={(e) => updateNodeConfig(node.id, { columnKeys: e.target.value })}
                 />
@@ -466,31 +466,31 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
             )}
             {node.data.kind === "create_csv" && (
               <label className="field">
-                <span>{L("Separator", "Separador")}</span>
+                <span>{L("Separator")}</span>
                 <select
                   value={String(cfg.separator || ",")}
                   onChange={(e) => updateNodeConfig(node.id, { separator: e.target.value })}
                 >
-                  <option value=",">{L("Comma (,)", "Coma (,)")}</option>
-                  <option value=";">{L("Semicolon (;), decimals with a comma", "Punto y coma (;), decimales con coma")}</option>
+                  <option value=",">{L("Comma (,)")}</option>
+                  <option value=";">{L("Semicolon (;), decimals with a comma")}</option>
                 </select>
-                <small>{L("Excel in Spanish and most European languages opens the semicolon one in columns.", "Excel en español y en la mayoría de idiomas europeos abre en columnas el de punto y coma.")}</small>
+                <small>{L("Excel in Spanish and most European languages opens the semicolon one in columns.")}</small>
               </label>
             )}
             {(node.data.kind === "create_word" || node.data.kind === "create_excel") && (
               <>
                 <label className="field">
-                  <span>{L("Template (.docx / .xlsx in the project folder)", "Plantilla (.docx / .xlsx en la carpeta del proyecto)")}</span>
+                  <span>{L("Template (.docx / .xlsx in the project folder)")}</span>
                   <input
                     type="text"
                     placeholder="plantillas/factura.docx"
                     value={String(cfg.templatePath ?? "")}
                     onChange={(e) => updateNodeConfig(node.id, { templatePath: e.target.value })}
                   />
-                  <small>{L("With a template, the JSON source must be an object whose values fill {{name}} placeholders. In Word, a table row with {{#each lines}} repeats per item ({{item.field}}, {{index}}). In Excel, {{total|number}} makes a number cell.", "Con plantilla, la fuente JSON debe ser un objeto cuyos valores rellenan los marcadores {{nombre}}. En Word, una fila con {{#each lineas}} se repite por elemento ({{item.campo}}, {{index}}). En Excel, {{total|number}} crea una celda numérica.")}</small>
+                  <small>{L("With a template, the JSON source must be an object whose values fill {{name}} placeholders. In Word, a table row with {{#each lines}} repeats per item ({{item.field}}, {{index}}). In Excel, {{total|number}} makes a number cell.")}</small>
                 </label>
                 <label className="field">
-                  <span>{L("Allow missing values (leave them blank)", "Permitir valores que faltan (dejarlos en blanco)")}</span>
+                  <span>{L("Allow missing values (leave them blank)")}</span>
                   <input
                     type="checkbox"
                     checked={cfg.allowMissing === true}
@@ -521,40 +521,40 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
         {node.data.kind === "json_validator" && <JsonValidatorSection ctx={ctx} />}
 
         {node.data.kind === "output" && <OutputSection ctx={ctx} />}
-        {renderPorts(L("Used by", "Usado por"), "output", consumers)}
+        {renderPorts(L("Used by"), "output", consumers)}
         {hasBranches && node.data.kind !== "llm_judge" && node.data.kind !== "llm_dispatcher" && node.data.kind !== "condition" && branches}
-        {renderPorts(L("Inputs", "Entradas"), "input", flowInputs)}
-        {!hasBranches && renderPorts(L("Outputs", "Salidas"), "output", outputs)}
+        {renderPorts(L("Inputs"), "input", flowInputs)}
+        {!hasBranches && renderPorts(L("Outputs"), "output", outputs)}
         {executionResult && (
           <details key={`execution-${node.id}`} className="inspector-disclosure inspector-execution" open={node.data.kind === "data_transform" || createsDocument || readsDocument || undefined}>
-            <summary>{L("Last execution", "Última ejecución")}</summary>
+            <summary>{L("Last execution")}</summary>
             <dl>
-              <dt>{L("Status", "Estado")}</dt>
-              <dd>{executionResult.status === "success" ? L("Step completed", "Paso completado")
-                : executionResult.status === "paused" ? L("Limit reached", "Límite alcanzado")
-                : L("Interrupted", "Interrumpido")}</dd>
-              <dt>{L("Run", "Ejecución")}</dt><dd><code>{executionResult.run_id}</code></dd>
-              <dt>{L("Iteration", "Iteración")}</dt><dd>{executionResult.iteration}</dd>
-              <dt>{L("Step in run", "Paso en la ejecución")}</dt><dd>{executionResult.step}</dd>
+              <dt>{L("Status")}</dt>
+              <dd>{executionResult.status === "success" ? L("Step completed")
+                : executionResult.status === "paused" ? L("Limit reached")
+                : L("Interrupted")}</dd>
+              <dt>{L("Run##noun")}</dt><dd><code>{executionResult.run_id}</code></dd>
+              <dt>{L("Iteration")}</dt><dd>{executionResult.iteration}</dd>
+              <dt>{L("Step in run")}</dt><dd>{executionResult.step}</dd>
               {selectedPort && <>
-                <dt>{L("Selected output", "Salida elegida")}</dt>
+                <dt>{L("Selected output")}</dt>
                 <dd>{getPortLabel(selectedPort, locale, node.data.kind)}</dd>
               </>}
             </dl>
             {valuePort && executionResult.value_preview !== null && (
               <div className="inspector-execution-value">
-                <strong>{createsDocument ? L("Output path", "Ruta de salida")
-                  : readsDocument ? L("Extracted text", "Texto extraído")
-                  : node.data.kind === "data_transform" ? L("Transformed JSON", "JSON transformado")
+                <strong>{createsDocument ? L("Output path")
+                  : readsDocument ? L("Extracted text")
+                  : node.data.kind === "data_transform" ? L("Transformed JSON")
                   : getPortLabel(valuePort, locale, node.data.kind)}</strong>
-                <pre>{executionResult.value_preview || L("Empty value", "Valor vacío")}</pre>
-                {executionResult.value_truncated && <small>{L("Preview shortened", "Vista previa recortada")}</small>}
+                <pre>{executionResult.value_preview || L("Empty value")}</pre>
+                {executionResult.value_truncated && <small>{L("Preview shortened")}</small>}
               </div>
             )}
           </details>
         )}
         <details key={node.id} className="inspector-disclosure">
-          <summary>{L("Node guide", "Guía del nodo")}</summary>
+          <summary>{L("Node guide")}</summary>
           <p>{getNodeDescription(node.data.kind, locale)}</p>
           <p>{getNodeGuide(node.data.kind, locale)}</p>
         </details>

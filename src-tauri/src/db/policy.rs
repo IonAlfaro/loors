@@ -56,7 +56,7 @@ pub fn parse_url(engine: Engine, raw: &str) -> Result<Url, String> {
     };
     if !ok {
         return Err(format!(
-            "El esquema de la URL ('{}') no corresponde al motor {}.",
+            "The URL scheme ('{}') does not match the {} engine.",
             url.scheme(),
             engine.label()
         ));

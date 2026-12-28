@@ -68,11 +68,11 @@ Ports and resume policy per node kind are declared once in `src/types/workflow-c
 - `src/types/graph/`: node blueprints (display metadata), validation and the dispatcher; the contract file wins at load time.
 - `src/components/agent/`: Agent Mode. `useAgentWorkspaceState` composes the hooks (`useAgentEventStream` for the live event stream, `useAgentWorkspaceLayout` for panel sizes) and the components render it.
 - `src/components/inspector/`, `src/components/models/`: a state hook plus per-section components, loaded lazily.
-- `src/i18n.ts`: every UI string, English and Spanish.
+- `src/translations/`: the interface texts. The code has them in English (`tr(locale, "Save")`, or `L("Save")` with `translator`), and `es/` has their Spanish; a text with no translation does not compile. `src/i18n.ts` keeps the older texts that go by key, and the names and guides of the nodes.
 
 ## Conventions the code follows
 
-- Backend text is English; Spanish belongs in `i18n.ts` (exceptions: bilingual native dialogs and the reply words the app recognises).
+- Backend text is English; Spanish belongs in `src/translations/es/` (exceptions: bilingual native dialogs and the reply words the app recognises).
 - Long functions are split into a context struct with one method per phase plus small free helpers; early returns inside a phase become `Result<_, String>` with `?`. Prefer this to growing a function.
 - Security-sensitive modules (`windows_appcontainer.rs`, `broker_workspace/source.rs`) are changed only with a specific reason and a test; they are not refactored for style.
 - Anything outward goes through the guards in [manual chapter 12](manual/12-security-and-privacy.md): SSRF checks, allow-lists, redaction, the sandbox and the audit log.

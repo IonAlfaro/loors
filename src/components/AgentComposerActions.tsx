@@ -1,15 +1,16 @@
 import { ArrowUp, Square } from "lucide-react";
+import { tr, type Locale } from "../translations/translate.ts";
 
 export function AgentComposerActions({ running, hasContent, hasModel, locale, onStop, onSend }: {
   running: boolean;
   hasContent: boolean;
   hasModel: boolean;
-  locale: string;
+  locale: Locale;
   onStop: () => void;
   onSend: () => void;
 }) {
-  const stop = locale === "es" ? "Detener respuesta" : "Stop response";
-  const send = running ? (locale === "es" ? "Encolar mensaje" : "Queue message") : (locale === "es" ? "Enviar" : "Send");
+  const stop = tr(locale, "Stop response");
+  const send = running ? (tr(locale, "Queue message")) : (tr(locale, "Send"));
   return <div className="composer-action-group">
     {running && <button type="button" className="composer-send-btn is-stop" title={stop} aria-label={stop} onClick={onStop}>
       <Square size={12} fill="currentColor" />

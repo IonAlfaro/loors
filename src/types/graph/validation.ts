@@ -1,5 +1,6 @@
 import type { GraphValidationIssue, LoorsFlowEdge, LoorsFlowNode } from "../graph";
 import workflowContract from "../workflow-contract.json" with { type: "json" };
+import { translator, type Locale } from "../../translations/translate.ts";
 
 const REQUIRED_CONFIG = Object.fromEntries(
   Object.entries(workflowContract.nodes).flatMap(([kind, spec]) =>
@@ -32,17 +33,17 @@ export function isValidCondition(expression: string) {
 export function validateGraphBeforeRun(
   nodes: LoorsFlowNode[],
   edges: LoorsFlowEdge[],
-  locale: "en" | "es" = "en",
+  locale: Locale = "en",
 ): GraphValidationIssue[] {
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const issues: GraphValidationIssue[] = [];
   const taskInput = nodes.find((n) => n.data.kind === "task_input");
   const triggerNode = nodes.find((n) => n.data.kind === "trigger");
   if (!taskInput && !triggerNode) {
     issues.push({
       nodeId: nodes[0]?.id ?? "",
-      title: L("Flow", "Flujo"),
-      message: L("Add an input node (Task Input or Trigger).", "Falta un nodo de entrada (Task Input o Trigger)."),
+      title: L("Flow"),
+      message: L("Add an input node (Task Input or Trigger)."),
     });
   }
   if (triggerNode) {
@@ -51,7 +52,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: triggerNode.id,
         title: triggerNode.data.title,
-        message: L("Connect the Trigger's 'exec' output to the next step.", "Conecta la salida 'exec' del Trigger al siguiente paso."),
+        message: L("Connect the Trigger's 'exec' output to the next step."),
         port: { direction: "output", id: "exec" },
       });
     }
@@ -64,10 +65,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: triggerNode.id,
           title: triggerNode.data.title,
-          message: L(
-            "Enter a webhook Bearer token (min 32 chars) or ${LOORS_WEBHOOK_TOKEN}.",
-            "Introduce un token Bearer para el Webhook (mín. 32 caracteres) o ${LOORS_WEBHOOK_TOKEN}."
-          ),
+          message: L("Enter a webhook Bearer token (min 32 chars) or ${LOORS_WEBHOOK_TOKEN}."),
           field: "webhookToken",
         });
       }
@@ -81,10 +79,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: triggerNode.id,
           title: triggerNode.data.title,
-          message: L(
-            "Enter a valid 5-field UTC cron expression (e.g. 0 * * * *) or @hourly / @daily.",
-            "Introduce una expresión cron UTC de 5 campos (ej. 0 * * * *) o @hourly / @daily."
-          ),
+          message: L("Enter a valid 5-field UTC cron expression (e.g. 0 * * * *) or @hourly / @daily."),
           field: "cronExpr",
         });
       }
@@ -93,10 +88,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: triggerNode.id,
           title: triggerNode.data.title,
-          message: L(
-            "Enter the Slack app-level token (xapp-…) or ${SLACK_APP_TOKEN}.",
-            "Introduce el token de aplicación de Slack (xapp-…) o ${SLACK_APP_TOKEN}."
-          ),
+          message: L("Enter the Slack app-level token (xapp-…) or ${SLACK_APP_TOKEN}."),
           field: "slackAppToken",
         });
       }
@@ -104,10 +96,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: triggerNode.id,
           title: triggerNode.data.title,
-          message: L(
-            "Enter at least one allowed Slack channel or user ID.",
-            "Introduce al menos un canal o usuario de Slack permitido."
-          ),
+          message: L("Enter at least one allowed Slack channel or user ID."),
           field: "slackAllowedChannels",
         });
       }
@@ -116,10 +105,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: triggerNode.id,
           title: triggerNode.data.title,
-          message: L(
-            "Enter the Telegram bot token (@BotFather) or ${TELEGRAM_BOT_TOKEN}.",
-            "Introduce el Bot Token de Telegram (@BotFather) o ${TELEGRAM_BOT_TOKEN}."
-          ),
+          message: L("Enter the Telegram bot token (@BotFather) or ${TELEGRAM_BOT_TOKEN}."),
           field: "botToken",
         });
       }
@@ -127,10 +113,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: triggerNode.id,
           title: triggerNode.data.title,
-          message: L(
-            "Enter at least one allowed Telegram Chat ID (or ${TELEGRAM_CHAT_ID}).",
-            "Introduce al menos un Chat ID permitido de Telegram (o ${TELEGRAM_CHAT_ID})."
-          ),
+          message: L("Enter at least one allowed Telegram Chat ID (or ${TELEGRAM_CHAT_ID})."),
           field: "allowedChatId",
         });
       }
@@ -141,7 +124,7 @@ export function validateGraphBeforeRun(
           issues.push({
             nodeId: triggerNode.id,
             title: triggerNode.data.title,
-            message: L("Enter the IMAP server host (e.g. imap.gmail.com).", "Introduce el servidor IMAP (ej. imap.gmail.com)."),
+            message: L("Enter the IMAP server host (e.g. imap.gmail.com)."),
             field: "imapHost",
           });
         }
@@ -149,7 +132,7 @@ export function validateGraphBeforeRun(
           issues.push({
             nodeId: triggerNode.id,
             title: triggerNode.data.title,
-            message: L("Enter the IMAP username / email address.", "Introduce el usuario o email de la cuenta IMAP."),
+            message: L("Enter the IMAP username / email address."),
             field: "imapUser",
           });
         }
@@ -157,7 +140,7 @@ export function validateGraphBeforeRun(
           issues.push({
             nodeId: triggerNode.id,
             title: triggerNode.data.title,
-            message: L("Enter the IMAP password or ${ENV_VAR}.", "Introduce la contraseña IMAP o ${ENV_VAR}."),
+            message: L("Enter the IMAP password or ${ENV_VAR}."),
             field: "imapPassword",
           });
         }
@@ -166,10 +149,7 @@ export function validateGraphBeforeRun(
           issues.push({
             nodeId: triggerNode.id,
             title: triggerNode.data.title,
-            message: L(
-              "Enter the HTTPS mailbox JSON API URL to poll for incoming emails.",
-              "Introduce la URL HTTPS de la API JSON del buzón para consultar correos."
-            ),
+            message: L("Enter the HTTPS mailbox JSON API URL to poll for incoming emails."),
             field: "emailPollUrl",
           });
         }
@@ -179,10 +159,7 @@ export function validateGraphBeforeRun(
           issues.push({
             nodeId: triggerNode.id,
             title: triggerNode.data.title,
-            message: L(
-              "Enter an email webhook Bearer token (min 32 chars) or ${LOORS_EMAIL_TOKEN}.",
-              "Introduce un token Bearer para el webhook de Email (mín. 32 caracteres) o ${LOORS_EMAIL_TOKEN}."
-            ),
+            message: L("Enter an email webhook Bearer token (min 32 chars) or ${LOORS_EMAIL_TOKEN}."),
             field: "emailAuthToken",
           });
         }
@@ -195,7 +172,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: taskInput.id,
         title: taskInput.data.title,
-        message: L("Choose a valid project folder (Workspace).", "Elige una carpeta de proyecto (Workspace) válida."),
+        message: L("Choose a valid project folder (Workspace)."),
         field: "workspace",
       });
     }
@@ -204,7 +181,7 @@ export function validateGraphBeforeRun(
       issues.push({
         nodeId: taskInput.id,
         title: taskInput.data.title,
-        message: L("Connect Task Input's 'exec' output to the first step.", "Conecta la salida 'exec' de Task Input al primer paso."),
+        message: L("Connect Task Input's 'exec' output to the first step."),
         port: { direction: "output", id: "exec" },
       });
     }
@@ -217,7 +194,7 @@ export function validateGraphBeforeRun(
           nodeId: n.id,
           title: n.data.title,
           field: key as GraphValidationIssue["field"],
-          message: L(`Fill in the required setting '${key}'.`, `Rellena el ajuste obligatorio '${key}'.`),
+          message: L("Fill in the required setting '{key}'.", { key }),
         });
       }
     }
@@ -226,10 +203,7 @@ export function validateGraphBeforeRun(
         nodeId: n.id,
         title: n.data.title,
         field: "expression",
-        message: L(
-          "This condition is not understood. Use {{node:Step.total}} > 1000, exit_code == 0 or stdout contains \"text\".",
-          "No se entiende esta condición. Usa {{node:Paso.total}} > 1000, exit_code == 0 o stdout contains \"texto\".",
-        ),
+        message: L("This condition is not understood. Use {{node:Step.total}} > 1000, exit_code == 0 or stdout contains \"text\"."),
       });
     }
     if (n.data.kind === "local_model") {
@@ -238,7 +212,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: L("Select a local GGUF model or a cloud/API model in this node.", "Selecciona un modelo GGUF local o un modelo Cloud/API en este nodo."),
+          message: L("Select a local GGUF model or a cloud/API model in this node."),
           field: "modelPath",
         });
       }
@@ -252,7 +226,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: L("Connect a Model node to the 'model' port.", "Falta conectar un nodo Model al puerto 'model'."),
+          message: L("Connect a Model node to the 'model' port."),
           port: { direction: "input", id: "model_ref" },
         });
       }
@@ -263,15 +237,15 @@ export function validateGraphBeforeRun(
         for (const field of ["imapUser", "imapPassword"] as const) {
           if (!String(n.data.config[field] ?? "").trim()) {
             issues.push({ nodeId: n.id, title: n.data.title, field, message: field === "imapUser"
-              ? L("Enter the IMAP username.", "Introduce el usuario IMAP.")
-              : L("Enter the IMAP password or ${ENV_VAR}.", "Introduce la contraseña IMAP o ${ENV_VAR}.") });
+              ? L("Enter the IMAP username.")
+              : L("Enter the IMAP password or ${ENV_VAR}.") });
           }
         }
         if (!String(n.data.config.imapHost ?? "").trim()) {
           issues.push({
             nodeId: n.id,
             title: n.data.title,
-            message: L("Enter the IMAP server host.", "Introduce el servidor IMAP."),
+            message: L("Enter the IMAP server host."),
             field: "imapHost",
           });
         }
@@ -280,7 +254,7 @@ export function validateGraphBeforeRun(
           issues.push({
             nodeId: n.id,
             title: n.data.title,
-            message: L("Enter the SMTP server host.", "Introduce el servidor SMTP."),
+            message: L("Enter the SMTP server host."),
             field: "smtpHost",
           });
         }
@@ -288,7 +262,7 @@ export function validateGraphBeforeRun(
           issues.push({
             nodeId: n.id,
             title: n.data.title,
-            message: L("Enter at least one recipient in 'To'.", "Introduce al menos un destinatario en 'Para (To)'."),
+            message: L("Enter at least one recipient in 'To'."),
             field: "emailTo",
           });
         }
@@ -297,7 +271,7 @@ export function validateGraphBeforeRun(
           issues.push({
             nodeId: n.id,
             title: n.data.title,
-            message: L("Configure an IMAP host (Drafts) or a workspace .eml path.", "Configura un servidor IMAP (Drafts) o una ruta .eml en el workspace."),
+            message: L("Configure an IMAP host (Drafts) or a workspace .eml path."),
             field: "imapHost",
           });
         }
@@ -310,7 +284,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: L("Enter the command that checks the result (tests, or a script that prints SCORE: n).", "Introduce el comando que comprueba el resultado (tests, o un script que imprima SCORE: n)."),
+          message: L("Enter the command that checks the result (tests, or a script that prints SCORE: n)."),
           field: "command",
         });
       }
@@ -323,7 +297,7 @@ export function validateGraphBeforeRun(
         issues.push({
           nodeId: n.id,
           title: n.data.title,
-          message: L("Connect the Loop Guard's 'retry' port back to an earlier step to close the loop.", "Conecta el puerto 'retry' del Loop Guard hacia atrás para cerrar el bucle."),
+          message: L("Connect the Loop Guard's 'retry' port back to an earlier step to close the loop."),
           port: { direction: "output", id: "retry" },
         });
       }

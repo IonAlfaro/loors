@@ -9,7 +9,7 @@ export function CompareDocumentsSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("Base document (A)", "Documento base (A)")}</span>
+              <span>{L("Base document (A)")}</span>
               <input
                 type="text"
                 placeholder="contratos/v1.docx"
@@ -19,7 +19,7 @@ export function CompareDocumentsSection({ ctx }: { ctx: InspectorCtx }) {
               <VarInserter onInsert={(pathA) => updateNodeConfig(node.id, { pathA })} />
             </label>
             <label className="field">
-              <span>{L("Revised document (B)", "Documento revisado (B)")}</span>
+              <span>{L("Revised document (B)")}</span>
               <input
                 type="text"
                 placeholder="contratos/v2.docx"
@@ -29,7 +29,7 @@ export function CompareDocumentsSection({ ctx }: { ctx: InspectorCtx }) {
               <VarInserter onInsert={(pathB) => updateNodeConfig(node.id, { pathB })} />
             </label>
             <label className="field">
-              <span>{L("Context lines around changes", "Líneas de contexto alrededor de cambios")}</span>
+              <span>{L("Context lines around changes")}</span>
               <input
                 type="number"
                 min={1}
@@ -43,10 +43,7 @@ export function CompareDocumentsSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <div className="hw-note">
-              {L(
-                `Outputs a multi-hunk redline diff with page & clause headers to {{node:${node.id}}}.`,
-                `Genera un diff redline multi-bloque con páginas y cláusulas en {{node:${node.id}}}.`
-              )}
+              {L("Outputs a multi-hunk redline diff with page & clause headers to {{node:{id}}}.", { id: node.id })}
             </div>
           </>
     </>

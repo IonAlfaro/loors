@@ -419,7 +419,7 @@ pub(super) async fn reload_model_with_profile(
         return Err("Select a valid GGUF file on disk.".to_string());
     }
     let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
-        .ok_or_else(|| "No hay runtime llama.cpp instalado.".to_string())?;
+        .ok_or_else(|| "The llama.cpp runtime is not installed.".to_string())?;
     inference::llama_cpp::validate_model_files(
         &model_path,
         inference::selected_projector(&profile.mmproj_path, &model_path).as_deref(),
@@ -515,7 +515,7 @@ pub(super) async fn delete_local_model(path: String) -> Result<(), String> {
         )?;
     for shard in targets {
         fs::remove_file(&shard)
-            .map_err(|e| format!("No se pudo eliminar {}: {e}", shard.display()))?;
+            .map_err(|e| format!("Could not delete {}: {e}", shard.display()))?;
     }
     Ok(())
 }

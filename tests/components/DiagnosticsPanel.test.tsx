@@ -25,7 +25,7 @@ describe("DiagnosticsPanel", () => {
   });
 
   it("groups repeated events and counts levels", async () => {
-    render(<DiagnosticsPanel spanish={false} />);
+    render(<DiagnosticsPanel locale="en" />);
     await screen.findByText("Model stage: unloaded");
     expect(screen.getByText("×3")).toBeTruthy();
     expect(screen.getByRole("button", { name: /error/i }).textContent).toContain("3");
@@ -34,7 +34,7 @@ describe("DiagnosticsPanel", () => {
 
   it("filters by level, source and text, and can clear the filters", async () => {
     const user = userEvent.setup();
-    render(<DiagnosticsPanel spanish={false} />);
+    render(<DiagnosticsPanel locale="en" />);
     await screen.findByText("Model stage: unloaded");
 
     await user.click(screen.getByRole("button", { name: /error/i }));
@@ -56,7 +56,7 @@ describe("DiagnosticsPanel", () => {
 
   it("shows an empty state when nothing matches", async () => {
     const user = userEvent.setup();
-    render(<DiagnosticsPanel spanish={false} />);
+    render(<DiagnosticsPanel locale="en" />);
     await screen.findByText("Model stage: unloaded");
     await user.type(screen.getByRole("searchbox"), "no-such-text");
     expect(await screen.findByText("No events match the filters.")).toBeTruthy();

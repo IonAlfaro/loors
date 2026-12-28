@@ -1,4 +1,5 @@
 /** Pure helpers for the provider usage readout (no React, so tests can import them). */
+import { tr, type Locale } from "../../../translations/translate.ts";
 export interface HourUsage {
   hour: number;
   requests: number;
@@ -72,7 +73,7 @@ export function resetInSeconds(raw: string | null | undefined, readAtMs: number,
 }
 
 /** "Refills in 6 min", "Refills in 1 min 12 s", "Refills in 40 s"; null once it has refilled. */
-export function formatResetIn(seconds: number | null, es: boolean): string | null {
+export function formatResetIn(seconds: number | null, locale: Locale): string | null {
   if (seconds == null || seconds < 1) return null;
   const s = Math.round(seconds);
   const min = Math.floor(s / 60);
@@ -80,5 +81,5 @@ export function formatResetIn(seconds: number | null, es: boolean): string | nul
   const body = min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min`
     : min > 0 ? (rest && min < 10 ? `${min} min ${rest} s` : `${min} min`)
     : `${rest} s`;
-  return es ? `Se recarga en ${body}` : `Refills in ${body}`;
+  return tr(locale, "Refills in {body}", { body });
 }

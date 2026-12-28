@@ -6,6 +6,7 @@ import { takenWorkflowNames } from "../../store/harnessTabsSlice";
 import { useGraphStore } from "../../store/useGraphStore";
 import { NODE_BLUEPRINTS, parseCloudModelPath, parseWorkflowJson, remoteCloudModelsInNodes, validateGraphBeforeRun, workflowRevision, type LoorsNodeKind } from "../../types/graph";
 import type { StudioCore } from "./studioCore";
+import { tr } from "../../translations/translate.ts";
 
 export function useStudioHandlers(prev: StudioCore) {
   const {
@@ -62,7 +63,7 @@ export function useStudioHandlers(prev: StudioCore) {
       .trim()
       .split(" ")
       .slice(0, 5)
-      .join("-") || (locale === "es" ? "nuevo-flujo" : "new-workflow");
+      .join("-") || (tr(locale, "new-workflow"));
 
   const launcherHandlers = {
     onBasic: () => {
@@ -110,9 +111,7 @@ export function useStudioHandlers(prev: StudioCore) {
           })
           .join("\n");
         const proceed = window.confirm(
-          locale === "es"
-            ? `Este flujo de trabajo viene de fuera de Loors y usa modelos cloud:\n${list}\n\nAl ejecutarlo, sus prompts y el contenido del workspace que procese se enviarán a estos proveedores, y se gastará crédito de tus API keys.\n\n¿Ejecutarlo?`
-            : `This workflow came from outside Loors and uses cloud models:\n${list}\n\nRunning it sends its prompts and the workspace content it processes to these providers, and spends credit on your API keys.\n\nRun it?`
+          tr(locale, "This workflow came from outside Loors and uses cloud models:\n{list}\n\nRunning it sends its prompts and the workspace content it processes to these providers, and spends credit on your API keys.\n\nRun it?", { list })
         );
         if (!proceed) return;
       }
@@ -126,7 +125,7 @@ export function useStudioHandlers(prev: StudioCore) {
       try {
         const picked = await invoke<string | null>("pick_folder", { initialDir: null });
         if (!picked) {
-          setBanner(locale === "es" ? "Elige una carpeta de proyecto antes de ejecutar." : "Choose a project folder before running.");
+          setBanner(tr(locale, "Choose a project folder before running."));
           return;
         }
         updateNodeConfig(ti.id, { workspace: picked });
@@ -171,9 +170,7 @@ export function useStudioHandlers(prev: StudioCore) {
           });
           setTriggerArmed(true);
           setConsoleOpen(true);
-          setBanner(locale === "es"
-            ? "Bot de Telegram escuchando mensajes. Envía un mensaje a tu bot para iniciar el flujo de trabajo."
-            : "Telegram bot is listening. Send your bot a message to trigger the workflow.");
+          setBanner(tr(locale, "Telegram bot is listening. Send your bot a message to trigger the workflow."));
           return;
         }
         if (tType === "cron") {
@@ -185,9 +182,7 @@ export function useStudioHandlers(prev: StudioCore) {
           });
           setTriggerArmed(true);
           setConsoleOpen(true);
-          setBanner(locale === "es"
-            ? `Trigger Cron activo (${cronExpr} UTC). El flujo de trabajo se disparará automáticamente en cada programación.`
-            : `Cron trigger active (${cronExpr} UTC). The workflow will fire automatically on schedule.`);
+          setBanner(tr(locale, "Cron trigger active ({cronExpr} UTC). The workflow will fire automatically on schedule.", { cronExpr }));
           return;
         }
         if (tType === "email") {
@@ -197,18 +192,14 @@ export function useStudioHandlers(prev: StudioCore) {
           });
           setTriggerArmed(true);
           setConsoleOpen(true);
-          setBanner(locale === "es"
-            ? "Trigger de Email activo y escuchando nuevos correos."
-            : "Email trigger active and listening for incoming emails.");
+          setBanner(tr(locale, "Email trigger active and listening for incoming emails."));
           return;
         }
         if (tType === "slack") {
           await invoke("start_slack_trigger", { graph, backend: selectedBackend });
           setTriggerArmed(true);
           setConsoleOpen(true);
-          setBanner(locale === "es"
-            ? "Trigger de Slack activo y escuchando mensajes."
-            : "Slack trigger active and listening for messages.");
+          setBanner(tr(locale, "Slack trigger active and listening for messages."));
           return;
         }
         if (tType === "interval") {
@@ -219,9 +210,7 @@ export function useStudioHandlers(prev: StudioCore) {
           });
           setTriggerArmed(true);
           setConsoleOpen(true);
-          setBanner(locale === "es"
-            ? `Trigger activo: se ejecutará cada ${mins} min.`
-            : `Trigger active: it will run every ${mins} min.`);
+          setBanner(tr(locale, "Trigger active: it will run every {mins} min.", { mins }));
         } else {
           const authToken = String(trigNode.data.config.webhookToken ?? "").trim();
           await invoke("start_webhook_trigger", {
@@ -232,9 +221,7 @@ export function useStudioHandlers(prev: StudioCore) {
           });
           setTriggerArmed(true);
           setConsoleOpen(true);
-          setBanner(locale === "es"
-            ? `Webhook activo en el puerto ${port}.`
-            : `Webhook active on port ${port}.`);
+          setBanner(tr(locale, "Webhook active on port {port}.", { port }));
         }
         return;
       }
@@ -271,9 +258,7 @@ export function useStudioHandlers(prev: StudioCore) {
       setBanner(
         typeof err === "string"
           ? err
-          : locale === "es"
-            ? "Ejecuta Loors con Tauri (`npm run tauri dev`) para lanzar el motor Rust."
-            : "Run Loors with Tauri (`npm run tauri dev`) to start the Rust engine."
+          : tr(locale, "Run Loors with Tauri (`npm run tauri dev`) to start the Rust engine.")
       );
       applyEngineEvent({
         type: "run_finished",
@@ -333,7 +318,7 @@ export function useStudioHandlers(prev: StudioCore) {
   const handleUnloadModel = async () => {
     try {
       await invoke("unload_model");
-      setBanner(locale === "es" ? "Modelo descargado de la VRAM." : "Model unloaded from VRAM.");
+      setBanner(tr(locale, "Model unloaded from VRAM."));
     } catch {
       // ignore
     }
@@ -351,15 +336,15 @@ export function useStudioHandlers(prev: StudioCore) {
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
     if (!file.name.endsWith(".json")) {
-      setBanner(locale === "es" ? "Arrastra un archivo .loors.json válido." : "Drop a valid .loors.json file.");
+      setBanner(tr(locale, "Drop a valid .loors.json file."));
       return;
     }
     try {
       const parsed = parseWorkflowJson(await file.text());
       importWorkflow(parsed, null, { external: true });
-      setBanner(locale === "es" ? `Flujo de trabajo importado: ${parsed.name}` : `Workflow imported: ${parsed.name}`);
+      setBanner(tr(locale, "Workflow imported: {name}", { name: parsed.name }));
     } catch (err) {
-      setBanner(err instanceof Error ? err.message : locale === "es" ? "JSON de flujo de trabajo inválido." : "Invalid workflow JSON.");
+      setBanner(err instanceof Error ? err.message : tr(locale, "Invalid workflow JSON."));
     }
   };
 
@@ -442,7 +427,7 @@ export function useStudioHandlers(prev: StudioCore) {
 
   const saveFailure = (error: unknown) =>
     typeof error === "string" ? error : error instanceof Error ? error.message
-      : locale === "es" ? "No se pudo guardar el flujo de trabajo." : "Could not save the workflow.";
+      : tr(locale, "Could not save the workflow.");
 
   const handleSaveWorkflow = async (silent = false) => {
     const tabId = activeHarnessTabId;
@@ -469,15 +454,13 @@ export function useStudioHandlers(prev: StudioCore) {
     setCloseError(null);
     try {
       if (save && !(await saveHarness(tabId))) {
-        throw new Error(locale === "es"
-          ? "El flujo de trabajo cambió mientras se guardaba. Vuelve a guardar antes de cerrar."
-          : "The workflow changed during saving. Save again before closing.");
+        throw new Error(tr(locale, "The workflow changed during saving. Save again before closing."));
       }
       if (getHarnessSnapshot(tabId)?.runStatus === "running" && !(await handleStop(tabId))) {
-        throw new Error(locale === "es" ? "No se pudo detener la ejecución." : "Could not stop the run.");
+        throw new Error(tr(locale, "Could not stop the run."));
       }
       if (!discard && getHarnessSnapshot(tabId)?.dirty) {
-        throw new Error(locale === "es" ? "Hay cambios sin guardar." : "There are unsaved changes.");
+        throw new Error(tr(locale, "There are unsaved changes."));
       }
       closeHarnessTab(tabId);
       harnessViewports.current.delete(tabId);

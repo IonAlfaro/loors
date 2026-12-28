@@ -5,6 +5,7 @@ import { LoorsMark } from "../LoorsMark";
 import { getToolPresentation, summarizeToolArgs } from "../chatActivity/toolPresentation";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 import { promptProgressFraction, usePromptProgress } from "./promptProgressStore";
+import { tr } from "../../translations/translate.ts";
 
 /** The Loors logo with its blades lighting up in turn. */
 function TurnMark() {
@@ -36,16 +37,15 @@ interface Status {
 /** What the agent is doing right now, from the most specific thing known about it. */
 function describe(ctx: AgentWorkspaceCtx, prefill: ReturnType<typeof usePromptProgress>): Status {
   const { locale, session, permissionReq, pendingQuestion, harnessProgress, modelLoadProgress } = ctx;
-  const es = locale === "es";
-  if (permissionReq) return { key: "permission", label: es ? "Esperando tu permiso" : "Waiting for your approval", waiting: true };
-  if (pendingQuestion) return { key: "question", label: es ? "Esperando tu respuesta" : "Waiting for your answer", waiting: true };
+  if (permissionReq) return { key: "permission", label: tr(locale, "Waiting for your approval"), waiting: true };
+  if (pendingQuestion) return { key: "question", label: tr(locale, "Waiting for your answer"), waiting: true };
   if (prefill) {
     const done = Math.max(0, prefill.processed - prefill.cache);
     const work = Math.max(0, prefill.total - prefill.cache);
-    const cached = prefill.cache > 0 ? ` · ${compactTokens(prefill.cache)} ${es ? "en caché" : "cached"}` : "";
+    const cached = prefill.cache > 0 ? ` · ${compactTokens(prefill.cache)} ${tr(locale, "cached")}` : "";
     return {
       key: "prefill",
-      label: es ? "Procesando prompt…" : "Processing prompt…",
+      label: tr(locale, "Processing prompt…"),
       progress: promptProgressFraction(prefill),
       detail: `${compactTokens(done)} / ${compactTokens(work)} tokens${cached}`,
     };
@@ -60,13 +60,13 @@ function describe(ctx: AgentWorkspaceCtx, prefill: ReturnType<typeof usePromptPr
   }
   const progress = harnessProgress[session.id];
   const detail = progress?.task_title ?? undefined;
-  if (progress?.phase === "verifying") return { key: "verifying", label: es ? "Verificando…" : "Verifying…", detail };
-  if (progress?.phase === "recovering") return { key: "recovering", label: es ? "Replanteando estrategia…" : "Recovering strategy…", detail };
-  if (last?.role === "assistant" && last.content && !last.toolCalls.length) return { key: "writing", label: es ? "Escribiendo…" : "Writing…", detail };
+  if (progress?.phase === "verifying") return { key: "verifying", label: tr(locale, "Verifying…"), detail };
+  if (progress?.phase === "recovering") return { key: "recovering", label: tr(locale, "Recovering strategy…"), detail };
+  if (last?.role === "assistant" && last.content && !last.toolCalls.length) return { key: "writing", label: tr(locale, "Writing…"), detail };
   // Before the first phase or token the backend is evaluating the prompt, which can take long on local models.
-  if (!progress && last?.role === "user") return { key: "prefill", label: es ? "Procesando prompt…" : "Processing prompt…", progress: null };
+  if (!progress && last?.role === "user") return { key: "prefill", label: tr(locale, "Processing prompt…"), progress: null };
   // The reasoning block in the chat already says "Thinking…": do not repeat it here.
-  return { key: "working", label: es ? "Trabajando…" : "Working…", detail };
+  return { key: "working", label: tr(locale, "Working…"), detail };
 }
 
 function RunningStatus({ ctx }: { ctx: AgentWorkspaceCtx }) {
@@ -101,7 +101,6 @@ function RunningStatus({ ctx }: { ctx: AgentWorkspaceCtx }) {
  */
 export function TurnStatus({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const { locale, session, isCurrentRunning, runningTasks, handleOpenRightTab, rightPanelOpen, rightPanelTab } = ctx;
-  const es = locale === "es";
   const turn = useRef(0);
   const wasRunning = useRef(isCurrentRunning);
   if (isCurrentRunning && !wasRunning.current) turn.current += 1;
@@ -114,13 +113,11 @@ export function TurnStatus({ ctx }: { ctx: AgentWorkspaceCtx }) {
             <>
               <TurnMark />
               <span className="agent-turn-status-label" role="status">
-                {es
-                  ? `${runningTasks} en segundo plano; el agente continuará al terminar`
-                  : `${runningTasks} running in the background; the agent continues when done`}
+                {tr(locale, "{runningTasks} running in the background; the agent continues when done", { runningTasks })}
               </span>
               <button type="button" className="btn-mini"
                 onClick={() => { if (!rightPanelOpen || rightPanelTab !== "terminals") void handleOpenRightTab("terminals"); }}>
-                {es ? "Ver" : "View"}
+                {tr(locale, "View")}
               </button>
             </>
           )}

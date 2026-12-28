@@ -6,6 +6,7 @@ import { ModalBackdrop } from "../components/ModalBackdrop";
 import { HumanGateModal } from "../components/HumanGateModal";
 import { OperatorInbox, WorkflowIoModal, SettingsModal, ModelTuningModal } from "./appShared";
 import type { StudioCtx } from "./useStudioState";
+import { tr } from "../translations/translate.ts";
 
 export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
   const { locale, launcherOpen, setLauncherOpen, studioWelcome, settingsOpen, setSettingsOpen, inboxOpen, setInboxOpen, settingsTab, updateInfo, setUpdateInfo, ioOpen, setIoOpen, webAuthRequired, setWebAuthRequired, banner, setBannerText, bannerSeq, setBannerHovered, pendingHarnessClose, closeError, closingHarnessId, activeHarnessTabId, setBanner, launcherHandlers, getHarnessSnapshot, saveHarness, dismissHarnessClose, finishHarnessClose } = ctx;
@@ -30,12 +31,12 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
       </Suspense>
       {pendingHarnessClose && (
         <ModalBackdrop
-          label={locale === "es" ? "Cerrar flujo de trabajo" : "Close workflow"}
+          label={tr(locale, "Close workflow")}
           onClose={closingHarnessId ? undefined : dismissHarnessClose}
         >
           <div className="modal-card">
             <div className="modal-header">
-              <strong>{locale === "es" ? "Cambios sin guardar" : "Unsaved changes"}</strong>
+              <strong>{tr(locale, "Unsaved changes")}</strong>
             </div>
             <div className="modal-body">
               <p>{getHarnessSnapshot(pendingHarnessClose)?.workflowName}</p>
@@ -43,15 +44,15 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
             </div>
             <div className="modal-footer harness-close-actions">
               <button type="button" className="btn-secondary" disabled={!!closingHarnessId} onClick={dismissHarnessClose}>
-                {locale === "es" ? "Cancelar" : "Cancel"}
+                {tr(locale, "Cancel")}
               </button>
               <button type="button" className="btn-secondary" disabled={!!closingHarnessId} onClick={() => void finishHarnessClose(pendingHarnessClose, false, true)}>
-                {locale === "es" ? "Descartar" : "Discard"}
+                {tr(locale, "Discard")}
               </button>
               <button type="button" className="btn-primary" disabled={!!closingHarnessId} onClick={() => void finishHarnessClose(pendingHarnessClose, true)}>
                 {closingHarnessId
-                  ? locale === "es" ? "Guardando…" : "Saving…"
-                  : locale === "es" ? "Guardar" : "Save"}
+                  ? tr(locale, "Saving…")
+                  : tr(locale, "Save")}
               </button>
             </div>
           </div>
@@ -72,7 +73,7 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
             <button
               type="button"
               className="app-toast-close"
-              aria-label={locale === "es" ? "Cerrar aviso" : "Dismiss notice"}
+              aria-label={tr(locale, "Dismiss notice")}
               onClick={() => { setBannerHovered(false); setBannerText(null); }}
             >
               <X size={12} />

@@ -125,7 +125,7 @@ pub(super) fn read_image_attachment(path: &str) -> Result<(&'static str, Vec<u8>
         .and_then(|file| file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|err| format!("Could not read the image {path}: {err}"))?;
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
-        return Err(format!("La imagen {path} supera 20 MiB."));
+        return Err(format!("The image {path} is larger than 20 MiB."));
     }
     let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"

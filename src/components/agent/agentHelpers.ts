@@ -1,4 +1,5 @@
 import { type AgentSession, type AgentSessionSummary } from "../../types/graph";
+import { tr, type Locale } from "../../translations/translate.ts";
 
 export function loadAgentAuxMap<T>(key: string): Map<string, T> {
   try {
@@ -29,21 +30,21 @@ export function summarizeSession(session: AgentSession): AgentSessionSummary {
   return { id, title, workspace, updatedAt, permissionMode, pinned, messageCount: messages.length };
 }
 
-export function displaySessionTitle(title: string, locale: string): string {
+export function displaySessionTitle(title: string, locale: Locale): string {
   const t = title.trim();
   if (t === "Nuevo chat" || t === "New chat") {
-    return locale === "es" ? "Nuevo chat" : "New chat";
+    return tr(locale, "New chat");
   }
   if (t === "Nueva sesión" || t === "New session" || !t) {
-    return locale === "es" ? "Nueva sesión" : "New session";
+    return tr(locale, "New session");
   }
   return title;
 }
 
-export function formatRelativeAge(epochSecs: number, locale: string): string {
+export function formatRelativeAge(epochSecs: number, locale: Locale): string {
   if (!epochSecs) return "";
   const diff = Math.max(0, Math.floor(Date.now() / 1000) - epochSecs);
-  if (diff < 60) return locale === "es" ? "ahora" : "now";
+  if (diff < 60) return tr(locale, "now");
   if (diff < 3600) return `${Math.floor(diff / 60)}m`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
   return `${Math.floor(diff / 86400)}d`;

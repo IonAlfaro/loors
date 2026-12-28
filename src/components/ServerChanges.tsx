@@ -3,6 +3,7 @@ import { useI18n } from "../i18n";
 import { Notice } from "./Notice";
 import type { PublishedWorkflow } from "./ServerWorkflows";
 import { serverCall } from "./serverCall";
+import { translator } from "../translations/translate.ts";
 
 interface Diff {
   added: string[];
@@ -15,7 +16,7 @@ interface Diff {
 /** What differs between two published versions of a workflow. */
 export function ServerChanges({ serverId, workflow }: { serverId: string; workflow: PublishedWorkflow }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const numbers = workflow.versions.map((v) => v.version);
   const [to, setTo] = useState(workflow.activeVersion);
   const [from, setFrom] = useState(numbers.find((n) => n < workflow.activeVersion) ?? numbers[numbers.length - 1]);
@@ -46,25 +47,25 @@ export function ServerChanges({ serverId, workflow }: { serverId: string; workfl
       <ul>{items.map((item, i) => <li key={i}>{item}</li>)}</ul>
     </div>
   );
-  const value = (text: string | null) => (text === null || text === "" ? <em>{L("empty", "vacío")}</em> : <code>{text}</code>);
+  const value = (text: string | null) => (text === null || text === "" ? <em>{L("empty")}</em> : <code>{text}</code>);
   const same = diff && !diff.added.length && !diff.removed.length && !diff.changed.length && !diff.connected.length && !diff.disconnected.length;
 
   return (
     <div className="server-changes">
       <div className="server-changes-pick">
-        {pick(L("From", "De"), from, setFrom)}
-        {pick(L("To", "A"), to, setTo)}
+        {pick(L("From##change"), from, setFrom)}
+        {pick(L("To##change"), to, setTo)}
       </div>
       {error && <Notice className="mcp-settings-error">{error}</Notice>}
-      {!diff && !error && <p className="mcp-settings-note" role="status">{L("Loading…", "Cargando…")}</p>}
-      {same && <p className="mcp-settings-note">{L("No differences.", "No hay diferencias.")}</p>}
+      {!diff && !error && <p className="mcp-settings-note" role="status">{L("Loading…")}</p>}
+      {same && <p className="mcp-settings-note">{L("No differences.")}</p>}
       {diff && (
         <>
-          {group(L("Steps added", "Pasos añadidos"), diff.added)}
-          {group(L("Steps removed", "Pasos quitados"), diff.removed)}
+          {group(L("Steps added"), diff.added)}
+          {group(L("Steps removed"), diff.removed)}
           {diff.changed.length > 0 && (
             <div>
-              <strong>{L("Settings changed", "Ajustes cambiados")}</strong>
+              <strong>{L("Settings changed")}</strong>
               <ul>
                 {diff.changed.map((c, i) => (
                   <li key={i}>{c.step} · {c.field}: {value(c.before)} → {value(c.after)}</li>
@@ -72,8 +73,8 @@ export function ServerChanges({ serverId, workflow }: { serverId: string; workfl
               </ul>
             </div>
           )}
-          {group(L("Connections added", "Conexiones nuevas"), diff.connected)}
-          {group(L("Connections removed", "Conexiones quitadas"), diff.disconnected)}
+          {group(L("Connections added"), diff.connected)}
+          {group(L("Connections removed"), diff.disconnected)}
         </>
       )}
     </div>

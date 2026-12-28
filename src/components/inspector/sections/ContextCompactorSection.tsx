@@ -8,7 +8,7 @@ export function ContextCompactorSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("Max characters", "Máximo de caracteres")}</span>
+              <span>{L("Max characters")}</span>
               <input
                 type="number"
                 min="200"
@@ -22,7 +22,7 @@ export function ContextCompactorSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Compaction template", "Plantilla de compactación")}</span>
+              <span>{L("Compaction template")}</span>
               <textarea
                 rows={5}
                 value={String(cfg.template ?? "")}

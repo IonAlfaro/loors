@@ -1,7 +1,8 @@
+import { tr, type Locale } from "../translations/translate.ts";
 type Props = {
   checkpoint: unknown;
   workspace: string;
-  locale: string;
+  locale: Locale;
   disabled: boolean;
   onContinue: (command: string) => void;
 };
@@ -40,28 +41,27 @@ export function pendingCheckpointAction(checkpoint: unknown, workspace: string):
 /** The buttons for a saved plan: approve it (optionally letting it edit without asking), or resume it. */
 export function PlanActions({ approval, locale, disabled, onContinue }: {
   approval: boolean;
-  locale: string;
+  locale: Locale;
   disabled: boolean;
   onContinue: (command: string) => void;
 }) {
-  const es = locale === "es";
   const run = (command: string) => (event: { stopPropagation: () => void }) => {
     event.stopPropagation();
     onContinue(command);
   };
   if (!approval) {
     return <button type="button" className="composer-env-pill" disabled={disabled} onClick={run("/resume")}>
-      {es ? "Reanudar" : "Resume"}
+      {tr(locale, "Resume")}
     </button>;
   }
   return <>
     <button type="button" className="composer-env-pill" disabled={disabled} onClick={run("/approve")}
-      title={es ? "Ejecuta el plan; pedirá permiso para cada cambio" : "Runs the plan; asks before each change"}>
-      {es ? "Aprobar y ejecutar" : "Approve and run"}
+      title={tr(locale, "Runs the plan; asks before each change")}>
+      {tr(locale, "Approve and run")}
     </button>
     <button type="button" className="composer-env-pill" disabled={disabled} onClick={run("/approve auto")}
-      title={es ? "Ejecuta el plan y edita archivos sin preguntar en esta sesión" : "Runs the plan and edits files without asking in this session"}>
-      {es ? "Aprobar y editar sin preguntar" : "Approve, edit without asking"}
+      title={tr(locale, "Runs the plan and edits files without asking in this session")}>
+      {tr(locale, "Approve, edit without asking")}
     </button>
   </>;
 }
@@ -70,11 +70,10 @@ export function AgentExecutionCheckpoint({ checkpoint, workspace, locale, disabl
   const saved = savedPlan(checkpoint, workspace);
   const pending = pendingCheckpointAction(checkpoint, workspace);
   if (!saved || !pending) return null;
-  const es = locale === "es";
   const done = saved.steps.filter(step => step.status === "done").length;
   const title = saved.awaiting
-    ? (es ? "Plan propuesto" : "Proposed plan")
-    : (es ? "Plan aprobado" : "Approved plan");
+    ? (tr(locale, "Proposed plan"))
+    : (tr(locale, "Approved plan"));
   return (
     <section aria-label={title} style={{ padding: 12, border: "1px solid var(--border)", borderRadius: 8, marginBottom: 8 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
@@ -84,8 +83,7 @@ export function AgentExecutionCheckpoint({ checkpoint, workspace, locale, disabl
         </div>
       </div>
       {saved.awaiting && <div className="context-hint" style={{ marginTop: 6 }}>
-        {es ? "El plan completo está en la respuesta. Para cambiarlo, escribe qué quieres distinto."
-          : "The full plan is in the reply. To change it, write what you want different."}
+        {tr(locale, "The full plan is in the reply. To change it, write what you want different.")}
       </div>}
       {saved.steps.length > 0 && <ol style={{ maxHeight: 220, overflowY: "auto", paddingLeft: 24, marginBottom: 0 }}>
         {saved.steps.map((step, index) => <li key={index} style={{ marginBottom: 4 }}>

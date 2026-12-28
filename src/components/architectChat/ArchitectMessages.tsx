@@ -4,6 +4,7 @@ import { MarkdownContent, ThinkingDisclosure, ToolCallGroup } from "../ChatActiv
 import type { ArchitectChatState } from "./useArchitectChatState";
 import { getAttachTag } from "./useArchitectChatState";
 import { ProposalNextSteps } from "./ProposalNextSteps";
+import { tr } from "../../translations/translate.ts";
 
 export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
   const {
@@ -26,7 +27,7 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
               {m.role !== "user" && (
                 <div className="chat-role">
                   <span className="architect-avatar" aria-hidden="true"><Sparkles size={12} /></span>
-                  {L("Designer", "Diseñador")}
+                  {L("Designer")}
                 </div>
               )}
               {m.attachments && m.attachments.length > 0 && (
@@ -79,7 +80,7 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                 <div className="architect-patch-card">
                   <div className="architect-patch-head">
                     <Wand2 size={14} aria-hidden="true" />
-                    {L("Proposed changes", "Cambios propuestos")}
+                    {L("Proposed changes")}
                   </div>
                   {m.patch.summary && (
                     <div className="architect-patch-summary">{m.patch.summary}</div>
@@ -127,7 +128,7 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                       <li>
                         <span className="patch-tag patch-edge">⇄</span>
                         <span>
-                          {locale === "es" ? "Conexiones" : "Edges"}:{" "}
+                          {tr(locale, "Edges")}:{" "}
                           {(m.patch.addEdges?.length ?? 0) > 0
                             ? `+${m.patch.addEdges!.length}`
                             : ""}
@@ -152,24 +153,18 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                     >
                       {m.applied ? <Check size={14} /> : <Wand2 size={14} />}
                       <span>
-                        {m.applied
-                          ? locale === "es"
-                            ? `Aplicado (${summarizeGraphPatch(m.patch, "es")})`
-                            : `Applied (${summarizeGraphPatch(m.patch, "en")})`
-                          : locale === "es"
-                            ? `Aplicar cambios (${summarizeGraphPatch(m.patch, "es")})`
-                            : `Apply patch (${summarizeGraphPatch(m.patch, "en")})`}
+                        {tr(locale, m.applied ? "Applied ({changes})" : "Apply patch ({changes})", { changes: summarizeGraphPatch(m.patch, locale) })}
                       </span>
                     </button>
                     {m.applied && (
                       <button
                         type="button"
                         className="btn-secondary architect-undo-btn"
-                        title={locale === "es" ? "Deshacer este parche" : "Undo this patch"}
+                        title={tr(locale, "Undo this patch")}
                         onClick={() => applyProposal(m, true)}
                       >
                         <Undo2 size={14} />
-                        <span>{locale === "es" ? "Deshacer" : "Undo"}</span>
+                        <span>{tr(locale, "Undo")}</span>
                       </button>
                     )}
                   </div>
@@ -179,7 +174,7 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                   {m.rawActionJson && (
                     <details className="architect-json-details">
                       <summary>
-                        {locale === "es" ? "Ver JSON del parche" : "View patch JSON"}
+                        {tr(locale, "View patch JSON")}
                       </summary>
                       <pre>{m.rawActionJson}</pre>
                     </details>
@@ -190,10 +185,10 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                 <div className="architect-patch-card">
                   <div className="architect-patch-head">
                     <Wand2 size={14} aria-hidden="true" />
-                    {L("Proposed workflow", "Flujo de trabajo propuesto")}
+                    {L("Proposed workflow")}
                   </div>
                   <div className="architect-patch-summary">
-                    <strong>{m.workflow.name}</strong> · {m.workflow.nodes.length} {L("nodes", "nodos")}
+                    <strong>{m.workflow.name}</strong> · {m.workflow.nodes.length} {L("nodes")}
                   </div>
                   <div className="architect-patch-actions">
                     <button
@@ -204,18 +199,18 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                     >
                       {m.applied ? <Check size={14} /> : <Wand2 size={14} />}
                       <span>
-                        {m.applied ? L("Applied to canvas", "Aplicado al lienzo") : L("Apply to canvas", "Aplicar al lienzo")}
+                        {m.applied ? L("Applied to canvas") : L("Apply to canvas")}
                       </span>
                     </button>
                     {m.applied && (
                       <button
                         type="button"
                         className="btn-secondary architect-undo-btn"
-                        title={locale === "es" ? "Restaurar flujo de trabajo anterior" : "Restore previous workflow"}
+                        title={tr(locale, "Restore previous workflow")}
                         onClick={() => applyProposal(m, true)}
                       >
                         <Undo2 size={14} />
-                        <span>{locale === "es" ? "Deshacer" : "Undo"}</span>
+                        <span>{tr(locale, "Undo")}</span>
                       </button>
                     )}
                   </div>
@@ -224,7 +219,7 @@ export function ArchitectMessages({ s }: { s: ArchitectChatState }) {
                   {m.rawActionJson && (
                     <details className="architect-json-details">
                       <summary>
-                        {locale === "es" ? "Ver JSON completo" : "View full JSON"}
+                        {tr(locale, "View full JSON")}
                       </summary>
                       <pre>{m.rawActionJson}</pre>
                     </details>

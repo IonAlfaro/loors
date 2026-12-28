@@ -19,7 +19,7 @@ function LoorsStudioInner() {
 
       <div className="loors-main">
 
-      <RecoveryNotice spanish={locale === "es"} />
+      <RecoveryNotice locale={locale} />
 
       <div
         className="agent-mode-shell"

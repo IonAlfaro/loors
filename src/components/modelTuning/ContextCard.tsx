@@ -19,7 +19,7 @@ export function ContextCard({ s }: { s: ModelTuningState }) {
           <div className="context-card context-tuning-card">
             <div className="sheet-row-stack">
               <div className="sheet-row-top">
-                <label className="sheet-label" htmlFor="model-context-size">{L("Context window", "Ventana de contexto")}</label>
+                <label className="sheet-label" htmlFor="model-context-size">{L("Context window")}</label>
                 <div className="sheet-inline-val">
                   <button
                     type="button"
@@ -46,12 +46,12 @@ export function ContextCard({ s }: { s: ModelTuningState }) {
                 disabled={!profileReady || saving}
                 onChange={(e) => patch({ contextSize: Number(e.target.value) })}
               />
-              <p className="context-hint">{L("Room for the conversation and the reply. Auto sizes it to the memory you have.", "Espacio para la conversación y la respuesta. Auto lo ajusta a la memoria disponible.")}</p>
+              <p className="context-hint">{L("Room for the conversation and the reply. Auto sizes it to the memory you have.")}</p>
             </div>
 
             <div className="sheet-row-stack">
               <div className="sheet-row-top">
-                <label className="sheet-label" htmlFor="model-agent-parallelism">{L("Agent context allocation", "Reparto del contexto del agente")}</label>
+                <label className="sheet-label" htmlFor="model-agent-parallelism">{L("Agent context allocation")}</label>
                 <select
                   id="model-agent-parallelism"
                   className="sheet-control"
@@ -59,29 +59,23 @@ export function ContextCard({ s }: { s: ModelTuningState }) {
                   disabled={!profileReady || saving}
                   onChange={(e) => patch({ agentParallelism: Number(e.target.value) })}
                 >
-                  <option value={0}>{L("Automatic", "Automático")}</option>
-                  <option value={1}>{L("One at a time", "Una a la vez")}</option>
-                  <option value={2}>{L("Two, fixed split", "Dos, reparto fijo")}</option>
+                  <option value={0}>{L("Automatic")}</option>
+                  <option value={1}>{L("One at a time")}</option>
+                  <option value={2}>{L("Two, fixed split")}</option>
                 </select>
               </div>
               <p className="context-hint">
-                {profileReady && <strong>{agentContext.toLocaleString(locale)} {L("tokens max. per request. ", "tokens como máximo por petición. ")}</strong>}
+                {profileReady && <strong>{agentContext.toLocaleString(locale)} {L("tokens max. per request. ")}</strong>}
                 {agentParallelism === 0
-                  ? L(
-                      "Requests share context and wait if space is busy. Older runtimes process one request at a time.",
-                      "Las peticiones comparten el contexto y esperan si el espacio está ocupado. En versiones antiguas se atienden de una en una.",
-                    )
-                  : L(
-                      "One request uses the full window. With a fixed split, each request gets half.",
-                      "Una petición usa toda la ventana. Con el reparto fijo, cada petición dispone de la mitad.",
-                    )}
+                  ? L("Requests share context and wait if space is busy. Older runtimes process one request at a time.")
+                  : L("One request uses the full window. With a fixed split, each request gets half.")}
               </p>
             </div>
 
             {/* Compaction Threshold Slider */}
             <div className="sheet-row-stack">
               <div className="sheet-row-top">
-                <label className="sheet-label" htmlFor="model-compaction">{L("Compaction threshold", "Umbral de compactación")}</label>
+                <label className="sheet-label" htmlFor="model-compaction">{L("Compaction threshold")}</label>
                 <div className="sheet-inline-val">
                   <button
                     type="button"
@@ -113,7 +107,7 @@ export function ContextCard({ s }: { s: ModelTuningState }) {
                 disabled={!profileReady || saving}
                 onChange={(e) => patch({ compactAtTokens: Number(e.target.value) })}
               />
-              <p className="context-hint">{L("When estimated usage exceeds this threshold, tool output is shortened to free space.", "Al superar este uso estimado, se acortan salidas de herramientas para liberar espacio.")}</p>
+              <p className="context-hint">{L("When estimated usage exceeds this threshold, tool output is shortened to free space.")}</p>
             </div>
           </div>
 

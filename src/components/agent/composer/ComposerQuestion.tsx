@@ -1,6 +1,7 @@
 import { MessageCircleQuestion, X } from "lucide-react";
 import { Reveal } from "../../../lib/motion";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
+import { tr } from "../../../translations/translate.ts";
 
 export function ComposerQuestion({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const {
@@ -13,7 +14,6 @@ export function ComposerQuestion({ ctx }: { ctx: AgentWorkspaceCtx }) {
     pendingQuestion,
     answerQuestion,
   } = ctx;
-  const es = locale === "es";
   const custom = customQuestionAnswer.trim();
   const answers = [...selectedQuestionOpts, ...(custom ? [custom] : [])];
   const send = () => {
@@ -26,7 +26,7 @@ export function ComposerQuestion({ ctx }: { ctx: AgentWorkspaceCtx }) {
           <div className="agent-aux-head">
             <MessageCircleQuestion size={16} className="u-accent-fg" aria-hidden="true" />
             <strong className="agent-question-text">{pendingQuestion.question}</strong>
-            <button type="button" className="icon-btn" title={es ? "No responder" : "Dismiss"} aria-label={es ? "No responder" : "Dismiss"}
+            <button type="button" className="icon-btn" title={tr(locale, "Dismiss##question")} aria-label={tr(locale, "Dismiss##question")}
               onClick={() => void answerQuestion(session.id, pendingQuestion, [])}>
               <X size={14} />
             </button>
@@ -59,14 +59,14 @@ export function ComposerQuestion({ ctx }: { ctx: AgentWorkspaceCtx }) {
             <input
               type="text"
               className="agent-question-input"
-              aria-label={es ? "Otra respuesta" : "Another answer"}
-              placeholder={es ? "O escribe otra respuesta…" : "Or type another answer…"}
+              aria-label={tr(locale, "Another answer")}
+              placeholder={tr(locale, "Or type another answer…")}
               value={customQuestionAnswer}
               onChange={(e) => setCustomQuestionAnswer(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) send(); }}
             />
             <button type="button" className="btn-primary btn-xs" disabled={!answers.length} onClick={send}>
-              {es ? "Enviar" : "Send"}
+              {tr(locale, "Send")}
             </button>
           </div>
         </div>

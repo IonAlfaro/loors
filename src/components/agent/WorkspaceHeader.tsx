@@ -1,6 +1,7 @@
 import { PanelToggle } from "../PanelToggle";
 import { displaySessionTitle } from "./agentHelpers";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+import { tr } from "../../translations/translate.ts";
 
 export function WorkspaceHeader({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const { locale, session, setSession, isCurrentRunning, persistSession, activeWsShort, headerExtras } = ctx;
@@ -11,14 +12,14 @@ export function WorkspaceHeader({ ctx }: { ctx: AgentWorkspaceCtx }) {
           <div className="agent-session-identity">
             <span
               className="header-crumb truncate-text"
-              title={session.workspace && session.workspace !== "." ? session.workspace : (locale === "es" ? "Sin proyecto enlazado" : "No linked project")}
+              title={session.workspace && session.workspace !== "." ? session.workspace : (tr(locale, "No linked project"))}
             >
               {activeWsShort}
             </span>
             <span className="header-crumb-sep">/</span>
             <input
               className="session-title-input"
-              aria-label={locale === "es" ? "Título de la conversación" : "Conversation title"}
+              aria-label={tr(locale, "Conversation title")}
               value={displaySessionTitle(session.title, locale)}
               disabled={isCurrentRunning} onChange={(e) => setSession({ ...session, title: e.target.value })}
               onBlur={() => void persistSession(session)}

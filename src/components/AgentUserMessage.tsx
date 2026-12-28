@@ -3,6 +3,7 @@ import { Copy, RotateCcw } from "lucide-react";
 import { hasTextSelection, useContextMenu } from "./ContextMenu";
 import type { AgentChatMessage } from "../types/graph";
 import { BG_NOTICE_MARKER } from "./agent/backgroundTasks";
+import { tr, type Locale } from "../translations/translate.ts";
 
 export function getAttachmentBadge(pathOrName: string): { tag: string; cls: string } {
   const lower = pathOrName.toLowerCase();
@@ -25,7 +26,7 @@ export const AgentUserMessage = memo(function AgentUserMessage({ msg, index, liv
   index?: number;
   /** Sent just now: it comes in moving, unlike the ones already in the conversation. */
   live?: boolean;
-  locale: string;
+  locale: Locale;
   canRetry: boolean;
   deferred: boolean;
   onRetry: (msg: AgentChatMessage) => void;
@@ -33,13 +34,12 @@ export const AgentUserMessage = memo(function AgentUserMessage({ msg, index, liv
   const historyStyle: CSSProperties | undefined = deferred ? { contentVisibility: "auto", containIntrinsicSize: "auto 160px" } : undefined;
   const contextMenu = useContextMenu();
   const [entering] = useState(live);
-  const es = locale === "es";
   if (msg.content.startsWith(BG_NOTICE_MARKER)) {
     const field = (name: string) => msg.content.match(new RegExp(`^${name}: (.*)$`, "m"))?.[1] ?? "";
     return (
       <div className="agent-bg-notice" style={historyStyle}>
         <details>
-          <summary>{es ? "Terminó una tarea en segundo plano" : "Background task finished"} · <code>{field("command")}</code> · {field("result")}</summary>
+          <summary>{tr(locale, "Background task finished")} · <code>{field("command")}</code> · {field("result")}</summary>
           <pre>{msg.content.split("--- last lines ---\n").slice(1).join("")}</pre>
         </details>
       </div>
@@ -51,10 +51,10 @@ export const AgentUserMessage = memo(function AgentUserMessage({ msg, index, liv
         if (hasTextSelection()) return;
         contextMenu.open(event, [
           {
-            id: "copy", icon: <Copy size={14} />, label: es ? "Copiar mensaje" : "Copy message",
+            id: "copy", icon: <Copy size={14} />, label: tr(locale, "Copy message"),
             disabled: !msg.content, onSelect: () => void navigator.clipboard?.writeText(msg.content).catch(() => undefined),
           },
-          ...(canRetry ? [{ id: "retry", icon: <RotateCcw size={14} />, label: es ? "Reintentar" : "Retry", onSelect: () => onRetry(msg) }] : []),
+          ...(canRetry ? [{ id: "retry", icon: <RotateCcw size={14} />, label: tr(locale, "Retry"), onSelect: () => onRetry(msg) }] : []),
         ]);
       }}>
       {contextMenu.menu}
@@ -82,11 +82,11 @@ export const AgentUserMessage = memo(function AgentUserMessage({ msg, index, liv
                           <button
                             type="button"
                             className="micro-action-btn"
-                            title={locale === "es" ? "Reintentar este mensaje" : "Retry this message"}
+                            title={tr(locale, "Retry this message")}
                             onClick={() => onRetry(msg)}
                           >
                             <RotateCcw size={12} />
-                            <span>{locale === "es" ? "Reintentar" : "Retry"}</span>
+                            <span>{tr(locale, "Retry")}</span>
                           </button>
                         )}
                       </div>

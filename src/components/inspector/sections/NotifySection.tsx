@@ -9,23 +9,23 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
           return (
             <>
               <label className="field">
-                <span>{L("Send when the workflow fails", "Enviar cuando el flujo falle")}</span>
+                <span>{L("Send when the workflow fails")}</span>
                 <input
                   type="checkbox"
                   checked={cfg.onFailure === true}
                   onChange={(e) => updateNodeConfig(node.id, { onFailure: e.target.checked })}
                 />
-                <small>{L("Leave this node unconnected. The message can use {{workflow_name}}, {{failed_step}}, {{error}} and {{run_id}}.", "Deja este nodo sin conectar. El mensaje admite {{workflow_name}}, {{failed_step}}, {{error}} y {{run_id}}.")}</small>
+                <small>{L("Leave this node unconnected. The message can use {{workflow_name}}, {{failed_step}}, {{error}} and {{run_id}}.")}</small>
               </label>
               <label className="field">
-                <span>{L("Delivery channel", "Canal de envío")}</span>
+                <span>{L("Delivery channel")}</span>
                 <select
                   value={channel}
                   onChange={(e) =>
                     updateNodeConfig(node.id, { channel: e.target.value })
                   }
                 >
-                  <option value="email">{L("Email (SMTP)", "Correo (SMTP)")}</option>
+                  <option value="email">{L("Email (SMTP)")}</option>
                   <option value="telegram">Telegram Bot</option>
                   <option value="teams">Microsoft Teams</option>
                   <option value="slack">Slack</option>
@@ -37,14 +37,14 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
               {channel === "email" ? (
                 <>
                   {([
-                    ["to", L("To", "Para"), "responsable@empresa.com", "text"],
-                    ["subject", L("Subject", "Asunto"), L("Empty = Loors: workflow name", "Vacío = Loors: nombre del flujo"), "text"],
-                    ["smtpHost", L("SMTP server", "Servidor SMTP"), "smtp.empresa.com", "text"],
-                    ["smtpPort", L("Port", "Puerto"), "587", "number"],
-                    ["smtpUser", L("User", "Usuario"), "avisos@empresa.com", "text"],
-                    ["smtpPassword", L("Password", "Contraseña"), "${SMTP_PASSWORD}", "password"],
-                    ["from", L("From", "Remitente"), L("Empty = the user", "Vacío = el usuario"), "text"],
-                    ["connection", L("OAuth connection (replaces the password)", "Conexión OAuth (sustituye a la contraseña)"), "ms365-mail", "text"],
+                    ["to", L("To"), "responsable@empresa.com", "text"],
+                    ["subject", L("Subject"), L("Empty = Loors: workflow name"), "text"],
+                    ["smtpHost", L("SMTP server"), "smtp.empresa.com", "text"],
+                    ["smtpPort", L("Port"), "587", "number"],
+                    ["smtpUser", L("User"), "avisos@empresa.com", "text"],
+                    ["smtpPassword", L("Password"), "${SMTP_PASSWORD}", "password"],
+                    ["from", L("From"), L("Empty = the user"), "text"],
+                    ["connection", L("OAuth connection (replaces the password)"), "ms365-mail", "text"],
                   ] as const).map(([key, label, placeholder, type]) => (
                     <label className="field" key={key}>
                       <span>{label}</span>
@@ -61,25 +61,25 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
               ) : channel === "slack" ? (
                 <>
                   <label className="field">
-                    <span>{L("Bot token (xoxb-…)", "Token del bot (xoxb-…)")}</span>
+                    <span>{L("Bot token (xoxb-…)")}</span>
                     <input
                       type="password"
-                      placeholder={L("Empty = inherit from the Slack Trigger or ${SLACK_BOT_TOKEN}", "Vacío = heredar del Trigger de Slack o ${SLACK_BOT_TOKEN}")}
+                      placeholder={L("Empty = inherit from the Slack Trigger or ${SLACK_BOT_TOKEN}")}
                       value={String(cfg.botToken ?? "")}
                       onChange={(e) => updateNodeConfig(node.id, { botToken: e.target.value })}
                     />
                   </label>
                   <label className="field">
-                    <span>{L("Channel ID", "ID del canal")}</span>
+                    <span>{L("Channel ID")}</span>
                     <input
                       type="text"
-                      placeholder={L("Empty = reply in the Trigger's channel and thread", "Vacío = responder en el canal e hilo del Trigger")}
+                      placeholder={L("Empty = reply in the Trigger's channel and thread")}
                       value={String(cfg.chatId ?? "")}
                       onChange={(e) => updateNodeConfig(node.id, { chatId: e.target.value })}
                     />
                   </label>
                   <label className="field">
-                    <span>{L("Or incoming webhook URL", "O URL de webhook entrante")}</span>
+                    <span>{L("Or incoming webhook URL")}</span>
                     <input
                       type="text"
                       placeholder="https://hooks.slack.com/services/..."
@@ -94,7 +94,7 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
                     <span>Bot Token</span>
                     <input
                       type="password"
-                      placeholder={L("Empty = inherit from the Telegram Trigger or ${TELEGRAM_BOT_TOKEN}", "Vacío = heredar del Trigger de Telegram o ${TELEGRAM_BOT_TOKEN}")}
+                      placeholder={L("Empty = inherit from the Telegram Trigger or ${TELEGRAM_BOT_TOKEN}")}
                       value={String(cfg.botToken ?? "")}
                       onChange={(e) =>
                         updateNodeConfig(node.id, { botToken: e.target.value })
@@ -105,7 +105,7 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
                     <span>Chat ID destino</span>
                     <input
                       type="text"
-                      placeholder={L("Empty = reply in the Trigger's chat", "Vacío = responder al mismo chat del Trigger")}
+                      placeholder={L("Empty = reply in the Trigger's chat")}
                       value={String(cfg.chatId ?? "")}
                       onChange={(e) =>
                         updateNodeConfig(node.id, { chatId: e.target.value })
@@ -115,14 +115,14 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
                 </>
               ) : channel === "teams" ? (
                 <label className="field">
-                  <span>{L("Workflow webhook URL", "URL del webhook del flujo de Teams")}</span>
+                  <span>{L("Workflow webhook URL")}</span>
                   <input
                     type="password"
                     placeholder="${TEAMS_WEBHOOK_URL}"
                     value={String(cfg.webhookUrl ?? "")}
                     onChange={(e) => updateNodeConfig(node.id, { webhookUrl: e.target.value })}
                   />
-                  <small>{L("In Teams: the channel's menu → Workflows → \"Post to a channel when a webhook request is received\". The address is a key: better save it as ${secret:teams}.", "En Teams: menú del canal → Flujos de trabajo → «Publicar en un canal cuando se reciba una solicitud de webhook». La dirección funciona como una clave: mejor guárdala como ${secret:teams}.")}</small>
+                  <small>{L("In Teams: the channel's menu → Workflows → \"Post to a channel when a webhook request is received\". The address is a key: better save it as ${secret:teams}.")}</small>
                 </label>
               ) : (
                 <label className="field">
@@ -143,7 +143,7 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
               )}
 
               <label className="field">
-                <span>{L("Message template", "Plantilla del mensaje")}</span>
+                <span>{L("Message template")}</span>
                 <textarea
                   rows={4}
                   value={String(cfg.messageTemplate ?? "{{agent_output}}")}

@@ -17,6 +17,7 @@ import { useI18n } from "../i18n";
 import { AgentDiff } from "./AgentDiff";
 import { RunHistory } from "./RunHistory";
 import { hasTextSelection, useContextMenu } from "./ContextMenu";
+import { tr, translator } from "../translations/translate.ts";
 
 const STATUS_LABELS: Record<string, { en: string; es: string }> = {
   idle: { en: "Ready", es: "Listo" },
@@ -29,7 +30,7 @@ const STATUS_LABELS: Record<string, { en: string; es: string }> = {
 
 export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => void }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const nodes = useGraphStore((s) => s.nodes);
   const edges = useGraphStore((s) => s.edges);
   const nodeIds = useMemo(() => new Set(nodes.map((node) => node.id)), [nodes]);
@@ -149,7 +150,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
       const diff = await invoke<string>("get_workspace_diff", { workspace });
       setDiffText(diff);
     } catch {
-      setDiffText(L("Workspace diff is only available in the desktop app.", "Las diferencias del espacio de trabajo solo están disponibles en la app de escritorio."));
+      setDiffText(L("Workspace diff is only available in the desktop app."));
     } finally {
       setLoadingDiff(false);
     }
@@ -191,7 +192,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
       {consoleOpen && (
         <div
           className="console-resizer"
-          title={L("Drag to resize the console", "Arrastra para cambiar la altura de la consola")}
+          title={L("Drag to resize the console")}
           onMouseDown={startResize}
         />
       )}
@@ -202,16 +203,16 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
               <CircleAlert size={18} className="console-outcome-error" aria-hidden="true" />
               <div className="console-outcome-copy">
                 <strong>{failedNode.data.title}</strong>
-                <span>{runSummary || L("Step failed", "Error en el paso")}</span>
+                <span>{runSummary || L("Step failed")}</span>
               </div>
               <button type="button" className="console-outcome-action" onClick={() => onFocusNode(failedNode.id)}>
-                {L("View step", "Ver paso")}
+                {L("View step")}
               </button>
             </div>
           )}
           {canReviewChanges && (
             <button type="button" className="console-outcome-action" onClick={openDiffTab}>
-              {L("Review changes", "Revisar cambios")}
+              {L("Review changes")}
             </button>
           )}
           {documents.map(({ id, runId, format, path, workspace }) => {
@@ -227,7 +228,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                 <button
                   type="button"
                   className="console-outcome-action"
-                  aria-label={`${L("Open", "Abrir")} ${filename}`}
+                  aria-label={`${L("Open")} ${filename}`}
                   onClick={async () => {
                     setOpenError(null);
                     try {
@@ -238,14 +239,13 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                     }
                   }}
                 >
-                  {L("Open", "Abrir")}
+                  {L("Open")}
                 </button>
               </div>
             );
           })}
           {documents.some(({ runId, path }) => runId === openError?.runId && path === openError.path) && (
-            <span role="alert">{L("Could not open the file. See its path in the inspector.",
-              "No se pudo abrir el archivo. Consulta su ruta en el inspector.")}</span>
+            <span role="alert">{L("Could not open the file. See its path in the inspector.")}</span>
           )}
         </div>
       )}
@@ -286,7 +286,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                 setConsoleOpen(true);
               }}
             >
-              <span>{L("History", "Historial")}</span>
+              <span>{L("History")}</span>
             </button>
             {hasSwarm && (
               <button
@@ -330,13 +330,13 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
           {tab === "logs" && iterations.length > 1 && (
             <select
               className="console-iter-select"
-              aria-label={L("Filter by iteration", "Filtrar por iteración")}
+              aria-label={L("Filter by iteration")}
               value={iteration}
               onChange={(e) =>
                 setIterFilter(e.target.value === "all" ? "all" : Number(e.target.value))
               }
             >
-              <option value="all">{L("All iterations", "Todas")}</option>
+              <option value="all">{L("All iterations")}</option>
               {iterations.map((it) => (
                 <option key={it} value={String(it)}>
                   Iter #{it}
@@ -352,8 +352,8 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
               aria-pressed={autoScroll}
               title={
                 autoScroll
-                  ? L("Auto-scroll on (click to pause)", "Auto-scroll activo (clic para pausar)")
-                  : L("Auto-scroll paused (click to follow)", "Auto-scroll pausado (clic para seguir)")
+                  ? L("Auto-scroll on (click to pause)")
+                  : L("Auto-scroll paused (click to follow)")
               }
               onClick={() => {
                 const next = !autoScroll;
@@ -371,7 +371,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             <button
               type="button"
               className="console-icon-btn"
-              title={L("Refresh Diff", "Actualizar Diff")}
+              title={L("Refresh Diff")}
               onClick={() => void refreshDiff()}
             >
               <RefreshCw size={14} className={loadingDiff ? "spin" : ""} />
@@ -380,7 +380,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             <button
               type="button"
               className="console-icon-btn"
-              title={L("Clear logs", "Limpiar logs")}
+              title={L("Clear logs")}
               disabled={logs.length === 0}
               onClick={clearLogs}
             >
@@ -391,7 +391,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
           <button
             type="button"
             className="console-icon-btn"
-            title={consoleOpen ? L("Collapse console", "Contraer consola") : L("Expand console", "Expandir consola")}
+            title={consoleOpen ? L("Collapse console") : L("Expand console")}
             onClick={() => setConsoleOpen(!consoleOpen)}
           >
             {consoleOpen ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
@@ -404,11 +404,11 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
         {tab === "logs" && (logs.length > 0 || logQuery !== "" || streamFilter !== "all") && (
           <div className="log-filters">
             <input type="search" value={logQuery} onChange={event => setLogQuery(event.target.value)}
-              aria-label={L("Search messages or nodes", "Buscar mensajes o nodos")}
-              placeholder={L("Search messages or nodes…", "Buscar mensajes o nodos…")} />
+              aria-label={L("Search messages or nodes")}
+              placeholder={L("Search messages or nodes…")} />
             <select value={streamFilter} onChange={event => setStreamFilter(event.target.value)}
-              aria-label={L("Log channel", "Canal de registro")}>
-              <option value="all">{L("All channels", "Todos los canales")}</option>
+              aria-label={L("Log channel")}>
+              <option value="all">{L("All channels")}</option>
               {["system", "stdout", "stderr", "agent", "thinking"].map(stream =>
                 <option key={stream} value={stream}>{stream}</option>
               )}
@@ -423,13 +423,9 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             ) : (
               <pre className="diff-inline">
                 {loadingDiff
-                  ? locale === "es"
-                    ? "Leyendo git diff…"
-                    : "Reading git diff…"
+                  ? tr(locale, "Reading git diff…")
                   : diffText.trim() ||
-                    (locale === "es"
-                      ? "(Sin cambios en el workspace actual)"
-                      : "(No changes in current workspace)")}
+                    (tr(locale, "(No changes in current workspace)"))}
               </pre>
             )
           ) : tab === "history" ? (
@@ -451,10 +447,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
               if (agentsList.length === 0 && swarmMessages.length === 0) {
                 return (
                   <div className="console-empty">
-                    {L(
-                      "Run a workflow with an Agent Team node to watch the live roster and @mention message board here.",
-                      "Ejecuta un flujo de trabajo con un nodo Agent Team para ver aquí el equipo en vivo y el tablero de mensajes (@menciones)."
-                    )}
+                    {L("Run a workflow with an Agent Team node to watch the live roster and @mention message board here.")}
                   </div>
                 );
               }
@@ -468,7 +461,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                         onClick={() => setSwarmAgentFilter("all")}
                       >
                         <span>
-                          {L("All", "Todos")} ({swarmMessages.length})
+                          {L("All")} ({swarmMessages.length})
                           {agentsList.length > 1 &&
                             ` · ${workingCount}W / ${queuedCount}Q / ${doneCount}D`}
                         </span>
@@ -499,7 +492,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                   <div className="swarm-board-feed">
                     {filteredMsgs.length === 0 ? (
                       <div className="console-empty">
-                        {L("No board messages yet.", "Todavía no hay mensajes en el tablero.")}
+                        {L("No board messages yet.")}
                       </div>
                     ) : (
                       filteredMsgs.map((msg) => (
@@ -524,37 +517,36 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             })()
           ) : filteredLogs.length === 0 ? (
             <div className="console-empty">
-              {logs.length > 0 ? L("No matching entries", "Ninguna entrada coincide con los filtros")
-                : runStatus === "running" ? L("Waiting for the first entry…", "Esperando el primer registro…")
-                : L("Run a workflow to see its activity here.", "Ejecuta un flujo para ver su actividad aquí.")}
+              {logs.length > 0 ? L("No matching entries")
+                : runStatus === "running" ? L("Waiting for the first entry…")
+                : L("Run a workflow to see its activity here.")}
             </div>
           ) : (
             filteredLogs.map((entry) => (
               <div key={entry.id} className={`log-line stream-${entry.stream}`}
                 onContextMenu={(event) => {
                   if (hasTextSelection()) return;
-                  const es = locale === "es";
                   const format = (e: typeof entry) => `${e.timestamp} #${e.iteration} ${e.nodeTitle} [${e.stream}] ${e.text}`;
                   const copy = (text: string) => void navigator.clipboard?.writeText(text).catch(() => undefined);
                   contextMenu.open(event, [
-                    { id: "line", icon: <Copy size={14} />, label: es ? "Copiar línea" : "Copy line", onSelect: () => copy(format(entry)) },
-                    { id: "text", icon: <Copy size={14} />, label: es ? "Copiar solo el texto" : "Copy text only", onSelect: () => copy(entry.text) },
+                    { id: "line", icon: <Copy size={14} />, label: tr(locale, "Copy line"), onSelect: () => copy(format(entry)) },
+                    { id: "text", icon: <Copy size={14} />, label: tr(locale, "Copy text only"), onSelect: () => copy(entry.text) },
                     ...(nodeIds.has(entry.nodeId)
-                      ? [{ id: "node", icon: <Crosshair size={14} />, label: es ? "Centrar el nodo" : "Center node", onSelect: () => onFocusNode(entry.nodeId) }]
+                      ? [{ id: "node", icon: <Crosshair size={14} />, label: tr(locale, "Center node"), onSelect: () => onFocusNode(entry.nodeId) }]
                       : []),
                     {
                       id: "all", icon: <Copy size={14} />, separatorBefore: true,
-                      label: es ? `Copiar los ${filteredLogs.length} registros visibles` : `Copy the ${filteredLogs.length} visible entries`,
+                      label: tr(locale, "Copy the {count} visible entries", { count: filteredLogs.length }),
                       onSelect: () => copy(filteredLogs.map(format).join("\n")),
                     },
-                    { id: "clear", icon: <Trash2 size={14} />, danger: true, label: es ? "Limpiar logs" : "Clear logs", onSelect: clearLogs },
+                    { id: "clear", icon: <Trash2 size={14} />, danger: true, label: tr(locale, "Clear logs"), onSelect: clearLogs },
                   ]);
                 }}>
                 <span className="log-time">{entry.timestamp}</span>
                 <span className="log-iter">#{entry.iteration}</span>
                 {nodeIds.has(entry.nodeId) ? (
                   <button type="button" className="log-node log-node-link"
-                    title={`${L("Center node", "Centrar nodo")} · ${entry.nodeTitle}`}
+                    title={`${L("Center node")} · ${entry.nodeTitle}`}
                     onClick={() => onFocusNode(entry.nodeId)}>
                     {entry.nodeTitle}
                   </button>

@@ -86,6 +86,9 @@ enum AskFailure {
     Error(String),
 }
 
+/// Shortens a conversation that does not fit in the budget; says whether it changed anything.
+type Compact = fn(&mut [ChatMessage], usize, u32) -> bool;
+
 /// What the agent has done several times in a row.
 #[derive(Default)]
 struct Repeats {
@@ -223,9 +226,6 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
             let calls = self.tool_calls_in(&answer);
             if calls.is_empty() {
                 if !was_cut_short(&answer) {
-                    if answer.content.trim().is_empty() {
-                        break;
-                    }
                     return Ok(answer.content);
                 }
                 if step == max_steps || repeats.count >= MAX_REPEATS {
@@ -403,7 +403,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         local: bool,
     ) -> Vec<ChatMessage> {
         let compact_at = self.model.profile.compact_at_tokens;
-        let (compact, budget): (fn(&mut [ChatMessage], usize, u32) -> bool, u32) = if local {
+        let (compact, budget): (Compact, u32) = if local {
             (
                 compact_local_agent_messages,
                 local_compaction_threshold(

@@ -6,7 +6,7 @@ use tempfile::NamedTempFile;
 
 pub(super) async fn write_pdf(staged: &mut NamedTempFile, html: &str) -> Result<(), String> {
     let browser = crate::tools::browser::find_system_browser()
-        .ok_or("Instala Chrome, Chromium o Edge para generar PDF.")?;
+        .ok_or("Install Chrome, Chromium or Edge to generate PDFs.")?;
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let html_path = temp.path().join("report.html");
     let pdf = temp.path().join("report.pdf");
@@ -65,7 +65,7 @@ pub(super) async fn write_pdf(staged: &mut NamedTempFile, html: &str) -> Result<
         .map_err(|error| format!("Could not wait for the browser to export PDF: {error}"))?;
     if !status.success() {
         return Err(format!(
-            "El navegador no pudo generar el PDF ({status}). {}",
+            "The browser could not generate the PDF ({status}). {}",
             diagnostic()
         ));
     }
@@ -79,7 +79,7 @@ pub(super) async fn write_pdf(staged: &mut NamedTempFile, html: &str) -> Result<
     tokio::time::sleep(Duration::from_millis(300)).await;
     let bytes = tokio::fs::read(&pdf).await.map_err(|error| {
         format!(
-            "El navegador no produjo el PDF ({status}): {error}. {}",
+            "The browser did not produce the PDF ({status}): {error}. {}",
             diagnostic()
         )
     })?;
