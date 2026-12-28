@@ -86,6 +86,18 @@ test("software builder: only checked work is delivered, and unfinished work is n
   }
 });
 
+test("novelist: a missing style guide is put in place before the plan is judged", () => {
+  const { edges } = find("novelist");
+  const goes = (source, handle, target) =>
+    edges.some((e) => e.source === source && e.sourceHandle === handle && e.target === target);
+  assert.ok(goes("style", "exec", "bible"));
+  assert.ok(goes("bibleMissing", "true", "bibleRounds"));
+  assert.ok(goes("bibleRounds", "retry", "bibleFix"));
+  assert.ok(goes("bibleFix", "exec", "bible"));
+  assert.ok(goes("bibleMissing", "false", "planEditor"));
+  assert.ok(!goes("style", "exec", "planEditor"));
+});
+
 test("novelist: a chapter's file is the last thing written, so an interrupted chapter is written again", () => {
   const { nodes, edges } = find("novelist");
   const chapterFile = nodes.find((node) => node.id === "publish").data.config.filePath;
