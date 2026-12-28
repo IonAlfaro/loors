@@ -64,6 +64,15 @@ pub async fn browser_interact(
         set_preferred_viewport(w, h, dpr);
     }
 
+    // The pane only reports its size, already stored above: the agent may be driving the browser,
+    // and its next action applies it. This must not wait for the browser lock.
+    if action == "viewport" {
+        return Ok(inactive_response(
+            req.width.unwrap_or(0),
+            req.height.unwrap_or(0),
+        ));
+    }
+
     // The person is done with a task the agent handed over: wake the agent. This must not wait for
     // the browser lock, which the panel's own clicks use.
     if action == "resume" {

@@ -26,20 +26,56 @@ pub(super) fn public_web_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
-pub(super) async fn bounded_web_text(mut response: reqwest::Response) -> Result<String, String> {
-    const LIMIT: usize = 2 * 1024 * 1024;
+const WEB_BODY_LIMIT: usize = 8 * 1024 * 1024;
+
+/// Reads at most `limit` bytes of the body; the flag says whether there was more.
+async fn read_web_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<(String, bool), String> {
     let mut bytes = Vec::new();
+    let mut cut = false;
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|_| "HTTP body read failed")?
     {
-        if chunk.len() > LIMIT - bytes.len() {
-            return Err("HTTP body exceeds 2 MiB".into());
+        let room = limit - bytes.len();
+        if chunk.len() > room {
+            bytes.extend_from_slice(&chunk[..room]);
+            cut = true;
+            break;
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), cut))
+}
+
+/// The whole body, or an error when it is over the limit (JSON and RSS are useless when cut).
+pub(super) async fn bounded_web_text(response: reqwest::Response) -> Result<String, String> {
+    match read_web_body(response, WEB_BODY_LIMIT).await? {
+        (_, true) => Err("HTTP body exceeds 8 MiB".into()),
+        (text, false) => Ok(text),
+    }
+}
+
+/// Drops what a cut left half open at the end of a page: a script, style, svg or noscript block
+/// without its closing tag (its code would be read as page text), or an unfinished tag.
+fn trim_cut_html(html: &str) -> &str {
+    let open =
+        regex::Regex::new(r"(?i)<(script|style|svg|noscript)\b").expect("static regex is valid");
+    let closed_until = docs::noise_blocks()
+        .find_iter(html)
+        .last()
+        .map_or(0, |m| m.end());
+    let html = match open.find(&html[closed_until..]) {
+        Some(m) => &html[..closed_until + m.start()],
+        None => html,
+    };
+    match html.rfind('<') {
+        Some(start) if !html[start..].contains('>') => &html[..start],
+        _ => html,
+    }
 }
 
 /// User-editable identity for `fetch_url`, stored next to the other app settings.
@@ -224,14 +260,23 @@ pub(super) async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
         let hint = status_hint(status.as_u16());
         return Err(format!("Error: HTTP {status}{hint}"));
     }
-    let raw = match bounded_web_text(resp).await {
-        Ok(s) => s,
+    let (body, cut) = match read_web_body(resp, WEB_BODY_LIMIT).await {
+        Ok(read) => read,
         Err(e) => return Err(format!("Error: {e}")),
     };
+    // The notice goes first: the end of a long page is dropped below.
+    let (raw, notice) = if cut {
+        (
+            trim_cut_html(&body),
+            "[Page over 8 MiB: only its first part was read, so content may be missing. If what you need is not here, use another source or open the page with the browser]\n\n",
+        )
+    } else {
+        (body.as_str(), "")
+    };
     let combined = format!(
-        "{}{}",
-        docs::extract_html_page_meta(&raw),
-        docs::html_to_clean_markdown(&raw)
+        "{notice}{}{}",
+        docs::extract_html_page_meta(raw),
+        docs::html_to_clean_markdown(raw)
     );
     Ok(if combined.len() > 16_000 {
         format!(
@@ -509,6 +554,75 @@ mod tests {
     }
 
     use super::*;
+
+    async fn local_response(body: &'static str) -> reqwest::Response {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0u8; 4096]).await;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes()).await;
+        });
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_oversized_page_is_cut_instead_of_lost() {
+        let read = read_web_body(local_response("0123456789").await, 4).await;
+        assert_eq!(read, Ok(("0123".to_string(), true)));
+        // Exactly at the limit nothing is missing.
+        let read = read_web_body(local_response("0123456789").await, 10).await;
+        assert_eq!(read, Ok(("0123456789".to_string(), false)));
+    }
+
+    #[test]
+    fn a_cut_page_does_not_leak_code_as_text() {
+        let head = "<script>a()</script><p>News</p>";
+        for tail in [
+            "<script>var x = 1 > 0;",
+            "<STYLE>.a{",
+            "<a href=\"https://x",
+            "</scr",
+            "<",
+        ] {
+            assert_eq!(trim_cut_html(&format!("{head}{tail}")), head, "{tail}");
+        }
+        let whole = "<p>News</p> and more";
+        assert_eq!(trim_cut_html(whole), whole);
+        assert_eq!(trim_cut_html(""), "");
+    }
+
+    #[test]
+    fn a_script_that_mentions_other_closing_tags_is_dropped_whole() {
+        let page = "<script>a('<svg></svg>', '</style>'); leak()</script><p>News</p>\
+            <svg><style>.b{}</style><path/></svg><p>More</p>";
+        assert_eq!(docs::html_to_clean_markdown(page), "News\nMore");
+    }
+
+    /// Reads a real page over 2 MiB: `cargo test --lib heavy_front_page -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn heavy_front_page_is_read() {
+        let start = std::time::Instant::now();
+        let text = fetch_clean_text("https://cnnespanol.cnn.com/")
+            .await
+            .unwrap();
+        println!("{:?}\n{text}", start.elapsed());
+        assert!(text.len() > 1_000);
+        assert!(!text.contains("window."), "code read as text");
+    }
 
     #[test]
     fn ddg_lite_results_drop_the_menus_and_sponsored_links() {

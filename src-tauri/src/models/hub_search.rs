@@ -315,6 +315,102 @@ pub(crate) fn is_gguf_projector(filename: &str) -> bool {
         .is_some_and(|stem| stem.split(['-', '_', '.']).any(|part| part == "mmproj"))
 }
 
+/// Lowercase words of a GGUF file name, without folders or extension.
+fn gguf_name_words(filename: &str) -> Vec<String> {
+    let name = filename
+        .rsplit('/')
+        .next()
+        .unwrap_or(filename)
+        .to_ascii_lowercase();
+    name.strip_suffix(".gguf")
+        .unwrap_or(&name)
+        .split(['-', '_', '.'])
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The model a projector's name says it is for: `mmproj-Qwen2.5-VL-7B-f16.gguf` gives
+/// `qwen2-5-vl-7b`. Empty for a generic name such as `mmproj-model-f16.gguf`.
+fn projector_subject(filename: &str) -> String {
+    let mut words = gguf_name_words(filename);
+    match words.as_slice() {
+        [.., last] if matches!(last.as_str(), "f16" | "bf16" | "fp16" | "f32" | "fp32") => {
+            words.pop();
+        }
+        [.., bits, zero] if bits.starts_with('q') && zero == "0" => {
+            words.truncate(words.len() - 2);
+        }
+        _ => {}
+    }
+    words.retain(|word| word != "mmproj" && word != "model");
+    words.join("-")
+}
+
+/// Whether a projector's name allows it for this model: it names the model, or none at all.
+fn projector_fits(projector: &str, model: &str) -> bool {
+    let subject = projector_subject(projector);
+    let model = format!("-{}-", gguf_name_words(model).join("-"));
+    subject.is_empty() || model.contains(&format!("-{subject}-"))
+}
+
+/// Order of preference among the projectors for one model: those that fit its name, and of
+/// several precisions the most compact that keeps quality.
+pub(crate) fn projector_rank(projector: &str, model: &str) -> (bool, bool, bool, String) {
+    let name = projector
+        .rsplit('/')
+        .next()
+        .unwrap_or(projector)
+        .to_ascii_lowercase();
+    (
+        !projector_fits(&name, model),
+        !name.contains("f16") || name.contains("bf16"),
+        !name.contains("bf16"),
+        name,
+    )
+}
+
+/// The projectors of a repository that serve one of its models, best first. They are looked for
+/// where loading looks: the model's folder, or the one above. When the repository has projectors
+/// for several models and none names this one, there is no telling: a wrong one would keep the
+/// model from loading.
+pub(super) fn projectors_for<'a>(files: &'a [HfGgufFile], model: &str) -> Vec<&'a HfGgufFile> {
+    let folder_of = |name: &str| name.rsplit_once('/').map(|(dir, _)| dir.to_owned());
+    let folder = folder_of(model);
+    let mut folders = vec![folder.clone()];
+    if let Some(folder) = folder {
+        folders.push(folder_of(&folder));
+    }
+    for folder in folders {
+        let mut found: Vec<_> = files
+            .iter()
+            .filter(|file| {
+                file.size_bytes > 0
+                    && is_gguf_projector(&file.filename)
+                    && !has_numeric_shard_suffix(&file.filename)
+                    && folder_of(&file.filename) == folder
+            })
+            .collect();
+        if found.is_empty() {
+            continue;
+        }
+        if found.iter().any(|f| projector_fits(&f.filename, model)) {
+            found.retain(|f| projector_fits(&f.filename, model));
+        } else {
+            let subject = projector_subject(&found[0].filename);
+            if found
+                .iter()
+                .any(|f| projector_subject(&f.filename) != subject)
+            {
+                return Vec::new();
+            }
+        }
+        found.sort_by_key(|file| projector_rank(&file.filename, model));
+        return found;
+    }
+    Vec::new()
+}
+
 // Prefer actual GGUF metadata; filename heuristics are only a fallback.
 pub(crate) fn is_local_gguf_projector(filename: &str, architecture: Option<&str>) -> bool {
     architecture.map_or_else(
