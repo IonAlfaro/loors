@@ -204,6 +204,8 @@ export interface GraphStoreState {
   autoSaveHarnesses: boolean;
   setAutoSaveHarnesses: (enabled: boolean) => void;
   markSaved: (libraryName?: string) => void;
+  /** Names of the files in the workflow library. */
+  savedWorkflowNames: string[];
   createHarnessTab: () => void;
   switchHarnessTab: (tabId: string) => void;
   closeHarnessTab: (tabId: string) => void;
@@ -394,6 +396,7 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   swarmLatestRunByTab: {},
   logs: [],
   consoleOpen: false,
+  savedWorkflowNames: [],
   pendingGate: null,
   architectSeedPrompt: null,
   architectSeedAutoSend: false,

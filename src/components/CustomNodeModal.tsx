@@ -3,15 +3,10 @@ import { useEffect, useState } from "react";
 import { Plus, Trash2, Wrench, X } from "lucide-react";
 import { invoke } from "../lib/bridge";
 import { useI18n } from "../i18n";
+import { freeName } from "../lib/freeName";
 import { useGraphStore } from "../store/useGraphStore";
 import type { CustomFieldDef, CustomNodeDef } from "../types/graph";
 
-/** A new node never takes the id of another one: saving would replace it. */
-export function freeNodeId(wanted: string, taken: string[]): string {
-  let id = wanted;
-  for (let n = 2; taken.includes(id); n += 1) id = `${wanted}-${n}`;
-  return id;
-}
 
 interface CustomNodeModalProps {
   open: boolean;
@@ -130,7 +125,8 @@ export function CustomNodeModal({
     setError(null);
     const id =
       (initialDef?.id && initialDef.id.trim()) ||
-      freeNodeId(
+      // Taking the id of another node would replace it when saving.
+      freeName(
         label
           .toLowerCase()
           .replace(/[^a-z0-9_-]+/g, "-")

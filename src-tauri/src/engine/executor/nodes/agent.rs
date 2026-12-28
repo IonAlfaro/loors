@@ -645,38 +645,21 @@ pub(in crate::engine::executor) async fn run_agent_node(
             ctx.last_agent_output = final_output;
             return NodeStepOutcome::Continue("exec".to_string());
         } else {
-            let msg = format!(
-                        "GGUF model not found at '{}'. Select a valid GGUF model in the Model node (or scan your local models).",
-                        model_path
-                    );
+            let msg = if Path::new(&model_path).exists() {
+                "The llama.cpp runtime is not installed: open 'Runtime' to download it.".to_string()
+            } else {
+                format!(
+                    "GGUF model not found at '{model_path}'. Select a valid GGUF model in the Model node (or scan your local models)."
+                )
+            };
             log(iter, LogStreamKind::Stderr, msg.clone());
             return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
         }
-    } else {
-        log(
-                    iter,
-                    LogStreamKind::System,
-                    "The llama.cpp runtime is not installed yet (open 'Runtime' to download it) or no Model node is connected. Using MockAgent.".to_string(),
-                );
     }
 
-    log(
-        iter,
-        LogStreamKind::Agent,
-        format!("Contexto recibido: {}", truncate(&ctx.current_prompt, 240)),
-    );
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    if cancel.load(Ordering::SeqCst) {
-        return NodeStepOutcome::Finish(
-            RunOutcomeKind::Cancelled,
-            "Cancelled during the Agent Node.".to_string(),
-        );
-    }
-    let response = format!(
-                "[MockAgent iter {}] Install llama.cpp in Runtime and point the Model node to a valid .gguf for real inference.",
-                iter
-            );
-    ctx.last_agent_output = response.clone();
-    log(iter, LogStreamKind::Agent, response);
-    NodeStepOutcome::Continue("exec".to_string())
+    // Nothing to ask: a made-up answer would pass for the agent's work in the next steps.
+    let msg =
+        "No model is connected to the agent: connect a Model node to its 'model' port.".to_string();
+    log(iter, LogStreamKind::Stderr, msg.clone());
+    NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg)
 }

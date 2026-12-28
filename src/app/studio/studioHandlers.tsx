@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "../../lib/bridge";
 import { getHarnessReadiness } from "../../lib/harnessReadiness";
+import { freeName } from "../../lib/freeName";
+import { takenWorkflowNames } from "../../store/harnessTabsSlice";
 import { useGraphStore } from "../../store/useGraphStore";
 import { NODE_BLUEPRINTS, parseCloudModelPath, parseWorkflowJson, remoteCloudModelsInNodes, validateGraphBeforeRun, workflowRevision, type LoorsNodeKind } from "../../types/graph";
 import type { StudioCore } from "./studioCore";
@@ -76,7 +78,8 @@ export function useStudioHandlers(prev: StudioCore) {
     onDescribe: (description: string) => {
       setLauncherOpen(false);
       createHarnessTab();
-      setWorkflowName(harnessNameFrom(description));
+      const state = useGraphStore.getState();
+      setWorkflowName(freeName(harnessNameFrom(description), takenWorkflowNames(state, state.activeHarnessTabId)));
       setSelectedNodeId(null);
       setRightPanelOpen(true);
       setRightPanelTab("architect");

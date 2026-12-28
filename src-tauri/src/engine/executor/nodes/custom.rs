@@ -201,11 +201,10 @@ pub(in crate::engine::executor) async fn run_custom_node(
             }
             log(
                 iter,
-                LogStreamKind::Agent,
-                format!("[Custom Prompt Mock] {}", truncate(&rendered, 240)),
+                LogStreamKind::Stderr,
+                "The prompt was not sent: connect a Model node to the 'model' port.".to_string(),
             );
-            ctx.last_custom_output = rendered;
-            NodeStepOutcome::Continue("ok".to_string())
+            NodeStepOutcome::Continue("error".to_string())
         }
 
         "http" => {
