@@ -197,3 +197,65 @@ async fn steps_with_no_model_connected_do_not_make_up_an_answer() {
     assert!(matches!(outcome, RunOutcomeKind::Failed), "{summary}");
     assert!(summary.contains("No model is connected"), "{summary}");
 }
+
+/// Answers each request with the next reply, and returns the `Authorization` each one carried.
+async fn answer_in_turn(
+    listener: tokio::net::TcpListener,
+    replies: Vec<String>,
+) -> Vec<Option<String>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut seen = Vec::new();
+    for reply in replies {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+            let mut chunk = [0u8; 1024];
+            let read = socket.read(&mut chunk).await.unwrap();
+            request.extend_from_slice(&chunk[..read]);
+            assert!(read > 0, "the request was cut");
+        }
+        let text = String::from_utf8_lossy(&request).to_lowercase();
+        seen.push(
+            text.lines()
+                .find_map(|line| line.strip_prefix("authorization: "))
+                .map(str::to_string),
+        );
+        socket.write_all(reply.as_bytes()).await.unwrap();
+    }
+    seen
+}
+
+#[tokio::test]
+async fn written_credentials_follow_a_redirect_only_inside_their_origin() {
+    let home = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let home_url = format!("http://{}", home.local_addr().unwrap());
+    let other_url = format!("http://{}", other.local_addr().unwrap());
+    let redirect = |to: &str| {
+        format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    };
+    let done = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string();
+    // Home, home again, the other server, and back home: by then the credential is gone.
+    let at_home = tokio::spawn(answer_in_turn(
+        home,
+        vec![redirect("/next/"), redirect(&other_url), done],
+    ));
+    let elsewhere = tokio::spawn(answer_in_turn(
+        other,
+        vec![redirect(&format!("{home_url}/back"))],
+    ));
+    let (status, ok, body) = super::super::integrations::send_guarded(
+        &node("call", "custom", json!({"allowPrivateNetwork": true})),
+        &format!("{home_url}/next"),
+        reqwest::Method::GET,
+        r#"{"Authorization": "Bearer t"}"#,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!((status, ok, body.as_str()), (200, true, "ok"));
+    let token = || Some("bearer t".to_string());
+    assert_eq!(at_home.await.unwrap(), [token(), token(), None]);
+    assert_eq!(elsewhere.await.unwrap(), [None]);
+}
