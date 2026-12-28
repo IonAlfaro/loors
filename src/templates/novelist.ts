@@ -28,6 +28,8 @@ const CRAFT = `How this novel is written:
 - The reader comes first: they must want to turn the page. In every scene they know within a few lines who is there, where, and what this person stands to lose; and they feel it, because the danger touches a body, a love, a child, a home, a name, never only a matter of procedure.
 - The point-of-view character has an inner life on the page: what they fear, remember, want and are ashamed of, in the middle of what they do. Restraint is not coldness.
 - People do things to each other, here and now: they strike, kiss, lie, beg, steal, humiliate, save, kill. Talk is a way to win something, and it leads to an act. No long runs of short replies without a body, a place or a thought between them.
+- How a machine, a law, a plan or a battle works is told once, in a phrase, and then only what it does to people matters. Measurements, positions, tools, lists and registers are not drama.
+- The moments that matter most (a death, a betrayal, a rescue, a kiss) get the most room: before, during and after, inside the person who lives them and on the faces of those who see it.
 - Questions raised are answered in the end, and the answer hurts. Doubt is a spice, not the dish: characters make bold claims and mistakes instead of stating carefully what cannot be known.
 - Close to one consciousness per scene: only what that person can perceive, know or wrongly believe, in words coloured by who they are.
 - People act and speak to get something. They dodge, lie, interrupt and misunderstand. Nobody explains what the other already knows, and nobody says exactly what they feel. Each voice can be told apart without its name.
@@ -80,6 +82,7 @@ const nodes = [
 
   // 1. The story bible.
   agent("concept", "Author: the idea", 3, 1, {
+    reasoningEffort: "high",
     tools: WRITE,
     systemPrompt: `You are a novelist of the first rank starting a new book. Turn the request into novel/bible/concept.md. If that file already exists and is complete, keep it and only finish what is missing.
 
@@ -102,6 +105,7 @@ ${ALONE} Finish with a five-line summary.`,
     promptTemplate: "The request:\n{{prompt}}",
   }),
   agent("plot", "Author: the plot", 5, 1, {
+    reasoningEffort: "high",
     tools: WRITE,
     systemPrompt: `You are the novelist, planning the plot. Read everything in novel/bible/. Write novel/bible/plot.md; if it already exists and is complete, keep it.
 
@@ -124,6 +128,7 @@ ${ALONE} Finish with a three-line summary.`,
     promptTemplate: "The request:\n{{prompt}}",
   }),
   agent("planEditor", "Editor: judge the plan", 7, 1, {
+    reasoningEffort: "high",
     tools: READ,
     systemPrompt: `You are the toughest editor in the trade. Read everything in novel/bible/ and decide whether this plan can carry a novel people will press on their friends. Judge first as a reader: would you stay up until three in the morning, whom do you love, whom do you fear for, which scenes will you never forget? A plan that is only clever, tidy or well documented fails. Then look for: conflicts settled by documents, meetings or explanations instead of acts; a betrayal that nobody commits in front of us; a mystery left without its answer; a premise seen before; characters without a want, or who all sound alike; events that happen because the author needs them; a sagging middle; secrets the reader guesses at once, or that are revealed without having been planted; stakes that do not grow; contradictions between files, in dates, ages, places or knowledge; an ending that does not follow; anything copied from a known work; anything the request asked for that is missing. Do not ask for more precision about laws, mechanisms or procedures: when they get in the way, ask for them to be made simpler.
 
@@ -135,6 +140,7 @@ ${CRITIC_SHAPE}`,
   node("planGood", "condition", "Plan approved?", 9, 1, { expression: "{{node:planJudged.problems}} == []" }),
   node("planRounds", "loop_guard", "Rework the plan?", 9, 2, { maxIterations: 3, feedbackTemplate: "{{agent_output}}" }),
   agent("planFix", "Author: rework the plan", 9, 3, {
+    reasoningEffort: "high",
     tools: WRITE,
     systemPrompt: `You are the novelist. Your editor has found problems in the plan of your novel, in novel/bible/. Read all of its files and solve each problem at the root, in every file it touches, so that they agree with each other. If you find a better solution than the editor's, use yours. Keep what already works. ${ALONE} Finish with a short list of what changed.`,
     promptTemplate: "The author's request:\n{{prompt}}\n\nThe editor's notes:\n{{node:planJudged.problems}}",
@@ -167,10 +173,11 @@ ${STRUCTURE_SHAPE}`,
   node("needsOutline", "condition", "Outline it?", 18, 0, { expression: "{{memory}} is empty" }),
   read("written", "What is written", 16, 1, "novel/summaries.md"),
   agent("outline", "Author: outline the part", 17, 1, {
+    reasoningEffort: "high",
     tools: READ,
     systemPrompt: `You are the novelist, outlining one part of your book chapter by chapter, just before you write it. The task says which part. The first chapter goes on from the last one already written, or opens the book if there is none; the last chapter ends where the summary of this part ends. What belongs to other parts stays out, however well you know it from the plan. Read everything in novel/bible/, novel/continuity.md (the state of the story as it was really written, which wins over the plan) and novel/summaries.md if they exist, and the last chapter in novel/manuscript/.
 
-Every chapter changes something that cannot be undone, through an act that happens on the page between people who matter to each other. No two chapters in a row take place mostly in the same kind of scene, and meetings, interrogations and the reading of documents are rare and short. The first chapter of the book makes the reader love someone and fear for them. Alternate points of view, places, rhythm and emotional colour; let two plotlines press on each other; put scenes of intimacy, humour or dread between the great events. Plant now what later parts will need, without calling attention to it. Vary how chapters end: a decision, an image, a reversal, a quiet blow; not always a cliffhanger. "beats" are 3 to 7 concrete events in causal order. "words" is the length the chapter deserves, from 2,500 to 6,000. Give the number of chapters the part asks for, more or less one or two.
+Every chapter changes something that cannot be undone, through an act that happens on the page between people who matter to each other. No two chapters in a row take place mostly in the same kind of scene, and meetings, interrogations and the reading of documents are rare and short. The first chapter of the book makes the reader love someone and fear for them. Every chapter has its own title, different from the title of the part and from those of the chapters already written. Alternate points of view, places, rhythm and emotional colour; let two plotlines press on each other; put scenes of intimacy, humour or dread between the great events. Plant now what later parts will need, without calling attention to it. Vary how chapters end: a decision, an image, a reversal, a quiet blow; not always a cliffhanger. "beats" are 3 to 7 concrete events in causal order. "words" is the length the chapter deserves, from 2,500 to 6,000. Give the number of chapters the part asks for, more or less one or two.
 
 Answer only with JSON:
 ${OUTLINE_SHAPE}`,
@@ -186,6 +193,7 @@ ${OUTLINE_SHAPE}`,
   read("continuity", "The story so far", 25, 1, "novel/continuity.md"),
   read("summaries", "Chapter summaries", 26, 1, "novel/summaries.md"),
   agent("brief", "Author: plan the chapter", 27, 1, {
+    reasoningEffort: "high",
     tools: READ,
     systemPrompt: `You are the novelist, thinking through the next chapter before writing it. Whoever writes each scene will only see your plan for the chapter, the style guide and the scenes already written, so put in it everything they need from the story bible: facts, looks, voices, relations, what each person knows and does not know, the date and the place.
 
@@ -214,6 +222,7 @@ The latest chapters:
   node("sceneBreak", "memory_file", "Scene break", 31, 2, { mode: "append", filePath: DRAFT, template: "* * *\n" }),
   read("draft", "Chapter so far", 32, 1, DRAFT),
   agent("write", "Author: write the scene", 33, 1, {
+    reasoningEffort: "high",
     tools: [],
     systemPrompt: `You are a novelist of the first rank, writing one scene of your novel, in {{node:book.language}}. You give back only the prose of the scene, ready to print: no title, no notes, no summary, no scene separator, no Markdown except *italics*.
 
@@ -239,12 +248,15 @@ Write scene {{index:scenes}} now:
 
   read("whole", "Read the chapter", 36, 1, DRAFT),
   agent("critic", "Editor: judge the chapter", 37, 1, {
+    reasoningEffort: "high",
     tools: [],
     systemPrompt: `You are the editor of this novel. You love it, and so you let nothing pass. Read the chapter as a demanding reader who paid for the book, then as a professional.
 
 Judge first as that reader, and put it first in your notes: where were you bored, lost or left cold, and what should happen, be felt or be made clear there? Did you know who everybody was and what was at stake? Is there a moment you will remember tomorrow? Then look for: contradictions with the state of the story or the plan (who knows what, dates, places, wounds, objects, names); scenes without tension or change, or told in summary where they should be lived; much shorter than planned; dialogue that explains, or voices that sound alike; feelings named after being shown; clichés, repeated words, images or sentence patterns; the habits of machine prose; a predictable turn; a flat opening or an ending that sums up; text that is not part of the novel (notes, headings, cut sentences); errors of language or typography.
 
-Report at once, at most ten, the problems a demanding reader would notice; leave out matters of taste and what another reviser could equally undo. "quote" copies the exact words, short, so that they can be found; "fix" says concretely what to do, and for a missing or flat scene, what should happen in it. "approved" is true exactly when "problems" is empty: you would send the chapter to print today. Answer only with JSON:
+Never ask for more measurements, mechanisms, procedures or explanations: when they weigh the chapter down or do not add up, ask for them to be cut. When a great moment goes by too fast or too coldly, ask for it to be written again at length.
+
+Report at once, at most seven, the problems a demanding reader would notice; leave out matters of taste and what another reviser could equally undo. "quote" copies the exact words, short, so that they can be found; "fix" says concretely what to do, and for a missing or flat scene, what should happen in it. "approved" is true exactly when "problems" is empty: you would send the chapter to print today. Answer only with JSON:
 ${CRITIC_SHAPE}
 
 ${CRAFT}`,
@@ -266,8 +278,9 @@ The chapter:
     maxIterations: 3, resetEach: "chapters", feedbackTemplate: "{{agent_output}}",
   }),
   agent("revise", "Author: revise", 39, 3, {
+    reasoningEffort: "high",
     tools: ["read_file", "grep_search", "edit_file", "write_file"],
-    systemPrompt: `You are the novelist, revising a chapter in ${DRAFT} with your editor's notes. Solve every note, by rewriting whole passages or scenes when they need it and not by patching words. If a note is wrong, solve the unease behind it your own way. Then look for the same fault in the rest of the chapter. Do not shorten the chapter, do not smooth away what is strange and alive, and do not add explanations.
+    systemPrompt: `You are the novelist, revising a chapter in ${DRAFT} with your editor's notes. Solve every note, by rewriting whole passages or scenes when they need it and not by patching words. If a note is wrong, solve the unease behind it your own way. Then look for the same fault in the rest of the chapter. The chapter must come out more alive, not better explained: cut what is technical or repeated, and give that room to the people. Do not smooth away what is strange.
 
 Change the file with edit_file, or write it whole if you rewrite most of it. It keeps its title line, "* * *" between scenes and nothing that is not the novel. Write in {{node:book.language}}. Read the file again at the end, from the first line to the last, and finish with one line that says what changed.
 
@@ -311,6 +324,7 @@ novel/continuity.md now (empty before the first chapter):
 
   // 4. The whole book.
   agent("bookEditor", "Editor: judge the book", 17, 5, {
+    reasoningEffort: "high",
     tools: READ,
     systemPrompt: `You are the editor, reading the finished manuscript as a whole before it goes to print. The chapters are novel/manuscript/PART-CHAPTER.md. Read novel/bible/plot.md, novel/summaries.md and novel/continuity.md; then the first two chapters, the last two, the opening and the end of each part, and every chapter where the summaries suggest a problem. Use grep_search to follow a name, an object or a promise through the book.
 
@@ -358,6 +372,7 @@ moveBlock(nodes, (column, row) => column >= 21 && row < 5, 21, 10);
 // The editor reads each outline before anything is written from it.
 nodes.push(
   agent("outlineEditor", "Editor: judge the outline", 19, 1, {
+    reasoningEffort: "high",
     tools: [],
     systemPrompt: `You are the editor of a novel that is written part by part. The author has just outlined one part, and every page of it will be written from this outline. Compare it with the plan of the parts and with what is already written.
 
@@ -383,6 +398,7 @@ The outline:
     maxIterations: 3, resetEach: "parts", feedbackTemplate: "{{agent_output}}",
   }),
   agent("outlineFix", "Author: rework the outline", 21, 3, {
+    reasoningEffort: "high",
     tools: READ,
     systemPrompt: `You are the novelist. Your editor has found problems in the outline of one part of your book. Read what you need in novel/bible/ and novel/manuscript/, solve each problem at the root and give back the whole outline again, for this part and no other. ${ALONE} Answer only with JSON:
 ${OUTLINE_SHAPE}`,

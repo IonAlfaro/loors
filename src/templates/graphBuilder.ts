@@ -52,7 +52,7 @@ export function agent(
   title: string,
   column: number,
   row: number,
-  config: { systemPrompt: string; tools: string[]; promptTemplate?: string },
+  config: { systemPrompt: string; tools: string[]; promptTemplate?: string; reasoningEffort?: string },
 ): LoorsFlowNode {
   return node(id, "agent", title, column, row, { maxSteps: 0, retries: AGENT_RETRIES, ...config });
 }
@@ -102,6 +102,7 @@ export function jsonAnswer(opts: {
       }),
       agent(fix, "Repair the JSON", column, row + 2, {
         tools: [],
+        reasoningEffort: "low",
         systemPrompt:
           "You turn an answer into the JSON its reader needs. Keep all of its content and its language; never invent content that is not there and never claim that something is complete when the answer does not say so. Reply with the JSON only: no comments, no code fence. Escape quotes and line breaks inside strings.",
         promptTemplate: `The JSON must have this shape:\n${opts.shape}\n\nWhat is wrong with the answer: {{stderr|chars=2000}}\n\nThe answer:\n{{agent_output}}`,
