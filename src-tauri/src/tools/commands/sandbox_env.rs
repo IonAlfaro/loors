@@ -1,5 +1,27 @@
 use tokio::process::Command;
 
+/// Variables every Windows process expects, none of them secret. Without `SystemDrive` and
+/// `ProgramData` Windows itself writes to a folder called `%SystemDrive%` in the project, and
+/// without the program folders compilers are not found.
+pub(crate) const WINDOWS_ENV: &[&str] = &[
+    "SystemDrive",
+    "ProgramData",
+    "ALLUSERSPROFILE",
+    "PUBLIC",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "CommonProgramW6432",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERNAME",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+];
+
 // Host shell commands should not inherit provider tokens or application secrets.
 // This reduces accidental disclosure; it is not filesystem or network isolation.
 pub(in super::super) fn restrict_shell_environment(cmd: &mut Command) {
@@ -21,7 +43,10 @@ pub(in super::super) fn restrict_shell_environment(cmd: &mut Command) {
         "LOCALAPPDATA",
         "XDG_CONFIG_HOME",
         "XDG_CACHE_HOME",
-    ] {
+    ]
+    .iter()
+    .chain(WINDOWS_ENV)
+    {
         if let Some(value) = crate::host_env::var_os(key) {
             cmd.env(key, value);
         }

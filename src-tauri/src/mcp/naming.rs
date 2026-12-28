@@ -85,7 +85,10 @@ impl McpSession {
             "XDG_CACHE_HOME",
             "PATHEXT",
             "COMSPEC",
-        ] {
+        ]
+        .iter()
+        .chain(crate::tools::commands::WINDOWS_ENV)
+        {
             if let Some(value) = crate::host_env::var_os(key) {
                 cmd.env(key, value);
             }

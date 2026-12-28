@@ -22,6 +22,7 @@ All notable changes to **Loors** are documented in this file.
 
 ### Fixed
 
+- On Windows, the commands an agent or a workflow runs get the usual system variables (`SystemDrive`, `ProgramData`, `ProgramFiles`…). Without them a folder called `%SystemDrive%` could appear in the project, and some compilers were not found.
 - A long answer of an agent without tools that reaches the output limit is continued and joined, instead of keeping only its last part.
 - An agent that answers nothing after its retries follows its `error` edge if it has one, like any other failure.
 - The Browser pane no longer shows the page cut off until the agent finishes: the page follows the size of the pane while the agent works, and a resize during another action is not lost.
