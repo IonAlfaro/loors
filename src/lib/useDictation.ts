@@ -21,6 +21,8 @@ export function useDictation(onText: (text: string) => void) {
   const [phase, setPhase] = useState<DictationPhase>("idle");
   const [seconds, setSeconds] = useState(0);
   const [problem, setProblem] = useState<DictationProblem | null>(null);
+  // What is said belongs to the chat where the recording started, whatever is open when it ends.
+  const deliver = useRef(onText);
   /** What is missing to dictate; null when nothing is known to be. */
   const [setup, setSetup] = useState<SpeechStatus | null>(null);
   const recording = useRef<Recording | null>(null);
@@ -36,6 +38,7 @@ export function useDictation(onText: (text: string) => void) {
 
   const start = async () => {
     const current = ++attempt.current;
+    deliver.current = onText;
     setProblem(null);
     setSetup(null);
     setSeconds(0);
@@ -73,7 +76,7 @@ export function useDictation(onText: (text: string) => void) {
       const audioBase64 = ended.finish();
       const text = audioBase64 ? await invoke<string>("transcribe_audio", { audioBase64 }) : "";
       if (attempt.current !== current) return;
-      if (text) onText(text);
+      if (text) deliver.current(text);
       else setProblem({ kind: "silence", detail: "" });
     } catch (error) {
       if (attempt.current !== current) return;

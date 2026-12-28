@@ -16,7 +16,8 @@ const session = {
 async function standInBackend(page: Page) {
   const recordings: Buffer[] = [];
   const answers: Record<string, unknown> = {
-    list_agent_sessions: [{ id: "s1", title: "Dictation", workspace: "C:/project", updatedAt: now, messageCount: 0, permissionMode: "ask" }],
+    list_agent_sessions: [["s1", "Dictation"], ["s2", "Other"]].map(([id, title]) => (
+      { id, title, workspace: "C:/project", updatedAt: now, messageCount: 0, permissionMode: "ask" })),
     load_agent_session: session,
     speech_status: { runtimeInstalled: true, modelInstalled: true, repoId: "org/speech", revision: "abc", files: [] },
     transcribe_audio: "add a test",
@@ -24,6 +25,11 @@ async function standInBackend(page: Page) {
   await page.route("**/api/rpc/*", async (route) => {
     const command = route.request().url().split("/").pop() ?? "";
     if (command === "transcribe_audio") recordings.push(Buffer.from(route.request().postDataJSON().audioBase64, "base64"));
+    if (command === "load_agent_session") {
+      const { id } = route.request().postDataJSON();
+      await route.fulfill({ json: { ok: true, data: { ...session, id, title: id === "s1" ? "Dictation" : "Other" } } });
+      return;
+    }
     if (command in answers) await route.fulfill({ json: { ok: true, data: answers[command] } });
     else await route.fulfill({ status: 500, json: { ok: false, error: "no backend" } });
   });
@@ -69,4 +75,19 @@ test("what is dictated to the Workflow Designer lands in the message, unsent", a
   await dictate(page);
   await expect(box).toHaveValue("add a test");
   expectSpeechWav(recordings);
+});
+
+test("switching conversation while recording leaves the text in the first one", async ({ page }) => {
+  await standInBackend(page);
+  await page.getByText("Dictation", { exact: true }).first().click();
+  const box = page.getByPlaceholder("Describe the task…");
+  await page.getByRole("button", { name: "Dictate" }).click();
+  await expect(page.getByRole("timer")).toHaveText("0:01", { timeout: 15_000 });
+  await page.getByText("Other", { exact: true }).first().click();
+  await expect(page.getByRole("textbox", { name: "Conversation title" })).toHaveValue("Other");
+  await page.getByRole("button", { name: "Stop and write it down" }).click();
+  await expect(page.getByRole("button", { name: "Dictate" })).toBeVisible();
+  await expect(box).toHaveValue("");
+  await page.getByText("Dictation", { exact: true }).first().click();
+  await expect(box).toHaveValue("add a test");
 });

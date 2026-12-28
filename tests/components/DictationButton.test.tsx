@@ -73,6 +73,20 @@ describe("DictationButton", () => {
     await waitFor(() => expect(box().value).toBe("Please fix it"));
   });
 
+  it("delivers to the chat where the recording started", async () => {
+    backend({ speech_status: status(true), transcribe_audio: "hello" });
+    const first = vi.fn();
+    const second = vi.fn();
+    const inputRef = { current: null };
+    const { rerender } = render(<DictationButton buttonClass="b" inputRef={inputRef} onDictated={first} />);
+    await press("Dictate");
+    await screen.findByRole("timer");
+    rerender(<DictationButton buttonClass="b" inputRef={inputRef} onDictated={second} />);
+    await press("Stop and write it down");
+    await waitFor(() => expect(first).toHaveBeenCalledTimes(1));
+    expect(second).not.toHaveBeenCalled();
+  });
+
   it("forgets a discarded recording", async () => {
     backend({ speech_status: status(true) });
     render(<Chat />);
