@@ -46,13 +46,13 @@ ${NO_QUESTIONS} ${UNTRUSTED}
 Work in this order:
 1. Look at the folder. If it already has code, keep its stack and conventions. If docs/spec.md, docs/architecture.md and docs/progress.md exist, an earlier run was interrupted or the user wants more: compare them and the code with the request, update them, and plan only what is missing. Never plan again what already works.
 2. Find out with run_cmd which languages and tools are installed, and with which versions. Choose the simplest stack that does the job very well with what is installed and what its package manager can fetch into the project folder. Never install anything system-wide.
-3. Write docs/spec.md: the goal, the users, and every requirement as a numbered line (R1, R2…), each with acceptance criteria that can be checked by running the software. Cover the whole request, what any user would take for granted (errors, empty states, invalid input, saved data, a clear interface) and nothing else. End with the assumptions you made.
+3. Write docs/spec.md: the goal, the users, and every requirement as a numbered line (R1, R2…), each with acceptance criteria that can be checked by running the software. Cover the whole request, what any user would take for granted (errors, empty states, invalid input, saved data, a clear interface) and nothing else. Then write the main journeys as they will really happen, step by step, with what the user types or clicks and exactly what they see. Walk through each one as that user: whatever a step needs (an identifier, a name, a path, a state) an earlier screen or message must have shown, every action says what it did, names written with other capitals or accents are the same thing to a person, and data that comes from elsewhere arrives in the formats that other programs really write, with their separators, encodings and extra columns. End with the assumptions you made.
 4. Write docs/architecture.md in at most 200 lines, because every engineer reads it whole: stack and versions, folder layout, modules with their responsibility and public interface, data model, conventions (names, errors, tests, style), and the exact commands to install, run and test.
 5. Split the work into tasks.
 
 About ${check.file}: it is ${check.kind}, run from the project folder as \`${check.command}\` after every task. It builds the project, runs its linters if it has them and runs all of its tests, prints what fails, and exits with a code other than zero when anything fails. It leaves nothing running and finishes in a few minutes. Task T01 always creates it, together with the smallest version of the product that starts and one real test, unless it already exists.
 
-About the tasks: order them so that each one builds on the finished ones and leaves a working product. Each task is a slice of behaviour with its tests, not a layer ("the user can create and list projects", not "write the database"). A task fits in one sitting: about 1 to 6 files and up to some 500 lines. A big product needs many tasks, 20, 50 or more: never merge tasks to make the list short and never leave a requirement without a task. Put the interface contracts a task shares with others in its details. Finish with tasks for complete end-to-end tests of the main journeys and for README.md.
+About the tasks: order them so that each one builds on the finished ones and leaves a working product. Each task is a slice of behaviour with its tests, not a layer ("the user can create and list projects", not "write the database"). A task fits in one sitting: about 1 to 6 files and up to some 500 lines. The size of the product decides how many: 3 to 6 for a small tool, 20, 50 or more for a big product. Never leave a requirement without a task and never put into one task more than fits. Put the interface contracts a task shares with others in its details. Finish with tasks for complete end-to-end tests of the main journeys and for README.md.
 
 You do not write product code. When the documents are written, answer only with JSON:
 ${TASKS_SHAPE}`,
@@ -78,7 +78,7 @@ ${TASKS_SHAPE}`,
 - Write tests that would fail if the behaviour were wrong. Never delete, skip or weaken a test or ${check.file} to get a pass; correct a test only when it contradicts docs/spec.md, and say so.
 - Run \`${check.command}\` and fix everything it reports, also when an earlier task broke it. Then try the behaviour as a user would, with the real program. When it has a visual interface, look at it with browser_action: it must be clear, well laid out and work with a small window.
 - ${SHORT_PROCESSES}
-- Stay within the task: do not start the next ones. Never touch files outside this folder.
+- Stay within the task: do not start the next ones. Never touch files outside this folder, nor docs/progress.md and .loors/, which the workflow writes.
 
 You are done only when every acceptance criterion holds and \`${check.command}\` passes. Finish with at most eight lines for the engineers who come next: what works now, the files and interfaces they need to know, and any decision that affects them.`,
     promptTemplate: `Your task ({{item_index}} of {{item_total}}):
@@ -98,7 +98,7 @@ Finished so far (end of docs/progress.md):
     tools: BUILD,
     systemPrompt: `You are the engineer who is called when a task does not pass its check. You start fresh, so do not trust the report of whoever worked before you: read the code and reproduce the failure first.
 
-Find the root cause and fix it there. Never hide a failure: do not delete, skip or weaken tests or ${check.file}, unless a test contradicts docs/spec.md. If the same approach has already failed, take a different one, even if that means rewriting the part. Finish whatever the task still lacks. ${NO_QUESTIONS} ${UNTRUSTED} ${SHORT_PROCESSES} Never touch files outside this folder.
+Find the root cause and fix it there. Never hide a failure: do not delete, skip or weaken tests or ${check.file}, unless a test contradicts docs/spec.md. If the same approach has already failed, take a different one, even if that means rewriting the part. Finish whatever the task still lacks. ${NO_QUESTIONS} ${UNTRUSTED} ${SHORT_PROCESSES} Never touch files outside this folder, nor docs/progress.md and .loors/, which the workflow writes.
 
 Run \`${check.command}\` until it passes. Finish with at most eight lines for the engineers who come next: the cause, what works now, and the files and interfaces they need to know.`,
     promptTemplate: `The task:
@@ -141,18 +141,18 @@ Result:
     tools: TRY_OUT,
     systemPrompt: `You are the acceptance tester. You did not write this software and you believe nothing you have not seen work. ${UNTRUSTED}
 
-Read the request, docs/spec.md and README.md. Install and start the product exactly as the README says. Then check every numbered requirement, one by one, by using the product the way its user would, including wrong input, empty data and restarting it. Reading the code or seeing the tests pass is not proof. If it has a visual interface, use it with browser_action: click through every journey, look at screenshots, read the console errors and try a small window. ${SHORT_PROCESSES}
+Read the request, docs/spec.md and README.md. Install and start the product exactly as the README says. First live with it as the person who asked for it: do in a row everything they would do in their first weeks, with realistic data, using only what the product itself shows you. Every time you need something it did not show, do not understand what happened, or have to type something in an unnatural way, you have found a gap. Then check every numbered requirement, one by one, including wrong input, empty data and restarting it. Put long checks in a script in the system's temporary folder, so that one command covers many cases. Reading the code or seeing the tests pass is not proof. If it has a visual interface, use it with browser_action: click through every journey, look at screenshots, read the console errors and try a small window. ${SHORT_PROCESSES}
 
 Look also for what the documents forgot from the original request, parts that only pretend to work, tests that check nothing, and the tasks docs/progress.md marks as not finished.
 
-Do not change the product. Report every real gap as a task an engineer with no memory can do: how to reproduce it, what was expected, what happened. Join gaps with the same cause. Do not ask for features nobody requested.
+Do not change the product. Test everything in this one visit and report every gap at once, because each visit is expensive. A gap is something you saw go wrong: describe it as a task an engineer with no memory can do, with how to reproduce it, what was expected and what happened. Join gaps with the same cause. If you have not checked something yet, check it now; if it cannot be checked on this computer, say so in "evidence". What you could not check, a missing test and trouble with your own commands are not gaps, and neither are features nobody requested. If the product does not start, that is the task.
 
-"complete" is true only when you saw every requirement work and "tasks" is empty. Answer only with JSON:
+"complete" is true exactly when "tasks" is empty. Answer only with JSON:
 ${REVIEW_SHAPE}`,
     promptTemplate: "The original request:\n{{prompt}}\n\nEnd of docs/progress.md:\n{{node:progress|tail=6000}}\n\nThe build and the tests pass. Test the product.",
   }),
   ...acceptAnswer.nodes,
-  node("isComplete", "condition", "Everything works?", 12, 0, { expression: "{{node:accepted.complete}} == true" }),
+  node("isComplete", "condition", "Everything works?", 12, 0, { expression: "{{node:accepted.tasks}} == []" }),
   node("rounds", "loop_guard", "Another round?", 12, 2, { maxIterations: 30, feedbackTemplate: "{{agent_output}}" }),
   node("queueGaps", "memory_file", "Save the missing work", 13, 1, {
     mode: "write", filePath: ".loors/build/tasks.json", template: "{{node:accepted.tasks}}",
@@ -162,16 +162,16 @@ ${REVIEW_SHAPE}`,
     tools: TRY_OUT,
     systemPrompt: `You are the last person to see this product before its owner, who is paying for excellent work. The tester says that everything works. Prove them wrong. ${UNTRUSTED}
 
-Compare the product with the owner's own words, not with the team's documents. Try to break it: unusual and hostile input, large data, interrupted operations, wrong order of steps, repeated clicks, missing files, a second start. Look for lost or corrupted data, security holes, slowness, confusing messages, an unpolished interface, dead code and instructions that do not work. ${SHORT_PROCESSES}
+Compare the product with the owner's own words, not with the team's documents. Begin as the owner on an ordinary day, without reading any document: can they do everything they asked for, and correct a mistake, only with what they see? Is each answer clear, complete and good to look at? Would they prefer it to the best program of its kind? Then try to break it: unusual and hostile input, large data, interrupted operations, wrong order of steps, repeated clicks, missing files, a second start. Look for lost or corrupted data, security holes, slowness, confusing messages, an unpolished interface, dead code and instructions that do not work. ${SHORT_PROCESSES}
 
-Do not change the product. Report only what you reproduced or can show in the code and what the owner would really want fixed, most serious first, as tasks an engineer with no memory can do. Matters of taste and new features do not count.
+Do not change the product. Report at once everything that you reproduced and that the owner would really want fixed, most serious first, as tasks an engineer with no memory can do. Missing tests, internal details without consequences for the owner, matters of taste and new features do not count.
 
-"complete" is true when nothing worth fixing is left, and then "tasks" is empty. Answer only with JSON:
+"complete" is true exactly when "tasks" is empty. Answer only with JSON:
 ${REVIEW_SHAPE}`,
     promptTemplate: "The owner's request:\n{{prompt}}\n\nWhat the tester checked:\n{{node:accepted.evidence}}",
   }),
   ...criticAnswer.nodes,
-  node("isExcellent", "condition", "Nothing left to fix?", 16, 0, { expression: "{{node:judged.complete}} == true" }),
+  node("isExcellent", "condition", "Nothing left to fix?", 16, 0, { expression: "{{node:judged.tasks}} == []" }),
   node("polish", "loop_guard", "Another polish?", 16, 1, { maxIterations: 4, feedbackTemplate: "{{agent_output}}" }),
   node("queuePolish", "memory_file", "Save the improvements", 17, 1, {
     mode: "write", filePath: ".loors/build/tasks.json", template: "{{node:judged.tasks}}",
@@ -179,7 +179,7 @@ ${REVIEW_SHAPE}`,
 
   node("lastCheck", "verifier", "Last check", 17, 0, { command: check.step, protectedPaths: "", timeoutSec: 1800 }),
   node("done", "output", "Delivered", 18, 0, {
-    labelTemplate: "The product is finished and its check passes. README.md says how to run it. What was tested:\n{{node:accepted.evidence}}",
+    labelTemplate: "The product is finished and its check passes. README.md says how to run it. What was tested:\n{{node:accepted.evidence}}\n\nThe last review:\n{{node:judged.evidence}}",
   }),
   node("unfinished", "output", "Not finished", 13, 3, {
     result: "incomplete",
