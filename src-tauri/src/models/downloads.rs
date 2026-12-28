@@ -53,9 +53,10 @@ pub struct DownloadControl {
     pub pause: Arc<AtomicBool>,
 }
 
-#[derive(Default)]
+/// Clones share the same list of downloads.
+#[derive(Clone, Default)]
 pub struct ModelDownloadManager {
-    pub(super) active: Mutex<HashMap<String, ActiveModelDownload>>,
+    pub(super) active: Arc<Mutex<HashMap<String, ActiveModelDownload>>>,
 }
 
 impl ModelDownloadManager {
@@ -217,14 +218,134 @@ pub async fn run_managed_download<F>(
     on_progress: F,
 ) -> Result<String, String>
 where
-    F: Fn(ModelDownloadEvent) + Send + Sync,
+    F: Fn(ModelDownloadEvent) + Send + Sync + 'static,
 {
-    let DownloadControl { cancel, pause } = manager.register(repo_id, filename)?;
-    let _registration = DownloadRegistration {
+    let control = manager.register(repo_id, filename)?;
+    let registration = DownloadRegistration {
         manager,
         repo_id,
         filename,
     };
+    let model_cancel = control.cancel.clone();
+    let on_progress = Arc::new(on_progress);
+    let (tell_revision, revision_known) = tokio::sync::oneshot::channel::<String>();
+    let started = Arc::new(std::sync::OnceLock::<String>::new());
+    // A vision model needs its projector to see images: it comes along as a download of its own.
+    // It runs apart, so neither a problem with it nor pausing it holds back the model.
+    tokio::spawn({
+        let manager = manager.clone();
+        let (repo_id, model) = (repo_id.to_owned(), filename.to_owned());
+        let (model_cancel, started) = (model_cancel.clone(), started.clone());
+        let on_progress = on_progress.clone();
+        async move {
+            let Ok(revision) = revision_known.await else {
+                return;
+            };
+            let Some(projector) = missing_projector(&manager, &repo_id, &model, &revision).await
+            else {
+                return;
+            };
+            if model_cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            let Ok(control) = manager.register(&repo_id, &projector) else {
+                return;
+            };
+            let registration = DownloadRegistration {
+                manager: &manager,
+                repo_id: &repo_id,
+                filename: &projector,
+            };
+            let _ = started.set(projector.clone());
+            // Cancelled between the check above and here: the model could not know of this one yet.
+            if model_cancel.load(Ordering::SeqCst) {
+                return;
+            }
+            let _ = transfer_registered(
+                registration,
+                control,
+                Some(&revision),
+                None,
+                on_progress.as_ref(),
+            )
+            .await;
+        }
+    });
+    let result = transfer_registered(
+        registration,
+        control,
+        revision,
+        Some(tell_revision),
+        on_progress.as_ref(),
+    )
+    .await;
+    // Without its model the projector is of no use.
+    if result.is_err() && model_cancel.load(Ordering::SeqCst) {
+        if let Some(projector) = started.get() {
+            manager.cancel(repo_id, projector);
+        }
+    }
+    result
+}
+
+/// The projector to download with a model, or `None` when the repository has none for it, one is
+/// already here or on its way, or the person paused it.
+async fn missing_projector(
+    manager: &ModelDownloadManager,
+    repo_id: &str,
+    model: &str,
+    revision: &str,
+) -> Option<String> {
+    if is_gguf_projector(model) {
+        return None;
+    }
+    let files = match list_hf_raw_gguf_files(repo_id, revision).await {
+        Ok(files) => files,
+        Err(err) => {
+            eprintln!("Could not look for the vision projector of {model}: {err}");
+            return None;
+        }
+    };
+    let options = projectors_for(&files, model);
+    let folder = models_dir().join(repo_id).join(revision);
+    let here = |file: &&HfGgufFile| {
+        fs::metadata(folder.join(&file.filename))
+            .is_ok_and(|meta| meta.is_file() && meta.len() == file.size_bytes)
+    };
+    if options
+        .iter()
+        .any(|file| here(file) || manager.is_active(repo_id, &file.filename))
+    {
+        return None;
+    }
+    let pending = PendingDownloads::open();
+    let unfinished = options
+        .iter()
+        .find_map(|file| pending.find(repo_id, &file.filename));
+    match unfinished {
+        Some(item) if item.paused => None,
+        Some(item) => Some(item.filename),
+        None => options.first().map(|file| file.filename.clone()),
+    }
+}
+
+/// One download already registered with its manager, from resolving the revision to its outcome.
+async fn transfer_registered<F>(
+    registration: DownloadRegistration<'_>,
+    control: DownloadControl,
+    revision: Option<&str>,
+    tell_revision: Option<tokio::sync::oneshot::Sender<String>>,
+    on_progress: &F,
+) -> Result<String, String>
+where
+    F: Fn(ModelDownloadEvent) + Send + Sync,
+{
+    let DownloadRegistration {
+        manager,
+        repo_id,
+        filename,
+    } = &registration;
+    let DownloadControl { cancel, pause } = control;
     let pending = PendingDownloads::open();
     let notes = ProgressNotes::new();
     // Continue the same commit the partial file belongs to, even if the repository moved on.
@@ -241,6 +362,9 @@ where
     let result = match revision {
         Ok(revision) => {
             pending.begin(repo_id, filename, &revision, &pause);
+            if let Some(tell) = tell_revision {
+                let _ = tell.send(revision.clone());
+            }
             download_hf_model_at_revision(
                 repo_id,
                 filename,

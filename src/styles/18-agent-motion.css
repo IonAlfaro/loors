@@ -125,7 +125,8 @@
   animation: agent-fade 200ms ease-out backwards;
 }
 .agent-workspace-root .agent-turn-status-label.is-waiting { color: var(--text); font-weight: 500; }
-.agent-workspace-root .agent-turn-spinner.is-waiting { display: inline-flex; justify-content: center; color: var(--warning); }
+.agent-workspace-root .agent-turn-spinner { display: inline-flex; justify-content: center; }
+.agent-workspace-root .agent-turn-spinner.is-waiting { color: var(--warning); }
 .agent-workspace-root .agent-turn-dock .agent-prompt-progress-bar { flex: none; width: 120px; }
 .agent-turn-dock .agent-turn-status-detail { font-size: var(--fs-xs); }
 

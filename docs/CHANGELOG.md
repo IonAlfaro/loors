@@ -6,10 +6,17 @@ All notable changes to **Loors** are documented in this file.
 
 ### Added
 
+- Downloading a vision model also downloads its projector (`mmproj`) when the repository has one, so it can see images without fetching a second file by hand. It shows as a download of its own.
 - The Create CSV step can separate with semicolons and write decimals with a comma, which is what Excel opens in columns in Spanish and most European languages.
+
+### Changed
+
+- The status line above the composer shows the Loors logo, its blades lighting up in turn, and says "Working…" instead of repeating the "Thinking…" of the reasoning above it.
 
 ### Fixed
 
+- The Browser pane no longer shows the page cut off until the agent finishes: the page follows the size of the pane while the agent works, and a resize during another action is not lost.
+- Web pages of up to 8 MiB can be read (the limit was 2), and of a larger one the agent reads the first part instead of getting an error. Code in the page is no longer read as if it were text.
 - Adding rows to an Excel file with a date as the key column updates the row of that date instead of adding it again, and dates go in as dates in columns with a long or local date format.
 - Excel on Windows shows accents and other non-English characters of a CSV correctly.
 - Word documents no longer open in compatibility mode, and a task list in a PDF keeps each box on the line of its text.

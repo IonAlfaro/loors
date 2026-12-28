@@ -400,14 +400,20 @@ pub fn extract_html_page_meta(html: &str) -> String {
     }
 }
 
+/// Whole script, style, svg and noscript blocks. Each ends at its own closing tag: a script that
+/// mentions `</svg>` or `</style>` goes on after it.
+fn noise_blocks() -> Regex {
+    let blocks = ["script", "style", "svg", "noscript"]
+        .map(|tag| format!(r"<{tag}\b[^>]*>.*?</{tag}\s*>"))
+        .join("|");
+    Regex::new(&format!("(?is){blocks}")).expect("static regex is valid")
+}
+
 /// Converts HTML to clean Markdown preserving `<a href="...">text</a>` links
 /// (decoding DuckDuckGo `uddg=` redirect links) and basic paragraph structure.
 pub fn html_to_clean_markdown(html: &str) -> String {
     // Drop script, style, svg, noscript blocks cleanly
-    let re_noise =
-        Regex::new(r"(?is)<(script|style|svg|noscript)\b[^>]*>.*?</(script|style|svg|noscript)>")
-            .expect("static regex is valid");
-    let no_noise = re_noise.replace_all(html, " ");
+    let no_noise = noise_blocks().replace_all(html, " ");
 
     // Convert <a href="URL">TEXT</a> -> [TEXT](URL)
     let re_link =

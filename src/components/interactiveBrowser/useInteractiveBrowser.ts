@@ -35,7 +35,21 @@ export interface InteractiveBrowserPaneProps {
   onClosePane: () => void;
 }
 
+/** The page size for a pane of this size, in CSS pixels. */
+function computeLogicalViewport(clientW: number, clientH: number) {
+  const rawW = Math.max(360, Math.round(clientW));
+  const rawH = Math.max(300, Math.round(clientH));
+  // Ensure a comfortable minimum desktop width (820px) so popups/modals don't clip on narrow splits
+  if (rawW < 820) {
+    const ratio = rawH / rawW;
+    return { width: 820, height: Math.max(480, Math.round(820 * ratio)) };
+  }
+  return { width: rawW, height: rawH };
+}
 
+function paneScaleFactor() {
+  return Math.min(1.25, Math.max(1, window.devicePixelRatio || 1));
+}
 
 export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false }: Pick<InteractiveBrowserPaneProps, "sessionId" | "agentFrame" | "agentBusy">) {
   const { locale } = useI18n();
@@ -71,6 +85,7 @@ export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false
   const pendingTextRef = useRef<string>("");
   const textTimerRef = useRef<number | null>(null);
   const resizeTimerRef = useRef<number | null>(null);
+  const pendingResizeRef = useRef(false);
   const measuredRef = useRef({ width: 960, height: 720 });
   const dismissedAgentFrameRef = useRef<BrowserFrameEvent | null>(null);
 
@@ -206,13 +221,12 @@ export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false
       if (showSpinner) setLoading(true);
       inFlightRef.current = true;
       try {
-        const dpr = Math.min(1.25, Math.max(1, window.devicePixelRatio || 1));
         const res = await invoke<BrowserInteractResponse>("browser_interact", {
           request: {
             sessionId,
             width: measuredRef.current.width,
             height: measuredRef.current.height,
-            deviceScaleFactor: dpr,
+            deviceScaleFactor: paneScaleFactor(),
             ...payload,
           },
         });
@@ -226,8 +240,12 @@ export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false
       } finally {
         inFlightRef.current = false;
         if (showSpinner) setLoading(false);
-        // Immediately pipeline any accumulated wheel/text burst without waiting for another timer tick
-        if (pendingWheelRef.current && !wheelTimerRef.current) {
+        // The pane changed size during this call: fit the page now (pending input goes after it)
+        if (pendingResizeRef.current) {
+          pendingResizeRef.current = false;
+          void callBrowser({ action: "resize" }, { silent: true });
+        } else if (pendingWheelRef.current && !wheelTimerRef.current) {
+          // Immediately pipeline any accumulated wheel/text burst without waiting for another timer tick
           const p = pendingWheelRef.current;
           pendingWheelRef.current = null;
           void callBrowser(
@@ -243,6 +261,31 @@ export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false
     },
     [applyResponse, sessionId]
   );
+
+  // Send the measured pane size. While the agent drives (or no page is open) it is only stored, and
+  // the agent's next action uses it; otherwise the page is resized now, or right after the call in flight.
+  const syncViewport = () => {
+    if (agentBusy || !active) {
+      void invoke("browser_interact", {
+        request: {
+          action: "viewport",
+          sessionId,
+          width: measuredRef.current.width,
+          height: measuredRef.current.height,
+          deviceScaleFactor: paneScaleFactor(),
+        },
+      }).catch(() => {});
+    } else if (inFlightRef.current) {
+      pendingResizeRef.current = true;
+    } else {
+      void callBrowser({ action: "resize" }, { silent: true });
+    }
+  };
+  // The resize observer lives as long as the pane, so it always calls the latest version
+  const syncViewportRef = useRef(syncViewport);
+  useEffect(() => {
+    syncViewportRef.current = syncViewport;
+  });
 
   // Measure actual pane dimensions immediately on mount so the first status call seeds preferred viewport
   useEffect(() => {
@@ -310,54 +353,39 @@ export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false
     }
   }, [callBrowser, agentBusy, agentFrame]);
 
-  const computeLogicalViewport = (clientW: number, clientH: number) => {
-    const rawW = Math.max(360, Math.round(clientW));
-    const rawH = Math.max(300, Math.round(clientH));
-    // Ensure a comfortable minimum desktop width (820px) so popups/modals don't clip on narrow splits
-    if (rawW < 820) {
-      const ratio = rawH / rawW;
-      return { width: 820, height: Math.max(480, Math.round(820 * ratio)) };
-    }
-    return { width: rawW, height: rawH };
-  };
-
   // Keep Chromium viewport synced to the visible right pane proportions
   useEffect(() => {
     const el = viewportRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
-      if (!rect) return;
+      // A hidden pane measures 0x0: keep the last real size
+      if (!rect || rect.width === 0 || rect.height === 0) return;
       const { width: w, height: h } = computeLogicalViewport(rect.width, rect.height);
       if (Math.abs(w - measuredRef.current.width) < 6 && Math.abs(h - measuredRef.current.height) < 6) {
         return;
       }
       measuredRef.current = { width: w, height: h };
       if (resizeTimerRef.current) window.clearTimeout(resizeTimerRef.current);
-      resizeTimerRef.current = window.setTimeout(() => {
-        if (active && !agentBusy && !inFlightRef.current) {
-          void callBrowser({ action: "resize", width: w, height: h }, { silent: true });
-        }
-      }, 240);
+      resizeTimerRef.current = window.setTimeout(() => syncViewportRef.current(), 240);
     });
     ro.observe(el);
     return () => {
       ro.disconnect();
       if (resizeTimerRef.current) window.clearTimeout(resizeTimerRef.current);
     };
-  }, [active, agentBusy, callBrowser]);
+  }, []);
 
-  // When the agent finishes/pauses and hands control to the user, fit Chromium cleanly to the pane
+  // Send the size when the agent takes over (its page must open at the pane's proportions) and when
+  // it hands control back to the user
   useEffect(() => {
-    if (!active || agentBusy) return;
     const el = viewportRef.current;
     if (!el) return;
-    const { width: w, height: h } = computeLogicalViewport(el.clientWidth, el.clientHeight);
-    measuredRef.current = { width: w, height: h };
-    if (!inFlightRef.current) {
-      void callBrowser({ action: "resize", width: w, height: h }, { silent: true });
+    if (el.clientWidth > 0 && el.clientHeight > 0) {
+      measuredRef.current = computeLogicalViewport(el.clientWidth, el.clientHeight);
     }
-  }, [active, agentBusy, callBrowser]);
+    syncViewportRef.current();
+  }, [active, agentBusy, sessionId]);
 
   // Gentle metadata/URL sync (screencast already pushes live frames at 30-60 FPS without polling!)
   useEffect(() => {

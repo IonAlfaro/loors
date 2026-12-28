@@ -1123,3 +1123,41 @@ async fn tab_status_limit_subtree_and_next_step_hints() {
     ws.run(json!({ "action": "close" })).await;
     server.abort();
 }
+
+/// The pane reports its size while the agent holds the browser: the report must not wait for it,
+/// and the agent's next action must use that size.
+#[tokio::test]
+async fn the_pane_size_is_stored_while_the_agent_drives() {
+    let _browser = V2_LOCK.lock().await;
+    let before = get_preferred_viewport();
+    let driving = session_mutex().lock().await;
+    let report = tokio::time::timeout(
+        Duration::from_secs(2),
+        browser_interact(BrowserInteractRequest {
+            action: "viewport".into(),
+            url: None,
+            x: None,
+            y: None,
+            button: None,
+            click_count: None,
+            delta_x: None,
+            delta_y: None,
+            text: None,
+            key: None,
+            code: None,
+            modifiers: None,
+            width: Some(1111),
+            height: Some(777),
+            device_scale_factor: Some(1.25),
+            tab_id: None,
+            session_id: Some("s-viewport".into()),
+        }),
+    )
+    .await
+    .expect("the report must not wait for the browser");
+    drop(driving);
+    let stored = get_preferred_viewport();
+    set_preferred_viewport(before.0, before.1, before.2);
+    assert!(report.is_ok());
+    assert_eq!(stored, (1111, 777, 1.25));
+}
