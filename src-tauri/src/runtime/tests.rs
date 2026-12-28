@@ -7,6 +7,7 @@ fn asset(name: &str) -> GithubAsset {
         name: name.into(),
         browser_download_url: String::new(),
         size: 0,
+        digest: None,
     }
 }
 

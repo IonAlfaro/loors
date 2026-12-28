@@ -32,8 +32,10 @@ mod operator;
 mod otlp;
 mod pii;
 mod process_guard;
+mod request_error;
 mod runstore;
 mod runtime;
+mod safe_write;
 mod schema_check;
 mod secrets;
 // The list of servers belongs to the app; a server does not keep one.
@@ -315,7 +317,8 @@ fn write_library_workflow(
             return Err(format!("Could not save the workflow: {error}"));
         }
     } else {
-        fs::write(path, content).map_err(|e| format!("Could not save the workflow: {e}"))?;
+        safe_write::replace_file(path, content.as_bytes())
+            .map_err(|e| format!("Could not save the workflow: {e}"))?;
     }
     Ok(())
 }

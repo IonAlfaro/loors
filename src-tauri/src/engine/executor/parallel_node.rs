@@ -41,6 +41,7 @@ async fn run_branch_graph(
 ) -> BranchOutcome {
     let label = spec.label.as_str();
     let mut worktree_dir: Option<std::path::PathBuf> = None;
+    let mut started_from = String::new();
     let effective_ws = if spec.use_worktrees {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -58,6 +59,7 @@ async fn run_branch_graph(
         .await;
         if wt.exists() {
             worktree_dir = Some(wt);
+            started_from = run_git(&wt_str, &["rev-parse", "HEAD"]).await;
             wt_str
         } else {
             return BranchOutcome {
@@ -73,8 +75,11 @@ async fn run_branch_graph(
     };
 
     let mut sub_graph = graph.clone();
-    // Replace task_input so execution starts from this branch's target.
-    sub_graph.nodes.retain(|n| n.data.kind != "task_input");
+    // The branch gets an entry node of its own, which carries its number, variant and budget: the
+    // engine reads them from the first entry node it finds, so the run's own cannot stay.
+    sub_graph
+        .nodes
+        .retain(|n| !matches!(n.data.kind.as_str(), "task_input" | "trigger"));
     let retained: HashSet<_> = sub_graph
         .nodes
         .iter()
@@ -151,7 +156,9 @@ async fn run_branch_graph(
     .await;
 
     let diff = if worktree_dir.is_some() {
-        capture_git_diff(&effective_ws).await
+        // The worktree is about to be removed, so this is all that is left of the branch's work:
+        // new files and commits count as much as edits.
+        worktree_changes(&effective_ws, started_from.trim()).await
     } else {
         String::new()
     };

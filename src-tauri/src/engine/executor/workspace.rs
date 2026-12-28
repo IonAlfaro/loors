@@ -11,13 +11,43 @@ pub async fn capture_git_diff(workspace: &str) -> String {
     }
     let diff = run_git(workspace, &["diff", "--no-color"]).await;
     if diff.trim().is_empty() {
-        run_git(workspace, &["status", "--short"]).await
-    } else {
-        diff
+        return run_git(workspace, &["status", "--short"]).await;
+    }
+    // A diff leaves new files out, and whoever approves the changes has to know about them.
+    match try_git(workspace, &["ls-files", "--others", "--exclude-standard"]).await {
+        Ok(new) if !new.trim().is_empty() => {
+            format!("{}\n\nNew files, not in the diff:\n{new}", diff.trim_end())
+        }
+        _ => diff,
     }
 }
 
-pub(super) async fn run_git(workspace: &str, args: &[&str]) -> String {
+/// Everything that changed in a worktree since commit `base`: edits, new files and commits.
+pub(super) async fn worktree_changes(workspace: &str, base: &str) -> String {
+    // Lists the new files in the index without their content, which is what makes diff show them.
+    if let Err(err) = try_git(workspace, &["add", "--intent-to-add", "--all"]).await {
+        eprintln!("[worktree] new files are missing from the diff: {err}");
+    }
+    match try_git(workspace, &["diff", "--no-color", base]).await {
+        Ok(diff) => diff,
+        Err(err) => format!("The changes could not be read: {err}"),
+    }
+}
+
+/// What git printed, or why it failed.
+pub(super) async fn try_git(workspace: &str, args: &[&str]) -> Result<String, String> {
+    let out = git_command(workspace, args)
+        .output()
+        .await
+        .map_err(|e| format!("git is not available: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+fn git_command(workspace: &str, args: &[&str]) -> Command {
     let mut cmd = crate::host_env::host(Command::new("git"));
     cmd.args(args);
     #[cfg(target_os = "windows")]
@@ -25,7 +55,11 @@ pub(super) async fn run_git(workspace: &str, args: &[&str]) -> String {
     if !workspace.trim().is_empty() && workspace != "." {
         cmd.current_dir(workspace);
     }
-    match cmd.output().await {
+    cmd
+}
+
+pub(super) async fn run_git(workspace: &str, args: &[&str]) -> String {
+    match git_command(workspace, args).output().await {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout).to_string();
             if stdout.trim().is_empty() {

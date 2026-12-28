@@ -13,6 +13,7 @@
 | Gate decision refused | `fourEyes` and you started the run, or a form is invalid | Ask someone else; fix the form data |
 | Run fails at a gate with an SLA error | Escalation earlier than the reminder, or bad `businessHours` | Fix the gate settings; escalation must be after the reminder |
 | After a restart a run is `interrupted` | Resume policy `safe` refused a node with side effects | Inspect the run; resume by hand with `resume_run` (add `force` only if repeating is safe) |
+| A Telegram, Slack or email trigger is on but nothing arrives | Wrong token or password, or its server is down | See `lastError` in `get_trigger_status`; the Studio also shows it |
 | Trigger events stuck as `dead` | Run failed more than `maxAttempts` times | Fix the cause; `retry_trigger_event` or `discard_trigger_event` |
 | `Rendering pages needs pdftoppm` | Poppler is not installed | Install `poppler-utils` (Linux/Docker) or set `LOORS_PDFTOPPM` (Windows needs a Poppler build) |
 | Template fill fails with a list of names | The JSON lacks values the template asks for | Provide them or set `allowMissing` |

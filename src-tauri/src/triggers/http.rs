@@ -216,7 +216,11 @@ pub(super) async fn run_endpoint_listener(
             res = listener.accept() => res,
             _ = runtime.stop_notify.notified() => break,
         };
-        let Ok((socket, _)) = accepted else { continue };
+        let Ok((socket, _)) = accepted else {
+            // Out of file descriptors, usually: asking again at once would only spin.
+            tokio::time::sleep(crate::gateway::ACCEPT_RETRY_PAUSE).await;
+            continue;
+        };
         let Ok(permit) = limit.clone().try_acquire_owned() else {
             continue;
         };

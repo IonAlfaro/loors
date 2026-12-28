@@ -1,11 +1,13 @@
 use super::*;
 use crate::engine::types::EngineEvent;
 use crate::ignored::LogFailure;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
     let version: i64 = conn
@@ -14,10 +16,22 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
     if version > SCHEMA_VERSION {
         return Err(format!("The run history was written by a newer Loors (schema {version}); update Loors to use it."));
     }
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    // One process migrates at a time: the write lock is taken before looking at the version again.
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(db_err)?;
+    apply_migrations(&tx)?;
+    tx.commit().map_err(db_err)
+}
+
+fn apply_migrations(conn: &Connection) -> Result<(), String> {
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(db_err)?;
     if version < 1 {
         conn.execute_batch(
-            "BEGIN;
-             CREATE TABLE runs (
+            "CREATE TABLE runs (
                  run_id TEXT PRIMARY KEY,
                  workflow_name TEXT NOT NULL,
                  status TEXT NOT NULL,
@@ -38,15 +52,13 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
                  payload TEXT NOT NULL,
                  PRIMARY KEY (run_id, seq)
              ) WITHOUT ROWID;
-             PRAGMA user_version = 1;
-             COMMIT;",
+             PRAGMA user_version = 1;",
         )
         .map_err(db_err)?;
     }
     if version < 2 {
         conn.execute_batch(
-            "BEGIN;
-             CREATE TABLE run_graphs (
+            "CREATE TABLE run_graphs (
                  run_id TEXT PRIMARY KEY REFERENCES runs(run_id) ON DELETE CASCADE,
                  graph_hash TEXT NOT NULL,
                  graph TEXT NOT NULL
@@ -58,24 +70,20 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
                  created_ms INTEGER NOT NULL,
                  payload TEXT NOT NULL
              );
-             PRAGMA user_version = 2;
-             COMMIT;",
+             PRAGMA user_version = 2;",
         )
         .map_err(db_err)?;
     }
     if version < 3 {
         conn.execute_batch(
-            "BEGIN;
-             ALTER TABLE runs ADD COLUMN resume_attempts INTEGER NOT NULL DEFAULT 0;
-             PRAGMA user_version = 3;
-             COMMIT;",
+            "ALTER TABLE runs ADD COLUMN resume_attempts INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version = 3;",
         )
         .map_err(db_err)?;
     }
     if version < 4 {
         conn.execute_batch(
-            "BEGIN;
-             CREATE TABLE gates (
+            "CREATE TABLE gates (
                  request_id TEXT PRIMARY KEY,
                  run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
                  node_id TEXT NOT NULL,
@@ -96,15 +104,13 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
              );
              CREATE INDEX gates_run ON gates(run_id, node_id);
              CREATE INDEX gates_status ON gates(status, created_ms);
-             PRAGMA user_version = 4;
-             COMMIT;",
+             PRAGMA user_version = 4;",
         )
         .map_err(db_err)?;
     }
     if version < 5 {
         conn.execute_batch(
-            "BEGIN;
-             CREATE TABLE trigger_events (
+            "CREATE TABLE trigger_events (
                  id TEXT PRIMARY KEY,
                  service_id TEXT NOT NULL,
                  source TEXT NOT NULL DEFAULT '',
@@ -123,15 +129,13 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
              CREATE UNIQUE INDEX trigger_events_key ON trigger_events(service_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
              CREATE INDEX trigger_events_due ON trigger_events(service_id, status, next_attempt_ms);
              CREATE INDEX trigger_events_run ON trigger_events(run_id);
-             PRAGMA user_version = 5;
-             COMMIT;",
+             PRAGMA user_version = 5;",
         )
         .map_err(db_err)?;
     }
     if version < 6 {
         conn.execute_batch(
-            "BEGIN;
-             CREATE TABLE usage (
+            "CREATE TABLE usage (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
                  node_id TEXT NOT NULL DEFAULT '',
@@ -153,15 +157,13 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
                  created_ms INTEGER NOT NULL,
                  UNIQUE (scope, period)
              );
-             PRAGMA user_version = 6;
-             COMMIT;",
+             PRAGMA user_version = 6;",
         )
         .map_err(db_err)?;
     }
     if version < 7 {
         conn.execute_batch(
-            "BEGIN;
-             ALTER TABLE gates ADD COLUMN form_schema TEXT;
+            "ALTER TABLE gates ADD COLUMN form_schema TEXT;
              ALTER TABLE gates ADD COLUMN form_initial TEXT;
              ALTER TABLE gates ADD COLUMN form_data TEXT;
              ALTER TABLE gates ADD COLUMN four_eyes INTEGER NOT NULL DEFAULT 0;
@@ -169,31 +171,26 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
                  run_id TEXT PRIMARY KEY,
                  started_by TEXT NOT NULL
              );
-             PRAGMA user_version = 7;
-             COMMIT;",
+             PRAGMA user_version = 7;",
         )
         .map_err(db_err)?;
     }
     if version < 8 {
         conn.execute_batch(
-            "BEGIN;
-             ALTER TABLE gates ADD COLUMN reminded_ms INTEGER;
+            "ALTER TABLE gates ADD COLUMN reminded_ms INTEGER;
              ALTER TABLE gates ADD COLUMN escalated_ms INTEGER;
-             PRAGMA user_version = 8;
-             COMMIT;",
+             PRAGMA user_version = 8;",
         )
         .map_err(db_err)?;
     }
     if version < 9 {
         conn.execute_batch(
-            "BEGIN;
-             CREATE TABLE gate_links (
+            "CREATE TABLE gate_links (
                  nonce TEXT PRIMARY KEY,
                  request_id TEXT NOT NULL,
                  used_ms INTEGER NOT NULL
              );
-             PRAGMA user_version = 9;
-             COMMIT;",
+             PRAGMA user_version = 9;",
         )
         .map_err(db_err)?;
     }
@@ -213,7 +210,26 @@ pub(super) fn pid_alive(pid: u32) -> bool {
     sys.process(pid).is_some()
 }
 
+/// Whether what `pid` was doing was left halfway, seen from a process that is just opening the
+/// history. Our own number counts as gone: nothing is ours yet, so an earlier process had it (in a
+/// container every process that ever served is number 1).
+fn left_by_a_gone_process(pid: i64) -> bool {
+    pid == i64::from(std::process::id()) || !pid_alive(pid as u32)
+}
+
+/// Events that an earlier process with our number was handing over go back to the queue.
+/// `recover_trigger_events` runs when this process may already have events of its own, so it cannot
+/// tell them apart.
+pub(super) fn requeue_events_of_our_pid(conn: &Connection) {
+    conn.execute(
+        "UPDATE trigger_events SET status = 'queued', owner_pid = 0, next_attempt_ms = ?2 WHERE status = 'dispatching' AND owner_pid = ?1",
+        params![i64::from(std::process::id()), now_ms() as i64],
+    )
+    .log_failure("runstore maintenance");
+}
+
 /// Runs left `running` by a process that no longer exists were interrupted (crash, kill, restart).
+/// Only for a process that is opening the history: see [`left_by_a_gone_process`].
 pub(super) fn mark_orphaned_runs(conn: &Connection) {
     let Ok(mut stmt) = conn
         .prepare("SELECT DISTINCT owner_pid FROM runs WHERE status IN ('running','waiting_human')")
@@ -225,7 +241,7 @@ pub(super) fn mark_orphaned_runs(conn: &Connection) {
         .map(|rows| rows.flatten().collect())
         .unwrap_or_default();
     for pid in pids {
-        if !pid_alive(pid as u32) {
+        if left_by_a_gone_process(pid) {
             conn.execute(
                 "UPDATE runs SET status = 'interrupted', finished_at_ms = ?1, summary = CASE WHEN summary = '' THEN 'The process stopped before the run finished.' ELSE summary END
                  WHERE owner_pid = ?2 AND status IN ('running','waiting_human')",
@@ -287,8 +303,28 @@ pub(super) struct RunCounters {
     pub(super) next_seq: u64,
 }
 
+/// Times the writer waits for the database (5 s each, the busy timeout) before giving up a batch.
+const WRITE_ATTEMPTS: u32 = 6;
+
+/// Starts the transaction of a batch, taking the write lock from the first statement. A plain
+/// transaction that reads before it writes fails at once when another connection writes in
+/// between, without waiting, and the batch would be lost: the end of a run, for example.
+fn begin_write(conn: &Connection, batch: usize) -> Option<Transaction<'_>> {
+    for attempt in 1..=WRITE_ATTEMPTS {
+        match Transaction::new_unchecked(conn, TransactionBehavior::Immediate) {
+            Ok(tx) => return Some(tx),
+            Err(err) if attempt == WRITE_ATTEMPTS => {
+                eprintln!("[warn] {batch} run history entries lost: {err}");
+                DROPPED_EVENTS.fetch_add(batch as u64, Ordering::Relaxed);
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+    None
+}
+
 pub(super) fn writer_loop(
-    mut conn: Connection,
+    conn: Connection,
     rx: Receiver<Msg>,
     pending: Arc<Mutex<HashMap<String, PendingCheckpoint>>>,
     otlp: Option<SyncSender<String>>,
@@ -305,7 +341,7 @@ pub(super) fn writer_loop(
         }
         let mut barriers = Vec::new();
         let mut finished_runs: Vec<String> = Vec::new();
-        if let Ok(tx) = conn.transaction() {
+        if let Some(tx) = begin_write(&conn, batch.len()) {
             for msg in batch {
                 match msg {
                     Msg::Event(event) => {
@@ -331,7 +367,7 @@ pub(super) fn writer_loop(
                 }
             }
             flush_pending(&tx, &pending, None);
-            let _ = tx.commit();
+            tx.commit().log_failure("saving the run history");
         }
         if let Some(exporter) = &otlp {
             // After the commit, so the exporter reads the finished run.

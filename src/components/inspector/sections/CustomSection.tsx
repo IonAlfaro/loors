@@ -79,16 +79,23 @@ export function CustomSection({ ctx }: { ctx: InspectorCtx }) {
               </>
             )}
             {cfg.runner === "http" && (
-              <label className="field">
-                <span>URL</span>
-                <input
-                  type="text"
-                  value={String(cfg.httpUrl ?? "")}
-                  onChange={(e) =>
-                    updateNodeConfig(node.id, { httpUrl: e.target.value })
-                  }
-                />
-              </label>
+              <>
+                <label className="field">
+                  <span>URL</span>
+                  <input
+                    type="text"
+                    value={String(cfg.httpUrl ?? "")}
+                    onChange={(e) =>
+                      updateNodeConfig(node.id, { httpUrl: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="check-inline">
+                  <input type="checkbox" checked={cfg.allowPrivateNetwork === true}
+                    onChange={(e) => updateNodeConfig(node.id, { allowPrivateNetwork: e.target.checked })} />
+                  <span>{L("Allow addresses on private networks", "Permitir direcciones de redes privadas")}</span>
+                </label>
+              </>
             )}
           </>
     </>

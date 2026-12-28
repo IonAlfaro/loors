@@ -1,6 +1,8 @@
 use super::*;
 use crate::hardware::RuntimeBackendKind;
+use crate::ignored::LogFailure;
 use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -84,28 +86,48 @@ where
             }
         })?;
 
-    let target_dir = runtimes_base_dir().join(backend_key(&backend));
-    // The version being replaced is kept so a worse update can be rolled back.
-    // Failing here (a file still in use) would leave old and new files mixed.
-    archive_installed(&runtimes_base_dir(), &backend).map_err(|e| {
-        format!("Could not replace the installed runtime (is another process using it?): {e}")
-    })?;
+    install_release(
+        &runtimes_base_dir(),
+        &client,
+        &release.tag_name,
+        &assets_to_download,
+        backend,
+        spanish,
+        &on_progress,
+    )
+    .await
+}
+
+/// Downloads and unpacks a release in a folder of its own and only then puts it in place, so
+/// whatever fails on the way (the network, a full disk) leaves the installed version as it was.
+pub(super) async fn install_release<F>(
+    base: &Path,
+    client: &reqwest::Client,
+    version: &str,
+    assets_to_download: &[GithubAsset],
+    backend: RuntimeBackendKind,
+    spanish: bool,
+    on_progress: &F,
+) -> Result<RuntimeInstallInfo, String>
+where
+    F: Fn(RuntimeDownloadEvent) + Send + Sync,
+{
+    fs::create_dir_all(base).map_err(|e| format!("Could not create the runtime directory: {e}"))?;
+    remove_abandoned_installs(base);
+    // Removed when this function returns; empty by then if the installation went well.
+    let work = tempfile::Builder::new()
+        .prefix("_installing-")
+        .tempdir_in(base)
+        .map_err(|e| format!("Could not create the runtime directory: {e}"))?;
+    let target_dir = work.path().join("runtime");
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Could not create the runtime directory: {e}"))?;
 
     let primary_name = assets_to_download[0].name.clone();
 
-    for asset in &assets_to_download {
+    for asset in assets_to_download {
         let archive_path = target_dir.join(&asset.name);
-        download_asset(
-            &client,
-            asset,
-            &archive_path,
-            &backend,
-            spanish,
-            &on_progress,
-        )
-        .await?;
+        download_asset(client, asset, &archive_path, &backend, spanish, on_progress).await?;
 
         on_progress(RuntimeDownloadEvent {
             backend: backend.clone(),
@@ -137,10 +159,14 @@ where
     #[cfg(unix)]
     ensure_executable(&binary_path, spanish)?;
 
+    let active_dir = base.join(backend_key(&backend));
+    let relative = binary_path
+        .strip_prefix(&target_dir)
+        .map_err(|e| e.to_string())?;
     let info = RuntimeInstallInfo {
         backend: backend.clone(),
-        version: release.tag_name.clone(),
-        binary_path: binary_path.to_string_lossy().to_string(),
+        version: version.to_string(),
+        binary_path: active_dir.join(relative).to_string_lossy().to_string(),
         asset_name: primary_name,
     };
 
@@ -158,7 +184,8 @@ where
             format!("Error saving manifest.json: {e}")
         }
     })?;
-    drop_archived_copy_of_active(&runtimes_base_dir(), &backend);
+    put_in_place(base, &backend, &target_dir)?;
+    drop_archived_copy_of_active(base, &backend);
 
     on_progress(RuntimeDownloadEvent {
         backend,
@@ -174,6 +201,55 @@ where
     });
 
     Ok(info)
+}
+
+/// Folders of installations that were cut short (the app was closed). One younger than a day may
+/// belong to a download still going on.
+fn remove_abandoned_installs(base: &Path) {
+    for entry in fs::read_dir(base).into_iter().flatten().flatten() {
+        let abandoned = entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("_installing-")
+            && entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|at| {
+                    at.elapsed()
+                        .is_ok_and(|age| age > std::time::Duration::from_secs(24 * 60 * 60))
+                });
+        if abandoned {
+            fs::remove_dir_all(entry.path()).log_failure("removing an unfinished runtime install");
+        }
+    }
+}
+
+/// Makes the unpacked runtime in `staged` the active one. The version it replaces is kept in the
+/// archive so a worse update can be rolled back, and comes back if the new one cannot be moved.
+pub(super) fn put_in_place(
+    base: &Path,
+    backend: &RuntimeBackendKind,
+    staged: &Path,
+) -> Result<(), String> {
+    let active = base.join(backend_key(backend));
+    let previous = read_manifest(&active).map(|info| archive_dir(base, backend).join(info.version));
+    archive_installed(base, backend).map_err(|e| {
+        format!("Could not replace the installed runtime (is another process using it?): {e}")
+    })?;
+    // On Windows an antivirus may hold the new files for a moment after they are written.
+    let mut moved = fs::rename(staged, &active);
+    for _ in 0..10 {
+        if moved.is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        moved = fs::rename(staged, &active);
+    }
+    let Err(error) = moved else { return Ok(()) };
+    if let Some(previous) = previous.filter(|path| path.is_dir()) {
+        fs::rename(previous, &active).log_failure("bringing the previous runtime back");
+    }
+    Err(format!("Could not put the new runtime in place: {error}"))
 }
 
 pub(super) fn is_supported_archive(name: &str) -> bool {
@@ -308,6 +384,7 @@ where
         File::create(dest).map_err(|e| format!("Could not create {}: {e}", dest.display()))?;
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
+    let mut hasher = Sha256::new();
     let mut last_reported: u64 = 0;
 
     while let Some(chunk) = stream.next().await {
@@ -320,6 +397,7 @@ where
         })?;
         file.write_all(&bytes)
             .map_err(|e| format!("Error writing file: {e}"))?;
+        hasher.update(&bytes);
         downloaded += bytes.len() as u64;
 
         if downloaded - last_reported >= 512 * 1024 || total == Some(downloaded) {
@@ -346,6 +424,25 @@ where
         }
     }
 
+    if let Some(expected) = asset
+        .digest
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+    {
+        if !expected.eq_ignore_ascii_case(&hex::encode(hasher.finalize())) {
+            return Err(if spanish {
+                format!(
+                    "{} llegó dañado: no coincide con el publicado. Inténtalo de nuevo.",
+                    asset.name
+                )
+            } else {
+                format!(
+                    "{} arrived damaged: it does not match the published file. Try again.",
+                    asset.name
+                )
+            });
+        }
+    }
     Ok(())
 }
 

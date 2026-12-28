@@ -237,23 +237,33 @@ export function useStudioHandlers(prev: StudioCore) {
       }
 
       prepareRun();
+      // In the web panel the `run_started` event can be lost; the answer brings the id anyway.
+      const started = (runId: string) => {
+        const state = useGraphStore.getState();
+        const tab = state.activeHarnessTabId === activeHarnessTabId
+          ? state
+          : state.harnessTabs.find((candidate) => candidate.id === activeHarnessTabId);
+        if (tab?.runStatus === "running" && !tab.activeRunId) {
+          applyEngineEvent({ type: "run_started", tabId: activeHarnessTabId, run_id: runId, workflow_name: graph.name });
+        }
+      };
       // "Test this step" runs `startNodeId` alone, with what earlier steps produced before.
       if (onlyStep && startNodeId) {
-        await invoke<string>("test_step", {
+        started(await invoke<string>("test_step", {
           graph,
           backend: selectedBackend,
           nodeId: startNodeId,
           outputs: onlyStep,
           tabId: activeHarnessTabId,
-        });
+        }));
         return;
       }
-      await invoke<string>("start_workflow", {
+      started(await invoke<string>("start_workflow", {
         graph,
         backend: selectedBackend,
         startNodeId: startNodeId ?? null,
         tabId: activeHarnessTabId,
-      });
+      }));
     } catch (err) {
       setBanner(
         typeof err === "string"
@@ -397,22 +407,29 @@ export function useStudioHandlers(prev: StudioCore) {
           edges: snapshot.edges,
         }, null, 2),
       });
+      const link = (patch: { savedLibraryName: string; dirty?: boolean }) => {
+        const state = useGraphStore.getState();
+        useGraphStore.setState({
+          ...(state.activeHarnessTabId === tabId ? patch : {}),
+          harnessTabs: state.harnessTabs.map((tab) => tab.id === tabId ? { ...tab, ...patch } : tab),
+        });
+      };
       const current = getHarnessSnapshot(tabId);
       if (!current) return false;
       const unchanged = current.savedLibraryName === linkedName && (fromArchitect
         ? revision(current) === revision(snapshot)
         : current.nodes === snapshot.nodes && current.edges === snapshot.edges
           && current.workflowName === snapshot.workflowName);
-      if (!unchanged) return false;
-      const state = useGraphStore.getState();
-      if (state.activeHarnessTabId === tabId) {
-        state.markSaved(name);
+      if (!unchanged) {
+        // It was edited meanwhile, but the file is there: without the link the next save would try
+        // to create it again and be refused.
+        if (!linkedName && !current.savedLibraryName) link({ savedLibraryName: name });
+        return false;
+      }
+      if (useGraphStore.getState().activeHarnessTabId === tabId) {
+        useGraphStore.getState().markSaved(name);
       } else {
-        useGraphStore.setState({
-          harnessTabs: state.harnessTabs.map((tab) =>
-            tab.id === tabId ? { ...tab, savedLibraryName: name, dirty: false } : tab
-          ),
-        });
+        link({ savedLibraryName: name, dirty: false });
       }
       return { name, path };
     });

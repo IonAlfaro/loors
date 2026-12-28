@@ -277,7 +277,8 @@ async fn spawn_health_endpoint(
         let sem = Arc::new(tokio::sync::Semaphore::new(32));
         loop {
             let Ok((stream, _)) = listener.accept().await else {
-                break;
+                tokio::time::sleep(crate::gateway::ACCEPT_RETRY_PAUSE).await;
+                continue;
             };
             let Ok(permit) = sem.clone().try_acquire_owned() else {
                 continue;

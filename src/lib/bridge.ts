@@ -128,6 +128,8 @@ type WebListener = (ev: Event<unknown>) => void;
 const listenersByEvent = new Map<string, Set<WebListener>>();
 let sseSource: AbortController | null = null;
 let sseReconnectTimer: number | null = null;
+/** The connection dropped: events sent since then are lost. */
+let sseInterrupted = false;
 
 function deliverSse(data: string) {
   try {
@@ -166,6 +168,11 @@ function ensureSseConnected() {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let pending = "";
+      if (sseInterrupted) {
+        sseInterrupted = false;
+        // The server sends this same event when it had to skip some for a slow client.
+        deliverSse(JSON.stringify({ event: "loors://events-missed" }));
+      }
       try {
         while (!controller.signal.aborted) {
           const { value, done } = await reader.read();
@@ -186,6 +193,7 @@ function ensureSseConnected() {
       if (sseSource === controller) {
         sseSource = null;
         if (retry && !controller.signal.aborted && listenersByEvent.size) {
+          sseInterrupted = true;
           sseReconnectTimer = window.setTimeout(() => { sseReconnectTimer = null; ensureSseConnected(); }, 2500);
         }
       }

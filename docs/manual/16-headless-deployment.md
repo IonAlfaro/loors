@@ -256,7 +256,7 @@ Every run started by the desktop app, `serve`, `up` and `daemon` is recorded in 
 
 Outbound HTTP requests and Discord/custom webhooks validate URLs (and every redirect target up to 5 hops) against loopback, RFC1918 private networks, link-local / cloud IMDS (`169.254.169.254`), CGNAT (`100.64.0.0/10`), IPv6 ULA/link-local/`::ffff:*`, and internal hostnames (`localhost`, `*.local`, `*.internal`, `metadata.google.internal`), stripping `Authorization` headers across redirects and capping responses at 8 MiB.
 
-- To allow internal endpoints globally: `LOORS_HTTP_ALLOW_PRIVATE=1` (or `allowPrivateNetwork: true` on an individual `http_request` node).
+- To allow internal endpoints globally: `LOORS_HTTP_ALLOW_PRIVATE=1` (or `allowPrivateNetwork: true` on an individual `http_request` node or custom node with the `http` runner).
 - To force-block private networks regardless of node config: `LOORS_HTTP_BLOCK_PRIVATE=1`.
 
 ### Database Node (`database`)
@@ -302,6 +302,8 @@ docker compose -f docker/docker-compose.yml up -d --build loors-server
 # Also start the multi-workflow service daemon (reading ./workflows/*.loors.json) on 127.0.0.1:7701
 docker compose -f docker/docker-compose.yml --profile daemon up -d --build
 ```
+
+Give each container a data volume of its own, as the compose file does. Two containers on one volume cannot tell each other's runs from those of a process that died, and would resume them twice.
 
 The HTTP health check covers the server. Before deploying workflows that execute shell commands, verify that the container runtime permits Bubblewrap to create a user namespace as the service user:
 

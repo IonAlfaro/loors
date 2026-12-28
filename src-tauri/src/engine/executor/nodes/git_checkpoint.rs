@@ -67,8 +67,12 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
                     node_ws
                 ),
             );
-            let out = run_git(&node_ws, &["checkout", "--", "."]).await;
-            log(iter, LogStreamKind::System, out);
+            // Going on as if the files were back would let the next steps build on the bad ones.
+            if let Err(err) = try_git(&node_ws, &["checkout", "--", "."]).await {
+                let msg = format!("Git Rollback: the changes could not be undone: {err}");
+                log(iter, LogStreamKind::Stderr, msg.clone());
+                return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
+            }
             ctx.last_git_diff = capture_git_diff(&node_ws).await;
         }
         "snapshot" => {

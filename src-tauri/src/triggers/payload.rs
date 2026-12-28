@@ -288,6 +288,11 @@ pub(super) fn inject_email(graph: &mut WorkflowGraph, email: &ParsedEmail) {
     }
 }
 
+/// The email could not be handed over: when it comes again, it is not a duplicate.
+pub(super) fn forget_seen_email(cp: &mut TriggerCheckpoint, id: &str) {
+    cp.seen_email_ids.retain(|seen| seen != id);
+}
+
 pub(super) fn record_seen_email(cp: &mut TriggerCheckpoint, id: &str) -> bool {
     if cp.seen_email_ids.iter().any(|existing| existing == id) {
         return false;

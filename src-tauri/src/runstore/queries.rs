@@ -27,6 +27,7 @@ impl RunStore {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(DEFAULT_RETENTION_DAYS);
         mark_orphaned_runs(&conn);
+        requeue_events_of_our_pid(&conn);
         prune(&conn, retention_days);
 
         let (tx, rx) = mpsc::sync_channel::<Msg>(QUEUE_CAPACITY);
@@ -521,13 +522,31 @@ pub(super) fn open_rw(path: &Path) -> Result<Connection, String> {
     )
     .map_err(|e| format!("Could not open the run history at {}: {e}", path.display()))?;
     conn.busy_timeout(Duration::from_secs(5)).map_err(db_err)?;
-    conn.pragma_update(None, "journal_mode", "WAL")
-        .map_err(db_err)?;
+    use_wal(&conn)?;
     conn.pragma_update(None, "synchronous", "NORMAL")
         .map_err(db_err)?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(db_err)?;
     Ok(conn)
+}
+
+/// Switching a new database to WAL fails at once when another process is doing the same: SQLite
+/// does not apply the busy timeout to it.
+fn use_wal(conn: &Connection) -> Result<(), String> {
+    let mut attempts = 0;
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && attempts < 100 =>
+            {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => return Err(db_err(err)),
+        }
+    }
 }
 
 pub(super) fn open_ro(path: &Path) -> Result<Connection, String> {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::request_error::request_error;
 
 pub(super) async fn run_notify_node(
     node: &GraphNode,
@@ -120,7 +121,10 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
         {
             Ok(r) if r.status().is_success() => self.say(LogStreamKind::System, sent),
             Ok(r) => self.say(LogStreamKind::Stderr, format!("{rejected} {}.", r.status())),
-            Err(e) => self.say(LogStreamKind::Stderr, format!("{failed}: {e}")),
+            Err(e) => self.say(
+                LogStreamKind::Stderr,
+                format!("{failed}: {}", request_error(e)),
+            ),
         }
     }
 
@@ -165,7 +169,7 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
                 Err(e) => {
                     self.say(
                         LogStreamKind::Stderr,
-                        format!("Could not send to Telegram: {e}"),
+                        format!("Could not send to Telegram: {}", request_error(e)),
                     );
                     sent_ok = false;
                 }
@@ -238,12 +242,12 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
                 }
                 Err(e) => self.say(
                     LogStreamKind::Stderr,
-                    format!("Invalid Slack response: {e}"),
+                    format!("Invalid Slack response: {}", request_error(e)),
                 ),
             },
             Err(e) => self.say(
                 LogStreamKind::Stderr,
-                format!("Could not send to Slack: {e}"),
+                format!("Could not send to Slack: {}", request_error(e)),
             ),
         }
     }
@@ -409,6 +413,46 @@ mod tests {
         assert_eq!(body[3]["spacing"], "Medium");
         let long = teams_card("t", &"x\n".repeat(50_000));
         assert!(long.to_string().len() < 28_000);
+    }
+
+    #[tokio::test]
+    async fn a_failed_delivery_never_writes_the_token_down() {
+        let node: GraphNode = serde_json::from_value(json!({
+            "id": "notify", "data": {"kind": "notify", "title": "Notify", "config": {}}
+        }))
+        .unwrap();
+        let graph = WorkflowGraph {
+            name: "t".into(),
+            nodes: vec![],
+            edges: vec![],
+        };
+        let lines = RefCell::new(Vec::new());
+        let log = |_: u32, _: LogStreamKind, text: String| lines.borrow_mut().push(text);
+        let job = NotifyJob {
+            node: &node,
+            graph: &graph,
+            // Nothing listens there, so every delivery fails without leaving this computer.
+            client: reqwest::Client::builder()
+                .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
+                .build()
+                .unwrap(),
+            message: "hi".into(),
+            iter: 1,
+            bot_token: "123:secret".into(),
+            chat_id: "1".into(),
+            webhook_url: "https://hooks.example.com/services/secret".into(),
+            log: &log,
+        };
+        job.telegram().await;
+        job.post_webhook(json!({}), "sent", "rejected", "Could not send")
+            .await;
+        let lines = lines.borrow();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|line| line.starts_with("Could not send")));
+        assert!(
+            !lines.iter().any(|line| line.contains("secret")),
+            "{lines:?}"
+        );
     }
 
     #[tokio::test]

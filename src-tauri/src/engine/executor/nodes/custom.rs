@@ -193,6 +193,11 @@ pub(in crate::engine::executor) async fn run_custom_node(
                         }
                     }
                 }
+                let msg = format!(
+                    "The prompt was not sent: the model '{model_path}' or the llama.cpp runtime is missing."
+                );
+                log(iter, LogStreamKind::Stderr, msg);
+                return NodeStepOutcome::Continue("error".to_string());
             }
             log(
                 iter,
@@ -219,33 +224,13 @@ pub(in crate::engine::executor) async fn run_custom_node(
                 ),
             );
 
-            let Ok(client) = reqwest::Client::builder()
-                .user_agent("loors-studio/0.1")
-                .timeout(Duration::from_secs(30))
-                .build()
-            else {
-                return NodeStepOutcome::Continue("error".to_string());
-            };
             let req_method =
                 reqwest::Method::from_bytes(method.as_bytes()).unwrap_or(reqwest::Method::POST);
-            let mut req = client.request(req_method, &url);
-            if let Ok(serde_json::Value::Object(map)) =
-                serde_json::from_str::<serde_json::Value>(&headers_raw)
+            let body =
+                (!body.trim().is_empty() && method != "GET" && method != "HEAD").then_some(body);
+            match integrations::send_guarded(node, &url, req_method, &headers_raw, None, body).await
             {
-                for (k, v) in map {
-                    if let Some(s) = v.as_str() {
-                        req = req.header(&k, s);
-                    }
-                }
-            }
-            if !body.trim().is_empty() && method != "GET" && method != "HEAD" {
-                req = req.header("Content-Type", "application/json").body(body);
-            }
-            match req.send().await {
-                Ok(resp) => {
-                    let ok = resp.status().is_success();
-                    let status = resp.status().as_u16();
-                    let text = resp.text().await.unwrap_or_default();
+                Ok((status, ok, text)) => {
                     ctx.last_http_status = Some(status);
                     ctx.last_http_response = text.clone();
                     ctx.last_custom_output = text.clone();
@@ -256,8 +241,10 @@ pub(in crate::engine::executor) async fn run_custom_node(
                     );
                     NodeStepOutcome::Continue(if ok { "ok" } else { "error" }.to_string())
                 }
-                Err(err) => {
-                    log(iter, LogStreamKind::Stderr, format!("Error HTTP: {err}"));
+                Err(message) => {
+                    ctx.last_http_status = None;
+                    ctx.last_http_response = message.clone();
+                    log(iter, LogStreamKind::Stderr, message);
                     NodeStepOutcome::Continue("error".to_string())
                 }
             }
@@ -370,6 +357,89 @@ mod field_tests {
         assert!(
             command.contains("rg -i --hidden \"${LOORS_V1}\""),
             "{command}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod http_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Answers every request with `answer` and returns the address.
+    async fn serve(answer: Vec<u8>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = [0u8; 2048];
+                let _ = socket.read(&mut buffer).await;
+                let _ = socket.write_all(&answer).await;
+            }
+        });
+        address
+    }
+
+    async fn call(url: &str, allow_private: bool) -> (String, ExecutionContext) {
+        let node: GraphNode = serde_json::from_value(serde_json::json!({
+            "id": "c", "data": {"kind": "custom", "title": "Call", "config": {
+                "runner": "http", "httpMethod": "GET", "httpUrl": url,
+                "allowPrivateNetwork": allow_private,
+            }}
+        }))
+        .unwrap();
+        let graph = WorkflowGraph {
+            name: "t".into(),
+            nodes: vec![],
+            edges: vec![],
+        };
+        let mut ctx = ExecutionContext::default();
+        let outcome = run_custom_node(
+            &node,
+            &graph,
+            &HashMap::new(),
+            &RuntimeBackendKind::Cpu,
+            &LlamaCppManager::new(),
+            &mut ctx,
+            &Arc::new(AtomicBool::new(false)),
+            &|_, _, _| {},
+        )
+        .await;
+        match outcome {
+            NodeStepOutcome::Continue(port) => (port, ctx),
+            NodeStepOutcome::Finish(_, why) => panic!("{why}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_private_address_needs_permission() {
+        let url = serve(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecret".to_vec()).await;
+        let (port, ctx) = call(&url, false).await;
+        assert_eq!(port, "error");
+        assert!(
+            ctx.last_http_response.contains("SSRF"),
+            "{}",
+            ctx.last_http_response
+        );
+        assert!(!ctx.last_custom_output.contains("secret"));
+        let (port, ctx) = call(&url, true).await;
+        assert_eq!(
+            (port.as_str(), ctx.last_custom_output.as_str()),
+            ("ok", "secret")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_endless_answer_is_refused() {
+        let size = 9 * 1024 * 1024;
+        let mut answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").into_bytes();
+        answer.resize(answer.len() + size, b'a');
+        let (port, ctx) = call(&serve(answer).await, true).await;
+        assert_eq!(port, "error");
+        assert!(
+            ctx.last_http_response.contains("8 MiB"),
+            "{}",
+            ctx.last_http_response
         );
     }
 }
