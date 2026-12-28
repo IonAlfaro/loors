@@ -6,6 +6,7 @@ All notable changes to **Loors** are documented in this file.
 
 ### Added
 
+- Dictation in Agent Mode and in the Workflow Designer: press the microphone, speak and press it again, and what you said is written in the message for you to check and send. It uses a speech model that runs on your machine (1 GB, downloaded the first time), in the language you speak, and does not touch the chat model you have loaded.
 - Downloading a vision model also downloads its projector (`mmproj`) when the repository has one, so it can see images without fetching a second file by hand. It shows as a download of its own.
 - The Create CSV step can separate with semicolons and write decimals with a comma, which is what Excel opens in columns in Spanish and most European languages.
 

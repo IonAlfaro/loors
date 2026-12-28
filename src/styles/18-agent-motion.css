@@ -296,3 +296,57 @@ button.activity-tool-target:hover { color: var(--accent-fg); text-decoration: un
   .agent-user-row.is-entering, .agent-assistant-row.is-entering, .agent-turn-now, .agent-todo-now, .is-done > .agent-todo-mark,
   .chat-state.is-running .chat-state-dot, .md-root.is-writing *, .activity-tool-group.is-running .activity-tool-done { animation: none; }
 }
+
+/* ---- Dictation: the microphone of the chats ------------------------------------ */
+.dictation {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.dictation-clock {
+  padding: 0 2px;
+  color: var(--danger-fg);
+  font-size: var(--fs-sm);
+}
+:root .dictation button[class].is-recording,
+:root .dictation button[class].is-recording:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger-fg);
+  animation: dictation-pulse 1.6s ease-in-out infinite;
+}
+@keyframes dictation-pulse {
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--danger) 16%, transparent); }
+}
+/* The panel of the Workflow Designer is narrow: attaching gives way while recording. */
+.architect-composer-bar:has(.dictation-clock) .architect-attach-actions > .composer-icon-pill { display: none; }
+.dictation-note {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  width: 280px;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--panel-2);
+  box-shadow: 0 18px 44px color-mix(in srgb, var(--shadow) 60%, transparent);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+.dictation-note p { margin: 0; }
+.dictation-note .dl-progress-track { width: 100%; }
+.dictation-note-detail {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dictation button.is-recording { animation: none; }
+}

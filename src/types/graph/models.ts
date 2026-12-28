@@ -5,6 +5,16 @@ export function isLocalProjector(file: LocalModelFile): boolean {
   return file.is_projector ?? parseGgufMetadata(file.path, undefined, file.architecture).isMmproj;
 }
 
+/** The model behind dictation: it turns audio into text and cannot hold a chat. */
+export function isSpeechModel(nameOrPath: string): boolean {
+  return /qwen3-asr[^\\/]*$/i.test(nameOrPath);
+}
+
+/** A file that serves a model or a feature and is never offered as a model to talk to. */
+export function isAuxiliaryModel(file: LocalModelFile): boolean {
+  return isLocalProjector(file) || isSpeechModel(file.path);
+}
+
 export interface LocalModelFile {
   name: string;
   path: string;

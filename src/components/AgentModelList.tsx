@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, Cloud, Eye, EyeOff, Pin, PinOff } from "lucide-react";
-import { isLocalProjector, parseGgufMetadata, type CloudProviderConfig, type LocalModelFile } from "../types/graph";
+import { isAuxiliaryModel, parseGgufMetadata, type CloudProviderConfig, type LocalModelFile } from "../types/graph";
 import type { useAgentModelGroups } from "./useAgentModelGroups";
 
 export function AgentModelList({ modelPath, cloudProviders, localModels, groupedPickerModels, modelPickerQuery, pinnedModels, hiddenModels, showHiddenModels, collapsedModelGroups, locale, onSelect, onToggleGroup, togglePinModel, toggleHideModel }: {
@@ -48,7 +48,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                             }
                             const pinnedLocalItems = localModels
                               .filter((f) => {
-                                if (isLocalProjector(f) || !pinnedModels.includes(f.path)) return false;
+                                if (isAuxiliaryModel(f) || !pinnedModels.includes(f.path)) return false;
                                 if (hiddenModels.includes(f.path) && !showHiddenModels) return false;
                                 if (!q) return true;
                                 const meta = parseGgufMetadata(f.name, undefined, f.architecture, f.is_projector);

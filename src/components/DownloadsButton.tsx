@@ -12,7 +12,7 @@ import {
 import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import { usePopover } from "../lib/usePopover";
-import { isDownloadInFlight, parseGgufMetadata, type ModelDownloadItem } from "../types/graph";
+import { isDownloadInFlight, isSpeechModel, parseGgufMetadata, type ModelDownloadItem } from "../types/graph";
 
 interface DownloadsButtonProps {
   onNotice?: (msg: string) => void;
@@ -244,7 +244,7 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
                           <X size={14} />
                         </button>
                       )}
-                      {isDone && item.saved_path && (
+                      {isDone && item.saved_path && !isSpeechModel(item.filename) && (
                         <button
                           type="button"
                           className={

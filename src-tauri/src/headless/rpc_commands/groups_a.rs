@@ -36,6 +36,18 @@ pub(in super::super) async fn rpc_group_1(
             Ok(json!(null))
         }
         "scan_local_models" => Ok(json!(crate::scan_local_models_sync())),
+        "speech_status" => {
+            let status = tokio::task::spawn_blocking(inference::transcription::speech_status)
+                .await
+                .map_err(|e| format!("speech_status worker failed: {e}"))?;
+            Ok(json!(status))
+        }
+        "transcribe_audio" => {
+            let audio = get_str(args, &["audioBase64", "audio_base64"]);
+            Ok(json!(
+                inference::transcription::transcribe_base64_wav(&audio).await?
+            ))
+        }
         "search_hf_models" => {
             let query = get_str(args, &["query"]);
             let sort = get_opt_str(args, &["sort"]);

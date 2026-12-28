@@ -441,6 +441,18 @@ pub(super) async fn reload_model_with_profile(
         .map_err(|e| format!("Model loaded, but profile was not saved: {e}"))
 }
 
+#[tauri::command]
+pub(super) async fn speech_status() -> Result<inference::transcription::SpeechStatus, String> {
+    tokio::task::spawn_blocking(inference::transcription::speech_status)
+        .await
+        .map_err(|e| format!("speech_status worker failed: {e}"))
+}
+
+#[tauri::command]
+pub(super) async fn transcribe_audio(audio_base64: String) -> Result<String, String> {
+    inference::transcription::transcribe_base64_wav(&audio_base64).await
+}
+
 /// Reasoning levels the model's own chat template offers; `None` when it cannot be read.
 #[tauri::command]
 pub(super) async fn get_reasoning_caps(

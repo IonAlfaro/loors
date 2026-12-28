@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Cloud, FolderPlus, Paperclip, RefreshCw, Square, X } from "lucide-react";
 import { ReasoningEffortSelect } from "../ChatActivity";
+import { DictationButton } from "../DictationButton";
 import type { ArchitectChatState } from "./useArchitectChatState";
 import { getAttachTag } from "./useArchitectChatState";
 
@@ -268,6 +269,7 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
             />
           </div>
           <div className="composer-action-group">
+            <DictationButton buttonClass="composer-icon-pill" inputRef={inputRef} onDictated={setInput} />
             {sending && (
               <button
                 type="button"

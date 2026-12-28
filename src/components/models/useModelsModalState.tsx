@@ -5,6 +5,7 @@ import { invoke } from "../../lib/bridge";
 import { useGraphStore } from "../../store/useGraphStore";
 import { useI18n } from "../../i18n";
 import {
+  isAuxiliaryModel,
   parseGgufMetadata,
   type CloudProviderConfig,
   type LocalModelFile,
@@ -311,7 +312,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
 
   const selectModel = (modelPath: string) => {
     const local = localModels.find((m) => m.path === modelPath);
-    if (local && parseGgufMetadata(local.path, undefined, local.architecture, local.is_projector).isMmproj) return;
+    if (local && isAuxiliaryModel(local)) return;
     setActiveModelPath(modelPath);
     const short = modelPath.startsWith("cloud::")
       ? modelPath.split("::").slice(1).join("/")

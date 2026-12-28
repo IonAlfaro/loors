@@ -1,4 +1,4 @@
-import { isLocalProjector, NODE_BLUEPRINTS, type LoorsNodeKind, type ReasoningEffort } from "../../types/graph";
+import { isAuxiliaryModel, NODE_BLUEPRINTS, type LoorsNodeKind, type ReasoningEffort } from "../../types/graph";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "../../lib/bridge";
 import { listen } from "../../lib/bridge";
@@ -245,7 +245,7 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     if (!open) return;
     const refresh = () => {
       invoke<LocalModelFile[]>("scan_local_models")
-        .then((list) => setLocalModels(list.filter((m) => !isLocalProjector(m))))
+        .then((list) => setLocalModels(list.filter((m) => !isAuxiliaryModel(m))))
         .catch(() => {});
       invoke<CloudProviderConfig[]>("get_cloud_providers")
         .then(setCloudProviders)
