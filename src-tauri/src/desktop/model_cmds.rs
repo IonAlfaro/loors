@@ -67,13 +67,16 @@ pub(super) async fn install_runtime(
     locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
     // A running llama-server keeps its files open and Windows refuses to replace them
-    // (os error 32), so stop it first and load the same model again afterwards.
+    // (os error 32), so stop it first and load the same model again afterwards. Dictation has
+    // a llama-server of its own.
+    let transcriptions = inference::transcription::hold_transcriptions().await;
     let previous = release_running_runtime(&app, &engine, &backend).await;
     let progress_app = app.clone();
     let result = do_install_runtime(backend, locale.as_deref() == Some("es"), move |progress| {
         let _ = progress_app.emit("loors://runtime-download", progress);
     })
     .await;
+    drop(transcriptions);
     // On failure the old runtime is still on disk: bring the model back with it.
     let binary = result.as_ref().ok().map(|info| info.binary_path.clone());
     restore_runtime_model(&app, &engine, previous, binary).await;
@@ -175,13 +178,16 @@ pub(super) async fn activate_runtime_version(
     version: String,
     locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
-    // The running llama-server holds the files of the version being replaced.
+    // The running llama-server holds the files of the version being replaced, and so does the
+    // one of a dictation.
+    let transcriptions = inference::transcription::hold_transcriptions().await;
     let previous = release_running_runtime(&app, &engine, &backend).await;
     let result = tokio::task::spawn_blocking(move || {
         runtime::activate_runtime_version(backend, &version, locale.as_deref() == Some("es"))
     })
     .await
     .map_err(|e| format!("activate_runtime_version worker failed: {e}"))?;
+    drop(transcriptions);
     let binary = result.as_ref().ok().map(|info| info.binary_path.clone());
     restore_runtime_model(&app, &engine, previous, binary).await;
     result
@@ -207,6 +213,7 @@ pub(super) async fn uninstall_runtime(
     backend: RuntimeBackendKind,
     locale: Option<String>,
 ) -> Result<(), String> {
+    let _transcriptions = inference::transcription::hold_transcriptions().await;
     release_running_runtime(&app, &engine, &backend).await;
     tokio::task::spawn_blocking(move || uninstall_runtime_blocking(backend, locale))
         .await
@@ -449,8 +456,13 @@ pub(super) async fn speech_status() -> Result<inference::transcription::SpeechSt
 }
 
 #[tauri::command]
-pub(super) async fn transcribe_audio(audio_base64: String) -> Result<String, String> {
-    inference::transcription::transcribe_base64_wav(&audio_base64).await
+pub(super) async fn transcribe_audio(audio_base64: String, id: String) -> Result<String, String> {
+    inference::transcription::transcribe_base64_wav(&audio_base64, &id).await
+}
+
+#[tauri::command]
+pub(super) fn cancel_transcription(id: String) {
+    inference::transcription::cancel_transcription(&id);
 }
 
 /// Reasoning levels the model's own chat template offers; `None` when it cannot be read.

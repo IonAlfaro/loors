@@ -58,7 +58,7 @@ describe("DictationButton", () => {
     await screen.findByRole("timer");
     await press("Stop and write it down");
     await waitFor(() => expect(box().value).toBe("Fix the tests"));
-    expect(invoke).toHaveBeenCalledWith("transcribe_audio", { audioBase64: "UklGRg==" });
+    expect(invoke).toHaveBeenCalledWith("transcribe_audio", { audioBase64: "UklGRg==", id: expect.any(String) });
     expect(screen.getByRole("button", { name: "Dictate" })).toBeTruthy();
   });
 
@@ -96,6 +96,21 @@ describe("DictationButton", () => {
     expect(recording.discard).toHaveBeenCalled();
     expect(recording.finish).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Dictate" })).toBeTruthy();
+  });
+
+  it("cancels the transcription that is discarded or left behind", async () => {
+    // transcribe_audio never answers here.
+    backend({ speech_status: status(true), cancel_transcription: null });
+    const { unmount } = render(<Chat />);
+    const sent = (name: string) => invoke.mock.calls.filter(([command]) => command === name).map(([, args]) => args.id);
+    for (const leave of [() => press("Discard the recording"), async () => unmount()]) {
+      await press("Dictate");
+      await screen.findByRole("timer");
+      await press("Stop and write it down");
+      await leave();
+      expect(sent("cancel_transcription")).toEqual(sent("transcribe_audio"));
+    }
+    expect(new Set(sent("cancel_transcription")).size).toBe(2);
   });
 
   it("turns the microphone off when the chat closes", async () => {

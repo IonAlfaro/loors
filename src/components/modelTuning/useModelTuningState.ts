@@ -3,7 +3,7 @@ import { useI18n } from "../../i18n";
 import { invoke } from "../../lib/bridge";
 import { useGraphStore } from "../../store/useGraphStore";
 import { explainLoadFailure, type LoadFailure } from "./loadFailure";
-import { isCloudModelPath, parseGgufMetadata, type HardwareProfile, type LocalModelFile, type ModelTuningProfile } from "../../types/graph";
+import { isAuxiliaryModel, isCloudModelPath, isLocalProjector, isSpeechModel, parseGgufMetadata, type HardwareProfile, type LocalModelFile, type ModelTuningProfile } from "../../types/graph";
 
 
 export const DEFAULT_PROFILE: ModelTuningProfile = {
@@ -164,11 +164,11 @@ export function useModelTuningState() {
   );
 
   const mmprojFiles = useMemo(
-    () => models.filter((m) => parseGgufMetadata(m.path, undefined, m.architecture, m.is_projector).isMmproj),
+    () => models.filter((m) => isLocalProjector(m) && !isSpeechModel(m.path)),
     [models]
   );
   const mainModels = useMemo(
-    () => models.filter((m) => !parseGgufMetadata(m.path, undefined, m.architecture, m.is_projector).isMmproj),
+    () => models.filter((m) => !isAuxiliaryModel(m)),
     [models]
   );
   const projectorGroups = useMemo(() => {

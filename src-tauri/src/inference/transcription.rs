@@ -6,12 +6,15 @@
 
 use base64::Engine as _;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::process::Command;
+use tokio::sync::Notify;
 
 const REPO: &str = "ggml-org/Qwen3-ASR-0.6B-GGUF";
 /// A fixed commit: everyone runs the files this was tested with.
@@ -34,6 +37,63 @@ const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// One at a time: each one loads the model.
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How to cancel each transcription, by the id its client gave it.
+static CANCELS: Mutex<Option<HashMap<String, Arc<Notify>>>> = Mutex::new(None);
+/// Cancellations kept for requests that have not arrived, or that had already ended.
+const MAX_IDLE_CANCELS: usize = 32;
+
+fn cancels() -> MutexGuard<'static, Option<HashMap<String, Arc<Notify>>>> {
+    CANCELS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A transcription that can be cancelled for as long as this lives.
+struct Cancellable {
+    id: String,
+    cancelled: Arc<Notify>,
+}
+
+impl Cancellable {
+    fn new(id: &str) -> Self {
+        let cancelled = cancels()
+            .get_or_insert_default()
+            .entry(id.to_owned())
+            .or_default()
+            .clone();
+        Self {
+            id: id.to_owned(),
+            cancelled,
+        }
+    }
+}
+
+impl Drop for Cancellable {
+    fn drop(&mut self) {
+        cancels().get_or_insert_default().remove(&self.id);
+    }
+}
+
+/// Stops a transcription nobody waits for any more. It may overtake the request it cancels,
+/// whose recording takes longer to arrive: that one then ends as soon as it starts.
+pub fn cancel_transcription(id: &str) {
+    let mut guard = cancels();
+    let known = guard.get_or_insert_default();
+    if !known.contains_key(id) && known.len() >= MAX_IDLE_CANCELS {
+        known.retain(|_, cancelled| Arc::strong_count(cancelled) > 1);
+    }
+    known.entry(id.to_owned()).or_default().notify_one();
+}
+
+/// Waits for the transcription under way and holds back the next ones, so the runtime files
+/// they run on can be replaced: Windows refuses while a llama-server has them open.
+pub async fn hold_transcriptions() -> tokio::sync::MutexGuard<'static, ()> {
+    TURN.lock().await
+}
+
+/// Whether a file belongs to the speech model, which cannot hold a chat.
+pub fn is_speech_file(filename: &str) -> bool {
+    filename.to_ascii_lowercase().contains("qwen3-asr")
+}
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,8 +146,10 @@ pub fn speech_status() -> SpeechStatus {
     }
 }
 
-/// Transcribes a WAV recording, in whatever language is spoken in it.
-pub async fn transcribe_base64_wav(encoded: &str) -> Result<String, String> {
+/// Transcribes a WAV recording, in whatever language is spoken in it. The text is empty when
+/// `cancel_transcription` is called with the same id.
+pub async fn transcribe_base64_wav(encoded: &str, id: &str) -> Result<String, String> {
+    let request = Cancellable::new(id);
     if encoded.len() > MAX_WAV_BYTES / 3 * 4 + 4 {
         return Err("The recording is too long.".into());
     }
@@ -97,19 +159,29 @@ pub async fn transcribe_base64_wav(encoded: &str) -> Result<String, String> {
     if wav.len() <= 44 || !wav.starts_with(b"RIFF") || &wav[8..12] != b"WAVE" {
         return Err("The recording is not a WAV file.".into());
     }
+    let _turn = tokio::select! {
+        biased;
+        () = request.cancelled.notified() => return Ok(String::new()),
+        turn = TURN.lock() => turn,
+    };
+    // Looked up now: the runtime may have been replaced during the wait.
     let (binary, model) = tokio::task::spawn_blocking(|| (runtime_binary(), installed_model()))
         .await
         .map_err(|e| format!("Speech model lookup failed: {e}"))?;
     let binary = binary.ok_or("No llama.cpp runtime is installed.")?;
     let (model, encoder) = model.ok_or("The speech model is not downloaded.")?;
 
-    let _turn = TURN.lock().await;
     // Not deleted or replaced while it is in use.
     let _model_use = crate::models::lock_model_use(&model, false)?;
     let mut server = SpeechServer::start(&binary, &model, &encoder)?;
-    let result = match server.wait_until_ready().await {
-        Ok(()) => server.transcribe(&wav).await,
-        Err(error) => Err(error),
+    let work = async {
+        server.wait_until_ready().await?;
+        server.transcribe(&wav).await
+    };
+    let result = tokio::select! {
+        biased;
+        () = request.cancelled.notified() => Ok(String::new()),
+        result = work => result,
     };
     let _ = server.child.kill().await;
     result
@@ -331,9 +403,35 @@ mod tests {
             (encode(b"RIFF"), "not a WAV"),
             ("A".repeat(MAX_WAV_BYTES * 3 / 2), "too long"),
         ] {
-            let error = transcribe_base64_wav(&audio).await.unwrap_err();
+            let error = transcribe_base64_wav(&audio, "sizes").await.unwrap_err();
             assert!(error.contains(reason), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_transcription_gives_up_its_place_in_the_queue() {
+        let wav = [b"RIFF\0\0\0\0WAVE".as_slice(), &[0; 100]].concat();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(wav);
+        let held = hold_transcriptions().await;
+        // Cancelled before it arrives, and while it waits.
+        cancel_transcription("early");
+        assert_eq!(transcribe_base64_wav(&encoded, "early").await.unwrap(), "");
+        let (text, ()) = tokio::join!(transcribe_base64_wav(&encoded, "late"), async {
+            tokio::task::yield_now().await;
+            cancel_transcription("late");
+        });
+        assert_eq!(text.unwrap(), "");
+        drop(held);
+        let known = cancels();
+        let known = known.as_ref().unwrap();
+        assert!(!known.contains_key("early") && !known.contains_key("late"));
+    }
+
+    #[test]
+    fn the_speech_files_are_told_apart_from_chat_models() {
+        assert!(is_speech_file(MODEL.filename));
+        assert!(is_speech_file(AUDIO_ENCODER.filename));
+        assert!(!is_speech_file("Qwen3-8B-Q4_K_M.gguf"));
     }
 
     /// With the runtime and the speech model installed:
@@ -344,7 +442,7 @@ mod tests {
         let wav = std::fs::read(std::env::var("LOORS_TEST_WAV").unwrap()).unwrap();
         let encoded = base64::engine::general_purpose::STANDARD.encode(wav);
         let started = std::time::Instant::now();
-        let text = transcribe_base64_wav(&encoded).await.unwrap();
+        let text = transcribe_base64_wav(&encoded, "real").await.unwrap();
         println!("{:?}: {text}", started.elapsed());
         assert!(!text.is_empty());
     }

@@ -29,12 +29,22 @@ export function useDictation(onText: (text: string) => void) {
   // Discarding moves this on, so whatever was still under way arrives to nobody.
   const attempt = useRef(0);
 
-  const discard = useCallback(() => {
+  /** The transcription under way, so it can be cancelled. */
+  const transcription = useRef<string | null>(null);
+
+  const abandon = useCallback(() => {
     attempt.current += 1;
     recording.current?.discard();
     recording.current = null;
-    setPhase("idle");
+    // Left running, it would keep the processor busy and the next dictation waiting.
+    if (transcription.current) invoke("cancel_transcription", { id: transcription.current }).catch(() => {});
+    transcription.current = null;
   }, []);
+
+  const discard = useCallback(() => {
+    abandon();
+    setPhase("idle");
+  }, [abandon]);
 
   const start = async () => {
     const current = ++attempt.current;
@@ -74,7 +84,12 @@ export function useDictation(onText: (text: string) => void) {
     setPhase("transcribing");
     try {
       const audioBase64 = ended.finish();
-      const text = audioBase64 ? await invoke<string>("transcribe_audio", { audioBase64 }) : "";
+      let text = "";
+      if (audioBase64) {
+        const id = crypto.randomUUID();
+        transcription.current = id;
+        text = await invoke<string>("transcribe_audio", { audioBase64, id });
+      }
       if (attempt.current !== current) return;
       if (text) deliver.current(text);
       else setProblem({ kind: "silence", detail: "" });
@@ -82,6 +97,7 @@ export function useDictation(onText: (text: string) => void) {
       if (attempt.current !== current) return;
       setProblem({ kind: "transcription", detail: error instanceof Error ? error.message : String(error) });
     }
+    transcription.current = null;
     setPhase("idle");
   };
 
@@ -99,11 +115,7 @@ export function useDictation(onText: (text: string) => void) {
   }, [phase, seconds]);
 
   // Leaving the chat turns the microphone off.
-  useEffect(() => () => {
-    attempt.current += 1;
-    recording.current?.discard();
-    recording.current = null;
-  }, []);
+  useEffect(() => abandon, [abandon]);
 
   // Installing what was missing changes the answer.
   const waiting = setup !== null;

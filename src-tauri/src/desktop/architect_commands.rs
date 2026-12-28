@@ -443,6 +443,7 @@ pub(crate) fn run() {
             scan_local_models,
             speech_status,
             transcribe_audio,
+            cancel_transcription,
             search_hf_models,
             list_hf_gguf_files,
             download_hf_model,

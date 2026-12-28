@@ -19,6 +19,7 @@ pub(in super::super) async fn rpc_group_1(
         "install_runtime" => {
             let backend = parse_backend(args);
             let st = state.clone();
+            let _transcriptions = inference::transcription::hold_transcriptions().await;
             let info = install_runtime(backend, get_str(args, &["locale"]) == "es", move |p| {
                 st.emit_event("loors://runtime-download", p);
             })
@@ -27,6 +28,7 @@ pub(in super::super) async fn rpc_group_1(
         }
         "uninstall_runtime" => {
             let backend = parse_backend(args);
+            let _transcriptions = inference::transcription::hold_transcriptions().await;
             uninstall_runtime(backend, get_str(args, &["locale"]) == "es")?;
             Ok(json!(null))
         }
@@ -44,9 +46,14 @@ pub(in super::super) async fn rpc_group_1(
         }
         "transcribe_audio" => {
             let audio = get_str(args, &["audioBase64", "audio_base64"]);
+            let id = get_str(args, &["id"]);
             Ok(json!(
-                inference::transcription::transcribe_base64_wav(&audio).await?
+                inference::transcription::transcribe_base64_wav(&audio, &id).await?
             ))
+        }
+        "cancel_transcription" => {
+            inference::transcription::cancel_transcription(&get_str(args, &["id"]));
+            Ok(json!(null))
         }
         "search_hf_models" => {
             let query = get_str(args, &["query"]);
