@@ -15,7 +15,7 @@ h4, h5, h6 { font-size: 11.5pt; margin-top: 1em; }
 .title { font-size: 25pt; font-weight: 700; margin: 0 0 .6em; color: #1f3a5f; }
 p { margin: 0 0 .7em; white-space: pre-wrap; }
 ul, ol { margin: 0 0 .8em; padding-left: 1.6em; } li { margin: .15em 0; } li > p { margin: 0 0 .3em; }
-li.task { list-style: none; margin-left: -1.2em; }
+li.task { list-style: none; margin-left: -1.2em; } li.task > p:first-child { display: inline; }
 a { color: #0563c1; }
 code { font: 9.5pt Consolas, "Cascadia Mono", monospace; background: #f1f5f9; padding: 1px 4px; border-radius: 3px; }
 pre { background: #f1f5f9; padding: 10px 12px; border-radius: 4px; white-space: pre-wrap; break-inside: avoid; margin: 0 0 1em; }

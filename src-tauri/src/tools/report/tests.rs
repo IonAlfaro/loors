@@ -132,6 +132,8 @@ fn html_for_pdf_escapes_raw_html_and_keeps_structure() {
     let html = html::render(&doc);
     assert!(html.contains("<h2>Findings</h2>"));
     assert!(html.contains("<ol start=\"1\">") && html.contains("<ul>"));
+    // The box and its text share a line.
+    assert!(html.contains("li.task > p:first-child { display: inline; }"));
     assert!(html.contains("<th style=\"text-align:right\">Price</th>"));
     assert!(html.contains("<pre><code>let x = 1;\nlet y = 2;</code></pre>"));
     assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));

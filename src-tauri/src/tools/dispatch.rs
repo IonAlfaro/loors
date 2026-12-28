@@ -55,7 +55,7 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
             let rows = args.get("rows").cloned().unwrap_or(Value::Null);
             let columns = args.get("columns").cloned();
             let format = if name == "create_csv" {
-                spreadsheet::TableFormat::Csv
+                spreadsheet::TableFormat::Csv(spreadsheet::Separator::Comma)
             } else {
                 spreadsheet::TableFormat::Excel
             };

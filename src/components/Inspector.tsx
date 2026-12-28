@@ -464,6 +464,19 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                 />
               </label>
             )}
+            {node.data.kind === "create_csv" && (
+              <label className="field">
+                <span>{L("Separator", "Separador")}</span>
+                <select
+                  value={String(cfg.separator || ",")}
+                  onChange={(e) => updateNodeConfig(node.id, { separator: e.target.value })}
+                >
+                  <option value=",">{L("Comma (,)", "Coma (,)")}</option>
+                  <option value=";">{L("Semicolon (;), decimals with a comma", "Punto y coma (;), decimales con coma")}</option>
+                </select>
+                <small>{L("Excel in Spanish and most European languages opens the semicolon one in columns.", "Excel en español y en la mayoría de idiomas europeos abre en columnas el de punto y coma.")}</small>
+              </label>
+            )}
             {(node.data.kind === "create_word" || node.data.kind === "create_excel") && (
               <>
                 <label className="field">

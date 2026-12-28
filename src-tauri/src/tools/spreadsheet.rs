@@ -34,7 +34,24 @@ const STYLE_WRAP: u8 = 4;
 #[derive(Clone, Copy)]
 pub(crate) enum TableFormat {
     Excel,
-    Csv,
+    Csv(Separator),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Separator {
+    Comma,
+    /// What Excel expects where the comma is the decimal mark, so decimals are written with it.
+    Semicolon,
+}
+
+impl Separator {
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        match text.trim() {
+            "" | "," => Ok(Self::Comma),
+            ";" => Ok(Self::Semicolon),
+            other => Err(format!("The CSV separator must be , or ; (not '{other}')")),
+        }
+    }
 }
 
 /// One sheet to write: its name, the JSON rows and optional column order.
@@ -96,7 +113,7 @@ async fn create_sheets(
 ) -> Result<String, String> {
     let extension = match format {
         TableFormat::Excel => "xlsx",
-        TableFormat::Csv => "csv",
+        TableFormat::Csv(_) => "csv",
     };
     if !Path::new(path)
         .extension()
@@ -206,8 +223,8 @@ fn stage_table(
         .map_err(|error| format!("Could not prepare the file: {error}"))?;
     match format {
         TableFormat::Excel => write_workbook(staged.as_file_mut(), &resolved),
-        TableFormat::Csv => match resolved.first() {
-            Some((_, (columns, rows))) => write_csv(staged.as_file_mut(), rows, columns),
+        TableFormat::Csv(separator) => match resolved.first() {
+            Some((_, (columns, rows))) => write_csv(staged.as_file_mut(), rows, columns, separator),
             None => Ok(()),
         },
     }
@@ -219,17 +236,34 @@ fn write_csv(
     file: &mut std::fs::File,
     rows: &[&Map<String, Value>],
     columns: &[String],
+    separator: Separator,
 ) -> io::Result<()> {
     let mut writer = io::BufWriter::new(file);
+    // Without this mark Excel on Windows reads accents as another encoding. A plain ASCII file
+    // reads the same everywhere and goes without it.
+    let ascii = |value: &Value| match value {
+        Value::String(text) => text.is_ascii(),
+        other => other.to_string().is_ascii(),
+    };
+    if !columns.iter().all(|c| c.is_ascii())
+        || !rows
+            .iter()
+            .all(|row| columns.iter().filter_map(|c| row.get(c)).all(ascii))
+    {
+        writer.write_all("\u{feff}".as_bytes())?;
+    }
     if !columns.is_empty() {
-        write_csv_row(&mut writer, columns.iter().map(String::as_str))?;
+        write_csv_row(&mut writer, columns.iter().map(String::as_str), separator)?;
         for row in rows {
             let values = columns.iter().map(|key| match row.get(key) {
                 None | Some(Value::Null) => std::borrow::Cow::Borrowed(""),
                 Some(Value::String(text)) => std::borrow::Cow::Borrowed(text.as_str()),
+                Some(Value::Number(number)) if separator == Separator::Semicolon => {
+                    std::borrow::Cow::Owned(number.to_string().replace('.', ","))
+                }
                 Some(value) => std::borrow::Cow::Owned(value.to_string()),
             });
-            write_csv_row(&mut writer, values)?;
+            write_csv_row(&mut writer, values, separator)?;
         }
     }
     writer.flush()
@@ -238,13 +272,18 @@ fn write_csv(
 fn write_csv_row(
     writer: &mut impl Write,
     fields: impl IntoIterator<Item = impl AsRef<str>>,
+    separator: Separator,
 ) -> io::Result<()> {
+    let separator = match separator {
+        Separator::Comma => ',',
+        Separator::Semicolon => ';',
+    };
     for (index, field) in fields.into_iter().enumerate() {
         if index > 0 {
-            writer.write_all(b",")?;
+            write!(writer, "{separator}")?;
         }
         let field = field.as_ref();
-        if field.is_empty() || field.contains([',', '"', '\r', '\n']) {
+        if field.is_empty() || field.contains([separator, '"', '\r', '\n']) {
             write!(writer, "\"{}\"", field.replace('"', "\"\""))?;
         } else {
             writer.write_all(field.as_bytes())?;
@@ -344,6 +383,8 @@ fn column_width(columns: &[String], rows: &[&Map<String, Value>], column: usize)
                 .max()
                 .unwrap_or(0),
             Some(Value::Null) | None => 0,
+            // Excel shows it in its own language: VERDADERO.
+            Some(Value::Bool(_)) => 9,
             Some(other) => other.to_string().chars().count(),
         };
         longest = longest.max(length);

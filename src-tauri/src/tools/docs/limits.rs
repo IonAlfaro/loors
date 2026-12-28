@@ -27,7 +27,26 @@ pub fn is_ocr_image_ext(ext: &str) -> bool {
     )
 }
 
-pub(super) fn checked_archive(file: File) -> Result<ZipArchive<File>, String> {
+/// What Office saves when a file has a password: the document goes encrypted inside an old
+/// compound file, not a ZIP.
+pub(crate) const PROTECTED: &str = "The file is protected with a password, or is an old Office file with a new extension: open it in Office and save it without a password";
+
+fn starts_as_ole(file: &mut File) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let mut start = [0u8; 8];
+    file.seek(SeekFrom::Start(0)).is_ok()
+        && file.read_exact(&mut start).is_ok()
+        && start == [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]
+}
+
+pub(crate) fn is_ole_file(path: &Path) -> bool {
+    File::open(path).is_ok_and(|mut file| starts_as_ole(&mut file))
+}
+
+pub(super) fn checked_archive(mut file: File) -> Result<ZipArchive<File>, String> {
+    if starts_as_ole(&mut file) {
+        return Err(PROTECTED.into());
+    }
     let mut archive = ZipArchive::new(file).map_err(|e| format!("Invalid ZIP: {e}"))?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err("Too many archive entries".into());

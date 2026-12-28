@@ -4,6 +4,18 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The Create CSV step can separate with semicolons and write decimals with a comma, which is what Excel opens in columns in Spanish and most European languages.
+
+### Fixed
+
+- Adding rows to an Excel file with a date as the key column updates the row of that date instead of adding it again, and dates go in as dates in columns with a long or local date format.
+- Excel on Windows shows accents and other non-English characters of a CSV correctly.
+- Word documents no longer open in compatibility mode, and a task list in a PDF keeps each box on the line of its text.
+- Reading a workbook with a chart gives the name of each series without its cell reference, and numbers the points that have no category.
+- A document with a password is reported as such instead of as an invalid ZIP.
+
 ## [0.3.2] - 2026-12-24 — Faster long turns with local models
 
 ### Fixed

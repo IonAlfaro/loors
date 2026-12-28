@@ -114,7 +114,10 @@ fn edit_file(
         return Err("The workbook is open in another program: close it and run again".into());
     }
     let mut archive = zip::ZipArchive::new(std::fs::File::open(file).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("The file is not a valid workbook: {e}"))?;
+        .map_err(|e| match super::docs::is_ole_file(file) {
+        true => super::docs::PROTECTED.to_string(),
+        false => format!("The file is not a valid workbook: {e}"),
+    })?;
     if archive.len() > MAX_ENTRIES {
         return Err("The workbook has too many parts".into());
     }
@@ -324,13 +327,7 @@ fn shared_strings(xml: &str) -> Result<Vec<String>, String> {
 fn date_styles(xml: &str) -> Result<BTreeSet<usize>, String> {
     let custom: BTreeSet<String> = elements(xml, "numFmt")?
         .iter()
-        .filter(|f| {
-            let code = f
-                .attr("formatCode")
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            !code.contains('[') && (code.contains('y') || code.contains('d'))
-        })
+        .filter(|f| super::docs::is_date_code(f.attr("formatCode").unwrap_or_default()))
         .filter_map(|f| f.attr("numFmtId").map(str::to_string))
         .collect();
     let Some(list) = elements(xml, "cellXfs")?.into_iter().next() else {
@@ -514,6 +511,12 @@ fn normal(value: &str) -> String {
     }
 }
 
+/// A key that is a date, whichever way it is written, compared to the second. A date cell holds a
+/// day number while the data brings `2026-03-15`.
+fn date_key(serial: f64) -> String {
+    format!("date {}", (serial * 86_400.0).round())
+}
+
 fn plain(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
@@ -641,6 +644,19 @@ fn edit_sheet(
         for (&number, row) in rows.range(header_row + 1..) {
             if let Some(cell) = row.cells.get(&column).filter(|c| !c.value.is_empty()) {
                 by_key.entry(normal(&cell.value)).or_default().push(number);
+                let in_date_style = cell
+                    .style
+                    .as_deref()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .is_some_and(|s| dates.contains(&s));
+                let serial = match super::spreadsheet::parse_iso_date(&cell.value) {
+                    Some((serial, _)) => Some(serial),
+                    None if in_date_style => cell.value.trim().parse::<f64>().ok(),
+                    None => None,
+                };
+                if let Some(serial) = serial {
+                    by_key.entry(date_key(serial)).or_default().push(number);
+                }
             }
         }
     }
@@ -655,7 +671,10 @@ fn edit_sheet(
                     .map(|(.., v)| plain(v))
                     .filter(|v| !v.trim().is_empty())
                     .ok_or_else(|| format!("Every row needs a value for the key column '{key}'"))?;
-                Some(normal(&value))
+                Some(match super::spreadsheet::parse_iso_date(value.trim()) {
+                    Some((serial, _)) => date_key(serial),
+                    None => normal(&value),
+                })
             }
             None => None,
         };

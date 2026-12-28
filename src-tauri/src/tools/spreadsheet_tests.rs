@@ -105,3 +105,44 @@ async fn bad_sheets_are_rejected() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_csv_with_accents_is_marked_as_utf8_for_excel() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().to_str().unwrap();
+    for (name, rows, marked) in [
+        ("a.csv", json!([{"name": "Peña"}]), true),
+        ("b.csv", json!([{"año": 1}]), true),
+        ("c.csv", json!([{"name": "Ana", "n": 1}]), false),
+    ] {
+        create_table(
+            workspace,
+            name,
+            rows,
+            None,
+            TableFormat::Csv(Separator::Comma),
+        )
+        .await
+        .unwrap();
+        let bytes = std::fs::read(dir.path().join(name)).unwrap();
+        assert_eq!(bytes.starts_with("\u{feff}".as_bytes()), marked, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_semicolon_csv_writes_decimals_with_a_comma() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().to_str().unwrap();
+    let rows = json!([{"a": 1234.5, "b": "x;y", "c": "1.5, z", "d": -2}]);
+    let separator = Separator::parse(";").unwrap();
+    create_table(workspace, "s.csv", rows, None, TableFormat::Csv(separator))
+        .await
+        .unwrap();
+    // Only numbers change: text stays as it came.
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("s.csv")).unwrap(),
+        "a;b;c;d\r\n1234,5;\"x;y\";1.5, z;-2\r\n"
+    );
+    assert!(Separator::parse("").is_ok_and(|s| s == Separator::Comma));
+    assert!(Separator::parse("tab").is_err());
+}
