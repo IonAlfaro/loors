@@ -340,7 +340,7 @@ impl EngineManager {
             };
             return tx
                 .send(decision)
-                .map_err(|_| "El Human Gate ya no estaba activo.".to_string());
+                .map_err(|_| "The Human Gate was no longer active.".to_string());
         }
         if guard.len() != 1 {
             return Err(

@@ -1,3 +1,4 @@
+use super::model::{ConnectedModel, MODEL_CANCELLED};
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -30,49 +31,17 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
         ));
     }
 
-    let connected_model = find_connected_model_node(graph, node_map, &node.id);
-    let installed_runtime = find_installed_binary(backend.clone());
-    let Some(model_node) = connected_model else {
-        return judge_unavailable("connect a model to the dispatcher");
+    let model = match ConnectedModel::find(node, graph, node_map, backend) {
+        Ok(model) => model,
+        Err(missing) => return judge_unavailable(&missing.reason("dispatcher")),
     };
-    let model_path = config_str(model_node, "modelPath", "");
-    let is_cloud = crate::inference::cloud::is_cloud_model(&model_path);
-    if !is_cloud && (installed_runtime.is_none() || !Path::new(&model_path).exists()) {
-        return judge_unavailable("model or runtime not found");
-    }
-
-    let (port_res, model_profile) = if is_cloud {
-        log(
-            iter,
-            LogStreamKind::System,
-            format!("LLM Router classifying with Cloud/API '{}'...", model_path),
-        );
-        (Ok(None), crate::inference::ModelTuningProfile::default())
-    } else {
-        let rt = installed_runtime.expect("installed runtime is resolved before local inference");
-        let raw_ctx = config_u64(model_node, "contextSize", 0) as u32;
-        let (load_cfg, prof) = resolve_load_config_with_profile(
-            rt.binary_path,
-            &model_path,
-            if raw_ctx > 0 { Some(raw_ctx) } else { None },
-            opt_config_str(model_node, "mmprojPath"),
-        );
-        log(
-            iter,
-            LogStreamKind::System,
-            format!("LLM Router classifying with '{}'...", model_path),
-        );
-        (
-            llama
-                .lease_for_request(load_cfg, Some(cancel))
-                .await
-                .map(Some),
-            prof,
-        )
-    };
-
-    let port_opt = match port_res {
-        Ok(p) => p,
+    log(
+        iter,
+        LogStreamKind::System,
+        format!("LLM Router classifying with '{}'...", model.path),
+    );
+    let lease = match model.lease(llama, cancel).await {
+        Ok(lease) => lease,
         Err(err) => return judge_unavailable(&err),
     };
 
@@ -85,45 +54,21 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
     }
     route_lines.push_str("- \"fallback\": Only if no earlier route fits.\n");
 
-    let req = ChatRequest {
-                messages: vec![
-                    ChatMessage {
-                        role: "system".into(),
-                        content: Some(format!(
-                            "{instructions}\n\nAvailable routes:\n{route_lines}\nReply ONLY with a valid JSON object with the keys \"route\" (one of the exact IDs above or \"fallback\") and \"reason\" (brief explanation)."
-                        )),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        image_paths: Vec::new(),
-                    },
-                    ChatMessage {
-                        role: "user".into(),
-                        content: Some(eval_input),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        image_paths: Vec::new(),
-                    },
-                ],
-                tools: Vec::new(),
-                temperature: 0.1,
-                top_p: Some(model_profile.top_p),
-                max_tokens: None,
-                min_p: Some(model_profile.min_p),
-                repeat_penalty: Some(model_profile.repeat_penalty),
-                seed: Some(model_profile.seed),
-                reasoning_effort: opt_config_str(node, "reasoningEffort")
-                    .or_else(|| Some("low".to_string())),
-            };
+    let request = model.decision_request(
+        node,
+        vec![
+            ChatMessage::text(
+                "system",
+                format!("{instructions}\n\nAvailable routes:\n{route_lines}\nReply ONLY with a valid JSON object with the keys \"route\" (one of the exact IDs above or \"fallback\") and \"reason\" (brief explanation)."),
+            ),
+            ChatMessage::text("user", eval_input),
+        ],
+    );
     if let Err(outcome) = reserve_llm_call(ctx) {
         return outcome;
     }
-    let disp_res = if let Some(lease) = port_opt.as_ref() {
-        llama
-            .chat_stream(lease.port, req, Some(cancel), |_, _| {})
-            .await
-    } else {
-        crate::inference::cloud::chat_stream_cloud(&model_path, req, Some(cancel), |_, _| {}).await
-    };
+    let port = lease.as_ref().map(|lease| lease.port);
+    let disp_res = model.ask(llama, port, request, cancel, |_, _| {}).await;
 
     let (chosen_route, reason) = match disp_res {
         Ok(resp) => {
@@ -135,7 +80,7 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
                 None => return judge_unavailable("invalid route returned"),
             }
         }
-        Err(err) if err == "__CANCELLED__" => {
+        Err(err) if err == MODEL_CANCELLED => {
             return NodeStepOutcome::Finish(
                 RunOutcomeKind::Cancelled,
                 "Run stopped during LLM Router.".to_string(),

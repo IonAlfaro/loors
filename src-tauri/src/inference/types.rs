@@ -144,6 +144,17 @@ pub(super) fn read_image_attachment(path: &str) -> Result<(&'static str, Vec<u8>
 }
 
 impl ChatMessage {
+    /// A message that is only text.
+    pub fn text(role: &str, content: impl Into<String>) -> Self {
+        Self {
+            role: role.to_string(),
+            content: Some(content.into()),
+            tool_calls: None,
+            tool_call_id: None,
+            image_paths: Vec::new(),
+        }
+    }
+
     pub fn to_openai_json(&self) -> Result<Value, String> {
         let mut obj = serde_json::Map::new();
         obj.insert("role".into(), json!(self.role));

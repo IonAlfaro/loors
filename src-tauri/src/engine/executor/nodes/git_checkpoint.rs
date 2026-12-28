@@ -63,7 +63,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
                 iter,
                 LogStreamKind::System,
                 format!(
-                    "Git Rollback: restaurando cambios no confirmados en '{}'...",
+                    "Git Rollback: restoring uncommitted changes in '{}'...",
                     node_ws
                 ),
             );

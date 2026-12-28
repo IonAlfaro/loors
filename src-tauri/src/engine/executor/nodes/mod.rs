@@ -10,6 +10,7 @@ mod json_validator;
 mod llm_dispatcher;
 mod llm_judge;
 mod memory_file;
+mod model;
 mod shell;
 mod subgraph;
 mod swarm;

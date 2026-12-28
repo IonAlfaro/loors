@@ -341,7 +341,7 @@ pub(in crate::engine::executor) async fn run_human_gate_node(
                             });
                             log(iter, LogStreamKind::System, format!(
                                 "Human Gate {}: has been waiting {} min for a decision.",
-                                if is_escalation { "ESCALADO" } else { "recordatorio" },
+                                if is_escalation { "escalated" } else { "reminder" },
                                 now_ms().saturating_sub(created_ms) / 60_000,
                             ));
                             crate::engine::gate_audit::record(&crate::engine::gate_audit::GateAuditEntry {
@@ -474,7 +474,7 @@ pub(in crate::engine::executor) async fn run_human_gate_node(
             let who = decision
                 .decided_by
                 .clone()
-                .unwrap_or_else(|| "desconocido".to_string());
+                .unwrap_or_else(|| "unknown".to_string());
             audit(
                 if decision.approved {
                     "approved"

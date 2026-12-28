@@ -34,7 +34,7 @@ pub(in crate::engine::executor) fn run_trigger_node(
     log(
         ctx.iteration,
         LogStreamKind::System,
-        format!("Trigger ({trigger_type}) disparado."),
+        format!("Trigger ({trigger_type}) fired."),
     );
     NodeStepOutcome::Continue("exec".to_string())
 }
@@ -92,7 +92,7 @@ pub(in crate::engine::executor) fn run_workspace_node(
     log(
         iter,
         LogStreamKind::System,
-        format!("📁 Workspace activo cambiado a: {}", ctx.workspace),
+        format!("📁 Active workspace changed to: {}", ctx.workspace),
     );
     NodeStepOutcome::Continue("exec".to_string())
 }
@@ -211,7 +211,7 @@ pub(in crate::engine::executor) fn run_context_compactor_node(
         ctx.iteration,
         LogStreamKind::System,
         format!(
-            "Context Compactor: contexto compactado a {} caracteres.",
+            "Context Compactor: context compacted to {} characters.",
             compacted.chars().count()
         ),
     );

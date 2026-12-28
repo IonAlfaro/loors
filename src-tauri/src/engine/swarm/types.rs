@@ -330,7 +330,7 @@ pub(super) fn compact_tool_history(messages: &mut [ChatMessage], budget_chars: u
             if text.len() > keep {
                 let end = text.floor_char_boundary(keep);
                 text.truncate(end);
-                text.push_str("\n... [recortado para caber en el contexto]");
+                text.push_str("\n... [shortened to fit the context]");
             }
         }
     }
