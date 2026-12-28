@@ -3,116 +3,92 @@ import test from "node:test";
 import { parseWorkflowJson } from "../src/types/graph.ts";
 import { HARNESS_TEMPLATES } from "../src/templates/harnesses.ts";
 
-const graphs = HARNESS_TEMPLATES.flatMap((template) => [
-  [template.id, template],
-  ...(template.demo ? [[`${template.id} (demo)`, template.demo]] : []),
-]);
+const HUMAN_KINDS = new Set(["human_gate"]);
 
-test("every built-in template passes the workflow contract", () => {
-  for (const [id, graph] of graphs) {
-    assert.doesNotThrow(
-      () => parseWorkflowJson(JSON.stringify({ nodes: graph.nodes, edges: graph.edges })),
-      `${id} does not match the node contract`,
-    );
-  }
-});
+for (const template of HARNESS_TEMPLATES) {
+  const { id, nodes, edges } = template;
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const out = (source) => edges.filter((edge) => edge.source === source);
 
-test("template node and edge ids are unique and every edge joins existing nodes", () => {
-  for (const [id, graph] of graphs) {
-    const nodeIds = graph.nodes.map((node) => node.id);
-    assert.equal(new Set(nodeIds).size, nodeIds.length, `${id}: duplicate node id`);
-    const edgeIds = graph.edges.map((edge) => edge.id);
-    assert.equal(new Set(edgeIds).size, edgeIds.length, `${id}: duplicate edge id`);
-    for (const edge of graph.edges) {
-      assert.ok(nodeIds.includes(edge.source), `${id}: edge from unknown node ${edge.source}`);
-      assert.ok(nodeIds.includes(edge.target), `${id}: edge to unknown node ${edge.target}`);
+  test(`${id}: passes the workflow contract`, () => {
+    assert.doesNotThrow(() => parseWorkflowJson(JSON.stringify({ nodes, edges })));
+  });
+
+  test(`${id}: ids are unique, every edge joins existing nodes and every port has one edge`, () => {
+    assert.equal(byId.size, nodes.length, "duplicate node id");
+    const ports = edges.filter((edge) => edge.source !== "model").map((edge) => `${edge.source}:${edge.sourceHandle}`);
+    assert.deepEqual(ports.filter((port, index) => ports.indexOf(port) !== index), []);
+    for (const edge of edges) {
+      assert.ok(byId.has(edge.source), `edge from unknown node ${edge.source}`);
+      assert.ok(byId.has(edge.target), `edge to unknown node ${edge.target}`);
     }
+  });
+
+  test(`${id}: every node is reachable and has a way out, and no two overlap`, () => {
+    const seen = new Set(["input", "model"]);
+    for (const nodeId of seen) for (const edge of out(nodeId)) seen.add(edge.target);
+    assert.deepEqual(nodes.map((node) => node.id).filter((nodeId) => !seen.has(nodeId)), []);
+    const required = {
+      loop_guard: ["retry", "exhausted"], condition: ["true", "false"], for_each: ["each", "done"],
+      json_validator: ["valid", "invalid"], verifier: ["pass", "fail"], output: [], local_model: ["model_ref"],
+    };
+    for (const node of nodes) {
+      const wired = out(node.id).map((edge) => edge.sourceHandle);
+      for (const port of required[node.data.kind] ?? ["exec"]) {
+        assert.ok(wired.includes(port), `${node.id}.${port} goes nowhere`);
+      }
+    }
+    const places = nodes.map((node) => `${node.position.x},${node.position.y}`);
+    assert.deepEqual(places.filter((place, index) => places.indexOf(place) !== index), []);
+  });
+
+  test(`${id}: runs without a person and survives a restart or a lost connection`, () => {
+    for (const { id: nodeId, data } of nodes) {
+      assert.ok(!HUMAN_KINDS.has(data.kind), nodeId);
+      assert.equal(data.config.resumeSafe, true, nodeId);
+      if (data.kind === "agent") assert.ok(data.config.retries >= 3, nodeId);
+    }
+  });
+
+  test(`${id}: every variable and every resetEach names a node that exists`, () => {
+    for (const { id: nodeId, data } of nodes) {
+      if (data.config.resetEach) assert.equal(byId.get(data.config.resetEach)?.data.kind, "for_each", nodeId);
+      const text = JSON.stringify(data.config);
+      for (const [, kind, name] of text.matchAll(/\{\{(node|index):([A-Za-z_]+)/g)) {
+        assert.ok(byId.has(name), `${nodeId} uses {{${kind}:${name}}}`);
+        if (kind === "index") assert.equal(byId.get(name).data.kind, "for_each", nodeId);
+      }
+      // A field that a step does not promise would stop the run.
+      for (const [, name, field] of text.matchAll(/\{\{node:([A-Za-z_]+)\.([a-z]+)/g)) {
+        const source = byId.get(name).data;
+        if (source.kind === "json_validator") {
+          assert.ok(source.config.requiredKeys.split(", ").includes(field), `${nodeId}: ${name}.${field}`);
+        }
+      }
+    }
+  });
+}
+
+const find = (id) => HARNESS_TEMPLATES.find((template) => template.id === id);
+
+test("software builder: only checked work is delivered, and unfinished work is not called finished", () => {
+  const { nodes, edges } = find("software-builder");
+  assert.deepEqual(edges.filter((edge) => edge.target === "done").map((edge) => `${edge.source}:${edge.sourceHandle}`), ["lastCheck:pass"]);
+  for (const id of ["noPlan", "unfinished"]) {
+    assert.equal(nodes.find((node) => node.id === id).data.config.result, "incomplete");
+  }
+  const config = (id) => nodes.find((node) => node.id === id).data.config;
+  const command = config("architect").systemPrompt.match(/`((?:sh|cmd \/c) scripts[\\/]check\.(?:sh|cmd))`/)?.[1];
+  assert.ok(command, "the architect names the check");
+  assert.ok(config("build").systemPrompt.includes(command));
+  for (const id of ["check", "fullCheck", "lastCheck"]) {
+    assert.equal(config(id).command.replaceAll('"', ""), `${command} 2>&1`, "what compilers write to stderr is kept");
   }
 });
 
-const studio = HARNESS_TEMPLATES.find((template) => template.id === "software-studio");
-const from = (source, handle) =>
-  studio.edges.filter((edge) => edge.source === source && edge.sourceHandle === handle);
-
-test("software studio: rejecting the design sends the comments back to the architect", () => {
-  const [toGuard] = from("design", "rejected");
-  assert.equal(toGuard.target, "redesign");
-  const [retry] = from("redesign", "retry");
-  assert.equal(retry.target, "architect");
-  assert.equal(retry.targetHandle, "feedback");
-  const guard = studio.nodes.find((node) => node.id === "redesign");
-  assert.match(guard.data.config.feedbackTemplate, /\{\{gate_feedback\}\}/);
-  assert.equal(from("redesign", "exhausted")[0].target, "stopped");
-});
-
-test("software studio: rejecting the delivery sends the comments back to the team", () => {
-  assert.equal(from("review", "rejected")[0].target, "rework");
-  const [retry] = from("rework", "retry");
-  assert.equal(retry.target, "team");
-  assert.equal(retry.targetHandle, "feedback");
-  assert.equal(from("rework", "exhausted")[0].target, "changes");
-});
-
-test("software studio: a team that stops early is still checked by the tests", () => {
-  assert.equal(from("team", "error")[0]?.target, "check");
-  assert.equal(from("team", "exec")[0]?.target, "check");
-});
-
-test("software studio: the design loop goes back before the tests are written and locked", () => {
-  // Going back past the lock re-locks the tests, so a design rejection goes back
-  // before QA, and the delivery loop stays after the lock.
-  const order = ["architect", "design", "qa", "baseline", "team"];
-  const retryTarget = from("redesign", "retry")[0].target;
-  assert.ok(order.indexOf(retryTarget) < order.indexOf("qa"));
-  const reworkTarget = from("rework", "retry")[0].target;
-  assert.ok(order.indexOf(reworkTarget) > order.indexOf("baseline"));
-});
-
-test("software studio: the tests run with the runner QA writes inside the locked folder", () => {
-  const config = (id) => studio.nodes.find((node) => node.id === id).data.config;
-  const command = config("check").command;
-  assert.ok(command.trim(), "the check needs no command typed in by hand");
-  const runner = command.match(/tests[\\/]run\.(sh|cmd)/)?.[0];
-  assert.ok(runner, command);
-  assert.ok(config("qa").systemPrompt.includes(runner.replace("\\", "/")));
-  assert.equal(config("check").protectedPaths, "tests");
-  assert.match(config("repair").feedbackTemplate, /\{\{stdout\}\}/);
-  assert.ok(config("architect").systemPrompt.includes(command), "the architect names the same test command");
-});
-
-test("software studio: the tests are locked only once QA has written the runner", () => {
-  const config = (id) => studio.nodes.find((node) => node.id === id).data.config;
-  assert.deepEqual(from("qa", "exec").map((e) => e.target), ["runner"]);
-  assert.match(config("runner").command, /run\.(sh|cmd)/);
-  assert.equal(from("runner", "pass")[0].target, "baseline");
-  assert.equal(from("runner", "fail")[0].target, "qaRounds");
-  const retry = from("qaRounds", "retry")[0];
-  assert.equal(retry.target, "qa");
-  assert.equal(retry.targetHandle, "feedback");
-  assert.ok(from("qaRounds", "exhausted")[0].target);
-});
-
-test("software studio: the team's lead can send a problem back to its owner", () => {
-  const config = (id) => studio.nodes.find((node) => node.id === id).data.config;
-  assert.equal(from("check", "fail")[0].target, "toArchitect");
-  const routes = [
-    ["toArchitect", "ESCALATE: ARCHITECTURE", "archFix", "architect"],
-    ["toQa", "ESCALATE: TESTS", "qaFix", "qa"],
-    ["toAnalyst", "ESCALATE: REQUIREMENTS", "specFix", "analyst"],
-  ];
-  for (const [condition, tag, guard, owner] of routes) {
-    assert.ok(config(condition).expression.includes(tag), condition);
-    assert.ok(config("team").coordinatorPrompt.includes(tag), tag);
-    assert.equal(from(condition, "true")[0].target, guard);
-    const [retry] = from(guard, "retry");
-    assert.equal(retry.target, owner);
-    assert.equal(retry.targetHandle, "feedback");
-    assert.match(config(guard).feedbackTemplate, /\{\{swarm_output\}\}/);
-    assert.equal(from(guard, "exhausted")[0].target, "repair");
-  }
-  assert.equal(from("toArchitect", "false")[0].target, "toQa");
-  assert.equal(from("toQa", "false")[0].target, "toAnalyst");
-  assert.equal(from("toAnalyst", "false")[0].target, "repair");
-  // Corrected tests are locked again instead of being taken for tampering.
-  assert.equal(config("baseline").relock, true);
+test("novelist: a chapter's file is the last thing written, so an interrupted chapter is written again", () => {
+  const { nodes, edges } = find("novelist");
+  const chapterFile = nodes.find((node) => node.id === "publish").data.config.filePath;
+  assert.equal(nodes.find((node) => node.id === "savedChapter").data.config.filePath, chapterFile);
+  assert.deepEqual(edges.filter((edge) => edge.source === "publish").map((edge) => edge.target), ["chapters"]);
 });

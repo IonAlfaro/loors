@@ -1,7 +1,7 @@
 import type { StateCreator } from "zustand";
 import { NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
 import { graphDocumentHistory } from "./graphCanvasSlice.ts";
-import { snapshotActiveTab, type HarnessTabState } from "./harnessRunState.ts";
+import { FIRST_WORKFLOW_NAME, snapshotActiveTab, type HarnessTabState } from "./harnessRunState.ts";
 import type { GraphStoreState } from "./useGraphStore";
 
 type HarnessTabsActions = Pick<GraphStoreState, "createHarnessTab" | "switchHarnessTab" | "closeHarnessTab">;
@@ -22,7 +22,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
     // The example that opens with the app is replaced, not left behind, if nothing touched it.
     const updatedTabs = s.harnessTabs
       .map((t) => (t.id === s.activeHarnessTabId ? savedActive : t))
-      .filter((t) => !(t.id === "tab-1" && t.workflowName === "fix-tests-loop"
+      .filter((t) => !(t.id === "tab-1" && t.workflowName === FIRST_WORKFLOW_NAME
         && !t.dirty && !t.savedLibraryName && t.runStatus === "idle"));
     const activeModel = s.activeModelPath.trim();
     const shortModelTitle =

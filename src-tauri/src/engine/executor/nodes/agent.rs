@@ -11,8 +11,131 @@ use self::toolbox::AgentToolbox;
 /// How many times one agent node hands a schema-breaking tool call back to the model before failing.
 const MAX_INVALID_TOOL_ARGS_RETRIES: u32 = 3;
 
+/// Most characters of one tool result an agent reads: a whole `read_file` page (18 KB) fits.
+const MAX_TOOL_RESULT_CHARS: usize = 20_000;
+
+/// A tool result within the limit. A longer one keeps its start and its end: the end of a build
+/// or test log is where the errors are.
+fn tool_output_excerpt(text: &str) -> String {
+    let length = text.chars().count();
+    if length <= MAX_TOOL_RESULT_CHARS {
+        return text.to_string();
+    }
+    let half = MAX_TOOL_RESULT_CHARS / 2;
+    let start: String = text.chars().take(half).collect();
+    let end: String = text.chars().skip(length - half).collect();
+    format!(
+        "{start}\n[… {} characters left out …]\n{end}",
+        length - 2 * half
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn a_long_tool_result_keeps_its_end() {
+    let log = format!("start{}error: the last line", "x".repeat(50_000));
+    let shown = tool_output_excerpt(&log);
+    assert!(shown.starts_with("start") && shown.ends_with("error: the last line"));
+    assert!(shown.chars().count() < MAX_TOOL_RESULT_CHARS + 100);
+    assert_eq!(tool_output_excerpt("short"), "short");
+}
+
+/// Seconds to wait before each new attempt of an agent step whose model failed.
+const RETRY_WAITS: [u64; 5] = [3, 20, 60, 180, 600];
+
+/// Failures that another attempt cannot fix: the setup is wrong, not the moment.
+fn worth_retrying(outcome: &RunOutcomeKind, message: &str) -> bool {
+    match outcome {
+        RunOutcomeKind::Exhausted => agent_gave_no_answer(message),
+        RunOutcomeKind::Failed => {
+            !message.starts_with("GGUF model not found")
+                && ![
+                    "error 400",
+                    "error 401",
+                    "error 402",
+                    "error 403",
+                    "error 404",
+                ]
+                .iter()
+                .any(|code| message.contains(code))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_failures_of_the_moment_are_retried() {
+    use RunOutcomeKind::{Cancelled, Exhausted, Failed};
+    for (outcome, message) in [
+        (Failed, "API error 503 Service Unavailable"),
+        (Failed, "error sending request for url"),
+        (Exhausted, AGENT_NO_ANSWER),
+        (Exhausted, AGENT_SYNTHESIS_TRUNCATED),
+    ] {
+        assert!(worth_retrying(&outcome, message), "{message}");
+    }
+    for (outcome, message) in [
+        (Failed, "API error 401 Unauthorized"),
+        (Failed, "GGUF model not found at 'x'."),
+        (Exhausted, "LLM call budget exhausted"),
+        (Cancelled, "Run stopped by the user."),
+    ] {
+        assert!(!worth_retrying(&outcome, message), "{message}");
+    }
+}
+
+/// Runs an agent node, starting it again with a clean conversation up to `retries` times when the
+/// model server drops, is busy or answers nothing. Long runs depend on it: a workflow that has
+/// worked for hours must not end over one lost connection.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::engine::executor) async fn run_agent_node(
+pub(in crate::engine::executor) async fn run_agent_node_with_retries(
+    run_id: &str,
+    node: &GraphNode,
+    graph: &WorkflowGraph,
+    node_map: &HashMap<String, &GraphNode>,
+    backend: &RuntimeBackendKind,
+    llama: &LlamaCppManager,
+    ctx: &mut ExecutionContext,
+    cancel: &Arc<AtomicBool>,
+    emit: &EventEmitter,
+    log: &impl Fn(u32, LogStreamKind, String),
+) -> NodeStepOutcome {
+    let retries = config_u64(node, "retries", 0).min(20) as usize;
+    let mut attempt = 0;
+    loop {
+        let result = run_agent_node(
+            run_id, node, graph, node_map, backend, llama, ctx, cancel, emit, log,
+        )
+        .await;
+        let NodeStepOutcome::Finish(outcome, message) = &result else {
+            return result;
+        };
+        if attempt >= retries || !worth_retrying(outcome, message) {
+            return result;
+        }
+        let wait = RETRY_WAITS[attempt.min(RETRY_WAITS.len() - 1)];
+        attempt += 1;
+        log(
+            ctx.iteration,
+            LogStreamKind::System,
+            format!("The step failed: {message} Trying again in {wait} s ({attempt}/{retries})."),
+        );
+        let until = tokio::time::Instant::now() + Duration::from_secs(wait);
+        while tokio::time::Instant::now() < until {
+            if cancel.load(Ordering::SeqCst) {
+                return NodeStepOutcome::Finish(
+                    RunOutcomeKind::Cancelled,
+                    "Run stopped by the user.".to_string(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_agent_node(
     run_id: &str,
     node: &GraphNode,
     graph: &WorkflowGraph,
@@ -210,7 +333,10 @@ pub(in crate::engine::executor) async fn run_agent_node(
                 },
                 ChatMessage {
                     role: "user".into(),
-                    content: Some(ctx.current_prompt.clone()),
+                    content: Some(match opt_config_str(node, "promptTemplate") {
+                        Some(template) => ctx.render_template(&template),
+                        None => ctx.current_prompt.clone(),
+                    }),
                     tool_calls: None,
                     tool_call_id: None,
                     image_paths,
@@ -218,6 +344,8 @@ pub(in crate::engine::executor) async fn run_agent_node(
             ];
 
             let mut final_output = String::new();
+            // Text of an answer without tools (prose, a report) that hit the output limit.
+            let mut answer_so_far = String::new();
             let mut last_call_sig = String::new();
             let mut repeat_call_count: u32 = 0;
             let mut invalid_tool_args_retries: u32 = 0;
@@ -427,6 +555,36 @@ pub(in crate::engine::executor) async fn run_agent_node(
                             resp.finish_reason.as_deref(),
                             Some("tool_calls" | "function_call")
                         );
+                    if truncated
+                        && toolbox.tool_defs.is_empty()
+                        && !resp.content.trim().is_empty()
+                        && step < max_steps
+                        && repeat_call_count < 3
+                    {
+                        repeat_call_count += 1;
+                        answer_so_far.push_str(&resp.content);
+                        log(
+                            iter,
+                            LogStreamKind::System,
+                            "The answer reached the output limit; asking for the rest of it."
+                                .into(),
+                        );
+                        messages.push(ChatMessage {
+                            role: "assistant".into(),
+                            content: Some(resp.content.clone()),
+                            tool_calls: None,
+                            tool_call_id: None,
+                            image_paths: Vec::new(),
+                        });
+                        messages.push(ChatMessage {
+                            role: "user".into(),
+                            content: Some("Your answer was cut off at the output limit. Continue from the exact character where it stopped, without repeating or commenting anything; both parts will be joined as they are.".into()),
+                            tool_calls: None,
+                            tool_call_id: None,
+                            image_paths: Vec::new(),
+                        });
+                        continue;
+                    }
                     if truncated && step < max_steps && repeat_call_count < 3 {
                         repeat_call_count += 1;
                         log(
@@ -458,10 +616,10 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     if truncated {
                         return NodeStepOutcome::Finish(
                             RunOutcomeKind::Exhausted,
-                            "The agent exhausted its retries without a complete response.".into(),
+                            AGENT_NO_ANSWER.into(),
                         );
                     }
-                    final_output = resp.content;
+                    final_output = answer_so_far + &resp.content;
                     break;
                 }
 
@@ -563,7 +721,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
                     let result = result.into_model_message();
                     messages.push(ChatMessage {
                         role: "tool".into(),
-                        content: Some(truncate(&result, 8000)),
+                        content: Some(tool_output_excerpt(&result)),
                         tool_calls: None,
                         tool_call_id: Some(tc.id),
                         image_paths: Vec::new(),

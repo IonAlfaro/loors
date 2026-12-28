@@ -9,6 +9,9 @@ pub(in crate::engine) static LIVE_INSTRUCTIONS: OnceLock<Mutex<HashMap<String, L
 
 /// Outcome message of an agent whose final answer was cut off; routed to its `error` edge when it has one.
 pub(in crate::engine) const AGENT_SYNTHESIS_TRUNCATED: &str = "Final synthesis truncated.";
+/// Outcome message of an agent that kept answering nothing; routed like the one above.
+pub(in crate::engine) const AGENT_NO_ANSWER: &str =
+    "The agent exhausted its retries without a complete response.";
 
 pub(in crate::engine) fn live_instructions_queue() -> &'static Mutex<HashMap<String, LiveQueue>> {
     LIVE_INSTRUCTIONS.get_or_init(|| Mutex::new(HashMap::new()))

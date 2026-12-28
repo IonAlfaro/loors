@@ -108,6 +108,29 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
             </Group>
             <Group title={L("Advanced", "Avanzado")}>
             <label className="field">
+              <span>{L("Message to the agent (optional)", "Mensaje para el agente (opcional)")}</span>
+              <textarea
+                rows={4}
+                placeholder="{{current_prompt}}"
+                value={String(cfg.promptTemplate ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { promptTemplate: e.target.value })}
+              />
+              <small>{L("Empty = the task, or the feedback of the last Repeat Until. Set it to give the agent only the context it needs.", "Vacío = la tarea, o el feedback del último Repetir hasta. Escríbelo para dar al agente solo el contexto que necesita.")}</small>
+            </label>
+            <label className="field">
+              <span>{L("Retries if the model fails", "Reintentos si el modelo falla")}</span>
+              <input
+                type="number"
+                min={0}
+                max={20}
+                value={Number(cfg.retries ?? 0)}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { retries: Math.min(20, Math.max(0, Number(e.target.value))) })
+                }
+              />
+              <small>{L("Starts the step again, waiting longer each time, when the connection drops, the server is busy or the answer is empty.", "Empieza el paso otra vez, con esperas cada vez mayores, si se corta la conexión, el servidor está ocupado o la respuesta está vacía.")}</small>
+            </label>
+            <label className="field">
               <span>
                 {locale === "es"
                   ? "Imagen a inspeccionar (opcional, VLM)"

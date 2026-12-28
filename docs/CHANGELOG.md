@@ -6,15 +6,24 @@ All notable changes to **Loors** are documented in this file.
 
 ### Added
 
+- Two new workflow templates. **Autonomous software builder** plans a whole product, builds it task by task, checks and repairs each one, uses the result like a real user and keeps going until nothing is missing, without asking anything. **Professional novelist** plans, writes scene by scene, criticises and revises a complete novel, remembers what happened in the whole book and delivers it in Word; a run that stops goes on from the last chapter.
+- An Agent step can have its own message, so it gets only the context it needs, and can start again by itself when the model server drops, is busy or answers nothing.
+- Repeat Until can count again for each item of a For Each, so every item gets all of its retries.
+- An Output can end the run as incomplete, for the branch where the goal was not reached.
+- Any variable can be cut or padded: `{{stdout|tail=4000}}`, `{{memory|chars=4000}}`, `{{index:chapters|pad=3}}`. `{{index:<id>}}` is the position in a given For Each, also inside another one.
 - Downloading a vision model also downloads its projector (`mmproj`) when the repository has one, so it can see images without fetching a second file by hand. It shows as a download of its own.
 - The Create CSV step can separate with semicolons and write decimals with a comma, which is what Excel opens in columns in Spanish and most European languages.
 
 ### Changed
 
+- The earlier workflow templates are gone, and the canvas that opens with the app is the basic workflow. Workflows you saved are not affected.
+- In a workflow, an agent reads up to 20,000 characters of each tool result (it was 8,000), and of a longer one its start and its end, where build and test errors are.
 - The status line above the composer shows the Loors logo, its blades lighting up in turn, and says "Working…" instead of repeating the "Thinking…" of the reasoning above it.
 
 ### Fixed
 
+- A long answer of an agent without tools that reaches the output limit is continued and joined, instead of keeping only its last part.
+- An agent that answers nothing after its retries follows its `error` edge if it has one, like any other failure.
 - The Browser pane no longer shows the page cut off until the agent finishes: the page follows the size of the pane while the agent works, and a resize during another action is not lost.
 - Web pages of up to 8 MiB can be read (the limit was 2), and of a larger one the agent reads the first part instead of getting an error. Code in the page is no longer read as if it were text.
 - Adding rows to an Excel file with a date as the key column updates the row of that date instead of adding it again, and dates go in as dates in columns with a long or local date format.

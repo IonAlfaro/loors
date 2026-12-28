@@ -101,19 +101,48 @@ impl ExecutionContext {
         Some(value.clone())
     }
 
-    /// `node:ID`, `node:ID|section:NAME` and `research:…`.
+    /// `node:ID`, `node:ID|section:NAME`, `index:FOR_EACH_ID` and `research:…`, and any variable
+    /// with a `|` option.
     fn reference(&self, name: &str) -> Option<String> {
         if let Some(id) = name.strip_prefix("node:") {
             if let Some(output) = self.node_outputs.get(id) {
                 return Some(output.clone());
             }
             let Some((id, section)) = id.split_once("|section:") else {
-                return self.output_field(id);
+                return self.output_field(id).or_else(|| self.shaped(name));
             };
             let output = self.node_outputs.get(id)?;
             return Some(extract_output_section(output, section.trim()));
         }
-        research_variable(name.strip_prefix("research:")?)
+        if let Some(id) = name.strip_prefix("index:") {
+            if let Some(index) = self.for_each_index.get(id) {
+                return Some(index.to_string());
+            }
+        }
+        name.strip_prefix("research:")
+            .and_then(research_variable)
+            .or_else(|| self.shaped(name))
+    }
+
+    /// Any variable with a shape: `stdout|tail=4000` (its end), `memory|chars=4000` (its start)
+    /// or `index:chapters|pad=3` (zeros in front, so file names sort).
+    fn shaped(&self, name: &str) -> Option<String> {
+        let (base, option) = name.rsplit_once('|')?;
+        let (kind, size) = option.trim().split_once('=')?;
+        let size = size.trim().parse::<usize>().ok()?;
+        let value = self.lookup(base.trim_end())?;
+        let length = value.chars().count();
+        Some(match kind.trim() {
+            "tail" if length > size => {
+                format!("…{}", value.chars().skip(length - size).collect::<String>())
+            }
+            "chars" if length > size => {
+                format!("{}…", value.chars().take(size).collect::<String>())
+            }
+            "tail" | "chars" => value,
+            "pad" => format!("{value:0>width$}", width = size.min(12)),
+            _ => return None,
+        })
     }
 
     /// A field of a step's JSON output: `ID.total`, `ID.lines.0.sku`.
@@ -242,6 +271,25 @@ pub fn extract_output_section(text: &str, marker: &str) -> String {
 #[cfg(test)]
 mod section_tests {
     use super::*;
+
+    #[test]
+    fn a_variable_can_be_cut_or_padded() {
+        let mut ctx = ExecutionContext {
+            last_stdout: "ábcdef".into(),
+            ..Default::default()
+        };
+        ctx.for_each_index.insert("chapters".into(), 7);
+        ctx.node_outputs.insert("plan".into(), "long text".into());
+        let shown = |template: &str| ctx.render_template(template);
+        assert_eq!(shown("{{stdout|tail=2}}"), "…ef");
+        assert_eq!(shown("{{stdout|chars=2}}"), "áb…");
+        assert_eq!(shown("{{stdout|tail=6}}"), "ábcdef");
+        assert_eq!(shown("{{node:plan|chars=4}}"), "long…");
+        assert_eq!(shown("{{index:chapters}}"), "7");
+        assert_eq!(shown("ch-{{index:chapters|pad=3}}.md"), "ch-007.md");
+        assert_eq!(shown("{{index:none}}"), "{{index:none}}");
+        assert_eq!(shown("{{stdout|other=2}}"), "{{stdout|other=2}}");
+    }
 
     #[test]
     fn extracts_only_the_requested_section() {

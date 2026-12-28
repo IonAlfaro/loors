@@ -228,7 +228,7 @@
 /* =====================================================================
    Buttons
    ===================================================================== */
-:root[data-ui="modern"] :is(.btn-primary, .btn-secondary, .btn-danger, .harness-demo-action) {
+:root[data-ui="modern"] :is(.btn-primary, .btn-secondary, .btn-danger) {
   border-radius: var(--r-pill);
   border: 1px solid transparent;
   font-weight: 500;
@@ -236,11 +236,11 @@
   box-shadow: none;
 }
 /* Filled */
-:root[data-ui="modern"] :is(.btn-primary, .harness-demo-action) {
+:root[data-ui="modern"] .btn-primary {
   background: var(--md-primary);
   color: var(--md-on-primary);
 }
-:root[data-ui="modern"] :is(.btn-primary, .harness-demo-action):hover:not(:disabled) {
+:root[data-ui="modern"] .btn-primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-on-primary) 8%, var(--md-primary));
   color: var(--md-on-primary);
   box-shadow: var(--elev-1);
@@ -614,12 +614,12 @@
 /* =====================================================================
    Cards and settings
    ===================================================================== */
-:root[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic, .harness-featured-demo,
+:root[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic,
   .harness-launcher-prompt, .rt-card, .update-notes, .io-current, .hub-empty-box, .ws-selector-card) {
   border-radius: var(--card-r);
 }
 /* Filled cards */
-:root[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic, .harness-featured-demo, .rt-card) {
+:root[data-ui="modern"] :is(.harness-template-card, .harness-launcher-basic, .rt-card) {
   background: var(--md-surface-container);
   border: 0;
   box-shadow: none;
@@ -1434,27 +1434,6 @@
 :root[data-ui="modern"] .harness-launcher-prompt:focus-within {
   box-shadow: inset 0 0 0 2px var(--md-primary);
 }
-:root[data-ui="modern"] .harness-launcher-more {
-  align-self: center;
-  margin-top: 12px;
-  padding: 8px 16px;
-  border-radius: var(--r-pill);
-  text-decoration: none;
-  font-weight: 500;
-  color: var(--md-primary);
-}
-:root[data-ui="modern"] .harness-launcher-more:hover {
-  background: color-mix(in srgb, var(--md-primary) 8%, transparent);
-}
-:root[data-ui="modern"] .harness-template-demo {
-  border-top: 0;
-  padding-top: 0;
-  text-align: left;
-}
-:root[data-ui="modern"] .harness-template-demo:hover {
-  text-decoration: underline;
-  background: transparent;
-}
 :root[data-ui="modern"] .harness-launcher-section-title svg {
   color: var(--md-primary);
 }
@@ -1506,10 +1485,6 @@
 }
 :root[data-ui="modern"] .io-modal-toolbar {
   background: transparent;
-}
-:root[data-ui="modern"] .harness-launcher-more {
-  display: block;
-  margin: 12px auto 0;
 }
 
 /* Conversation settings popover: titles like the rest, a real chevron */

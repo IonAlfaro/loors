@@ -14,7 +14,7 @@ mod shell;
 mod subgraph;
 mod swarm;
 
-pub(super) use agent::run_agent_node;
+pub(super) use agent::run_agent_node_with_retries;
 pub(super) use basic::*;
 pub(super) use custom::run_custom_node;
 pub(super) use data::*;

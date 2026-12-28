@@ -82,8 +82,9 @@ use self::http_guard::env_http_allow_private;
 pub(crate) use self::http_guard::{env_http_allow_private_pub, validate_outbound_http_url};
 mod graph_run;
 use graph_run::{
-    artifact_collection_plan, initial_context, new_run_budget, node_output_preview,
-    reroute_failure, run_research_store, save_resume_snapshot, scope_run, StepReport,
+    agent_gave_no_answer, artifact_collection_plan, initial_context, new_run_budget,
+    node_output_preview, reroute_failure, run_research_store, save_resume_snapshot, scope_run,
+    StepReport,
 };
 mod ingest_node;
 mod kernel_node;
@@ -458,7 +459,7 @@ async fn run_node_live(
         "workspace" => run_workspace_node(node, ctx, &log),
 
         "agent" => {
-            run_agent_node(
+            run_agent_node_with_retries(
                 run_id, node, graph, node_map, backend, llama, ctx, cancel, emit, &log,
             )
             .await

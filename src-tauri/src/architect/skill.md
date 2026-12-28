@@ -34,6 +34,7 @@ Supported in the text settings of most nodes (`agent.systemPrompt`, `shell.comma
 - `{{stdout}}`, `{{stderr}}`, `{{exit_code}}`: output of the last `shell` node
 - `{{agent_output}}`: final answer of the last `agent` node
 - `{{node:<id or title>}}`: output of any earlier node
+- `{{index:<for_each id>}}`: position (from 1) in that loop. Any variable can be cut or padded: `{{stdout|tail=4000}}`, `{{memory|chars=4000}}`, `{{index:chapters|pad=3}}`
 - `{{loop_ledger}}`: automatic episodic log of previous cycles
 - `{{git_diff}}`: diff captured by `git_checkpoint`
 - `{{memory}}`: content read by `memory_file` (`mode: "read"`)
@@ -76,7 +77,8 @@ Supported in the text settings of most nodes (`agent.systemPrompt`, `shell.comma
 3. **Persistent anti-repetition memory**: Use `memory_file` (`mode: "append"`) and read it at the start with `memory_file` (`mode: "read"`).
 4. **Audit without false positives (Devil's Advocate)**: `Auditor (agent)` -> `Refuter (agent)` -> `LLM Judge (llm_judge)` -> `Context Compactor -> Loop Guard -> Auditor`.
 5. **Mandatory model connections**: Every `agent` and `llm_judge` node must receive an edge from `local_model` (`sourceHandle: "model_ref"`, `targetHandle: "model_ref"`).
-6. **Research loops**: `verifier` (baseline) before the agent, `verifier` (check) after it; `fail` and `violation` go to `loop_guard`; use `parallel_map` + `select` for parallel attempts and `research_state` for the shared notebook.
+6. **Long autonomous work**: `for_each` over a JSON list of small tasks; give each `agent` a `promptTemplate` with only its task and the files it needs, `retries: 5`, and keep the memory in files (`memory_file`). Inside the loop use `loop_guard` with `resetEach` set to the `for_each` id. End the branch where the goal was not reached in an `output` with `result: "incomplete"`.
+7. **Research loops**: `verifier` (baseline) before the agent, `verifier` (check) after it; `fail` and `violation` go to `loop_guard`; use `parallel_map` + `select` for parallel attempts and `research_state` for the shared notebook.
 
 ## 7. JSON output rules
 

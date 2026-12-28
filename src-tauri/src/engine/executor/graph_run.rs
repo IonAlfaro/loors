@@ -137,6 +137,11 @@ pub(super) fn initial_context(
     Ok(ctx)
 }
 
+/// Whether an exhausted outcome is one agent's cut-off or empty answer, not a run-wide limit.
+pub(in crate::engine) fn agent_gave_no_answer(message: &str) -> bool {
+    message == AGENT_SYNTHESIS_TRUNCATED || message == AGENT_NO_ANSWER
+}
+
 /// A node that fails but has an `error` edge hands the failure to that branch, so one bad item
 /// in a loop does not end the whole run. Budget exhaustion and cancellation still end it.
 pub(super) fn reroute_failure(
@@ -156,7 +161,7 @@ pub(super) fn reroute_failure(
         // Only that explicit local outcome is routed: every run-wide budget or timeout
         // exhaustion (LLM calls, tokens, time) keeps ending the run.
         NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message)
-            if message == AGENT_SYNTHESIS_TRUNCATED
+            if agent_gave_no_answer(&message)
                 && find_next_node(&graph.edges, &node.id, "error").is_some() =>
         {
             ctx.last_stderr = message;
