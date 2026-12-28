@@ -37,6 +37,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod agent_cmds;
 mod architect_commands;
+#[cfg(target_os = "linux")]
+mod microphone;
 mod model_cmds;
 mod notify;
 mod picker_guard;

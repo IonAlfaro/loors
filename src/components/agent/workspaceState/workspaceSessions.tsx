@@ -2,7 +2,7 @@ import { useAgentModelGroups } from "../../useAgentModelGroups";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "../../../lib/bridge";
 import { listen } from "../../../lib/bridge";
-import { isCloudModelPath, parseGgufMetadata, type AgentSession, type AgentSessionSummary, type HardwareProfile, type LocalModelFile, type ModelTuningProfile, type RuntimeBackendKind, type RuntimeDownloadEvent, type RuntimeStatusSnapshot, type SkillSummary } from "../../../types/graph";
+import { isAuxiliaryModel, isCloudModelPath, parseGgufMetadata, type AgentSession, type AgentSessionSummary, type HardwareProfile, type LocalModelFile, type ModelTuningProfile, type RuntimeBackendKind, type RuntimeDownloadEvent, type RuntimeStatusSnapshot, type SkillSummary } from "../../../types/graph";
 import { saveAgentAuxMap, makeSessionId, normWs, displaySessionTitle, saveStoredProjects } from "../agentHelpers";
 import { useAgentEventStream } from "../useAgentEventStream";
 import type { AgentWorkspaceCore } from "./workspaceCore";
@@ -118,7 +118,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     invoke<LocalModelFile[]>("scan_local_models")
       .then((list) => {
         const mainModels = list.filter(
-          (m) => !parseGgufMetadata(m.path, undefined, m.architecture).isMmproj
+          (m) => !isAuxiliaryModel(m)
         );
         setLocalModels(mainModels);
         setLocalModelsScanned(true);

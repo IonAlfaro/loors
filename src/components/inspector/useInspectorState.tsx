@@ -1,4 +1,4 @@
-import { isLocalProjector } from "../../types/graph";
+import { isAuxiliaryModel } from "../../types/graph";
 import { useReactFlow } from "@xyflow/react";
 import { useEffect, useState } from "react";
 import { invoke } from "../../lib/bridge";
@@ -57,7 +57,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
 
   useEffect(() => {
     invoke<LocalModelFile[]>("scan_local_models")
-      .then((list) => setScannedModels(list.filter((m) => !isLocalProjector(m))))
+      .then((list) => setScannedModels(list.filter((m) => !isAuxiliaryModel(m))))
       .catch(() => setScannedModels([]));
     invoke<CloudProviderConfig[]>("get_cloud_providers")
       .then((list) => setCloudProviders(list))

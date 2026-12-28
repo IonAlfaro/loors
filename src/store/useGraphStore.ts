@@ -6,7 +6,7 @@ import {
 } from "@xyflow/react";
 import {
   NODE_BLUEPRINTS,
-  parseGgufMetadata,
+  isAuxiliaryModel,
   isDownloadInFlight,
   type LocalModelFile,
   type AppMode,
@@ -501,13 +501,13 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("loors:models-changed"));
       }
-      // A vision projector is an auxiliary weight file, never a standalone LLM.
+      // A vision projector or the speech model is never a model to chat with.
       if (!get().activeModelPath) {
         // Auto-select only after discovery confirms the downloaded file is a model.
         try {
           const models = await invoke<LocalModelFile[]>("scan_local_models");
           const downloaded = models.find((m) => m.path.replace(/\\/g, "/") === savedPath.replace(/\\/g, "/"));
-          if (downloaded && !parseGgufMetadata(downloaded.path, undefined, downloaded.architecture).isMmproj && !get().activeModelPath) {
+          if (downloaded && !isAuxiliaryModel(downloaded) && !get().activeModelPath) {
             get().setActiveModelPath(savedPath);
           }
         } catch {

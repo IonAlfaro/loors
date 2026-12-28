@@ -340,6 +340,7 @@ pub(super) fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         super::webview_guard::install(app);
         super::pinch_zoom::install(app);
+        super::microphone::install(app);
     }
     if let Err(e) = super::tray::install(app) {
         let _ = record("WARN", "desktop", &format!("System tray unavailable: {e}"));
@@ -440,6 +441,9 @@ pub(crate) fn run() {
             uninstall_runtime,
             set_custom_runtime_binary,
             scan_local_models,
+            speech_status,
+            transcribe_audio,
+            cancel_transcription,
             search_hf_models,
             list_hf_gguf_files,
             download_hf_model,

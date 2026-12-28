@@ -6,7 +6,7 @@ import { LocalTab } from "./models/LocalTab";
 import { DiscoverTab } from "./models/DiscoverTab";
 import type { ModelsModalProps } from "./models/modelsHelpers";
 import { Notice } from "./Notice";
-import { parseGgufMetadata } from "../types/graph";
+import { isAuxiliaryModel } from "../types/graph";
 
 export function ModelsModal({
   open,
@@ -34,8 +34,8 @@ export function ModelsModal({
     fmtBudget,
     dxgiDetails,
   } = state;
-  // Vision projectors are add-ons of a model, not models: they do not count.
-  const modelCount = localModels.filter((m) => !parseGgufMetadata(m.path, undefined, m.architecture, m.is_projector).isMmproj).length;
+  // Vision projectors and the speech model are not models to chat with: they do not count.
+  const modelCount = localModels.filter((m) => !isAuxiliaryModel(m)).length;
 
   const content = (
     <>

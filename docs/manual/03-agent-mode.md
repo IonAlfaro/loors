@@ -9,6 +9,14 @@ Agent Mode is a workspace for longer coding and research tasks: you chat with an
 - **Planning and verification**: a live task list, subagents working in parallel, background processes, scheduled tasks and questions back to you. When a background command ends, the agent is told and continues on its own, even if its turn had finished (at most 10 times in a row without a message from you; **Stop** ends the commands). The **Terminals** tab of the project panel shows each command and its output. A command runs for at most 6 hours and only while Loors is open. The agent runs checks after changes and records whether they passed. Denied permissions and failing checks count as blockers, not as success.
 - **Sessions**: saved under `agent_sessions/` and resumable (`loors agent --session <id>`).
 
+## Dictation
+
+The microphone button next to **Send**, here and in the Workflow Designer, writes what you say. Press it, speak, and press it again: the text appears at the cursor, for you to check before sending. The cross discards the recording. A recording lasts five minutes at most.
+
+It recognises the language by itself and runs on the machine where Loors runs, with the llama.cpp engine: your voice is not sent to any other service, and the recording is not kept. The first time it offers to download the speech model (Qwen3-ASR 0.6B, 1 GB). It uses the processor, so the chat model stays loaded on the GPU. To free the space, delete it in **Settings → Local models**.
+
+In the web panel the audio goes to your Loors server, and browsers only allow the microphone over HTTPS or on `localhost`.
+
 ## Limits you control
 
 Per-session caps on iterations, model calls (including subagents and reviews), recovery attempts and reviews per task. From the CLI: `--max-iterations` (1–200), `--max-inferences` (1–1000), `--timeout`.

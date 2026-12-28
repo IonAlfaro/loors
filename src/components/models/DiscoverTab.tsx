@@ -1,7 +1,7 @@
 ﻿import {  } from "../ModalBackdrop";
 import { Fragment } from "react";
 import { Check, Download, Heart, Pause, Play, Search, X } from "lucide-react";
-import { isDownloadInFlight, parseGgufMetadata } from "../../types/graph";
+import { isDownloadInFlight, isSpeechModel, parseGgufMetadata } from "../../types/graph";
 import { HF_SORT_OPTIONS, formatBytes, formatCount, getExecutionFit } from "./modelsHelpers";
 import type { HfSortMode } from "./modelsHelpers";
 import type { ModelsModalState } from "./useModelsModalState";
@@ -229,7 +229,7 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                               {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={locale === "es" ? "Estimación de pesos; no incluye KV cache ni memoria de ejecución." : "Weight estimate; excludes KV cache and runtime memory."}>{fit.label}</span>}
                             </div>
                             <div className="hf-file-actions">
-                              {localMatch && meta.isMmproj ? (
+                              {localMatch && (meta.isMmproj || isSpeechModel(f.filename)) ? (
                                 <span className="local-model-fit"><Check size={14} /> {locale === "es" ? "Instalado" : "Installed"}</span>
                               ) : localMatch ? (
                                 <button

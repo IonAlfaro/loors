@@ -8,6 +8,7 @@ import { AgentModelPickerTrigger } from "../../AgentModelPickerTrigger";
 import { AgentComposerActions } from "../../AgentComposerActions";
 import { AgentComposerAttachments } from "../../AgentComposerAttachments";
 import { AgentComposerInput } from "../../AgentComposerInput";
+import { DictationButton } from "../../DictationButton";
 import { Check, ChevronUp, FileText, Paperclip, Plus, Search, Settings } from "lucide-react";
 import { MessageQueueTray, ReasoningEffortSelect } from "../../ChatActivity";
 import { type RuntimeBackendKind } from "../../../types/graph";
@@ -84,6 +85,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     permMenuRef,
     activeSessionIdRef,
     sessionRef,
+    drafts,
     dispatchingQueues,
     activeModelMeta,
     groupedPickerModels,
@@ -516,6 +518,15 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     </div>
                   )}
                 </div>
+                  <DictationButton buttonClass="composer-plus-btn" inputRef={composerInputRef} onDictated={(place) => {
+                    if (activeSessionIdRef.current === session.id) {
+                      setInput(place);
+                      return;
+                    }
+                    // Another conversation was opened meanwhile: it waits in the draft of this one.
+                    const draft = drafts.current.get(session.id) ?? { text: "", attachments: [] };
+                    drafts.current.set(session.id, { ...draft, text: place(draft.text) });
+                  }} />
                   <AgentComposerActions running={isCurrentRunning} hasContent={Boolean(input.trim() || pendingAttachments.length)} hasModel={Boolean(session.modelPath)} locale={locale} onStop={() => void handleStop()} onSend={() => void sendTurn(composerPrompt())} />
                 </div>
               </div>

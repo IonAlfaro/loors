@@ -242,6 +242,8 @@ pub fn ensure_and_load_architect_skill(workspace: &str) -> (String, ArchitectSki
 pub(super) fn scan_models_summary() -> Vec<String> {
     let mut out: Vec<String> = crate::scan_local_models_sync()
         .into_iter()
+        // It only writes down dictation: a workflow cannot run on it.
+        .filter(|m| !crate::inference::transcription::is_speech_file(&m.name))
         .map(|m| format!("- {} ({} MB) => {}", m.name, m.size_mb, m.path))
         .collect();
     out.sort();

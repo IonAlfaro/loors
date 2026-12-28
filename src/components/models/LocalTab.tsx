@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { detectModelModalities, parseGgufMetadata } from "../../types/graph";
+import { detectModelModalities, isSpeechModel, parseGgufMetadata } from "../../types/graph";
 import { getExecutionFit } from "./modelsHelpers";
 import type { ModelsModalState } from "./useModelsModalState";
 
@@ -178,6 +178,7 @@ export function LocalTab({ ctx }: { ctx: ModelsModalState }) {
                           const active = effectiveActivePath === file.path;
                           const sizeGb = file.size_mb / 1024;
                           const fit = getExecutionFit(sizeGb, memoryBudget, locale);
+                          const speech = isSpeechModel(file.path);
                           return (
                             <div key={file.path} className="local-model-row" data-active={active}>
                               {index === 0
@@ -185,7 +186,7 @@ export function LocalTab({ ctx }: { ctx: ModelsModalState }) {
                                 : <span aria-hidden="true" />}
                               <div className="local-model-row-info">
                                 {index === 0 && <strong className="truncate-text" title={group.baseName}>{group.baseName}</strong>}
-                                {index > 0 && meta.isMmproj && (
+                                {index > 0 && meta.isMmproj && !speech && (
                                   <span className="local-model-subtitle truncate-text"
                                     title={locale === "es" ? "Se usa junto al modelo para entender imágenes." : "Used with the model to understand images."}>
                                     {locale === "es" ? "Proyector de visión" : "Vision projector"}
@@ -198,7 +199,7 @@ export function LocalTab({ ctx }: { ctx: ModelsModalState }) {
                                 </div>
                               </div>
                               <div className="local-model-row-actions">
-                                {!meta.isMmproj && (
+                                {!meta.isMmproj && !speech && (
                                   <button type="button" className="icon-btn"
                                     aria-label={locale === "es" ? "Ajustes de inferencia" : "Inference settings"}
                                     title={locale === "es" ? "Ajustes de inferencia" : "Inference settings"}
@@ -206,7 +207,13 @@ export function LocalTab({ ctx }: { ctx: ModelsModalState }) {
                                     <Settings size={16} />
                                   </button>
                                 )}
-                                {meta.isMmproj ? (
+                                {speech ? (
+                                  index === 0 ? (
+                                    <span className="local-model-fit" title={locale === "es" ? "Convierte en texto lo que dictas en los chats." : "Turns what you dictate in the chats into text."}>
+                                      {locale === "es" ? "Dictado" : "Dictation"}
+                                    </span>
+                                  ) : null
+                                ) : meta.isMmproj ? (
                                   // A vision projector is an add-on of a model, never a model to run on its own.
                                   index === 0 ? (
                                     <span className="local-model-fit" title={locale === "es" ? "Se usa junto al modelo de su carpeta para entender imágenes." : "Used with the model in its folder to understand images."}>
