@@ -197,3 +197,21 @@ fn a_file_with_a_password_says_so() {
     let error = crate::tools::docs::read_document_or_text_sync(&file).unwrap_err();
     assert!(error.contains("password"), "{error}");
 }
+
+#[test]
+fn date_keys_written_as_text_match_themselves_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gastos.xlsx");
+    designed(&file, "");
+    // Text in a column without a date format, one with spaces around it.
+    let rows = objects(json!([
+        {"Who & why": " 2026-03-15 "},
+        {"Who & why": "2026-03-15T08:30:15.100"},
+        {"Who & why": "2026-03-15T08:30:15.200"},
+        {"Who & why": "2026-03-15T08:30:15.2001"},
+        {"Who & why": "2026-03-15T08:30:15.2002"},
+    ]));
+    let write = || edit_file(&file, "Expenses", "Who & why", &rows).unwrap();
+    assert_eq!(write(), (5, 0));
+    assert_eq!(write(), (0, 5));
+}

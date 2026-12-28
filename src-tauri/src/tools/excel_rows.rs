@@ -511,10 +511,20 @@ fn normal(value: &str) -> String {
     }
 }
 
-/// A key that is a date, whichever way it is written, compared to the second. A date cell holds a
-/// day number while the data brings `2026-03-15`.
+/// A key that is a date, whichever way it is written, compared to the millisecond. A date cell
+/// holds a day number while the data brings `2026-03-15`.
 fn date_key(serial: f64) -> String {
-    format!("date {}", (serial * 86_400.0).round())
+    format!("date {}", (serial * 86_400_000.0).round())
+}
+
+/// The key of a date written as text. One finer than a millisecond is only equal to itself.
+fn written_date_key(text: &str) -> Option<String> {
+    let text = text.trim();
+    let decimals = text.rsplit_once('.').map_or(0, |(_, rest)| {
+        rest.bytes().take_while(u8::is_ascii_digit).count()
+    });
+    let (serial, _) = super::spreadsheet::parse_iso_date(text)?;
+    (decimals <= 3).then(|| date_key(serial))
 }
 
 fn plain(value: &Value) -> String {
@@ -649,13 +659,12 @@ fn edit_sheet(
                     .as_deref()
                     .and_then(|s| s.parse::<usize>().ok())
                     .is_some_and(|s| dates.contains(&s));
-                let serial = match super::spreadsheet::parse_iso_date(&cell.value) {
-                    Some((serial, _)) => Some(serial),
-                    None if in_date_style => cell.value.trim().parse::<f64>().ok(),
-                    None => None,
+                let stored = match cell.value.trim().parse::<f64>() {
+                    Ok(serial) => in_date_style.then(|| date_key(serial)),
+                    Err(_) => written_date_key(&cell.value),
                 };
-                if let Some(serial) = serial {
-                    by_key.entry(date_key(serial)).or_default().push(number);
+                if let Some(stored) = stored {
+                    by_key.entry(stored).or_default().push(number);
                 }
             }
         }
@@ -671,10 +680,7 @@ fn edit_sheet(
                     .map(|(.., v)| plain(v))
                     .filter(|v| !v.trim().is_empty())
                     .ok_or_else(|| format!("Every row needs a value for the key column '{key}'"))?;
-                Some(match super::spreadsheet::parse_iso_date(value.trim()) {
-                    Some((serial, _)) => date_key(serial),
-                    None => normal(&value),
-                })
+                Some(written_date_key(&value).unwrap_or_else(|| normal(&value)))
             }
             None => None,
         };
