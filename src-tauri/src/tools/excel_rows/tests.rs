@@ -215,3 +215,17 @@ fn date_keys_written_as_text_match_themselves_and_nothing_else() {
     assert_eq!(write(), (5, 0));
     assert_eq!(write(), (0, 5));
 }
+
+#[test]
+fn a_key_finer_than_a_millisecond_is_found_in_a_date_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gastos.xlsx");
+    designed(&file, "");
+    let rows = objects(json!([
+        {"Date": "2026-03-15T08:30:15.123456"},
+        {"Date": "2026-03-15T08:30:15.123556"},
+    ]));
+    let write = || edit_file(&file, "Expenses", "Date", &rows).unwrap();
+    assert_eq!(write(), (2, 0));
+    assert_eq!(write(), (0, 2));
+}

@@ -680,7 +680,15 @@ fn edit_sheet(
                     .map(|(.., v)| plain(v))
                     .filter(|v| !v.trim().is_empty())
                     .ok_or_else(|| format!("Every row needs a value for the key column '{key}'"))?;
-                Some(written_date_key(&value).unwrap_or_else(|| normal(&value)))
+                Some(written_date_key(&value).unwrap_or_else(|| {
+                    let text = normal(&value);
+                    // Too fine to compare by the millisecond: in a date column it is the exact
+                    // day number.
+                    super::spreadsheet::parse_iso_date(value.trim())
+                        .map(|(serial, _)| normal(&serial.to_string()))
+                        .filter(|number| !by_key.contains_key(&text) && by_key.contains_key(number))
+                        .unwrap_or(text)
+                }))
             }
             None => None,
         };
