@@ -116,7 +116,8 @@ fn parse_header_object(raw: &str) -> Vec<(String, String)> {
 }
 
 /// Sends the request and follows redirects by hand, so each hop passes the SSRF policy and the
-/// connection's token never leaves its own host.
+/// connection's token never leaves its own host. Credentials the author wrote in the headers
+/// follow a redirect inside the same origin and are dropped for good once it leaves it.
 async fn send_following_redirects(
     client: &reqwest::Client,
     plan: &HttpPlan,
@@ -129,11 +130,16 @@ async fn send_following_redirects(
     let mut current_method = method;
     let mut current_body = body;
     let mut hops = 0usize;
+    let mut left_origin = false;
 
     loop {
         let mut req = client.request(current_method.clone(), current_url.clone());
         for (k, v) in &plan.headers {
-            if (hops > 0 || plan.connection.is_some()) && k.eq_ignore_ascii_case("authorization") {
+            let is_authorization = k.eq_ignore_ascii_case("authorization");
+            let is_credential = is_authorization
+                || k.eq_ignore_ascii_case("cookie")
+                || k.eq_ignore_ascii_case("proxy-authorization");
+            if (left_origin && is_credential) || (plan.connection.is_some() && is_authorization) {
                 continue;
             }
             req = req.header(k.as_str(), v.as_str());
@@ -189,6 +195,7 @@ async fn send_following_redirects(
                 current_method = reqwest::Method::GET;
                 current_body = None;
             }
+            left_origin |= next_url.origin() != current_url.origin();
             current_url = next_url;
             hops += 1;
             continue;
