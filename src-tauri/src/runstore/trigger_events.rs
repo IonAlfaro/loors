@@ -19,33 +19,32 @@ impl RunStore {
             .map(str::trim)
             .filter(|k| !k.is_empty())
             .map(|k| k.chars().take(200).collect::<String>());
-        if let Some(key) = &key {
-            if let Some(id) = conn
-                .query_row(
-                    "SELECT id FROM trigger_events WHERE service_id = ?1 AND idempotency_key = ?2",
-                    params![service_id, key],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(db_err)?
-            {
-                return Ok(EnqueuedEvent {
-                    id,
-                    duplicate: true,
-                });
-            }
-        }
         let id: String = crate::headless::generate_random_token()
             .chars()
             .take(24)
             .collect();
         let now = now_ms() as i64;
-        conn.execute(
+        // The unique index decides, not a look beforehand: two events with one key may arrive at once.
+        let stored = conn.execute(
             "INSERT INTO trigger_events (id, service_id, source, idempotency_key, status, attempts, max_attempts, created_ms, next_attempt_ms, owner_pid, graph)
-             VALUES (?1, ?2, ?3, ?4, 'dispatching', 0, ?5, ?6, ?6, ?7, ?8)",
+             VALUES (?1, ?2, ?3, ?4, 'dispatching', 0, ?5, ?6, ?6, ?7, ?8)
+             ON CONFLICT (service_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING",
             params![id, service_id, source, key, max_attempts.max(1) as i64, now, std::process::id() as i64, graph_json],
         )
         .map_err(db_err)?;
+        if stored == 0 {
+            let id = conn
+                .query_row(
+                    "SELECT id FROM trigger_events WHERE service_id = ?1 AND idempotency_key = ?2",
+                    params![service_id, key],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?;
+            return Ok(EnqueuedEvent {
+                id,
+                duplicate: true,
+            });
+        }
         Ok(EnqueuedEvent {
             id,
             duplicate: false,

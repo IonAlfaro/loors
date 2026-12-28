@@ -129,6 +129,8 @@ export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], Harnes
     }));
     set({
       runStatus: "running",
+      // The previous run's id would pass for the one that is starting.
+      activeRunId: null,
       currentIteration: 1,
       maxIterations: null,
       runSummary: null,
@@ -142,6 +144,7 @@ export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], Harnes
           ? {
               ...snapshotActiveTab(state),
               runStatus: "running",
+              activeRunId: null,
               currentIteration: 1,
               maxIterations: null,
               runSummary: null,

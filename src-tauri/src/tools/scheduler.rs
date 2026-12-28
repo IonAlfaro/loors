@@ -135,7 +135,7 @@ pub fn schedule_task(
                     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
                     if !out.status.success() {
                         format!(
-                            "Execution failed (exit {:?})\\n{}\\n{}",
+                            "Execution failed (exit {:?})\n{}\n{}",
                             out.status.code(),
                             stdout,
                             stderr

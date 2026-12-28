@@ -144,6 +144,15 @@ fn long_fields_are_truncated_and_events_without_a_run_are_ignored() {
 fn runs_of_a_dead_process_are_marked_interrupted_on_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("loors.db");
+    let mut other = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" })
+        .args(if cfg!(windows) {
+            &["-n", "60", "127.0.0.1"][..]
+        } else {
+            &["60"][..]
+        })
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
     {
         let conn = open_rw(&path).unwrap();
         migrate(&conn).unwrap();
@@ -153,17 +162,55 @@ fn runs_of_a_dead_process_are_marked_interrupted_on_open() {
                 params![now_ms() as i64],
             )
             .unwrap();
-        conn.execute(
-                "INSERT INTO runs (run_id, workflow_name, status, started_at_ms, owner_pid) VALUES ('mine', 'W', 'running', ?1, ?2)",
-                params![now_ms() as i64, std::process::id() as i64],
+        // In a container the process that was killed and the new one have the same number.
+        for (run, pid) in [("same-number", std::process::id()), ("alive", other.id())] {
+            conn.execute(
+                "INSERT INTO runs (run_id, workflow_name, status, started_at_ms, owner_pid) VALUES (?1, 'W', 'running', ?2, ?3)",
+                params![run, now_ms() as i64, pid as i64],
             )
             .unwrap();
+            conn.execute(
+                "INSERT INTO trigger_events (id, service_id, status, created_ms, next_attempt_ms, owner_pid, graph) VALUES (?1, 'svc', 'dispatching', 1, 1, ?2, '{}')",
+                params![run, pid as i64],
+            )
+            .unwrap();
+        }
     }
-    let store = RunStore::open(&path).unwrap();
+    let opened = RunStore::open(&path);
+    let _ = other.kill();
+    let _ = other.wait();
+    let store = opened.unwrap();
     let ghost = store.get_run("ghost").unwrap().unwrap();
     assert_eq!(ghost.status, "interrupted");
     assert!(ghost.finished_at_ms.is_some());
-    assert_eq!(store.get_run("mine").unwrap().unwrap().status, "running");
+    let status = |run: &str| store.get_run(run).unwrap().unwrap().status;
+    assert_eq!(status("same-number"), "interrupted");
+    assert_eq!(status("alive"), "running");
+    let event = |id: &str| store.get_trigger_event(id).unwrap().unwrap().status;
+    assert_eq!(event("same-number"), "queued");
+    assert_eq!(event("alive"), "dispatching");
+}
+
+#[test]
+fn several_processes_may_create_the_history_at_once() {
+    for _ in 0..10 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loors.db");
+        let start = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            let opening: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        migrate(&open_rw(&path)?)
+                    })
+                })
+                .collect();
+            for one in opening {
+                one.join().unwrap().unwrap();
+            }
+        });
+    }
 }
 
 #[test]
@@ -742,4 +789,56 @@ fn a_newer_schema_is_refused() {
         .unwrap();
     drop(conn);
     assert!(RunStore::open(&path).unwrap_err().contains("newer Loors"));
+}
+
+#[test]
+fn a_run_end_is_kept_when_another_connection_is_writing() {
+    let (dir, store) = store();
+    store.record(&started("run-busy"));
+    store.flush();
+    let mut other = open_rw(&dir.path().join("loors.db")).unwrap();
+    let tx = other
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute(
+        "INSERT INTO run_meta (run_id, started_by) VALUES ('x', 'y')",
+        [],
+    )
+    .unwrap();
+    store.record(&finished("run-busy", RunOutcomeKind::Completed));
+    // Long enough for the writer to reach the database while it is taken.
+    std::thread::sleep(Duration::from_millis(400));
+    tx.commit().unwrap();
+    store.flush();
+    assert_eq!(
+        store.get_run("run-busy").unwrap().unwrap().status,
+        "completed"
+    );
+    assert_eq!(store.run_events("run-busy", 0, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn simultaneous_events_with_one_key_are_stored_once_and_the_rest_are_duplicates() {
+    let (_dir, store) = store();
+    for round in 0..20 {
+        let key = format!("order-{round}");
+        let barrier = std::sync::Barrier::new(8);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        store.enqueue_trigger_event("svc", "webhook", Some(&key), "{}", 1)
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        let events: Vec<_> = results
+            .into_iter()
+            .map(|r| r.expect("a repeated key is a duplicate, not a failure"))
+            .collect();
+        assert_eq!(events.iter().filter(|e| !e.duplicate).count(), 1);
+        assert!(events.iter().all(|e| e.id == events[0].id));
+    }
 }

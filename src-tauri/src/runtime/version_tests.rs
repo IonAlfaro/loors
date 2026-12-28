@@ -101,3 +101,98 @@ fn only_the_newest_old_versions_are_kept_and_odd_names_are_refused() {
     assert!(activate_in(base.path(), RuntimeBackendKind::Vulkan, "../x", false).is_err());
     assert!(activate_in(base.path(), RuntimeBackendKind::Vulkan, "b1", false).is_err());
 }
+
+/// A ZIP with a llama-server that contains `content`.
+fn release_zip(content: &str) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let name = if cfg!(target_os = "windows") {
+        "build/llama-server.exe"
+    } else {
+        "build/llama-server"
+    };
+    zip.start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(content.as_bytes()).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+/// Serves `body`, announcing `length` bytes, and returns the asset that points at it.
+async fn published(body: Vec<u8>, length: usize, digest: Option<String>) -> GithubAsset {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/a.zip", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer).await;
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+        let _ = socket.write_all(head.as_bytes()).await;
+        let _ = socket.write_all(&body).await;
+    });
+    GithubAsset {
+        name: "a.zip".into(),
+        browser_download_url: url,
+        size: length as u64,
+        digest,
+    }
+}
+
+async fn update(base: &Path, asset: GithubAsset) -> Result<RuntimeInstallInfo, String> {
+    install_release(
+        base,
+        &reqwest::Client::new(),
+        "b200",
+        &[asset],
+        RuntimeBackendKind::Vulkan,
+        false,
+        &|_| {},
+    )
+    .await
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
+}
+
+#[tokio::test]
+async fn an_update_that_fails_leaves_the_installed_version_active() {
+    let zip = release_zip("new");
+    let length = zip.len();
+    let cut = published(zip[..length / 2].to_vec(), length, None).await;
+    let damaged = published(zip, length, Some(sha256(b"something else"))).await;
+    let not_a_zip = published(b"oops".to_vec(), 4, None).await;
+    for asset in [cut, damaged, not_a_zip] {
+        let base = tempfile::tempdir().unwrap();
+        install(base.path(), "b100");
+        assert!(update(base.path(), asset).await.is_err());
+        let active = read_manifest(&base.path().join("vulkan")).unwrap();
+        assert_eq!(active.version, "b100");
+        assert_eq!(fs::read_to_string(&active.binary_path).unwrap(), "b100");
+        assert_eq!(
+            fs::read_dir(base.path()).unwrap().count(),
+            1,
+            "nothing half-installed is left behind"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_update_replaces_the_active_version_and_archives_the_old_one() {
+    let base = tempfile::tempdir().unwrap();
+    install(base.path(), "b100");
+    let zip = release_zip("new");
+    let asset = published(zip.clone(), zip.len(), Some(sha256(&zip))).await;
+    let info = update(base.path(), asset).await.unwrap();
+    assert_eq!(info.version, "b200");
+    assert!(Path::new(&info.binary_path).starts_with(base.path().join("vulkan")));
+    assert_eq!(fs::read_to_string(&info.binary_path).unwrap(), "new");
+    assert_eq!(
+        read_manifest(&base.path().join("vulkan")).unwrap().version,
+        "b200"
+    );
+    assert!(archive_dir(base.path(), &RuntimeBackendKind::Vulkan)
+        .join("b100")
+        .is_dir());
+}

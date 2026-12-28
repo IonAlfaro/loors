@@ -7,6 +7,7 @@ use self::telegram::*;
 use crate::engine::executor::{expand_env_vars, validate_workflow_graph};
 use crate::engine::{EngineManager, WorkflowGraph};
 use crate::hardware::RuntimeBackendKind;
+use crate::request_error::request_error;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

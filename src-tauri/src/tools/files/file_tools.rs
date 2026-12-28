@@ -27,6 +27,16 @@ pub(in super::super) async fn execute_file_tool(
     }
 }
 
+const MAX_LISTED_FILES: usize = 250;
+const MAX_LISTED_ENTRIES: usize = 200;
+const MAX_FOUND_FILES: usize = 100;
+const MAX_GREP_HITS: usize = 80;
+
+/// A list that was cut must not pass for a complete one.
+fn partial_list(shown: usize) -> String {
+    format!("[Partial: only the first {shown} are shown. Narrow it down to see the rest.]")
+}
+
 /// Lists a directory, or the whole tree when `recursive` is set.
 pub(super) fn tool_list_files(workspace: &str, args: &Value) -> ToolResult {
     let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
@@ -52,8 +62,12 @@ pub(super) fn tool_list_files(workspace: &str, args: &Value) -> ToolResult {
         Ok(dir) => {
             if recursive {
                 let mut out = Vec::new();
-                walk_files(&dir, &dir, &mut out, 0, 250);
+                walk_files(&dir, &dir, &mut out, 0, MAX_LISTED_FILES);
+                let partial = out.len() >= MAX_LISTED_FILES;
                 out.sort();
+                if partial {
+                    out.push(partial_list(MAX_LISTED_FILES));
+                }
                 ToolResult::success(out.join("\n"))
             } else {
                 match fs::read_dir(&dir) {
@@ -66,7 +80,10 @@ pub(super) fn tool_list_files(workspace: &str, args: &Value) -> ToolResult {
                             })
                             .collect();
                         names.sort();
-                        names.truncate(200);
+                        if names.len() > MAX_LISTED_ENTRIES {
+                            names.truncate(MAX_LISTED_ENTRIES);
+                            names.push(partial_list(MAX_LISTED_ENTRIES));
+                        }
                         ToolResult::success(names.join("\n"))
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -122,10 +139,14 @@ pub(super) fn tool_find_files(workspace: &str, args: &Value) -> ToolResult {
             let mut matches: Vec<String> = all
                 .into_iter()
                 .filter(|p| p.to_lowercase().contains(&needle))
-                .take(100)
+                .take(MAX_FOUND_FILES + 1)
                 .collect();
             if matches.is_empty() {
                 matches.push(format!("No files found matching '{pattern}'."));
+            }
+            if matches.len() > MAX_FOUND_FILES {
+                matches.truncate(MAX_FOUND_FILES);
+                matches.push(partial_list(MAX_FOUND_FILES));
             }
             if partial {
                 matches.push(partial_search());
@@ -191,7 +212,7 @@ pub(super) async fn tool_grep_search(workspace: &str, args: &Value) -> ToolResul
             let mut hits = Vec::new();
             let mut rich_docs_scanned = 0usize;
             for (display_name, full) in file_pairs {
-                if hits.len() >= 80 {
+                if hits.len() > MAX_GREP_HITS {
                     break;
                 }
                 let Ok(meta) = fs::metadata(&full) else {
@@ -255,7 +276,7 @@ pub(super) async fn tool_grep_search(workspace: &str, args: &Value) -> ToolResul
                         } else {
                             hits.push(format!("{}:{}: {}", display_name, idx + 1, preview));
                         }
-                        if hits.len() >= 80 {
+                        if hits.len() > MAX_GREP_HITS {
                             break;
                         }
                     }
@@ -263,6 +284,10 @@ pub(super) async fn tool_grep_search(workspace: &str, args: &Value) -> ToolResul
             }
             if hits.is_empty() {
                 hits.push(format!("No matches for '{pattern}'."));
+            }
+            if hits.len() > MAX_GREP_HITS {
+                hits.truncate(MAX_GREP_HITS);
+                hits.push(partial_list(MAX_GREP_HITS));
             }
             if partial {
                 hits.push(partial_search());

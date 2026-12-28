@@ -1,6 +1,52 @@
 use super::*;
 
+pub(super) struct TelegramFailure {
+    pub(super) reason: String,
+    /// How long Telegram asked to wait.
+    pub(super) retry_after: Option<Duration>,
+}
+
+pub(super) async fn telegram_updates(
+    client: &reqwest::Client,
+    url: &str,
+    offset: i64,
+    wait_secs: u64,
+) -> Result<Vec<Value>, TelegramFailure> {
+    let failed = |reason| TelegramFailure {
+        reason: format!("Telegram: {reason}"),
+        retry_after: None,
+    };
+    let answer: Value = client
+        .get(url)
+        .query(&[
+            ("timeout", wait_secs.to_string()),
+            ("offset", offset.to_string()),
+        ])
+        .send()
+        .await
+        .map_err(|e| failed(request_error(e)))?
+        .json()
+        .await
+        .map_err(|e| failed(request_error(e)))?;
+    if let Some(updates) = answer.get("result").and_then(Value::as_array) {
+        return Ok(updates.clone());
+    }
+    let reason = answer
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("unexpected answer");
+    Err(TelegramFailure {
+        retry_after: answer
+            .pointer("/parameters/retry_after")
+            .and_then(Value::as_u64)
+            .map(Duration::from_secs),
+        ..failed(reason.to_string())
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_telegram_loop(
+    base_url: String,
     bot_token: String,
     allowed_chat_ids: Vec<String>,
     runtime: Arc<ServiceRuntime>,
@@ -13,63 +59,51 @@ pub(super) async fn run_telegram_loop(
         .timeout(Duration::from_secs(35))
         .build()
         .unwrap_or_default();
-    let base_url = format!("https://api.telegram.org/bot{bot_token}/getUpdates");
     let mut cp = load_checkpoint(&runtime.id);
     let mut offset = cp.telegram_offset;
 
-    // Drain stale updates only on first boot when no persisted checkpoint exists yet.
-    if offset == 0 {
-        if let Ok(resp) = client
-            .get(&base_url)
-            .query(&[("timeout", "0"), ("limit", "50")])
-            .send()
-            .await
-        {
-            if let Ok(val) = resp.json::<Value>().await {
-                if let Some(arr) = val.get("result").and_then(Value::as_array) {
-                    for u in arr {
-                        if let Some(uid) = u.get("update_id").and_then(Value::as_i64) {
-                            offset = offset.max(uid + 1);
-                        }
-                    }
-                    if offset > 0 {
-                        cp.telegram_offset = offset;
-                        save_checkpoint(&runtime.id, &cp);
-                    }
-                }
-            }
-        }
-    }
+    // Without a checkpoint this bot has never been read: what was sent before now is not run.
+    let mut skip_old = offset == 0;
 
+    const FIRST_WAIT: Duration = Duration::from_secs(3);
+    let mut wait = FIRST_WAIT;
     while !runtime.stop_flag.load(Ordering::SeqCst) {
-        let req = client
-            .get(&base_url)
-            .query(&[("timeout", "20"), ("offset", &offset.to_string())])
-            .send();
-
-        let resp_res = tokio::select! {
-            r = req => r,
+        // -1 answers with the last message only, and Telegram forgets the earlier ones.
+        let (from, wait_secs) = if skip_old { (-1, 0) } else { (offset, 20) };
+        let answer = tokio::select! {
+            answer = telegram_updates(&client, &base_url, from, wait_secs) => answer,
             _ = runtime.stop_notify.notified() => break,
         };
-
-        let Ok(resp) = resp_res else {
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(3)) => continue,
-                _ = runtime.stop_notify.notified() => break,
+        let updates = match answer {
+            Ok(updates) => updates,
+            Err(failure) => {
+                runtime.note_poll(Err(failure.reason));
+                let pause = failure.retry_after.unwrap_or(wait).max(FIRST_WAIT);
+                wait = (wait * 2).min(Duration::from_secs(60));
+                tokio::select! {
+                    _ = tokio::time::sleep(pause) => continue,
+                    _ = runtime.stop_notify.notified() => break,
+                }
             }
         };
-        let Ok(val) = resp.json::<Value>().await else {
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(2)) => continue,
-                _ = runtime.stop_notify.notified() => break,
+        runtime.note_poll(Ok(()));
+        wait = FIRST_WAIT;
+        if skip_old {
+            skip_old = false;
+            if let Some(last) = updates
+                .iter()
+                .filter_map(|u| u.get("update_id").and_then(Value::as_i64))
+                .max()
+            {
+                offset = last + 1;
+                cp.telegram_offset = offset;
+                save_checkpoint(&runtime.id, &cp);
             }
-        };
-        let Some(arr) = val.get("result").and_then(Value::as_array) else {
             continue;
-        };
+        }
 
         let mut offset_changed = false;
-        for u in arr {
+        for u in &updates {
             if let Some(uid) = u.get("update_id").and_then(Value::as_i64) {
                 if uid + 1 > offset {
                     offset = uid + 1;

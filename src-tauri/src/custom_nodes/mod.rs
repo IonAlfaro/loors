@@ -87,15 +87,20 @@ pub fn list_custom_nodes(workspace: &str) -> Vec<CustomNodeDef> {
         }
     }
 
+    without_repeated_ids(nodes)
+}
+
+/// Sorted by label, keeping the first node found with each id.
+fn without_repeated_ids(mut nodes: Vec<CustomNodeDef>) -> Vec<CustomNodeDef> {
+    let mut seen = std::collections::HashSet::new();
+    nodes.retain(|node| seen.insert(node.id.clone()));
     nodes.sort_by(|a, b| a.label.cmp(&b.label));
-    nodes.dedup_by(|a, b| a.id == b.id);
     nodes
 }
 
-pub fn save_custom_node(mut def: CustomNodeDef) -> Result<String, String> {
-    let safe_id: String = def
-        .id
-        .chars()
+/// The id as it is used for the file name, so it cannot point outside the folder.
+fn file_id(id: &str) -> String {
+    id.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                 c.to_ascii_lowercase()
@@ -103,28 +108,78 @@ pub fn save_custom_node(mut def: CustomNodeDef) -> Result<String, String> {
                 '-'
             }
         })
-        .collect();
+        .collect()
+}
+
+pub fn save_custom_node(mut def: CustomNodeDef) -> Result<String, String> {
+    let dir = global_custom_nodes_dir();
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Could not create the custom_nodes folder: {e}"))?;
+    let safe_id = file_id(&def.id);
     let final_id = if safe_id.trim_matches('-').is_empty() {
-        format!("custom-{}", def.label.len())
+        // No usable id: take a free one instead of writing over another node.
+        (1..)
+            .map(|n| format!("custom-{n}"))
+            .find(|id| !dir.join(format!("{id}.json")).exists())
+            .unwrap_or_default()
     } else {
         safe_id
     };
     def.id = final_id.clone();
 
-    let dir = global_custom_nodes_dir();
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("Could not create the custom_nodes folder: {e}"))?;
     let path = dir.join(format!("{final_id}.json"));
     let raw = serde_json::to_string_pretty(&def)
         .map_err(|e| format!("Could not serialize the custom node: {e}"))?;
-    fs::write(&path, raw).map_err(|e| format!("Could not save the custom node: {e}"))?;
+    crate::safe_write::replace_file(&path, raw.as_bytes())
+        .map_err(|e| format!("Could not save the custom node: {e}"))?;
     Ok(path.to_string_lossy().to_string())
 }
 
 pub fn delete_custom_node(id: &str) -> Result<(), String> {
-    let path = global_custom_nodes_dir().join(format!("{id}.json"));
+    let path = global_custom_nodes_dir().join(format!("{}.json", file_id(id)));
     if path.exists() {
         fs::remove_file(&path).map_err(|e| format!("Could not delete the custom node: {e}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, label: &str) -> CustomNodeDef {
+        serde_json::from_value(serde_json::json!({"id": id, "label": label, "runner": "shell"}))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_node_is_listed_once_however_it_is_labelled() {
+        let listed = without_repeated_ids(vec![
+            node("lint", "Lint"),
+            node("build", "Build"),
+            node("lint", "A lint of the project"),
+        ]);
+        let labels: Vec<_> = listed.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(labels, ["Build", "Lint"]);
+    }
+
+    #[test]
+    fn ids_stay_inside_the_folder_and_do_not_collide() {
+        let dir = global_custom_nodes_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let outside = dir.parent().unwrap().join("outside-custom-nodes.json");
+        fs::write(&outside, "{}").unwrap();
+        delete_custom_node("../outside-custom-nodes").unwrap();
+        assert!(outside.exists());
+        fs::remove_file(&outside).unwrap();
+
+        let first = save_custom_node(node("", "日本")).unwrap();
+        let second = save_custom_node(node("", "中国")).unwrap();
+        assert_ne!(first, second);
+        for path in [first, second] {
+            let id = PathBuf::from(path);
+            delete_custom_node(id.file_stem().unwrap().to_str().unwrap()).unwrap();
+            assert!(!id.exists());
+        }
+    }
 }

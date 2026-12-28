@@ -170,10 +170,15 @@ pub(super) async fn slack_open_connection(
         .bearer_auth(app_token)
         .send()
         .await
-        .map_err(|e| format!("Slack connection request failed: {e}"))?
+        .map_err(|e| format!("Slack connection request failed: {}", request_error(e)))?
         .json()
         .await
-        .map_err(|e| format!("Slack answered with something unexpected: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "Slack answered with something unexpected: {}",
+                request_error(e)
+            )
+        })?;
     if response.get("ok").and_then(Value::as_bool) != Some(true) {
         let reason = response
             .get("error")
@@ -211,6 +216,7 @@ pub(super) async fn run_slack_session(
     let (mut socket, _) = tokio_tungstenite::connect_async(url)
         .await
         .map_err(|e| format!("Slack WebSocket failed: {e}"))?;
+    runtime.note_poll(Ok(()));
     loop {
         let frame = tokio::select! {
             frame = socket.next() => frame,
@@ -314,6 +320,7 @@ pub(super) async fn run_slack_loop(
                     runtime.id,
                     delay.as_secs()
                 );
+                runtime.note_poll(Err(err));
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {}
                     _ = runtime.stop_notify.notified() => break,

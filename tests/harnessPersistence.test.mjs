@@ -183,3 +183,15 @@ test("closing Studio flushes the latest edit before the debounce expires", () =>
   assert.equal(timers.pending, 0);
   dispose();
 });
+test("log lines do not make the draft listener read the documents", () => {
+  const { store, get, update } = makeDraftStore();
+  let reads = 0;
+  update({ nodes: [{ id: "n1", data: { kind: "shell", config: { toJSON: () => { reads += 1; return {}; } } } }] });
+  const dispose = installHarnessDraftPersistence(store, () => ({ setItem: () => {} }), makeFakeTimers());
+  const atStart = reads;
+  for (let i = 0; i < 50; i += 1) update({ logs: [...get().logs, { text: `line ${i}` }] });
+  assert.equal(reads, atStart);
+  update({ workflowName: "Edited" });
+  assert.ok(reads > atStart);
+  dispose();
+});

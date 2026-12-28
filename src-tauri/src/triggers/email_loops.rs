@@ -65,7 +65,15 @@ pub(super) fn email_webhook_endpoint(
             }
             let mut run_graph = graph;
             inject_email(&mut run_graph, &email);
-            match dispatch_service_event(&runtime, run_graph, backend, &engine, &emit) {
+            let dispatched = dispatch_service_event(&runtime, run_graph, backend, &engine, &emit);
+            // We answer that it did not run, so the sender may send it again.
+            if matches!(dispatched, Ok(DispatchResult::Skipped) | Err(_)) {
+                if let Ok(mut cp) = checkpoint.lock() {
+                    forget_seen_email(&mut cp, &email.message_id);
+                    save_checkpoint(&runtime.id, &cp);
+                }
+            }
+            match dispatched {
                 Ok(DispatchResult::Duplicate(_)) => (
                     200,
                     json!({"status": "duplicate", "message_id": email.message_id}),
@@ -112,54 +120,68 @@ pub(super) async fn run_email_poll_loop(
         if let Some(ref token) = auth_token {
             req = req.bearer_auth(token);
         }
-        let resp_res = tokio::select! {
-            r = req.send() => r,
+        let request = async {
+            let answer = req
+                .send()
+                .await
+                .map_err(|e| format!("Email service: {}", request_error(e)))?;
+            if !answer.status().is_success() {
+                return Err(format!("Email service: it answered {}", answer.status()));
+            }
+            answer
+                .json::<Value>()
+                .await
+                .map_err(|e| format!("Email service: {}", request_error(e)))
+        };
+        let answer = tokio::select! {
+            answer = request => answer,
             _ = runtime.stop_notify.notified() => break,
         };
-        if let Ok(resp) = resp_res {
-            if resp.status().is_success() {
-                if let Ok(val) = resp.json::<Value>().await {
-                    let items: Vec<&Value> = if let Some(arr) = val.as_array() {
-                        arr.iter().collect()
-                    } else if let Some(arr) = val
-                        .get("messages")
-                        .or_else(|| val.get("value"))
-                        .or_else(|| val.get("items"))
-                        .and_then(Value::as_array)
-                    {
-                        arr.iter().collect()
-                    } else {
-                        Vec::new()
-                    };
+        match answer {
+            Err(reason) => runtime.note_poll(Err(reason)),
+            Ok(val) => {
+                runtime.note_poll(Ok(()));
+                let items: Vec<&Value> = if let Some(arr) = val.as_array() {
+                    arr.iter().collect()
+                } else if let Some(arr) = val
+                    .get("messages")
+                    .or_else(|| val.get("value"))
+                    .or_else(|| val.get("items"))
+                    .and_then(Value::as_array)
+                {
+                    arr.iter().collect()
+                } else {
+                    Vec::new()
+                };
 
-                    let ws = resolve_trigger_workspace(&graph);
-                    let mut dirty = false;
-                    for item in items.into_iter().take(100) {
-                        let Some(mut email) = parse_email_json(item) else {
-                            continue;
-                        };
-                        if !sender_allowed(&email.from, &allowed_senders) {
-                            continue;
-                        }
-                        if !record_seen_email(&mut cp, &email.message_id) {
-                            continue;
-                        }
-                        email.attachments =
-                            save_json_email_attachments(item, &email.message_id, &ws);
-                        dirty = true;
-                        let mut run_graph = graph.clone();
-                        inject_email(&mut run_graph, &email);
-                        let _ = dispatch_service_event(
-                            &runtime,
-                            run_graph,
-                            backend.clone(),
-                            &engine,
-                            &emit,
+                let ws = resolve_trigger_workspace(&graph);
+                let mut dirty = false;
+                for item in items.into_iter().take(100) {
+                    let Some(mut email) = parse_email_json(item) else {
+                        continue;
+                    };
+                    if !sender_allowed(&email.from, &allowed_senders) {
+                        continue;
+                    }
+                    if !record_seen_email(&mut cp, &email.message_id) {
+                        continue;
+                    }
+                    email.attachments = save_json_email_attachments(item, &email.message_id, &ws);
+                    dirty = true;
+                    let mut run_graph = graph.clone();
+                    inject_email(&mut run_graph, &email);
+                    if let Err(err) =
+                        dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit)
+                    {
+                        eprintln!(
+                            "[trigger:{}] email left for the next poll: {err}",
+                            runtime.id
                         );
+                        forget_seen_email(&mut cp, &email.message_id);
                     }
-                    if dirty {
-                        save_checkpoint(&runtime.id, &cp);
-                    }
+                }
+                if dirty {
+                    save_checkpoint(&runtime.id, &cp);
                 }
             }
         }
@@ -209,6 +231,12 @@ pub(super) async fn run_email_imap_loop(
             res = fetch_fut => res,
             _ = runtime.stop_notify.notified() => break,
         };
+        runtime.note_poll(
+            fetched
+                .as_ref()
+                .map(|_| ())
+                .map_err(|reason| format!("Mailbox: {reason}")),
+        );
         if let Ok(messages) = fetched {
             let mut dirty = false;
             for item in messages {
@@ -226,8 +254,12 @@ pub(super) async fn run_email_imap_loop(
                 };
                 let mut run_graph = graph.clone();
                 inject_email(&mut run_graph, &email);
-                let _ =
-                    dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit);
+                if let Err(err) =
+                    dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit)
+                {
+                    eprintln!("[trigger:{}] email not run: {err}", runtime.id);
+                    forget_seen_email(&mut cp, &email.message_id);
+                }
             }
             if dirty {
                 save_checkpoint(&runtime.id, &cp);

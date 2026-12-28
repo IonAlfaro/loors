@@ -1,0 +1,160 @@
+use super::super::workspace::{capture_git_diff, run_git, worktree_changes};
+use super::*;
+use crate::engine::types::GraphNodeData;
+use serde_json::json;
+
+/// A repository with one committed file, `kept.txt`.
+async fn repository() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().to_string_lossy().into_owned();
+    run_git(&ws, &["init"]).await;
+    run_git(&ws, &["config", "core.autocrlf", "false"]).await;
+    run_git(&ws, &["config", "user.name", "t"]).await;
+    run_git(&ws, &["config", "user.email", "t@example.com"]).await;
+    std::fs::write(dir.path().join("kept.txt"), "before\n").unwrap();
+    commit(&ws).await;
+    (dir, ws)
+}
+
+async fn commit(ws: &str) {
+    run_git(ws, &["add", "-A"]).await;
+    run_git(ws, &["commit", "-m", "x"]).await;
+}
+
+#[tokio::test]
+async fn a_branch_reports_its_edits_new_files_and_commits() {
+    let (dir, ws) = repository().await;
+    let base = run_git(&ws, &["rev-parse", "HEAD"]).await;
+    std::fs::write(dir.path().join("committed.txt"), "in a commit\n").unwrap();
+    commit(&ws).await;
+    std::fs::write(dir.path().join("kept.txt"), "after\n").unwrap();
+    std::fs::write(dir.path().join("new.txt"), "brand new\n").unwrap();
+    let changes = worktree_changes(&ws, base.trim()).await;
+    for expected in ["+in a commit", "+after", "+brand new"] {
+        assert!(changes.contains(expected), "missing {expected}: {changes}");
+    }
+}
+
+#[tokio::test]
+async fn the_diff_a_person_reviews_names_the_new_files() {
+    let (dir, ws) = repository().await;
+    std::fs::write(dir.path().join("new.txt"), "x\n").unwrap();
+    assert!(capture_git_diff(&ws).await.contains("?? new.txt"));
+    std::fs::write(dir.path().join("kept.txt"), "after\n").unwrap();
+    let diff = capture_git_diff(&ws).await;
+    assert!(
+        diff.contains("+after") && diff.contains("new.txt"),
+        "{diff}"
+    );
+}
+
+fn graph(nodes: Vec<GraphNode>, edges: &[(&str, &str, &str)]) -> WorkflowGraph {
+    WorkflowGraph {
+        name: "t".into(),
+        nodes,
+        edges: edges
+            .iter()
+            .map(|(source, port, target)| GraphEdge {
+                id: format!("{source}-{port}-{target}"),
+                source: (*source).into(),
+                source_handle: Some((*port).into()),
+                target: (*target).into(),
+                target_handle: Some("exec".into()),
+            })
+            .collect(),
+    }
+}
+
+fn node(id: &str, kind: &str, config: serde_json::Value) -> GraphNode {
+    GraphNode {
+        id: id.into(),
+        data: GraphNodeData {
+            kind: kind.into(),
+            title: id.into(),
+            config: serde_json::from_value(config).unwrap(),
+        },
+    }
+}
+
+async fn run(graph: WorkflowGraph) -> (RunOutcomeKind, String) {
+    let summary = Arc::new(Mutex::new(String::new()));
+    let sink = summary.clone();
+    let outcome = execute_graph(
+        format!("run-{}", crate::headless::generate_random_token()),
+        graph,
+        RuntimeBackendKind::Cpu,
+        LlamaCppManager::new(),
+        Arc::new(Mutex::new(None)),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(move |event| {
+            if let EngineEvent::RunFinished { summary, .. } = event {
+                *sink.lock().unwrap() = summary;
+            }
+        }),
+    )
+    .await;
+    let text = summary.lock().unwrap().clone();
+    (outcome, text)
+}
+
+#[tokio::test]
+async fn a_rollback_that_fails_does_not_let_the_run_go_on() {
+    let rollback = |ws: String| {
+        graph(
+            vec![
+                node("in", "task_input", json!({"workspace": ws, "prompt": "go"})),
+                node("undo", "git_checkpoint", json!({"mode": "rollback"})),
+                node("done", "output", json!({"label": "went on"})),
+            ],
+            &[("in", "exec", "undo"), ("undo", "exec", "done")],
+        )
+    };
+    let (dir, ws) = repository().await;
+    std::fs::write(dir.path().join("kept.txt"), "bad\n").unwrap();
+    let (outcome, summary) = run(rollback(ws)).await;
+    assert!(matches!(outcome, RunOutcomeKind::Completed), "{summary}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("kept.txt")).unwrap(),
+        "before\n"
+    );
+
+    let plain = tempfile::tempdir().unwrap();
+    let (outcome, summary) = run(rollback(plain.path().to_string_lossy().into_owned())).await;
+    assert!(matches!(outcome, RunOutcomeKind::Failed), "{summary}");
+    assert!(summary.contains("could not be undone"), "{summary}");
+}
+
+#[tokio::test]
+async fn a_prompt_node_whose_model_is_missing_takes_the_error_port() {
+    let ws = tempfile::tempdir().unwrap();
+    let mut g = graph(
+        vec![
+            node(
+                "in",
+                "task_input",
+                json!({"workspace": ws.path(), "prompt": "go"}),
+            ),
+            node(
+                "model",
+                "local_model",
+                json!({"modelPath": "/nowhere/gone.gguf"}),
+            ),
+            node(
+                "ask",
+                "custom",
+                json!({"runner": "prompt", "promptTemplate": "hi"}),
+            ),
+            node("good", "output", json!({"label": "answered"})),
+            node("bad", "output", json!({"label": "not answered"})),
+        ],
+        &[
+            ("in", "exec", "ask"),
+            ("model", "model_ref", "ask"),
+            ("ask", "ok", "good"),
+            ("ask", "error", "bad"),
+        ],
+    );
+    g.edges[1].target_handle = Some("model_ref".into());
+    let (_, summary) = run(g).await;
+    assert!(summary.starts_with("not answered"), "{summary}");
+}

@@ -29,6 +29,8 @@ const BODY_READ_TIMEOUT: Duration = Duration::from_secs(15);
 /// Chunks of a streamed response wait this long for a slow reader before the stream is dropped.
 pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_KEEP_ALIVE_REQUESTS: usize = 64;
+/// How long a listener waits after failing to accept a connection.
+pub const ACCEPT_RETRY_PAUSE: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone)]
 pub struct ParsedRequest {

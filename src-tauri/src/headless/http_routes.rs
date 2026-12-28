@@ -630,15 +630,12 @@ pub(super) async fn serve_events(
                 tokio::select! {
                     _ = &mut lifetime => break,
                     ev = events.recv() => {
-                        match ev {
-                            Ok((name, payload)) => {
-                                let msg = json!({ "event": name, "payload": payload });
-                                let frame = format!("data: {}\n\n", msg);
-                                if frame.len() > 4 * 1024 * 1024 { continue; }
-                                if !send(frame.into_bytes()).await { break; }
+                        match event_frame(ev) {
+                            Ok(Some(frame)) => {
+                                if !send(frame).await { break; }
                             }
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::RecvError::Closed) => break,
+                            Ok(None) => continue,
+                            Err(()) => break,
                         }
                     }
                     _ = ping.tick() => {
@@ -752,4 +749,39 @@ pub(super) async fn serve_static(
         }
     }
     Ok(())
+}
+
+/// What to send a live client for `event`: nothing when it is too large, an error when there will
+/// be no more.
+fn event_frame(
+    event: Result<(String, Value), broadcast::error::RecvError>,
+) -> Result<Option<Vec<u8>>, ()> {
+    let message = match event {
+        Ok((name, payload)) => json!({ "event": name, "payload": payload }),
+        // This client was too slow and lost events: tell it to look again.
+        Err(broadcast::error::RecvError::Lagged(_)) => json!({ "event": "loors://events-missed" }),
+        Err(broadcast::error::RecvError::Closed) => return Err(()),
+    };
+    let frame = format!("data: {message}\n\n");
+    Ok((frame.len() <= 4 * 1024 * 1024).then(|| frame.into_bytes()))
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_client_that_lost_events_is_told_and_goes_on_receiving() {
+        let (tx, mut rx) = broadcast::channel(2);
+        for n in 0..5 {
+            tx.send(("tick".to_string(), json!(n))).unwrap();
+        }
+        let first = event_frame(rx.recv().await).unwrap().unwrap();
+        assert_eq!(first, b"data: {\"event\":\"loors://events-missed\"}\n\n");
+        let next = event_frame(rx.recv().await).unwrap().unwrap();
+        assert_eq!(next, b"data: {\"event\":\"tick\",\"payload\":3}\n\n");
+        drop(tx);
+        let _ = rx.recv().await;
+        assert!(event_frame(rx.recv().await).is_err());
+    }
 }

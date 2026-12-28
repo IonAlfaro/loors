@@ -1,4 +1,15 @@
 use super::*;
+use std::io::Write;
+
+/// The text of a memory file; one that does not exist yet is empty.
+fn read_memory(path: &Path) -> Result<String, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map_err(|_| "it is not UTF-8 text; save it as UTF-8 and run again".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
 
 pub(in crate::engine::executor) async fn run_memory_file_node(
     node: &GraphNode,
@@ -47,19 +58,32 @@ pub(in crate::engine::executor) async fn run_memory_file_node(
             if let Some(parent) = target.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let existing = std::fs::read_to_string(&target).unwrap_or_default();
+            let existing = match read_memory(&target) {
+                Ok(existing) => existing,
+                Err(e) => {
+                    let msg = format!("Could not add to memory '{rel_path}', left as it was: {e}");
+                    log(iter, LogStreamKind::Stderr, msg.clone());
+                    return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
+                }
+            };
             let rendered = ctx.render_template(&template);
-            let combined = if existing.is_empty() {
+            let added = if existing.is_empty() {
                 rendered
             } else {
-                format!("{existing}\n{rendered}")
+                format!("\n{rendered}")
             };
-            if let Err(e) = std::fs::write(&target, &combined) {
+            // Only the new part is written, so what was there is never at risk.
+            let appended = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&target)
+                .and_then(|mut file| file.write_all(added.as_bytes()));
+            if let Err(e) = appended {
                 let msg = format!("Error appending to memory '{}': {e}", rel_path);
                 log(iter, LogStreamKind::Stderr, msg.clone());
                 return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
             }
-            ctx.last_memory = combined;
+            ctx.last_memory = existing + &added;
             log(
                 iter,
                 LogStreamKind::System,
@@ -67,7 +91,14 @@ pub(in crate::engine::executor) async fn run_memory_file_node(
             );
         }
         _ => {
-            let content = std::fs::read_to_string(&target).unwrap_or_default();
+            let content = read_memory(&target).unwrap_or_else(|e| {
+                log(
+                    iter,
+                    LogStreamKind::Stderr,
+                    format!("Could not read memory '{rel_path}': {e}"),
+                );
+                String::new()
+            });
             ctx.last_memory = content.clone();
             log(
                 iter,
@@ -80,4 +111,58 @@ pub(in crate::engine::executor) async fn run_memory_file_node(
         }
     }
     NodeStepOutcome::Continue("exec".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn append(folder: &Path) -> (NodeStepOutcome, ExecutionContext) {
+        let nodes: Vec<GraphNode> = serde_json::from_value(serde_json::json!([
+            {"id": "in", "data": {"kind": "task_input", "title": "In", "config": {"workspace": folder}}},
+            {"id": "m", "data": {"kind": "memory_file", "title": "Memory", "config": {
+                "mode": "append", "filePath": "notes.md", "template": "new"
+            }}}
+        ]))
+        .unwrap();
+        let graph = WorkflowGraph {
+            name: "t".into(),
+            nodes,
+            edges: vec![],
+        };
+        let node_map = graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
+        let mut ctx = ExecutionContext {
+            workspace: folder.to_string_lossy().into(),
+            ..Default::default()
+        };
+        let outcome =
+            run_memory_file_node(&graph.nodes[1], &graph, &node_map, &mut ctx, &|_, _, _| {}).await;
+        (outcome, ctx)
+    }
+
+    #[tokio::test]
+    async fn adding_keeps_what_was_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, ctx) = append(dir.path()).await;
+        assert_eq!(ctx.last_memory, "new");
+        let (_, ctx) = append(dir.path()).await;
+        assert_eq!(ctx.last_memory, "new\nnew");
+        let saved = std::fs::read_to_string(dir.path().join("notes.md")).unwrap();
+        assert_eq!(saved, "new\nnew");
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_is_left_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        // "Reunión" as an old Windows editor saves it.
+        let original = b"Reuni\xf3n".to_vec();
+        std::fs::write(&path, &original).unwrap();
+        let (outcome, _) = append(dir.path()).await;
+        assert!(matches!(
+            outcome,
+            NodeStepOutcome::Finish(RunOutcomeKind::Failed, _)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
 }

@@ -29,6 +29,14 @@ function draftSnapshot(state: GraphStoreState): HarnessDraftSnapshot {
   return { activeId: state.activeHarnessTabId, tabs };
 }
 
+/** Whether anything the draft is made of may differ. A run changes the store with every log line. */
+function sameDocuments(a: GraphStoreState, b: GraphStoreState): boolean {
+  return a.nodes === b.nodes && a.edges === b.edges && a.harnessTabs === b.harnessTabs
+    && a.activeHarnessTabId === b.activeHarnessTabId && a.workflowName === b.workflowName
+    && a.savedLibraryName === b.savedLibraryName && a.dirty === b.dirty
+    && a.cloudReviewByTab === b.cloudReviewByTab;
+}
+
 /** Subscribe to editable document revisions and persist with a bounded debounce. */
 export function installHarnessDraftPersistence(
   store: DraftStore,
@@ -64,7 +72,10 @@ export function installHarnessDraftPersistence(
       store.setState({ draftPersistenceError: failure });
     }
   };
+  let seen = latestState;
   const unsubscribe = store.subscribe((state) => {
+    if (sameDocuments(state, seen)) return;
+    seen = state;
     const revision = harnessDocumentSignature(draftSnapshot(state), state.cloudReviewByTab);
     if (revision === lastRevision) return;
     lastRevision = revision;
