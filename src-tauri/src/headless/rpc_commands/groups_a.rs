@@ -601,6 +601,10 @@ pub(in super::super) async fn rpc_group_3(
             let message_id = get_str(args, &["messageId", "message_id"]);
             Ok(json!(state.agent.unsteer_turn(&id, &message_id)))
         }
+        "pending_agent_request" => {
+            let id = get_str(args, &["sessionId", "session_id"]);
+            Ok(json!(state.agent.pending_request(&id)))
+        }
         "resolve_agent_permission" => {
             let decision: PermissionDecision =
                 serde_json::from_value(args.get("decision").cloned().unwrap_or(Value::Null))

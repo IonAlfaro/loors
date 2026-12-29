@@ -472,6 +472,11 @@ impl AgentChatState {
         self.get_turn(id)?.resolve_permission(decision)
     }
 
+    /// The permission or question the turn of a conversation is waiting on, if any.
+    pub fn pending_request(&self, id: &str) -> Option<AgentChatEvent> {
+        self.get_turn(Some(id)).ok()?.awaiting.lock().ok()?.clone()
+    }
+
     /// Hands a message to the running turn of a conversation. `Ok(false)` when no turn runs
     /// or it is ending: the message should then be sent as a turn of its own.
     pub fn steer_turn(&self, session_id: &str, id: String, text: String) -> Result<bool, String> {
@@ -565,6 +570,9 @@ pub(super) struct AgentTurnState {
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) pending_permission: Mutex<Option<(String, oneshot::Sender<PermissionDecision>)>>,
     pub(super) pending_question: Mutex<Option<(String, oneshot::Sender<QuestionDecision>)>>,
+    /// The permission or question the turn is waiting on, as it was sent, for a client that
+    /// lost the event.
+    pub(super) awaiting: Mutex<Option<AgentChatEvent>>,
     /// Messages the user sent while the turn runs, delivered at the model's next step.
     pub(super) steering: Mutex<SteeringInbox>,
     /// The sites a subagent may open, as the conversation stands when it is started.
@@ -590,6 +598,13 @@ pub(super) struct SteeringInbox {
 }
 
 impl AgentTurnState {
+    /// Keeps the request the turn waits on, or forgets it with `None` once it is settled.
+    pub(super) fn set_awaiting(&self, request: Option<AgentChatEvent>) {
+        if let Ok(mut slot) = self.awaiting.lock() {
+            *slot = request;
+        }
+    }
+
     /// Queues a message for the running turn; `false` once the turn no longer takes any.
     pub(super) fn steer(&self, id: String, text: String) -> bool {
         let Ok(mut inbox) = self.steering.lock() else {
@@ -747,6 +762,16 @@ mod steering_tests {
         state.stop_turn(Some("s2"));
         assert_eq!(state.steer_turn("s2", "m3".into(), "x".into()), Ok(false));
         assert!(!other.has_steering());
+    }
+
+    #[test]
+    fn a_turn_dropped_halfway_is_told_to_stop() {
+        let state = AgentChatState::default();
+        let turn = running(&state, "s1");
+        drop(super::super::TurnGuard(&state, "s1".into()));
+        assert!(turn.cancel.load(Ordering::SeqCst));
+        assert!(!state.is_running());
+        assert!(state.pending_request("s1").is_none());
     }
 
     #[test]

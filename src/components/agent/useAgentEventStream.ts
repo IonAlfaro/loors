@@ -95,6 +95,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
     const browserShownThisTurn = new Set<string>();
     let unlistenAgent: (() => void) | undefined;
     let unlistenBrowser: (() => void) | undefined;
+    let unlistenMissed: (() => void) | undefined;
     let renderTimer: ReturnType<typeof setTimeout> | undefined;
     const pendingTokens = new Map<string, Map<string, { content: string; thinking: string }>>();
     // The backend sends its own measure with the finished turn; this one is for while it runs.
@@ -128,6 +129,35 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       pendingTokens.clear();
     };
 
+    /** Shows a permission or a question the agent is waiting on; `false` for any other event. */
+    const showRequest = (p: AgentChatEvent): boolean => {
+      if (p.type === "permission_requested") {
+        setPermissionReq({
+          callId: p.call_id,
+          requestId: p.request_id,
+          toolName: p.tool_name,
+          summary: p.summary,
+          preview: p.preview,
+        }, p.session_id);
+        return true;
+      }
+      if (p.type === "question_requested") {
+        setPendingQuestion({
+          callId: p.call_id,
+          requestId: p.request_id,
+          question: p.question,
+          options: p.options,
+          allowMultiple: p.allow_multiple,
+        }, p.session_id);
+        if (p.session_id === activeSessionIdRef.current) {
+          setSelectedQuestionOpts([]);
+          setCustomQuestionAnswer("");
+        }
+        return true;
+      }
+      return false;
+    };
+
     listen<AgentChatEvent>("loors://agent-chat-event", (ev) => {
       if (cancelled) return;
       const p = ev.payload;
@@ -152,30 +182,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         return;
       }
       const visible = p.session_id === activeSessionIdRef.current;
-      if (p.type === "permission_requested") {
-        setPermissionReq({
-          callId: p.call_id,
-          requestId: p.request_id,
-          toolName: p.tool_name,
-          summary: p.summary,
-          preview: p.preview,
-        }, p.session_id);
-        return;
-      }
-      if (p.type === "question_requested") {
-        setPendingQuestion({
-          callId: p.call_id,
-          requestId: p.request_id,
-          question: p.question,
-          options: p.options,
-          allowMultiple: p.allow_multiple,
-        }, p.session_id);
-        if (visible) {
-          setSelectedQuestionOpts([]);
-          setCustomQuestionAnswer("");
-        }
-        return;
-      }
+      if (showRequest(p)) return;
       if (p.type === "turn_finished") {
         browserShownThisTurn.delete(p.session_id);
         for (const m of runningTurns.current.get(p.session_id)?.messages ?? []) thinkingSince.delete(m.id);
@@ -296,6 +303,23 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       })
       .catch(ignoreFailure("agent event listener"));
 
+    // The web panel lost its connection for a moment: the agent may have asked for something
+    // meanwhile, and it waits for the answer.
+    listen("loors://events-missed", () => {
+      for (const [id, turnId] of activeTurnIds.current) {
+        invoke<AgentChatEvent | null>("pending_agent_request", { sessionId: id })
+          .then((request) => {
+            if (request && !cancelled && activeTurnIds.current.get(id) === turnId) showRequest(request);
+          })
+          .catch(ignoreFailure("checking what the agent is waiting for"));
+      }
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlistenMissed = fn;
+      })
+      .catch(ignoreFailure("missed events listener"));
+
     listen<BrowserFrameEvent>("loors://browser-frame", (ev) => {
       if (!cancelled && ev.payload.session_id === activeSessionIdRef.current) {
         setLiveBrowserFrame(ev.payload);
@@ -318,6 +342,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       discardBufferedTokens.current = () => {};
       if (unlistenAgent) unlistenAgent();
       if (unlistenBrowser) unlistenBrowser();
+      if (unlistenMissed) unlistenMissed();
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 }

@@ -353,11 +353,15 @@ where
         {
             self.transient_retries += 1;
             if let Some(last) = session.messages.last_mut() {
-                if !last.content.is_empty() {
-                    last.content.push_str("\n\n");
-                }
-                last.content
-                    .push_str("[Connection to the model lost; repeating this step]");
+                let gap = if last.content.is_empty() { "" } else { "\n\n" };
+                let note = format!("{gap}[Connection to the model lost; repeating this step]");
+                last.content.push_str(&note);
+                (self.emit)(AgentChatEvent::Token {
+                    session_id: session.id.clone(),
+                    message_id: last.id.clone(),
+                    is_thinking: false,
+                    token: note,
+                });
             }
             return StepFlow::Continue;
         }

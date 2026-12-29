@@ -37,14 +37,16 @@ where
     if let Ok(mut slot) = state.pending_question.lock() {
         *slot = Some((request_id.clone(), tx));
     }
-    emit(AgentChatEvent::QuestionRequested {
+    let request = AgentChatEvent::QuestionRequested {
         session_id: session_id.to_string(),
         call_id: call_id.to_string(),
         request_id: request_id.clone(),
         question: question.clone(),
         options,
         allow_multiple,
-    });
+    };
+    state.set_awaiting(Some(request.clone()));
+    emit(request);
 
     let decision = tokio::select! {
         res = rx => res.unwrap_or(QuestionDecision { request_id: request_id.clone(), answers: Vec::new() }),
@@ -54,6 +56,7 @@ where
             }
         } => QuestionDecision { request_id: request_id.clone(), answers: Vec::new() },
     };
+    state.set_awaiting(None);
 
     if cancel.load(Ordering::SeqCst) {
         record.status = "cancelled".into();

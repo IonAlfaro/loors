@@ -48,6 +48,8 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
     refreshSessions,
   } = prev;
   const wakeUps = useRef(new Map<string, number>());
+  /** Chats whose composer is waiting for a save before sending: pressing Enter again sends nothing. */
+  const waitingToSend = useRef(new Set<string>());
   const sendTurn = async (
     promptText: string,
     forceStopHarness = false,
@@ -65,12 +67,23 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
     if (!trimmed.startsWith(BG_NOTICE_MARKER)) wakeUps.current.delete(id);
     const pending = pendingSaves.current.get(id);
     if (pending) {
-      try { curSession = await pending; } catch { return; }
-      // A newer save may have been queued while awaiting the first one.
-      while (pendingSaves.current.has(id) && pendingSaves.current.get(id) !== pending) {
-        const latest = pendingSaves.current.get(id)!;
-        try { curSession = await latest; } catch { return; }
-        if (pendingSaves.current.get(id) === latest) break;
+      const fromComposer = !explicitAttachments;
+      if (fromComposer) {
+        if (waitingToSend.current.has(id)) return;
+        waitingToSend.current.add(id);
+      }
+      try {
+        curSession = await pending;
+        // A newer save may have been queued while awaiting the first one.
+        while (pendingSaves.current.has(id) && pendingSaves.current.get(id) !== pending) {
+          const latest = pendingSaves.current.get(id)!;
+          curSession = await latest;
+          if (pendingSaves.current.get(id) === latest) break;
+        }
+      } catch {
+        return;
+      } finally {
+        if (fromComposer) waitingToSend.current.delete(id);
       }
     }
     if (deletedSessions.current.has(id)) return;
@@ -177,7 +190,8 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
       showSession(nextSession);
       stickToBottomRef.current = true;
       if (!explicitAttachments) {
-        setInput("");
+        // Sent again after the memory was busy: what was typed after it stays.
+        setInput((typed) => forceStopHarness && typed.startsWith(trimmed) ? typed.slice(trimmed.length).trimStart() : "");
         setPendingAttachments([]);
       }
     }
@@ -216,13 +230,27 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
       const needsRetry = !accepted || accepted.role !== "user" || accepted.content !== expectedContent ||
         JSON.stringify(accepted.attachments ?? []) !== JSON.stringify(attachmentsToSend);
       if (queuedItem && needsRetry) setMessageQueue(prev => prev.some(item => item.id === queuedItem.id) ? prev : [queuedItem, ...prev]);
-      if (needsRetry && !queuedItem && !retryMessage && !drafts.current.has(id)) {
-        drafts.current.set(id, { text: trimmed, attachments: attachmentsToSend });
+      const unsent = needsRetry && !queuedItem && !retryMessage;
+      const isNotice = trimmed.startsWith(BG_NOTICE_MARKER);
+      if (unsent && isNotice) {
+        // The user did not write it: it waits in the queue, not in their composer.
+        setMessageQueue(prev => [...prev, { id: userMsg.id, text: trimmed, sessionId: id }]);
+      } else if (unsent) {
+        // It goes back to the composer, before anything typed there meanwhile.
+        const typed = drafts.current.get(id);
+        if (!typed) {
+          drafts.current.set(id, { text: trimmed, attachments: attachmentsToSend });
+        } else if (!explicitAttachments) {
+          drafts.current.set(id, {
+            text: typed.text.trim() && typed.text.trim() !== trimmed ? `${trimmed}\n\n${typed.text}` : trimmed,
+            attachments: [...new Set([...attachmentsToSend, ...typed.attachments])],
+          });
+        }
       }
       if (activeSessionIdRef.current === id) {
         showSession(persisted);
         const draft = drafts.current.get(id);
-        if (needsRetry && !queuedItem && !retryMessage && draft) {
+        if (unsent && !isNotice && draft) {
           setInput(draft.text);
           setPendingAttachments(draft.attachments);
         }

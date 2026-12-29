@@ -418,7 +418,10 @@ struct TurnGuard<'a>(&'a AgentChatState, String);
 impl Drop for TurnGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut turns) = self.0.turns.lock() {
-            turns.remove(&self.1);
+            if let Some(turn) = turns.remove(&self.1) {
+                // A turn dropped halfway (the web panel was closed) stops what it had started.
+                turn.cancel.store(true, Ordering::SeqCst);
+            }
         }
     }
 }

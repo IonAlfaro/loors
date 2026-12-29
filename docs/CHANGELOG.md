@@ -27,6 +27,9 @@ All notable changes to **Loors** are documented in this file.
 - The run history no longer loses steps, or leaves a finished run as running, when another process writes to it at the same moment.
 - If the file with your MCP servers, your model providers or the names of your secrets is damaged, saving keeps a copy of it (`.damaged-…`) next to the new one. It used to be replaced as if it had been empty. The names of secrets are no longer cut short if the app closes halfway.
 - Adding an MCP server or saving a provider when the list had failed to load no longer deletes the ones that were stored.
+- A message to the agent that could not be sent goes back to the composer together with what you typed meanwhile. It used to be lost if you had already started another one.
+- When the web panel loses its connection for a moment, a permission or a question the agent asked for meanwhile still appears. The agent used to wait for an answer nobody could give.
+- The notice of a finished background task no longer ends up in the composer when it cannot be delivered: it waits in the queue. Pressing Enter twice while the conversation is being saved sends the message once.
 - An argument of an MCP server can have spaces in it, such as a folder: write it in double quotes.
 - The notices after loading the models of a provider or saving the providers follow the language chosen.
 - Two identical trigger events that arrive at the same time run the workflow once.

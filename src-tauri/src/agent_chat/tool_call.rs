@@ -457,7 +457,7 @@ where
         if let Ok(mut slot) = self.state.pending_permission.lock() {
             *slot = Some((request_id.clone(), tx));
         }
-        (self.emit)(AgentChatEvent::PermissionRequested {
+        let request = AgentChatEvent::PermissionRequested {
             request_id: request_id.clone(),
             session_id: session.id.clone(),
             message_id: assistant_msg_id.clone(),
@@ -465,7 +465,9 @@ where
             tool_name: tc.function.name.clone(),
             summary,
             preview,
-        });
+        };
+        self.state.set_awaiting(Some(request.clone()));
+        (self.emit)(request);
 
         let mut permission_timed_out = false;
         let response = tokio::select! {
@@ -480,6 +482,7 @@ where
         if let Ok(mut slot) = self.state.pending_permission.lock() {
             slot.take();
         }
+        self.state.set_awaiting(None);
         if response.as_ref().is_some_and(|decision| !decision.approved)
             && !self.cancel.load(Ordering::SeqCst)
         {
