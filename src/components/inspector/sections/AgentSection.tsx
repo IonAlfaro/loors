@@ -78,15 +78,17 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             </div>
             {Array.isArray(cfg.tools) && cfg.tools.includes("browser_action") && (
-              <label className="field">
-                <span>{L("The browser may open pages of this computer", "El navegador puede abrir páginas de este ordenador")}</span>
-                <input
-                  type="checkbox"
-                  checked={cfg.allowLocalPages === true}
-                  onChange={(e) => updateNodeConfig(node.id, { allowLocalPages: e.target.checked })}
-                />
+              <div className="field">
+                <label className="check-inline">
+                  <input
+                    type="checkbox"
+                    checked={cfg.allowLocalPages === true}
+                    onChange={(e) => updateNodeConfig(node.id, { allowLocalPages: e.target.checked })}
+                  />
+                  <span>{L("The browser may open pages of this computer", "El navegador puede abrir páginas de este ordenador")}</span>
+                </label>
                 <small>{L("For an agent that tries out a program it builds, for example at localhost:3000. It could also open other local pages you have running.", "Para un agente que prueba un programa que construye, por ejemplo en localhost:3000. También podría abrir otras páginas locales que tengas en marcha.")}</small>
-              </label>
+              </div>
             )}
             </Group>
             <Group title={L("Resources", "Recursos")}>
