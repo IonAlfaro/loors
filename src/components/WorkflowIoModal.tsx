@@ -15,6 +15,7 @@ import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import { HARNESS_TEMPLATES } from "../templates/harnesses";
 import { parseWorkflowJson } from "../types/graph";
+import { translator } from "../translations/translate.ts";
 
 interface SavedWorkflowEntry {
   name: string;
@@ -30,7 +31,7 @@ interface WorkflowIoModalProps {
 
 export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoModalProps) {
   const { locale, t } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const workflowName = useGraphStore((s) => s.workflowName);
   const exportWorkflow = useGraphStore((s) => s.exportWorkflow);
   // With nothing loaded there is no document to save or export.
@@ -89,14 +90,11 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     try {
       const saved = await onSave();
       if (!saved) {
-        setErrorMsg(L(
-          "The workflow changed during saving. Save again to keep the latest changes.",
-          "El flujo de trabajo cambió mientras se guardaba. Vuelve a guardar los últimos cambios."
-        ));
+        setErrorMsg(L("The workflow changed during saving. Save again to keep the latest changes."));
         return;
       }
-      setStatusMsg(L(`Saved to library: ${saved.path}`, `Guardado en biblioteca: ${saved.path}`));
-      onNotice(L(`Saved: ${saved.name}`, `Guardado: ${saved.name}`));
+      setStatusMsg(L("Saved to library: {path}", { path: saved.path }));
+      onNotice(L("Saved: {name}", { name: saved.name }));
       refreshLibrary();
     } catch (error) {
       setErrorMsg(error instanceof Error ? error.message : String(error));
@@ -114,10 +112,10 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
         wf = parseWorkflowJson(raw);
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
-        throw new Error(L(`The workflow "${entry.name}" is malformed and was not loaded: ${reason}`, `El flujo de trabajo «${entry.name}» está mal formado y no se ha cargado: ${reason}`));
+        throw new Error(L("The workflow \"{name}\" is malformed and was not loaded: {reason}", { name: entry.name, reason }));
       }
       importWorkflow(wf, entry.name);
-      onNotice(L(`Loaded workflow: ${wf.name}`, `Flujo de trabajo cargado: ${wf.name}`));
+      onNotice(L("Loaded workflow: {name}", { name: wf.name }));
       onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -132,7 +130,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
       setErrorMsg(
         typeof err === "string"
           ? err
-          : L("Could not delete workflow.", "No se pudo eliminar.")
+          : L("Could not delete workflow.")
       );
     }
   };
@@ -152,12 +150,12 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
           spanish: locale === "es",
         });
         if (result.status === "saved") {
-          setStatusMsg(L(`Saved to ${result.path}`, `Guardado en ${result.path}`));
+          setStatusMsg(L("Saved to {path}", { path: result.path }));
           return;
         }
         if (result.status === "cancelled") return;
       } catch (error) {
-        setErrorMsg(typeof error === "string" ? error : L("Could not export workflow.", "No se pudo exportar el flujo de trabajo."));
+        setErrorMsg(typeof error === "string" ? error : L("Could not export workflow."));
         return;
       } finally {
         setExporting(false);
@@ -173,10 +171,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     a.click();
     URL.revokeObjectURL(url);
     setStatusMsg(
-      L(
-        `Exported ${name || "workflow"}.loors.json`,
-        `Exportado ${name || "workflow"}.loors.json`
-      )
+      L("Exported {value}.loors.json", { value: name || "workflow" })
     );
   };
 
@@ -194,7 +189,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
       const raw = await invoke<string>("load_workflow_from_library", { path: entry.path });
       await exportAs(entry.name, raw);
     } catch (err) {
-      setErrorMsg(typeof err === "string" ? err : L("Could not export workflow.", "No se pudo exportar el flujo de trabajo."));
+      setErrorMsg(typeof err === "string" ? err : L("Could not export workflow."));
     }
   };
 
@@ -203,9 +198,9 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     const content = JSON.stringify(exportWorkflow(), null, 2);
     try {
       await navigator.clipboard.writeText(content);
-      setStatusMsg(L("JSON copied to clipboard.", "JSON copiado al portapapeles."));
+      setStatusMsg(L("JSON copied to clipboard."));
     } catch {
-      setErrorMsg(L("Could not access clipboard.", "No se pudo acceder al portapapeles."));
+      setErrorMsg(L("Could not access clipboard."));
     }
   };
 
@@ -216,13 +211,13 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     try {
       const wf = parseWorkflowJson(await file.text());
       importWorkflow(wf, null, { external: true });
-      onNotice(L(`Imported: ${wf.name}`, `Importado: ${wf.name}`));
+      onNotice(L("Imported: {name}", { name: wf.name }));
       onClose();
     } catch (err) {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : L("Invalid JSON file.", "Archivo JSON inválido.")
+          : L("Invalid JSON file.")
       );
     }
     e.target.value = "";
@@ -234,11 +229,11 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
       const wf = parseWorkflowJson(pasteJson);
       importWorkflow(wf, null, { external: true });
       setPasteJson("");
-      onNotice(L(`Imported from JSON: ${wf.name}`, `Importado desde JSON: ${wf.name}`));
+      onNotice(L("Imported from JSON: {name}", { name: wf.name }));
       onClose();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : L("Invalid JSON.", "JSON inválido.")
+        err instanceof Error ? err.message : L("Invalid JSON.")
       );
     }
   };
@@ -265,11 +260,11 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
         </div>
 
         <div className="io-modal-toolbar">
-          <div className="io-current" role="group" aria-label={L("Open workflow", "Flujo abierto")}>
+          <div className="io-current" role="group" aria-label={L("Open workflow")}>
             <div className="io-current-info">
-              <span className="io-current-label">{L("Open now", "Abierto ahora")}</span>
+              <span className="io-current-label">{L("Open now")}</span>
               <span className="io-current-name truncate-text" title={workflowName}>
-                {hasHarness ? workflowName || L("Untitled", "Sin título") : L("None open", "Ninguno abierto")}
+                {hasHarness ? workflowName || L("Untitled") : L("None open")}
               </span>
             </div>
             <div className="io-actions">
@@ -295,7 +290,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                 className={`io-tab-btn ${tab === "library" ? "active" : ""}`}
                 onClick={() => setTab("library")}
               >
-                <span>{L("My workflows", "Mis flujos")}</span>
+                <span>{L("My workflows")}</span>
                 <span className="io-tab-count">{savedList.length}</span>
               </button>
               <button
@@ -305,7 +300,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                 className={`io-tab-btn ${tab === "templates" ? "active" : ""}`}
                 onClick={() => setTab("templates")}
               >
-                <span>{L("Templates", "Plantillas")}</span>
+                <span>{L("Templates")}</span>
                 <span className="io-tab-count">{HARNESS_TEMPLATES.length}</span>
               </button>
               <button
@@ -315,7 +310,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                 className={`io-tab-btn ${tab === "json" ? "active" : ""}`}
                 onClick={() => setTab("json")}
               >
-                <span>{L("Paste JSON", "Pegar JSON")}</span>
+                <span>{L("Paste JSON")}</span>
               </button>
             </div>
 
@@ -328,8 +323,8 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={
                     tab === "library"
-                      ? L("Filter saved workflows...", "Filtrar flujos de trabajo...")
-                      : L("Filter templates...", "Filtrar plantillas...")
+                      ? L("Filter saved workflows...")
+                      : L("Filter templates...")
                   }
                 />
               </div>
@@ -351,14 +346,8 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
               {filteredSaved.length === 0 ? (
                 <div className="hw-note">
                   {savedList.length === 0
-                    ? L(
-                        "No saved workflows yet. Click Save to library, or drag & drop any .loors.json directly onto the canvas.",
-                        "Aún no has guardado flujos de trabajo en tu biblioteca local. También puedes arrastrar y soltar un archivo .loors.json directamente sobre el canvas."
-                      )
-                    : L(
-                        "No saved workflows match your search.",
-                        "Ningún flujo de trabajo guardado coincide con tu búsqueda."
-                      )}
+                    ? L("No saved workflows yet. Click Save to library, or drag & drop any .loors.json directly onto the canvas.")
+                    : L("No saved workflows match your search.")}
                 </div>
               ) : (
                 filteredSaved.map((entry) => (
@@ -372,13 +361,13 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                       className="btn-secondary"
                       onClick={() => handleLoadFromLibrary(entry)}
                     >
-                      {L("Load", "Cargar")}
+                      {L("Load")}
                     </button>
                     <button
                       type="button"
                       className="icon-btn"
-                      title={L("Export to a file", "Exportar a un archivo")}
-                      aria-label={`${L("Export", "Exportar")} ${entry.name}`}
+                      title={L("Export to a file")}
+                      aria-label={`${L("Export")} ${entry.name}`}
                       disabled={exporting}
                       onClick={() => handleExportFromLibrary(entry)}
                     >
@@ -387,7 +376,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                     <button
                       type="button"
                       className="icon-btn danger"
-                      title={L("Delete workflow", "Eliminar flujo de trabajo")}
+                      title={L("Delete workflow")}
                       onClick={() => handleDeleteFromLibrary(entry)}
                     >
                       <Trash2 size={14} />
@@ -402,17 +391,14 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
             <div className="installed-list">
               {filteredTemplates.length === 0 ? (
                 <div className="hw-note">
-                  {L(
-                    "No templates match your search.",
-                    "Ninguna plantilla coincide con tu búsqueda."
-                  )}
+                  {L("No templates match your search.")}
                 </div>
               ) : (
                 filteredTemplates.map((tpl) => {
                   const { title, input, output } = tpl.copy[locale];
                   const openTemplate = () => {
                     loadTemplate(tpl.id);
-                    onNotice(L(`Template opened in a new tab · ${title}`, `Plantilla abierta en una pestaña nueva · ${title}`));
+                    onNotice(L("Template opened in a new tab · {title}", { title }));
                     onClose();
                   };
                   return (
@@ -420,15 +406,15 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                       <div className="installed-meta">
                         <div className="installed-name">{title}</div>
                         <dl className="io-template-details">
-                          <dt>{L("Setup", "Configuración")}</dt>
+                          <dt>{L("Setup")}</dt>
                           <dd>{input}</dd>
-                          <dt>{L("Output", "Resultado")}</dt>
+                          <dt>{L("Output")}</dt>
                           <dd>{output}</dd>
                         </dl>
                       </div>
                       <div className="io-template-actions">
                         <button type="button" className="btn-secondary" onClick={openTemplate}>
-                          {L("Use template", "Usar plantilla")}
+                          {L("Use template")}
                         </button>
                       </div>
                     </div>
@@ -442,14 +428,11 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <label className="field">
                 <span>
-                  {L("Import by pasting JSON directly", "Importar pegando JSON directamente")}
+                  {L("Import by pasting JSON directly")}
                 </span>
                 <textarea
                   rows={10}
-                  placeholder={L(
-                    'Paste .loors.json content here {"schemaVersion": 1, "name": "...", "nodes": [...], "edges": [...]}',
-                    'Pega aquí el contenido de un .loors.json {"schemaVersion": 1, "name": "...", "nodes": [...], "edges": [...]}'
-                  )}
+                  placeholder={L("Paste .loors.json content here {\"schemaVersion\": 1, \"name\": \"...\", \"nodes\": [...], \"edges\": [...]}")}
                   value={pasteJson}
                   onChange={(e) => setPasteJson(e.target.value)}
                 />
@@ -462,7 +445,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                   onClick={handleImportPaste}
                 >
                   <Upload size={14} />
-                  <span>{L("Import pasted JSON", "Importar JSON pegado")}</span>
+                  <span>{L("Import pasted JSON")}</span>
                 </button>
               </div>
             </div>

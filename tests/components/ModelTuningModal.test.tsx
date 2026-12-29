@@ -99,3 +99,20 @@ it("logs the end of a long error, where the cause is", () => {
   expect(reason.startsWith("exited")).toBe(true);
   expect(reason.endsWith("out of memory in <home>/m")).toBe(true);
 });
+
+it("does not offer the speech model to chat with", async () => {
+  const file = (name: string, is_projector = false) => ({ name, path: `/models/${name}`, size_mb: 1, is_projector });
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_model_profile") return { ...DEFAULT_PROFILE };
+    if (command === "scan_local_models") {
+      return [file("a-Q4_K_M.gguf"), file("b-Q4_K_M.gguf"), file("Qwen3-ASR-0.6B-Q8_0.gguf"), file("mmproj-Qwen3-ASR-0.6B-Q8_0.gguf", true)];
+    }
+    return null;
+  });
+  useGraphStore.getState().openTuningModal(null);
+  render(<ModelTuningModal />);
+  act(() => useGraphStore.getState().openTuningModal("/models/a-Q4_K_M.gguf"));
+  const picker = await screen.findByRole("combobox", { name: /^(model|modelo)$/i });
+  expect(picker.querySelectorAll("option")).toHaveLength(2);
+  expect(document.body.textContent).not.toContain("Qwen3-ASR");
+});

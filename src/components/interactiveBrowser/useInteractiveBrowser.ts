@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, listen } from "../../lib/bridge";
 import type { BrowserFrameEvent } from "../../types/graph";
 import { useI18n } from "../../i18n";
+import { translator } from "../../translations/translate.ts";
 export interface BrowserTabInfo {
   id: string;
   title: string;
@@ -53,7 +54,7 @@ function paneScaleFactor() {
 
 export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false }: Pick<InteractiveBrowserPaneProps, "sessionId" | "agentFrame" | "agentBusy">) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
 
   const [active, setActive] = useState(false);
   const [url, setUrl] = useState("");

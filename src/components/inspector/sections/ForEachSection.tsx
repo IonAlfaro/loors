@@ -2,6 +2,7 @@
 
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
+import { tr } from "../../../translations/translate.ts";
 
 export function ForEachSection({ ctx }: { ctx: InspectorCtx }) {
   const { locale, updateNodeConfig, cfg, node } = ctx;
@@ -9,7 +10,7 @@ export function ForEachSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{locale === "es" ? "Fuente de elementos (JSON array o líneas)" : "Items source (JSON array or lines)"}</span>
+              <span>{tr(locale, "Items source (JSON array or lines)")}</span>
               <input
                 type="text"
                 value={String(cfg.itemsSource ?? "{{agent_output}}")}
@@ -25,7 +26,7 @@ export function ForEachSection({ ctx }: { ctx: InspectorCtx }) {
             </label>
             <div className="u-grid-2">
               <label className="field">
-                <span>{locale === "es" ? "Modo de división" : "Split mode"}</span>
+                <span>{tr(locale, "Split mode")}</span>
                 <select
                   value={String(cfg.splitMode ?? "auto")}
                   onChange={(e) =>
@@ -38,7 +39,7 @@ export function ForEachSection({ ctx }: { ctx: InspectorCtx }) {
                 </select>
               </label>
               <label className="field">
-                <span>{locale === "es" ? "Máx. items (0 = todos)" : "Max items (0 = all)"}</span>
+                <span>{tr(locale, "Max items (0 = all)")}</span>
                 <input
                   type="number"
                   min="0"

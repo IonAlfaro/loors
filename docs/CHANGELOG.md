@@ -14,6 +14,7 @@ All notable changes to **Loors** are documented in this file.
 - Repeat Until can count again for each item of a For Each, so every item gets all of its retries.
 - An Output can end the run as incomplete, for the branch where the goal was not reached.
 - Any variable can be cut or padded: `{{stdout|tail=4000}}`, `{{memory|chars=4000}}`, `{{index:chapters|pad=3}}`. `{{index:<id>}}` is the position in a given For Each, also inside another one.
+- Dictation in Agent Mode and in the Workflow Designer: press the microphone, speak and press it again, and what you said is written in the message for you to check and send. It uses a speech model that runs on your machine (1 GB, downloaded the first time), in the language you speak, and does not touch the chat model you have loaded.
 - Downloading a vision model also downloads its projector (`mmproj`) when the repository has one, so it can see images without fetching a second file by hand. It shows as a download of its own.
 - The Create CSV step can separate with semicolons and write decimals with a comma, which is what Excel opens in columns in Spanish and most European languages.
 
@@ -21,7 +22,10 @@ All notable changes to **Loors** are documented in this file.
 
 - The earlier workflow templates are gone, and the canvas that opens with the app is the basic workflow. Workflows you saved are not affected.
 - In a workflow, an agent reads up to 20,000 characters of each tool result (it was 8,000), and of a longer one its start and its end, where build and test errors are.
+- The messages of a run (steps, log and errors) are all in English. Some were in Spanish whatever the language chosen. An agent with no system prompt of its own is told what it is in English too.
 - The status line above the composer shows the Loors logo, its blades lighting up in turn, and says "Working…" instead of repeating the "Thinking…" of the reasoning above it.
+
+- Custom nodes that call a web address follow the same rules as the HTTP Request node: a private or local address needs **Allow addresses on private networks** on the node (or `LOORS_HTTP_ALLOW_PRIVATE=1`), on redirects too, and answers are limited to 8 MiB.
 
 ### Fixed
 
@@ -30,6 +34,27 @@ All notable changes to **Loors** are documented in this file.
 - An agent that visits several pages sees the screenshot of each one. Before, all of them showed the last page, which also made every step slower.
 - A long answer of an agent without tools that reaches the output limit is continued and joined, instead of keeping only its last part.
 - An agent that answers nothing after its retries follows its `error` edge if it has one, like any other failure.
+- The run history no longer loses steps, or leaves a finished run as running, when another process writes to it at the same moment.
+- Two identical trigger events that arrive at the same time run the workflow once.
+- Updating llama.cpp keeps the installed version working until the new one is downloaded, checked and unpacked; a download that fails or arrives damaged no longer leaves you without a runtime.
+- The web panel recovers after losing the connection: a run that ended meanwhile no longer shows as running, and an approval requested meanwhile appears.
+- Memory File no longer replaces a file it cannot read, such as one with accents that is not saved as UTF-8, when adding to it: the step stops and says why.
+- A Telegram, Slack or email trigger that cannot receive messages (a wrong token or password, a server that is down) says so in the Studio and in `lastError` of `get_trigger_status`. The Telegram one waits longer between attempts instead of asking non-stop.
+- When a Telegram, Slack, Discord, Teams or webhook message, or an HTTP Request step, cannot be sent, the error no longer includes the address, which may carry a token.
+- Saving a workflow, a custom node or the list of servers no longer leaves the file cut short if the app closes halfway.
+- In a container, a run that was cut off by a restart is resumed. It used to stay as running for ever, because the new process has the same number as the old one.
+- Events waiting in the queue of a trigger are kept when the workflow is stopped or published again; they run when it starts.
+- An email that could not be handed over because the workflow was busy is accepted when it is sent again, instead of being taken for a duplicate.
+- The first time a Telegram trigger starts it skips every old message, not only the last 50, also when the connection fails at first.
+- Parallel Map in a workflow started by a trigger gives each attempt its number, its variant and its own limits.
+- Parallel branches with worktrees report the files they create and what they commit, not only their edits, and an approval lists the new files next to the diff.
+- A Git rollback that fails stops the run instead of going on with the changes in place.
+- An agent or custom prompt step with no model, or without the llama.cpp runtime it needs, fails (or takes its error exit) and says what is missing. With no model connected, the step answered with a made-up text and the run went on. Studio asks for the model of a custom prompt before running.
+- A new workflow no longer gets the name of another that is open or saved, which kept it from being saved.
+- A new custom node no longer replaces another with the same name, and one present in two folders is listed once.
+- A workflow edited while it is saved for the first time can be saved again.
+- Lists of files and search results given to the agent say when they were cut short.
+- Studio does less work for every log line of a run with large workflows open.
 - The Browser pane no longer shows the page cut off until the agent finishes: the page follows the size of the pane while the agent works, and a resize during another action is not lost.
 - Web pages of up to 8 MiB can be read (the limit was 2), and of a larger one the agent reads the first part instead of getting an error. Code in the page is no longer read as if it were text.
 - Adding rows to an Excel file with a date as the key column updates the row of that date instead of adding it again, and dates go in as dates in columns with a long or local date format.

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, isTauriDesktop } from "../lib/bridge";
+import { tr, type Locale } from "../translations/translate.ts";
 
 type Item = { id: string; relative: string };
 type Review = {
@@ -72,17 +73,17 @@ function FileTextView({ value, label }: { value: string; label: string }) {
   </section>;
 }
 
-function AbsentFileView({ label, spanish }: { label: string; spanish: boolean }) {
+function AbsentFileView({ label, locale }: { label: string; locale: Locale }) {
   return <section className="isolated-review-text">
     <strong>{label}</strong>
-    <p>{spanish ? "El archivo no existe." : "File does not exist."}</p>
+    <p>{tr(locale, "File does not exist.")}</p>
   </section>;
 }
 
 // Mount with a session-specific key. Results from a prior conversation
 // must never populate the current conversation's review card.
-export function IsolatedChangeReview({ sessionId, running, awaitingReview, spanish, onApplied, onContinue }: {
-  sessionId: string; running: boolean; awaitingReview: boolean; spanish: boolean;
+export function IsolatedChangeReview({ sessionId, running, awaitingReview, locale, onApplied, onContinue }: {
+  sessionId: string; running: boolean; awaitingReview: boolean; locale: Locale;
   onApplied: () => void; onContinue: () => void;
 }) {
   const [items, setItems] = useState<Item[]>([]);
@@ -131,7 +132,7 @@ export function IsolatedChangeReview({ sessionId, running, awaitingReview, spani
       const data = parseReview(await invoke<unknown>("read_isolated_change_review", { sessionId, id: item.id }), item);
       if (mounted.current) setReview(data);
     } catch {
-      if (mounted.current) setError(spanish ? "No se pudo cargar la propuesta." : "Unable to load proposal.");
+      if (mounted.current) setError(tr(locale, "Unable to load proposal."));
     } finally { inFlight.current = false; if (mounted.current) setBusy(false); }
   }
   async function decide(apply: boolean) {
@@ -141,9 +142,7 @@ export function IsolatedChangeReview({ sessionId, running, awaitingReview, spani
       await invoke(apply ? "apply_isolated_change_review" : "reject_isolated_change_review", { sessionId, id: selected.id });
       if (mounted.current && apply) onApplied();
     } catch {
-      if (mounted.current) setError(spanish
-        ? "La operación no se completó. Comprueba el archivo y las copias de recuperación antes de reintentar."
-        : "Operation not completed. Check the file and recovery backups before retrying.");
+      if (mounted.current) setError(tr(locale, "Operation not completed. Check the file and recovery backups before retrying."));
     } finally {
       inFlight.current = false;
       if (mounted.current) {
@@ -154,49 +153,47 @@ export function IsolatedChangeReview({ sessionId, running, awaitingReview, spani
 
   if (!isTauriDesktop() || running || (!items.length && !error && !awaitingReview)) return null;
   return <div className="permission-card isolated-change-review">
-    <div className="permission-head"><strong>{spanish ? "Cambios aislados pendientes" : "Pending isolated changes"}</strong></div>
-    <p>{spanish ? "Revisa cada archivo. Las propuestas caducan y no se aplican automáticamente." : "Review each file. Proposals expire and are never applied automatically."}</p>
+    <div className="permission-head"><strong>{tr(locale, "Pending isolated changes")}</strong></div>
+    <p>{tr(locale, "Review each file. Proposals expire and are never applied automatically.")}</p>
     <div className="isolated-review-list">
       {items.map(item => <button key={item.id} type="button" className="btn-secondary"
         disabled={busy} aria-pressed={selected?.id === item.id} onClick={() => void inspect(item)}>{item.relative}</button>)}
     </div>
     {error && <p role="alert">{error}</p>}
     {awaitingReview && !items.length && verifiedList && !busy && <>
-      <p>{spanish
-        ? "No quedan propuestas pendientes. Algunas pueden haber caducado o no haberse aplicado. El agente debe comprobar los archivos antes de continuar."
-        : "No pending proposals remain. Some may have expired or failed to apply. The agent must verify the files before continuing."}</p>
-      <button type="button" className="btn-primary" onClick={onContinue}>{spanish ? "Continuar con el agente" : "Continue with agent"}</button>
+      <p>{tr(locale, "No pending proposals remain. Some may have expired or failed to apply. The agent must verify the files before continuing.")}</p>
+      <button type="button" className="btn-primary" onClick={onContinue}>{tr(locale, "Continue with agent")}</button>
     </>}
-    {awaitingReview && !verifiedList && !busy && <p role="status">{spanish ? "Comprobando propuestas pendientes…" : "Checking pending proposals…"}</p>}
+    {awaitingReview && !verifiedList && !busy && <p role="status">{tr(locale, "Checking pending proposals…")}</p>}
     {selected && <div>
       <strong>{selected.relative}</strong>
       {review && <>
-        <p><strong>{review.operation === "create" ? (spanish ? "Crear archivo" : "Create file")
-          : review.operation === "delete" ? (spanish ? "Eliminar archivo" : "Delete file")
-          : (spanish ? "Modificar archivo" : "Modify file")}</strong></p>
+        <p><strong>{review.operation === "create" ? (tr(locale, "Create file"))
+          : review.operation === "delete" ? (tr(locale, "Delete file"))
+          : (tr(locale, "Modify file"))}</strong></p>
         <div className="isolated-review-hashes">
-          <div>Original: {review.before_absent ? (spanish ? "Ausente" : "Absent") :
+          <div>Original: {review.before_absent ? (tr(locale, "Absent")) :
             <>{review.before_bytes} B <code>{review.before_sha256}</code></>}</div>
-          <div>{spanish ? "Resultado" : "Result"}: {review.after_absent ? (spanish ? "Ausente" : "Absent") :
+          <div>{tr(locale, "Result")}: {review.after_absent ? (tr(locale, "Absent")) :
             <>{review.after_bytes} B <code>{review.after_sha256}</code></>}</div>
         </div>
         {review.reviewable
           ? <div className="isolated-review-columns">
-              {review.before_absent ? <AbsentFileView label={spanish ? "Antes" : "Before"} spanish={spanish} /> :
-                <FileTextView value={review.before ?? ""} label={spanish ? "Antes" : "Before"} />}
-              {review.after_absent ? <AbsentFileView label={spanish ? "Después" : "After"} spanish={spanish} /> :
-                <FileTextView value={review.after ?? ""} label={spanish ? "Después" : "After"} />}
+              {review.before_absent ? <AbsentFileView label={tr(locale, "Before")} locale={locale} /> :
+                <FileTextView value={review.before ?? ""} label={tr(locale, "Before")} />}
+              {review.after_absent ? <AbsentFileView label={tr(locale, "After")} locale={locale} /> :
+                <FileTextView value={review.after ?? ""} label={tr(locale, "After")} />}
             </div>
-          : <p>{spanish ? "No se puede revisar todo el contenido de forma segura. Solo se permite rechazar." : "Full safe text review is unavailable. Only rejection is allowed."}</p>}
+          : <p>{tr(locale, "Full safe text review is unavailable. Only rejection is allowed.")}</p>}
       </>}
       <div className="permission-actions">
         <button type="button" className="btn-primary" disabled={busy || !review?.reviewable}
           onClick={() => void decide(true)}>{review?.operation === "delete"
-            ? (spanish ? "Eliminar con confirmación" : "Delete with confirmation")
-            : review?.operation === "create" ? (spanish ? "Crear con confirmación" : "Create with confirmation")
-            : (spanish ? "Aplicar con confirmación" : "Apply with confirmation")}</button>
+            ? (tr(locale, "Delete with confirmation"))
+            : review?.operation === "create" ? (tr(locale, "Create with confirmation"))
+            : (tr(locale, "Apply with confirmation"))}</button>
         <button type="button" className="btn-secondary" disabled={busy} onClick={() => void decide(false)}>
-          {spanish ? "Rechazar" : "Reject"}</button>
+          {tr(locale, "Reject")}</button>
       </div>
     </div>}
   </div>;

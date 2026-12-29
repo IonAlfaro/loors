@@ -13,6 +13,7 @@ import { TurnRecap } from "./TurnRecap";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 import { TurnStatus } from "./TurnStatus";
 import { Reveal, useFollowScroll } from "../../lib/motion";
+import { tr } from "../../translations/translate.ts";
 
 export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const { locale, session, error, setError, gpuBusyPrompt, setGpuBusyPrompt, copiedId, expandedThinking, expandedTools, turnOutcomes, savedShots, showJumpToLatest, setShowJumpToLatest, modelLoadProgress, runningTurns, isCurrentRunning, refreshWorkspaceDiff, permissionReq, feedRef, stickToBottomRef, activeSessionIdRef, sendTurn, handlePermission, retryUserMessage, assistantCopy, assistantUndo, assistantToggleThinking, assistantToggleTool, fileOpener } = ctx;
@@ -41,15 +42,13 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
 
               <IsolatedChangeReview key={`review:${session.id}`} sessionId={session.id} running={isCurrentRunning}
                 awaitingReview={Boolean(session.messages[session.messages.length - 1]?.toolCalls?.some(call => call.status === "pending_review"))}
-                spanish={locale === "es"} onApplied={() => {
+                locale={locale} onApplied={() => {
                   void refreshWorkspaceDiff(session.id, session.workspace);
                 }} onContinue={() => {
                   if (activeSessionIdRef.current !== session.id || runningTurns.current.has(session.id)) return;
                   // Preserve queued messages; continuation is a separate
                   // explicit instruction. The backend supplies the receipt.
-                  void sendTurn(session.executionCheckpoint ? "/resume" : (locale === "es"
-                    ? "Continúa tras revisar las propuestas aisladas. Comprueba el estado actual de los archivos."
-                    : "Continue after isolated review. Verify the current state of the files."), false, []);
+                  void sendTurn(session.executionCheckpoint ? "/resume" : (tr(locale, "Continue after isolated review. Verify the current state of the files.")), false, []);
                 }} />
 
               {/* Interactive Permission Approval Card */}
@@ -63,7 +62,7 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 <div className="permission-card" style={{ borderColor: "color-mix(in srgb, var(--accent) 50%, transparent)" }}>
                   <div className="permission-head">
                     <Zap size={16} className="u-accent-fg" />
-                    <span>{locale === "es" ? "Un arnés está usando el modelo local ahora mismo. Los modelos en la nube no esperan: elige uno para chatear a la vez." : "A harness is using the local model right now. Cloud models don't wait: pick one to chat at the same time."}</span>
+                    <span>{tr(locale, "A harness is using the local model right now. Cloud models don't wait: pick one to chat at the same time.")}</span>
                   </div>
                   <div className="permission-actions">
                     <button
@@ -71,32 +70,32 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       className="btn-primary"
                       onClick={() => void sendTurn(gpuBusyPrompt, true)}
                     >
-                      {locale === "es" ? "Detener el arnés y enviar ahora" : "Stop the harness and send now"}
+                      {tr(locale, "Stop the harness and send now")}
                     </button>
                     <button
                       type="button"
                       className="btn-secondary"
                       onClick={() => setGpuBusyPrompt(null)}
                     >
-                      {locale === "es" ? "Esperar" : "Wait"}
+                      {tr(locale, "Wait")}
                     </button>
                   </div>
                 </div>
               )}
 
               {error && (
-                <Notice onDismiss={() => setError(null)} dismissLabel={locale === "es" ? "Descartar error" : "Dismiss error"}>{error}</Notice>
+                <Notice onDismiss={() => setError(null)} dismissLabel={tr(locale, "Dismiss error")}>{error}</Notice>
               )}
               {!isCurrentRunning && turnOutcomes[session.id] && turnOutcomes[session.id].status !== "completed" && (
                 <div className="agent-turn-status" role="status">
                   <strong>{({
-                    needs_input: locale === "es" ? "Necesita información" : "Input required",
-                    blocked: locale === "es" ? "Ejecución bloqueada" : "Blocked",
-                    incomplete: locale === "es" ? "Trabajo incompleto" : "Incomplete work",
-                    unverified: locale === "es" ? "Sin verificar" : "Not verified",
-                    cancelled: locale === "es" ? "Cancelado" : "Cancelled",
-                    step_limit: locale === "es" ? "Límite de iteraciones" : "Iteration limit",
-                    error: locale === "es" ? "Error de ejecución" : "Execution error",
+                    needs_input: tr(locale, "Input required"),
+                    blocked: tr(locale, "Blocked"),
+                    incomplete: tr(locale, "Incomplete work"),
+                    unverified: tr(locale, "Not verified"),
+                    cancelled: tr(locale, "Cancelled"),
+                    step_limit: tr(locale, "Iteration limit"),
+                    error: tr(locale, "Execution error"),
                   } as Record<string, string>)[turnOutcomes[session.id].status] ?? turnOutcomes[session.id].status}</strong>
                   {turnOutcomes[session.id].summary && <span>{turnOutcomes[session.id].summary}</span>}
                 </div>
@@ -107,7 +106,7 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
 
           <div className={`agent-jump-latest${showJumpToLatest ? " is-shown" : ""}`} inert={!showJumpToLatest || undefined}>
             <button type="button" className="btn-secondary btn-xs" onClick={followFeed}>
-              <ArrowDown size={14} /> {locale === "es" ? "Ir al último mensaje" : "Jump to latest"}
+              <ArrowDown size={14} /> {tr(locale, "Jump to latest")}
             </button>
           </div>
           <TurnStatus ctx={ctx} />

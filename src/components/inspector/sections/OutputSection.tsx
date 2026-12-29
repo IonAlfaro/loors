@@ -7,7 +7,7 @@ export function OutputSection({ ctx }: { ctx: InspectorCtx }) {
   return (
     <>
           <label className="field">
-            <span>{L("Output label", "Etiqueta de salida")}</span>
+            <span>{L("Output label")}</span>
             <input
               type="text"
               value={String(cfg.label ?? "")}
@@ -24,7 +24,7 @@ export function OutputSection({ ctx }: { ctx: InspectorCtx }) {
                 updateNodeConfig(node.id, { result: e.target.checked ? "incomplete" : "" })
               }
             />
-            <span>{L("The goal was not reached: end the run as incomplete", "No se logró el objetivo: terminar la ejecución como incompleta")}</span>
+            <span>{L("The goal was not reached: end the run as incomplete")}</span>
           </label>
     </>
   );

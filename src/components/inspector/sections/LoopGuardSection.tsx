@@ -3,6 +3,7 @@
 import { useGraphStore } from "../../../store/useGraphStore";
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
+import { tr } from "../../../translations/translate.ts";
 
 export function LoopGuardSection({ ctx }: { ctx: InspectorCtx }) {
   const { locale, L, updateNodeConfig, cfg, node } = ctx;
@@ -13,9 +14,7 @@ export function LoopGuardSection({ ctx }: { ctx: InspectorCtx }) {
           <>
             <label className="field">
               <span>
-                {locale === "es"
-                  ? "Máximo de iteraciones (0 = Continuo / Sin límite)"
-                  : "Max iterations (0 = Continuous / Unlimited)"}
+                {tr(locale, "Max iterations (0 = Continuous / Unlimited)")}
               </span>
               <div className="u-row-6 u-items-center">
                 <input
@@ -47,12 +46,12 @@ export function LoopGuardSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             </label>
             <label className="field">
-              <span>{L("Count again for each item of", "Contar de nuevo en cada elemento de")}</span>
+              <span>{L("Count again for each item of")}</span>
               <select
                 value={String(cfg.resetEach ?? "")}
                 onChange={(e) => updateNodeConfig(node.id, { resetEach: e.target.value })}
               >
-                <option value="">{L("Never: one count for the whole run", "Nunca: una sola cuenta en toda la ejecución")}</option>
+                <option value="">{L("Never: one count for the whole run")}</option>
                 {iterators.map((n) => (
                   <option key={n.id} value={n.id}>{n.data.title}</option>
                 ))}
@@ -60,9 +59,7 @@ export function LoopGuardSection({ ctx }: { ctx: InspectorCtx }) {
             </label>
             <label className="field">
               <span>
-                {locale === "es"
-                  ? "Plantilla de feedback al reintentar"
-                  : "Retry feedback template"}
+                {tr(locale, "Retry feedback template")}
               </span>
               <textarea
                 rows={4}
@@ -82,14 +79,14 @@ export function LoopGuardSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Stop when scores stall (number of scores, 0 = off)", "Parar si las puntuaciones se estancan (nº de puntuaciones, 0 = no)")}</span>
+              <span>{L("Stop when scores stall (number of scores, 0 = off)")}</span>
               <input type="number" min={0} max={1000} value={Number(cfg.stagnationWindow ?? 0)}
                 onChange={(e) => updateNodeConfig(node.id, { stagnationWindow: Math.max(0, Number(e.target.value)) })} />
-              <small>{L("Compares the last scores written by Verifiers with the best before them. Wire the 'stalled' port to a Human Gate or an Output; with nothing wired the run ends.", "Compara las últimas puntuaciones de los Verifiers con la mejor anterior. Conecta el puerto 'stalled' a un Human Gate o un Output; sin conectar, el run termina.")}</small>
+              <small>{L("Compares the last scores written by Verifiers with the best before them. Wire the 'stalled' port to a Human Gate or an Output; with nothing wired the run ends.")}</small>
             </label>
             {Number(cfg.stagnationWindow ?? 0) > 0 && (
               <label className="field">
-                <span>{L("Improvement that counts", "Mejora mínima que cuenta")}</span>
+                <span>{L("Improvement that counts")}</span>
                 <input type="number" step="0.01" min={0} value={Number(cfg.minImprovement ?? 0)}
                   onChange={(e) => updateNodeConfig(node.id, { minImprovement: Math.max(0, Number(e.target.value)) })} />
               </label>

@@ -161,7 +161,7 @@ where
         let filename = self.filename;
         self.report(
             "starting",
-            format!("Conectando con Hugging Face para descargar {filename}..."),
+            format!("Connecting to Hugging Face to download {filename}..."),
             0,
             None,
             Some(0.0),

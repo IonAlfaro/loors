@@ -91,7 +91,7 @@ pub(in crate::tools) async fn ensure_portable_browser() -> Result<PathBuf, Strin
         .await
         .map_err(|e| format!("Could not query Chrome for Testing: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("Error HTTP consultando Chrome for Testing: {e}"))?;
+        .map_err(|e| format!("HTTP error while asking for Chrome for Testing: {e}"))?;
     let meta: Value =
         serde_json::from_str(&super::super::web::bounded_web_text(meta_response).await?)
             .map_err(|e| format!("Invalid Chrome metadata: {e}"))?;
@@ -123,7 +123,7 @@ pub(in crate::tools) async fn ensure_portable_browser() -> Result<PathBuf, Strin
         .await
         .map_err(|e| format!("Could not download chrome-headless-shell: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("Error HTTP descargando chrome-headless-shell: {e}"))?;
+        .map_err(|e| format!("HTTP error while downloading chrome-headless-shell: {e}"))?;
 
     const MAX_ZIP: usize = 256 * 1024 * 1024;
     let mut bytes = Vec::new();

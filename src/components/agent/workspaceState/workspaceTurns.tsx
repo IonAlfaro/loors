@@ -7,6 +7,7 @@ import { makeSessionId, summarizeSession } from "../agentHelpers";
 import { BG_NOTICE_MARKER, MAX_BG_WAKE_UPS, useBackgroundTasks } from "../backgroundTasks";
 import type { AgentWorkspaceCore } from "./workspaceCore";
 import type { AgentWorkspaceSessions } from "./workspaceSessions";
+import { tr } from "../../../translations/translate.ts";
 
 export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspaceSessions) {
   const {
@@ -126,7 +127,7 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
     }
 
     const titleFallback =
-      attachmentsToSend[0]?.split(/[\\/]/).pop() ?? (locale === "es" ? "Archivo adjunto" : "Attachment");
+      attachmentsToSend[0]?.split(/[\\/]/).pop() ?? (tr(locale, "Attachment"));
     const userMsg: AgentChatMessage = {
       id: `u-${Date.now()}`,
       role: "user",

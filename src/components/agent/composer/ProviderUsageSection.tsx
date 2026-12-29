@@ -1,6 +1,7 @@
 import { AlertTriangle, ExternalLink } from "lucide-react";
 import type { CloudProviderConfig } from "../../../types/graph";
 import { RATE_LIMITS_FRESH_MS, formatResetIn, resetInSeconds, usageToday, type ProviderUsage } from "./providerUsage";
+import { tr, type Locale } from "../../../translations/translate.ts";
 
 const PLAN_KIND = "chatgpt_plan";
 const PLAN_USAGE_URL = "https://chatgpt.com/settings/usage";
@@ -11,12 +12,12 @@ function compact(n: number): string {
   return String(n);
 }
 
-function LimitBar({ label, remaining, limit, reset, es }: {
+function LimitBar({ label, remaining, limit, reset, locale }: {
   label: string;
   remaining?: number | null;
   limit?: number | null;
   reset?: string | null;
-  es: boolean;
+  locale: Locale;
 }) {
   if (remaining == null && limit == null) return null;
   const pct = remaining != null && limit ? Math.max(0, Math.min(100, (remaining / limit) * 100)) : null;
@@ -27,7 +28,7 @@ function LimitBar({ label, remaining, limit, reset, es }: {
         <span className="cs-readout tabular-nums">
           {remaining != null ? compact(remaining) : "—"}
           {limit != null && ` / ${compact(limit)}`}
-          {es ? " restantes" : " left"}
+          {tr(locale, " left")}
         </span>
       </div>
       {pct != null && (
@@ -48,9 +49,8 @@ function LimitBar({ label, remaining, limit, reset, es }: {
 export function ProviderUsageSection({ usage, provider, locale }: {
   usage: ProviderUsage | undefined;
   provider: CloudProviderConfig | undefined;
-  locale: string;
+  locale: Locale;
 }) {
-  const es = locale === "es";
   const plan = provider?.kind === PLAN_KIND;
   const today = usageToday(usage);
   const limits = usage?.rateLimits;
@@ -59,46 +59,42 @@ export function ProviderUsageSection({ usage, provider, locale }: {
   const name = provider?.name ?? usage?.providerId ?? "";
   return (
     <section className="cs-section usage-section">
-      <div className="cs-section-label">{es ? `Uso de ${name}` : `${name} usage`}</div>
+      <div className="cs-section-label">{tr(locale, "{name} usage", { name })}</div>
       {reached && (
         <div className="usage-alert" role="status">
           <AlertTriangle size={14} aria-hidden="true" />
           <span>
-            {es ? "Se alcanzó un límite " : "A limit was reached "}
-            {new Date(reached.atMs).toLocaleTimeString(es ? "es" : "en", { hour: "2-digit", minute: "2-digit" })}
+            {tr(locale, "A limit was reached ")}
+            {new Date(reached.atMs).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}
             {". "}
             {plan
-              ? es ? "El agente seguirá cuando el plan lo permita." : "The agent can continue once the plan allows it."
-              : es ? "Espera a que se recargue o revisa tu cuenta." : "Wait for it to refill or check your account."}
+              ? tr(locale, "The agent can continue once the plan allows it.")
+              : tr(locale, "Wait for it to refill or check your account.")}
           </span>
         </div>
       )}
       <div className="usage-today tabular-nums">
         <span className="cs-usage-num">{compact(today.inputTokens + today.outputTokens)}</span>
-        <span className="cs-usage-max">{es ? "tokens hoy" : "tokens today"}</span>
+        <span className="cs-usage-max">{tr(locale, "tokens today")}</span>
         <span className="cs-desc">
-          {es
-            ? `${compact(today.inputTokens)} entrada · ${compact(today.outputTokens)} salida · ${today.requests} peticiones`
-            : `${compact(today.inputTokens)} in · ${compact(today.outputTokens)} out · ${today.requests} requests`}
+          {tr(locale, "{inputTokens} in · {outputTokens} out · {requests} requests", { inputTokens: compact(today.inputTokens), outputTokens: compact(today.outputTokens), requests: today.requests })}
         </span>
       </div>
       {freshLimits && (
         <>
-          <LimitBar es={es} label={es ? "Peticiones por minuto" : "Requests per minute"}
-            remaining={freshLimits.requestsRemaining} limit={freshLimits.requestsLimit} reset={formatResetIn(resetInSeconds(freshLimits.requestsReset, freshLimits.readAtMs), es)} />
-          <LimitBar es={es} label={es ? "Tokens por minuto" : "Tokens per minute"}
-            remaining={freshLimits.tokensRemaining} limit={freshLimits.tokensLimit} reset={formatResetIn(resetInSeconds(freshLimits.tokensReset, freshLimits.readAtMs), es)} />
+          <LimitBar locale={locale} label={tr(locale, "Requests per minute")}
+            remaining={freshLimits.requestsRemaining} limit={freshLimits.requestsLimit} reset={formatResetIn(resetInSeconds(freshLimits.requestsReset, freshLimits.readAtMs), locale)} />
+          <LimitBar locale={locale} label={tr(locale, "Tokens per minute")}
+            remaining={freshLimits.tokensRemaining} limit={freshLimits.tokensLimit} reset={formatResetIn(resetInSeconds(freshLimits.tokensReset, freshLimits.readAtMs), locale)} />
         </>
       )}
       {plan && (
         <div className="cs-row">
           <span className="cs-desc">
-            {es
-              ? "ChatGPT no informa a las apps de cuánto plan queda."
-              : "ChatGPT does not tell apps how much of the plan is left."}
+            {tr(locale, "ChatGPT does not tell apps how much of the plan is left.")}
           </span>
           <a className="usage-link" href={PLAN_USAGE_URL} target="_blank" rel="noreferrer">
-            {es ? "Ver en ChatGPT" : "Open in ChatGPT"}
+            {tr(locale, "Open in ChatGPT")}
             <ExternalLink size={12} aria-hidden="true" />
           </a>
         </div>

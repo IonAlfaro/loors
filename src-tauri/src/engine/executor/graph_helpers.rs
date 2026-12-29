@@ -118,7 +118,7 @@ pub(super) fn validate_graph_connections(
             ));
         }
         if (source.ends_with("_ref") || target.ends_with("_ref")) && source != target {
-            return Err(format!("Puertos incompatibles: {source} → {target}"));
+            return Err(format!("Incompatible ports: {source} → {target}"));
         }
         if !source.ends_with("_ref") && !flow_outputs.insert((edge.source.as_str(), source)) {
             return Err(format!(

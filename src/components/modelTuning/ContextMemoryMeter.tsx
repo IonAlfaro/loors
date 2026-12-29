@@ -40,7 +40,7 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
     <div className="ctx-mem" data-fit={fit}>
       <div className="ctx-mem-head tabular-nums">
         <span className="ctx-mem-total">{approximate ? "≤" : "≈"} {fmtGib(totalGib)} GiB</span>
-        {budgetGib > 0 && <span className="ctx-mem-split">{L("of", "de")} {fmtGib(budgetGib)} GiB RAM</span>}
+        {budgetGib > 0 && <span className="ctx-mem-split">{L("of")} {fmtGib(budgetGib)} GiB RAM</span>}
       </div>
       {budgetGib > 0 && (
         <div className="ctx-mem-track" role="img" aria-label={`${fmtGib(totalGib)} GiB / ${fmtGib(budgetGib)} GiB`}>
@@ -49,23 +49,20 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
         </div>
       )}
       <div className="ctx-mem-legend tabular-nums">
-        <span><i className="ctx-mem-dot is-weights" />{L("Model", "Modelo")} {fmtGib(weightsGb)} GiB</span>
-        <span><i className="ctx-mem-dot is-cache" />{L("Context cache", "Caché de contexto")} {fmtGib(cacheGib)} GiB</span>
-        {freeVramGb != null && <span className="ctx-mem-legend-end">{sharedGpuMemory ? L("Shared GPU memory free", "Memoria GPU compartida libre") : L("GPU free", "GPU libre")} {fmtGib(freeVramGb)} GiB</span>}
+        <span><i className="ctx-mem-dot is-weights" />{L("Model")} {fmtGib(weightsGb)} GiB</span>
+        <span><i className="ctx-mem-dot is-cache" />{L("Context cache")} {fmtGib(cacheGib)} GiB</span>
+        {freeVramGb != null && <span className="ctx-mem-legend-end">{sharedGpuMemory ? L("Shared GPU memory free") : L("GPU free")} {fmtGib(freeVramGb)} GiB</span>}
       </div>
       {approximate && (
         <p className="context-hint">
-          {L(
-            "Loors has no exact layout for this model (a new architecture, or one with an MTP head), so the context cost is an upper bound taken from its attention layout; the real cache may be smaller.",
-            "Loors no tiene un esquema exacto para este modelo (arquitectura nueva o con cabeza MTP), así que el coste del contexto es un máximo calculado con su capa de atención; el real puede ser menor.",
-          )}
+          {L("Loors has no exact layout for this model (a new architecture, or one with an MTP head), so the context cost is an upper bound taken from its attention layout; the real cache may be smaller.")}
         </p>
       )}
       {fit !== "ok" && budgetGib > 0 && (
         <p className="ctx-mem-warn" role="status">
           {fit === "over"
-            ? L("This will not fit in RAM alone. Lower the context, use a lighter cache, or offload to the GPU.", "No cabrá solo en RAM. Baja el contexto, usa una caché más ligera o descarga capas a la GPU.")
-            : L("Little room left for the system and other apps.", "Queda poco margen para el sistema y otras aplicaciones.")}
+            ? L("This will not fit in RAM alone. Lower the context, use a lighter cache, or offload to the GPU.")
+            : L("Little room left for the system and other apps.")}
         </p>
       )}
     </div>

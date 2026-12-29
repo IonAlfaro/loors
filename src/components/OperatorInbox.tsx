@@ -4,6 +4,7 @@ import { ModalBackdrop } from "./ModalBackdrop";
 import { GateForm } from "./HumanGateModal";
 import { getServerToken, invoke } from "../lib/bridge";
 import { useI18n } from "../i18n";
+import { translator } from "../translations/translate.ts";
 
 export interface PendingGate {
   request_id: string;
@@ -36,7 +37,7 @@ const resolveHere = (decision: object) => invoke("resolve_human_gate", { decisio
 
 export function GateCard({ gate, onDone, resolve = resolveHere }: { gate: PendingGate; onDone: () => void; resolve?: (decision: object) => Promise<unknown> }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [data, setData] = useState<Record<string, unknown>>({ ...(gate.form_initial ?? {}) });
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
@@ -65,22 +66,22 @@ export function GateCard({ gate, onDone, resolve = resolveHere }: { gate: Pendin
     <div className="hw-note inbox-card">
       <strong>
         <ShieldAlert size={14} /> {gate.node_title} · #{gate.iteration}
-        {gate.sla_stage === "escalated" ? ` · ${L("escalated", "escalado")}` : ""}
+        {gate.sla_stage === "escalated" ? ` · ${L("escalated")}` : ""}
       </strong>
       <p style={{ whiteSpace: "pre-wrap" }}>{gate.message}</p>
       {gate.git_diff?.trim() && <pre className="diff-viewer">{gate.git_diff}</pre>}
       {hasForm && <GateForm schema={gate.form_schema!} data={data} onChange={setData} />}
-      {gate.four_eyes && <small>{L("Four eyes: whoever started this run cannot decide it.", "Cuatro ojos: quien lanzó este run no puede decidirlo.")}</small>}
+      {gate.four_eyes && <small>{L("Four eyes: whoever started this run cannot decide it.")}</small>}
       <textarea
         rows={2}
-        placeholder={L("Reason (optional, for rejecting)", "Motivo (opcional, al rechazar)")}
+        placeholder={L("Reason (optional, for rejecting)")}
         value={feedback}
         onChange={(e) => setFeedback(e.target.value)}
       />
       {error && <div className="hw-error">{error}</div>}
       <div className="inbox-actions">
-        <button type="button" className="btn-primary" disabled={busy} onClick={() => void decide(true)}>{L("Approve", "Aprobar")}</button>
-        <button type="button" className="btn-secondary" disabled={busy} onClick={() => void decide(false)}>{L("Reject", "Rechazar")}</button>
+        <button type="button" className="btn-primary" disabled={busy} onClick={() => void decide(true)}>{L("Approve")}</button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={() => void decide(false)}>{L("Reject")}</button>
       </div>
     </div>
   );
@@ -88,7 +89,7 @@ export function GateCard({ gate, onDone, resolve = resolveHere }: { gate: Pendin
 
 function LaunchCard({ item, onLaunched }: { item: Published; onLaunched: () => void }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [data, setData] = useState<Record<string, unknown>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,10 +116,10 @@ function LaunchCard({ item, onLaunched }: { item: Published; onLaunched: () => v
       {item.description && <p>{item.description}</p>}
       {item.inputSchema && <GateForm schema={item.inputSchema} data={data} onChange={setData} />}
       {error && <div className="hw-error">{error}</div>}
-      {started && <small>{L("Started", "Lanzado")}: {started}</small>}
+      {started && <small>{L("Started")}: {started}</small>}
       <div className="inbox-actions">
         <button type="button" className="btn-primary" disabled={busy} onClick={() => void launch()}>
-          <Play size={14} /> {L("Run", "Ejecutar")}
+          <Play size={14} /> {L("Run")}
         </button>
       </div>
     </div>
@@ -147,7 +148,7 @@ async function download(runId: string, name: string) {
 
 function RunFiles({ runId }: { runId: string }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [files, setFiles] = useState<ArtifactFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -162,9 +163,9 @@ function RunFiles({ runId }: { runId: string }) {
 
   return (
     <div className="inbox-files">
-      <button type="button" className="btn-secondary" onClick={() => void toggle()}>{L("Files", "Archivos")}</button>
+      <button type="button" className="btn-secondary" onClick={() => void toggle()}>{L("Files")}</button>
       {error && <span className="hw-error">{error}</span>}
-      {files && files.length === 0 && <small>{L("No files kept.", "Sin archivos.")}</small>}
+      {files && files.length === 0 && <small>{L("No files kept.")}</small>}
       {files?.map((f) => (
         <button
           type="button"
@@ -181,7 +182,7 @@ function RunFiles({ runId }: { runId: string }) {
 
 export function OperatorInbox({ onClose, embedded = false, onSignOut }: { onClose: () => void; embedded?: boolean; onSignOut?: () => void }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [gates, setGates] = useState<PendingGate[]>([]);
   const [published, setPublished] = useState<Published[]>([]);
   const [runs, setRuns] = useState<RunRow[]>([]);
@@ -210,40 +211,40 @@ export function OperatorInbox({ onClose, embedded = false, onSignOut }: { onClos
   }, [refresh]);
 
   const Shell = ({ children }: { children: React.ReactNode }) =>
-    embedded ? <div className="inbox-page">{children}</div> : <ModalBackdrop label={L("Inbox", "Bandeja")} onClose={onClose}>{children}</ModalBackdrop>;
+    embedded ? <div className="inbox-page">{children}</div> : <ModalBackdrop label={L("Inbox")} onClose={onClose}>{children}</ModalBackdrop>;
   return (
     <Shell>
       <div className="modal-card modal-wide inbox-modal">
         <div className="modal-header">
           <div className="modal-title">
-            <Inbox size={18} /> <span>{L("Inbox", "Bandeja")}</span>
+            <Inbox size={18} /> <span>{L("Inbox")}</span>
           </div>
-          <button type="button" className="icon-btn" aria-label={L("Refresh", "Actualizar")} onClick={() => void refresh()}>
+          <button type="button" className="icon-btn" aria-label={L("Refresh")} onClick={() => void refresh()}>
             <RefreshCw size={16} />
           </button>
           {embedded ? (
-            onSignOut && <button type="button" className="btn-secondary" onClick={onSignOut}>{L("Sign out", "Salir")}</button>
+            onSignOut && <button type="button" className="btn-secondary" onClick={onSignOut}>{L("Sign out")}</button>
           ) : (
-            <button type="button" className="icon-btn" aria-label={L("Close", "Cerrar")} onClick={onClose}>
+            <button type="button" className="icon-btn" aria-label={L("Close")} onClick={onClose}>
               <X size={16} />
             </button>
           )}
         </div>
         <div className="modal-body">
           {error && <div className="hw-error">{error}</div>}
-          <h4>{L("Waiting for your decision", "Esperan tu decisión")} ({gates.length})</h4>
-          {!loaded && <div className="hw-note">{L("Loading…", "Cargando…")}</div>}
-          {loaded && gates.length === 0 && <div className="hw-note">{L("Nothing is waiting.", "No hay nada pendiente.")}</div>}
+          <h4>{L("Waiting for your decision")} ({gates.length})</h4>
+          {!loaded && <div className="hw-note">{L("Loading…")}</div>}
+          {loaded && gates.length === 0 && <div className="hw-note">{L("Nothing is waiting.")}</div>}
           {gates.map((gate) => (
             <GateCard key={gate.request_id} gate={gate} onDone={() => void refresh()} />
           ))}
-          <h4>{L("Start something", "Lanzar")}</h4>
-          {loaded && published.length === 0 && <div className="hw-note">{L("No workflows have been published for you.", "No hay flujos publicados para ti.")}</div>}
+          <h4>{L("Start something")}</h4>
+          {loaded && published.length === 0 && <div className="hw-note">{L("No workflows have been published for you.")}</div>}
           {published.map((item) => (
             <LaunchCard key={item.name} item={item} onLaunched={() => void refresh()} />
           ))}
-          <h4>{L("Recent runs", "Runs recientes")}</h4>
-          {loaded && runs.length === 0 && <div className="hw-note">{L("No runs yet.", "Aún no hay runs.")}</div>}
+          <h4>{L("Recent runs")}</h4>
+          {loaded && runs.length === 0 && <div className="hw-note">{L("No runs yet.")}</div>}
           {runs.map((run) => (
             <div className="inbox-run" key={run.runId}>
               <span>{run.workflowName}</span>

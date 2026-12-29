@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke, isTauriDesktop } from "../lib/bridge";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { ModalBackdrop } from "./ModalBackdrop";
+import { tr, type Locale, type Text } from "../translations/translate.ts";
 
 type RecoveryInventory = {
   valid: number;
@@ -157,47 +158,47 @@ function parseRecoveryBatchReview(value: unknown, groupId: string): RecoveryBatc
   }
   return { groupId, fingerprint, ...parsed };
 }
-function recoveryBatchMessage(status: string, spanish: boolean): string {
-  const messages: Record<string, [string, string]> = {
-    ready_for_recheck: ["Plan verificado. Requiere nueva comprobación y confirmación nativa.", "Plan verified. Recheck and native confirmation required."],
-    already_restored: ["Ya restaurado y verificado.", "Already restored and verified."],
-    replacement_present: ["Pendiente de restaurar.", "Pending restoration."],
-    original_intact: ["Estado original presente, sin prueba de reversión.", "Original state present, reversal not proven."],
-    incomplete_group: ["Faltan registros del lote.", "Batch records are missing."],
-    incomplete_inventory: ["Inventario incompleto o ilegible.", "Inventory incomplete or unreadable."],
-    ambiguous_group: ["Lote ambiguo o duplicado.", "Ambiguous or duplicate batch."],
-    needs_review: ["Conflicto: requiere revisión manual.", "Conflict: manual review required."],
-    project_mismatch: ["Proyecto incorrecto.", "Wrong project."],
-    unavailable: ["No disponible.", "Unavailable."],
-    plan_changed: ["El plan ha cambiado. Comprueba el lote otra vez.", "Plan changed. Check the batch again."],
-    capacity_unavailable: ["No hay capacidad suficiente para los registros inversos.", "Insufficient capacity for inverse records."],
-    cancelled: ["Operación cancelada.", "Operation cancelled."],
-    restored: ["Restaurado.", "Restored."],
-    partial: ["Restauración parcial. Comprueba el lote antes de reanudar.", "Partial restoration. Check the batch before resuming."],
-    stopped: ["Restauración detenida. Revisa los registros.", "Restoration stopped. Review records."],
-    not_attempted: ["No ejecutado.", "Not attempted."],
-    unverified_failure: ["Fallo no verificado. Requiere revisión.", "Unverified failure. Review required."],
+function recoveryBatchMessage(status: string, locale: Locale): string {
+  const messages: Record<string, Text> = {
+    ready_for_recheck: "Plan verified. Recheck and native confirmation required.",
+    already_restored: "Already restored and verified.",
+    replacement_present: "Pending restoration.",
+    original_intact: "Original state present, reversal not proven.",
+    incomplete_group: "Batch records are missing.",
+    incomplete_inventory: "Inventory incomplete or unreadable.",
+    ambiguous_group: "Ambiguous or duplicate batch.",
+    needs_review: "Conflict: manual review required.",
+    project_mismatch: "Wrong project.",
+    unavailable: "Unavailable.",
+    plan_changed: "Plan changed. Check the batch again.",
+    capacity_unavailable: "Insufficient capacity for inverse records.",
+    cancelled: "Operation cancelled.",
+    restored: "Restored.",
+    partial: "Partial restoration. Check the batch before resuming.",
+    stopped: "Restoration stopped. Review records.",
+    not_attempted: "Not attempted.",
+    unverified_failure: "Unverified failure. Review required.",
   };
-  return messages[status]?.[spanish ? 0 : 1] ?? status;
+  return status in messages ? tr(locale, messages[status]) : status;
 }
 
 type RecoveryFileState = "original_intact" | "replacement_present" | "needs_review" | "project_mismatch" | "unavailable" | "restored" | "cancelled" | "discarded" | "exported";
 
-function recoveryFileMessage(state: RecoveryFileState, spanish: boolean): string {
+function recoveryFileMessage(state: RecoveryFileState, locale: Locale): string {
   switch (state) {
-    case "original_intact": return spanish ? "El estado original coincide con el registro." : "The original state matches the record.";
-    case "replacement_present": return spanish ? "El estado actual coincide con el cambio registrado." : "The current state matches the recorded change.";
-    case "needs_review": return spanish ? "No se puede verificar la identidad, los datos o los metadatos. No se realizará una restauración directa." : "Identity, contents or metadata could not be verified. Direct recovery is blocked.";
-    case "project_mismatch": return spanish ? "La carpeta seleccionada no corresponde al proyecto del registro." : "The selected folder does not match the recorded project.";
-    case "unavailable": return spanish ? "No se puede leer o verificar el archivo actual." : "The current file cannot be read or verified.";
-    case "restored": return spanish ? "Cambio deshecho. Se conserva un nuevo registro cifrado." : "Change undone. A new encrypted recovery record is retained.";
-    case "cancelled": return spanish ? "Operación cancelada." : "Operation cancelled.";
-    case "discarded": return spanish ? "Copia de recuperación eliminada." : "Recovery backup deleted.";
-    case "exported": return spanish ? "Copia original exportada sin cifrar. El proyecto y el registro cifrado se conservan." : "Original copy exported unencrypted. Project and encrypted record retained.";
+    case "original_intact": return tr(locale, "The original state matches the record.");
+    case "replacement_present": return tr(locale, "The current state matches the recorded change.");
+    case "needs_review": return tr(locale, "Identity, contents or metadata could not be verified. Direct recovery is blocked.");
+    case "project_mismatch": return tr(locale, "The selected folder does not match the recorded project.");
+    case "unavailable": return tr(locale, "The current file cannot be read or verified.");
+    case "restored": return tr(locale, "Change undone. A new encrypted recovery record is retained.");
+    case "cancelled": return tr(locale, "Operation cancelled.");
+    case "discarded": return tr(locale, "Recovery backup deleted.");
+    case "exported": return tr(locale, "Original copy exported unencrypted. Project and encrypted record retained.");
   }
 }
 
-function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () => void }) {
+function RecoveryReview({ locale, onClose }: { locale: Locale; onClose: () => void }) {
   const [listing, setListing] = useState<ReturnType<typeof parseRecoveryListing> | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -308,59 +309,49 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
   }, [refresh]);
 
   return (
-    <ModalBackdrop label={spanish ? "Registros de recuperación" : "Recovery records"} onClose={checking || batchBusy ? undefined : onClose}>
+    <ModalBackdrop label={tr(locale, "Recovery records")} onClose={checking || batchBusy ? undefined : onClose}>
       <div className="modal-card" style={{ maxWidth: 720, width: "min(720px, 94vw)" }}>
         <div className="modal-header">
-          <strong>{spanish ? "Revisión de recuperación" : "Recovery review"}</strong>
+          <strong>{tr(locale, "Recovery review")}</strong>
         </div>
         <div className="modal-body" style={{ maxHeight: "60vh", overflowY: "auto" }}>
-          <p>{spanish
-            ? "Selecciona el proyecto original para comprobar un cambio. Puedes deshacer creaciones, modificaciones y eliminaciones verificadas con confirmación nativa. Los conflictos no se sobrescriben; si existe una copia original, puedes exportarla."
-            : "Select the original project to verify a change. Verified creations, replacements and deletions can be undone with native confirmation. Conflicts are not overwritten; original copies can be exported when available."}</p>
-          {loading && <p role="status">{spanish ? "Comprobando registros…" : "Checking records…"}</p>}
-          {failed && <p role="alert">{spanish ? "No se pudieron leer los registros." : "Could not read recovery records."}</p>}
-          {notice && <p role="status">{recoveryFileMessage(notice, spanish)}</p>}
-          {listing && <p>{spanish
-            ? `${listing.inventory.valid + listing.inventory.unreadable} de 1024 registros · ${(listing.inventory.stored_bytes / 1048576).toFixed(2)} MiB de 128 MiB · ${listing.inventory.unbound} sin identidad verificada`
-            : `${listing.inventory.valid + listing.inventory.unreadable} of 1024 records · ${(listing.inventory.stored_bytes / 1048576).toFixed(2)} MiB of 128 MiB · ${listing.inventory.unbound} without verified identity`}</p>}
-          {listing?.entries.some(entry => entry.group !== null) && <p>{spanish
-            ? "Los registros agrupados pertenecen a una misma revisión del agente. Pueden faltar propuestas rechazadas, fallidas o registros descartados. Comprueba cada archivo antes de deshacerlo."
-            : "Grouped records belong to the same agent review. Rejected or failed proposals and discarded records may be missing. Verify each file before undoing it."}</p>}
+          <p>{tr(locale, "Select the original project to verify a change. Verified creations, replacements and deletions can be undone with native confirmation. Conflicts are not overwritten; original copies can be exported when available.")}</p>
+          {loading && <p role="status">{tr(locale, "Checking records…")}</p>}
+          {failed && <p role="alert">{tr(locale, "Could not read recovery records.")}</p>}
+          {notice && <p role="status">{recoveryFileMessage(notice, locale)}</p>}
+          {listing && <p>{tr(locale, "{value} of 1024 records · {value2} MiB of 128 MiB · {unbound} without verified identity", { value: listing.inventory.valid + listing.inventory.unreadable, value2: (listing.inventory.stored_bytes / 1048576).toFixed(2), unbound: listing.inventory.unbound })}</p>}
+          {listing?.entries.some(entry => entry.group !== null) && <p>{tr(locale, "Grouped records belong to the same agent review. Rejected or failed proposals and discarded records may be missing. Verify each file before undoing it.")}</p>}
           {groupIds.length > 0 && (
-            <section aria-label={spanish ? "Restauración de lotes" : "Batch restoration"} style={{ display: "grid", gap: 8, marginBlock: 12 }}>
-              <strong>{spanish ? "Restaurar o reanudar un lote" : "Restore or resume a batch"}</strong>
-              <p>{spanish
-                ? "Se verificará todo el lote. Las operaciones no son atómicas: un fallo puede dejar una restauración parcial."
-                : "The entire batch will be checked. Operations are not atomic: a failure may leave a partial restoration."}</p>
+            <section aria-label={tr(locale, "Batch restoration")} style={{ display: "grid", gap: 8, marginBlock: 12 }}>
+              <strong>{tr(locale, "Restore or resume a batch")}</strong>
+              <p>{tr(locale, "The entire batch will be checked. Operations are not atomic: a failure may leave a partial restoration.")}</p>
               {groupIds.map(groupId => (
                 <button key={groupId} type="button" className="btn-secondary" style={{ overflowWrap: "anywhere" }}
                   disabled={loading || checking !== null || batchBusy !== null} onClick={() => void reviewBatch(groupId)}>
-                  {spanish ? "Comprobar lote" : "Check batch"} · {groupId}
+                  {tr(locale, "Check batch")} · {groupId}
                 </button>
               ))}
             </section>
           )}
           {batchBusy && <p role="status">{batchBusy === "inspect"
-            ? (spanish ? "Comprobando lote…" : "Checking batch…")
-            : (spanish ? "Confirmación y restauración en curso…" : "Confirmation and restoration in progress…")}</p>}
-          {batchError && <p role="alert">{spanish
-            ? "No se pudo verificar el resultado del lote. Actualiza los registros antes de volver a intentarlo."
-            : "Could not verify the batch outcome. Refresh records before retrying."}</p>}
+            ? (tr(locale, "Checking batch…"))
+            : (tr(locale, "Confirmation and restoration in progress…"))}</p>}
+          {batchError && <p role="alert">{tr(locale, "Could not verify the batch outcome. Refresh records before retrying.")}</p>}
           {(batchReview || batchOutcome) && (
             <section style={{ border: "1px solid var(--border-strong)", padding: 12, borderRadius: 6, overflowWrap: "anywhere" }}>
-              <strong>{batchReview ? (spanish ? "Plan de reversión" : "Reversal plan") : (spanish ? "Resultado del lote" : "Batch result")}</strong>
-              <p role="status">{recoveryBatchMessage((batchReview ?? batchOutcome)!.status, spanish)}</p>
+              <strong>{batchReview ? (tr(locale, "Reversal plan")) : (tr(locale, "Batch result"))}</strong>
+              <p role="status">{recoveryBatchMessage((batchReview ?? batchOutcome)!.status, locale)}</p>
               <ol style={{ paddingInlineStart: 20 }}>
                 {(batchReview ?? batchOutcome)!.steps.map(step => (
                   <li key={step.id} style={{ marginBlock: 8 }}>
                     <strong>{step.relative}</strong>
-                    <div>{step.inverse === "create" ? (spanish ? "Recuperar archivo" : "Recreate file")
-                      : step.inverse === "delete" ? (spanish ? "Deshacer creación" : "Undo creation")
-                      : (spanish ? "Restaurar contenido" : "Restore contents")} · {recoveryBatchMessage(step.status, spanish)}</div>
+                    <div>{step.inverse === "create" ? (tr(locale, "Recreate file"))
+                      : step.inverse === "delete" ? (tr(locale, "Undo creation"))
+                      : (tr(locale, "Restore contents"))} · {recoveryBatchMessage(step.status, locale)}</div>
                     {batchReview && <details>
                       <summary>SHA-256</summary>
-                      <div>{spanish ? "Actual" : "Current"}: <code>{step.current_sha256 ?? (spanish ? "Ausente" : "Absent")}</code></div>
-                      <div>{spanish ? "Resultado" : "Result"}: <code>{step.restored_sha256 ?? (spanish ? "Ausente" : "Absent")}</code></div>
+                      <div>{tr(locale, "Current")}: <code>{step.current_sha256 ?? (tr(locale, "Absent"))}</code></div>
+                      <div>{tr(locale, "Result")}: <code>{step.restored_sha256 ?? (tr(locale, "Absent"))}</code></div>
                     </details>}
                   </li>
                 ))}
@@ -369,51 +360,51 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                 <button type="button" className="btn-primary" disabled={loading || checking !== null || batchBusy !== null}
                   onClick={() => void restoreBatch()}>
                   {batchReview.steps.some(step => step.status === "already_restored")
-                    ? (spanish ? "Reanudar con confirmación" : "Resume with confirmation")
-                    : (spanish ? "Restaurar lote con confirmación" : "Restore batch with confirmation")}
+                    ? (tr(locale, "Resume with confirmation"))
+                    : (tr(locale, "Restore batch with confirmation"))}
                 </button>
               )}
             </section>
           )}
-          {listing?.inventory.capacity_reached && <p role="alert">{spanish ? "Almacenamiento de recuperación lleno. Revisa los registros antes de aplicar cambios." : "Recovery storage is full. Review records before applying changes."}</p>}
-          {listing?.inventory.incomplete && <p role="alert">{spanish ? "Listado incompleto. Pueden existir más registros." : "Incomplete listing. More records may exist."}</p>}
+          {listing?.inventory.capacity_reached && <p role="alert">{tr(locale, "Recovery storage is full. Review records before applying changes.")}</p>}
+          {listing?.inventory.incomplete && <p role="alert">{tr(locale, "Incomplete listing. More records may exist.")}</p>}
           {listing && listing.entries.length === 0 && !listing.inventory.incomplete && (
-            <p>{spanish ? "No hay registros." : "No recovery records found."}</p>
+            <p>{tr(locale, "No recovery records found.")}</p>
           )}
           {listing && listing.entries.length > 0 && (
             <ul style={{ listStyle: "none", padding: 0, display: "grid", gap: 8 }}>
               {listing.entries.map((entry) => (
                 <li key={entry.id} style={{ border: "1px solid var(--border-strong)", borderRadius: 6, padding: 10, overflowWrap: "anywhere" }}>
-                  <strong>{entry.relative ?? (spanish ? "Registro ilegible" : "Unreadable record")}</strong>
+                  <strong>{entry.relative ?? (tr(locale, "Unreadable record"))}</strong>
                   <div style={{ color: "var(--muted)", fontSize: 12 }}>{entry.id}</div>
                   {entry.group && <div style={{ color: "var(--muted)", fontSize: 12 }}>
-                    {spanish ? "Lote" : "Batch"}: <code>{entry.group.id}</code>
-                    {" · "}{spanish ? "Decisión" : "Decision"} {entry.group.ordinal}/{entry.group.proposed}
-                    {!entry.identity_bound && (spanish ? " · Registro provisional o antiguo" : " · Pending or legacy record")}
+                    {tr(locale, "Batch")}: <code>{entry.group.id}</code>
+                    {" · "}{tr(locale, "Decision")} {entry.group.ordinal}/{entry.group.proposed}
+                    {!entry.identity_bound && (tr(locale, " · Pending or legacy record"))}
                   </div>}
                   <div>{entry.status === "unverified"
-                    ? (entry.operation === "create" ? (spanish ? "Creación" : "Creation")
-                      : entry.operation === "delete" ? (spanish ? "Eliminación" : "Deletion")
-                      : (spanish ? "Modificación" : "Replacement")) + " · " +
-                      (entry.identity_bound ? (spanish ? "Pendiente de comprobar" : "Not checked")
-                        : (spanish ? "Sin identidad verificable" : "No verified identity"))
-                    : (spanish ? "No se puede validar o leer" : "Cannot validate or read")}</div>
+                    ? (entry.operation === "create" ? (tr(locale, "Creation"))
+                      : entry.operation === "delete" ? (tr(locale, "Deletion"))
+                      : (tr(locale, "Replacement"))) + " · " +
+                      (entry.identity_bound ? (tr(locale, "Not checked"))
+                        : (tr(locale, "No verified identity")))
+                    : (tr(locale, "Cannot validate or read"))}</div>
                   {entry.status === "unverified" && (
                     <button type="button" className="btn-secondary" style={{ marginTop: 8 }} disabled={checking !== null || loading || batchBusy !== null}
                       onClick={() => void inspectRecord(entry.id)}>
                       {checking === entry.id && action === "inspect"
-                        ? (spanish ? "Comprobando…" : "Checking…")
-                        : (spanish ? "Comprobar archivo" : "Check file")}
+                        ? (tr(locale, "Checking…"))
+                        : (tr(locale, "Check file"))}
                     </button>
                   )}
                   {entry.identity_bound && (results[entry.id] === "replacement_present" || (checking === entry.id && action === "restore")) && (
                     <button type="button" className="btn-secondary" style={{ marginTop: 8, marginInlineStart: 8 }}
                       disabled={checking !== null || loading || batchBusy !== null} onClick={() => void inspectRecord(entry.id, "restore")}>
                       {checking === entry.id && action === "restore"
-                        ? (spanish ? "Restaurando…" : "Restoring…")
-                        : entry.operation === "create" ? (spanish ? "Deshacer creación" : "Undo creation")
-                        : entry.operation === "delete" ? (spanish ? "Recuperar archivo" : "Recover deleted file")
-                        : (spanish ? "Restaurar original" : "Restore original")}
+                        ? (tr(locale, "Restoring…"))
+                        : entry.operation === "create" ? (tr(locale, "Undo creation"))
+                        : entry.operation === "delete" ? (tr(locale, "Recover deleted file"))
+                        : (tr(locale, "Restore original"))}
                     </button>
                   )}
                   {entry.status === "unverified" && (
@@ -425,22 +416,22 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
                     <button type="button" className="btn-secondary" style={{ marginTop: 8, marginInlineStart: 8 }}
                       disabled={checking !== null || loading || batchBusy !== null} onClick={() => void inspectRecord(entry.id, "discard")}>
                       {checking === entry.id && action === "discard"
-                        ? (spanish ? "Eliminando…" : "Deleting…")
-                        : (spanish ? "Eliminar copia" : "Delete backup")}
+                        ? (tr(locale, "Deleting…"))
+                        : (tr(locale, "Delete backup"))}
                     </button>
                   )}
                   {entry.status === "unverified" && entry.has_original && (
                     <button type="button" className="btn-secondary" style={{ marginTop: 8, marginInlineStart: 8 }}
                       disabled={checking !== null || loading || batchBusy !== null} onClick={() => void inspectRecord(entry.id, "export")}>
                       {checking === entry.id && action === "export"
-                        ? (spanish ? "Exportando…" : "Exporting…")
-                        : (spanish ? "Exportar copia original" : "Export original copy")}
+                        ? (tr(locale, "Exporting…"))
+                        : (tr(locale, "Export original copy"))}
                     </button>
                   )}
                   {results[entry.id] && (
                     <p role="status">{results[entry.id] === "error"
-                      ? (spanish ? "No se pudo completar la operación. Los registros se conservan." : "The operation could not be completed. Records are retained.")
-                      : recoveryFileMessage(results[entry.id] as RecoveryFileState, spanish)}</p>
+                      ? (tr(locale, "The operation could not be completed. Records are retained."))
+                      : recoveryFileMessage(results[entry.id] as RecoveryFileState, locale)}</p>
                   )}
                 </li>
               ))}
@@ -449,16 +440,16 @@ function RecoveryReview({ spanish, onClose }: { spanish: boolean; onClose: () =>
         </div>
         <div className="modal-footer">
           <button type="button" className="btn-secondary" disabled={loading || checking !== null || batchBusy !== null} onClick={() => { setBatchReview(null); setBatchOutcome(null); setBatchError(false); setRefresh((n) => n + 1); }}>
-            {spanish ? "Actualizar" : "Refresh"}
+            {tr(locale, "Refresh")}
           </button>
-          <button type="button" className="btn-primary" disabled={checking !== null || batchBusy !== null} onClick={onClose}>{spanish ? "Cerrar" : "Close"}</button>
+          <button type="button" className="btn-primary" disabled={checking !== null || batchBusy !== null} onClick={onClose}>{tr(locale, "Close")}</button>
         </div>
       </div>
     </ModalBackdrop>
   );
 }
 
-export function RecoveryNotice({ spanish }: { spanish: boolean }) {
+export function RecoveryNotice({ locale }: { locale: Locale }) {
   const [inventory, setInventory] = useState<RecoveryInventory | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -491,35 +482,31 @@ export function RecoveryNotice({ spanish }: { spanish: boolean }) {
   }
 
   return (
-    <section className="appcontainer-recovery-notice" aria-label={spanish ? "Recuperación de archivos" : "File recovery"}>
+    <section className="appcontainer-recovery-notice" aria-label={tr(locale, "File recovery")}>
       <AlertTriangle size={16} aria-hidden="true" />
       <div className="appcontainer-recovery-copy" role="status" aria-live="polite">
-        <strong>{spanish ? "Registros de recuperación de archivos" : "File recovery records"}</strong>
+        <strong>{tr(locale, "File recovery records")}</strong>
         {inventory && (
           <span>
-            {spanish
-              ? `${inventory.valid} válidos · ${inventory.unreadable} ilegibles`
-              : `${inventory.valid} valid · ${inventory.unreadable} unreadable`}
+            {tr(locale, "{valid} valid · {unreadable} unreadable", { valid: inventory.valid, unreadable: inventory.unreadable })}
           </span>
         )}
-        {inventory?.capacity_reached && <span>{spanish ? "Almacenamiento de recuperación lleno." : "Recovery storage is full."}</span>}
+        {inventory?.capacity_reached && <span>{tr(locale, "Recovery storage is full.")}</span>}
         {(failed || inventory?.incomplete) && (
-          <span>{spanish ? "La comprobación no se ha completado." : "The scan could not be completed."}</span>
+          <span>{tr(locale, "The scan could not be completed.")}</span>
         )}
         <span>
-          {spanish
-            ? "Los registros se conservan hasta que puedan revisarse."
-            : "Records are retained until they can be reviewed."}
+          {tr(locale, "Records are retained until they can be reviewed.")}
         </span>
       </div>
       <button type="button" className="btn-secondary" disabled={loading} onClick={() => setRefresh((n) => n + 1)}>
         <RefreshCw size={14} aria-hidden="true" />
-        {loading ? (spanish ? "Comprobando…" : "Checking…") : (spanish ? "Volver a comprobar" : "Check again")}
+        {loading ? (tr(locale, "Checking…")) : (tr(locale, "Check again"))}
       </button>
       <button type="button" className="btn-secondary" onClick={() => setReviewOpen(true)}>
-        {spanish ? "Revisar registros" : "Review records"}
+        {tr(locale, "Review records")}
       </button>
-      {reviewOpen && <RecoveryReview spanish={spanish} onClose={() => {
+      {reviewOpen && <RecoveryReview locale={locale} onClose={() => {
         setReviewOpen(false);
         setRefresh((n) => n + 1);
       }} />}

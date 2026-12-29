@@ -4,9 +4,13 @@ import { checkHeadlessHealth, invoke, listen, ignoreFailure} from "../../lib/bri
 import { useTheme } from "../../lib/theme";
 import type { SettingsTab } from "../../components/SettingsModal";
 import { type UpdateCheckResult } from "../../components/UpdateModal";
+import { snapshotActiveTab } from "../../store/harnessRunState";
+import { resyncRuns } from "../../store/runResync";
+import { useTriggerProblems } from "./useTriggerProblems";
 import { BOOT_REJECTED_DRAFTS, useGraphStore } from "../../store/useGraphStore";
 import { useI18n } from "../../i18n";
 import { isResourceKind, type EngineEvent, type ModelLoadProgressEvent, type RuntimeStatusSnapshot } from "../../types/graph";
+import { tr } from "../../translations/translate.ts";
 
 /** Workflows keep the colour their connections were created with: draw it with the current palette. */
 const EDGE_STROKES: Record<string, string> = {
@@ -147,9 +151,7 @@ export function useStudioCore() {
   useEffect(() => {
     if (BOOT_REJECTED_DRAFTS.length === 0) return;
     const first = BOOT_REJECTED_DRAFTS[0];
-    setBanner(locale === "es"
-      ? `El flujo de trabajo «${first.name}» está mal formado y no se ha cargado: ${first.reason}`
-      : `The workflow "${first.name}" is malformed and was not loaded: ${first.reason}`);
+    setBanner(tr(locale, "The workflow \"{name}\" is malformed and was not loaded: {reason}", { name: first.name, reason: first.reason }));
     BOOT_REJECTED_DRAFTS.length = 0;
   }, [locale, setBanner]);
   useEffect(() => {
@@ -190,6 +192,15 @@ export function useStudioCore() {
     window.addEventListener("loors:quick-add-after", onQuickAddAfter);
     return () => window.removeEventListener("loors:quick-add-after", onQuickAddAfter);
   }, [screenToFlowPosition]);
+
+  // Read again when a new workflow may be about to start and when one is saved.
+  useEffect(() => {
+    invoke<{ name: string }[]>("list_saved_workflows")
+      .then((saved) => useGraphStore.setState({ savedWorkflowNames: saved.map((entry) => entry.name) }))
+      .catch(() => {});
+  }, [launcherOpen, ioOpen, savedLibraryName]);
+
+  useTriggerProblems(triggerArmed, (workflowName, reason) => setBanner(tr(locale, "The trigger of \"{workflowName}\" is not receiving anything: {reason}", { workflowName, reason })));
 
   useEffect(() => {
     invoke<RuntimeStatusSnapshot>("get_runtime_status")
@@ -324,6 +335,36 @@ export function useStudioCore() {
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+    let again: number | undefined;
+    const resync = () => {
+      const tabs = () => {
+        const state = useGraphStore.getState();
+        return state.harnessTabs.map((tab) => tab.id === state.activeHarnessTabId ? snapshotActiveTab(state) : tab);
+      };
+      void resyncRuns(tabs, invoke, applyEngineEvent).catch(ignoreFailure("checking the runs after a reconnection"));
+    };
+    listen("loors://events-missed", () => {
+      if (cancelled) return;
+      resync();
+      // The history is written a moment after the event: a run that has just ended may still say "running".
+      window.clearTimeout(again);
+      again = window.setTimeout(resync, 5000);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      window.clearTimeout(again);
+      unlisten?.();
+    };
+  }, [applyEngineEvent]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
     let clearTimer: ReturnType<typeof setTimeout> | undefined;
     listen<ModelLoadProgressEvent>("loors://model-load-progress", (event) => {
       if (cancelled) return;
@@ -413,7 +454,7 @@ export function useStudioCore() {
           type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15,
         }),
         label: retryLabel
-          ? (connected || showEdgeLabels ? (locale === "es" ? "Reintentar" : "Retry") : undefined)
+          ? (connected || showEdgeLabels ? (tr(locale, "Retry")) : undefined)
           : edge.label,
         className: connected
           ? [edge.className, "is-connected-to-selection"].filter(Boolean).join(" ")

@@ -10,7 +10,7 @@ export function LlmJudgeSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("Review criteria", "Criterios de revisión")}</span>
+              <span>{L("Review criteria")}</span>
               <textarea
                 rows={4}
                 value={String(cfg.rubric ?? "")}
@@ -21,10 +21,10 @@ export function LlmJudgeSection({ ctx }: { ctx: InspectorCtx }) {
             </label>
             {branches}
             <details key={node.id} className="inspector-disclosure">
-              <summary>{L("Advanced settings", "Ajustes avanzados")}</summary>
+              <summary>{L("Advanced settings")}</summary>
               <div className="inspector-advanced-fields">
                 <label className="field">
-                  <span>{L("Only accept pass or fail", "Aceptar únicamente pass o fail")}</span>
+                  <span>{L("Only accept pass or fail")}</span>
                   <input
                     type="checkbox"
                     checked={cfg.strictVerdict !== false}

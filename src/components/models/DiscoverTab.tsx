@@ -1,10 +1,11 @@
 ﻿import {  } from "../ModalBackdrop";
 import { Fragment } from "react";
 import { Check, Download, Heart, Pause, Play, Search, X } from "lucide-react";
-import { isDownloadInFlight, parseGgufMetadata } from "../../types/graph";
+import { isDownloadInFlight, isSpeechModel, parseGgufMetadata } from "../../types/graph";
 import { HF_SORT_OPTIONS, formatBytes, formatCount, getExecutionFit } from "./modelsHelpers";
 import type { HfSortMode } from "./modelsHelpers";
 import type { ModelsModalState } from "./useModelsModalState";
+import { tr } from "../../translations/translate.ts";
 
 export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
   const {
@@ -48,20 +49,18 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                       if (e.key === "Enter") void runSearch(query);
                     }}
                     placeholder={
-                      locale === "es"
-                        ? "Buscar modelos GGUF en Hugging Face..."
-                        : "Search GGUF models on Hugging Face..."
+                      tr(locale, "Search GGUF models on Hugging Face...")
                     }
                   />
                 </div>
-                <select className="cloud-field-input hf-sort-select" aria-label={locale === "es" ? "Orden de resultados" : "Sort results"}
+                <select className="cloud-field-input hf-sort-select" aria-label={tr(locale, "Sort results")}
                   value={sortBy} onChange={(event) => {
                     const next = event.target.value as HfSortMode;
                     setSortBy(next);
                     void runSearch(query, next);
                   }}>
                   {HF_SORT_OPTIONS.map((option) => (
-                    <option key={option.id} value={option.id}>{locale === "es" ? option.labelEs : option.labelEn}</option>
+                    <option key={option.id} value={option.id}>{tr(locale, option.label)}</option>
                   ))}
                 </select>
                 <button
@@ -73,12 +72,8 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                   <Search size={14} />
                   <span>
                     {searching
-                      ? locale === "es"
-                        ? "Buscando…"
-                        : "Searching…"
-                      : locale === "es"
-                        ? "Buscar en HF"
-                        : "Search HF"}
+                      ? tr(locale, "Searching…")
+                      : tr(locale, "Search HF")}
                   </span>
                 </button>
               </div>
@@ -86,23 +81,17 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
               <div className="hf-split-pane">
                 <div className="hf-repos-col">
                   <div className="hf-pane-title">
-                    {locale === "es"
-                      ? `Repositorios · ${repos.length}`
-                      : `Repositories · ${repos.length}`}
+                    {tr(locale, "Repositories · {count}", { count: repos.length })}
                   </div>
                   <div className="hf-repos-list">
                     {searching && (
                       <div className="hw-note">
-                        {locale === "es"
-                          ? "Consultando Hugging Face…"
-                          : "Querying Hugging Face…"}
+                        {tr(locale, "Querying Hugging Face…")}
                       </div>
                     )}
                     {!searching && repos.length === 0 && (
                       <div className="hw-note">
-                        {locale === "es"
-                          ? "Busca arriba un modelo para ver sus cuantizaciones GGUF."
-                          : "Search for a model above to inspect its GGUF quantizations."}
+                        {tr(locale, "Search for a model above to inspect its GGUF quantizations.")}
                       </div>
                     )}
                     {repos.map((repo) => {
@@ -128,7 +117,7 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                   <div className="hf-quants-head">
                     <div>
                       <div className="hf-pane-title">
-                        {locale === "es" ? "Archivos GGUF" : "GGUF files"}
+                        {tr(locale, "GGUF files")}
                       </div>
                       {selectedRepo && (
                         <div className="hf-selected-repo-id truncate-text" title={selectedRepo}>{selectedRepo}</div>
@@ -138,11 +127,9 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                       <input
                         type="text"
                         className="hf-quant-filter"
-                        aria-label={locale === "es" ? "Filtrar archivos" : "Filter files"}
+                        aria-label={tr(locale, "Filter files")}
                         placeholder={
-                          locale === "es"
-                            ? "Filtrar Q4_K_M, Q8_0..."
-                            : "Filter Q4_K_M, Q8_0..."
+                          tr(locale, "Filter Q4_K_M, Q8_0...")
                         }
                         value={quantFilter}
                         onChange={(e) => setQuantFilter(e.target.value)}
@@ -153,21 +140,15 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                   <div className="hf-quants-list">
                     {!selectedRepo ? (
                       <div className="hw-note">
-                        {locale === "es"
-                          ? "Selecciona un repositorio a la izquierda para inspeccionar todas sus cuantizaciones y tamaños."
-                          : "Select a repository on the left to inspect all its quantizations and sizes."}
+                        {tr(locale, "Select a repository on the left to inspect all its quantizations and sizes.")}
                       </div>
                     ) : loadingFiles ? (
                       <div className="hw-note">
-                        {locale === "es"
-                          ? "Cargando árbol de cuantizaciones GGUF…"
-                          : "Loading GGUF quantization tree…"}
+                        {tr(locale, "Loading GGUF quantization tree…")}
                       </div>
                     ) : filteredRepoFiles.length === 0 ? (
                       <div className="hw-note">
-                        {locale === "es"
-                          ? "No se encontraron archivos `.gguf` con ese filtro en este repositorio."
-                          : "No `.gguf` files matched that filter in this repository."}
+                        {tr(locale, "No `.gguf` files matched that filter in this repository.")}
                       </div>
                     ) : (
                       [...hfFileGroups.variants, ...hfFileGroups.projectors].map((f, index) => {
@@ -190,8 +171,8 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                             {(index === 0 || index === hfFileGroups.variants.length) && (
                               <h4 className="hf-file-section-label">
                                 {meta.isMmproj
-                                  ? (locale === "es" ? "Proyectores de visión · mmproj" : "Vision projectors · mmproj")
-                                  : (locale === "es" ? "Variantes del modelo" : "Model variants")}
+                                  ? (tr(locale, "Vision projectors · mmproj"))
+                                  : (tr(locale, "Model variants"))}
                               </h4>
                             )}
                           <div className="hf-file-row">
@@ -199,11 +180,11 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                               <div className="hf-file-meta">
                                 <code>{meta.quant}</code>
                                 <span className="truncate-text" title={meta.quantQuality}>
-                                  {meta.isMmproj ? (locale === "es" ? "Proyector" : "Projector") : meta.quantQuality}
+                                  {meta.isMmproj ? (tr(locale, "Projector")) : meta.quantQuality}
                                 </span>
-                                {meta.recommended && <span className="hf-file-recommended">{locale === "es" ? "Recomendado" : "Recommended"}</span>}
+                                {meta.recommended && <span className="hf-file-recommended">{tr(locale, "Recommended")}</span>}
                               </div>
-                              <div className="hf-file-name truncate-text" title={f.filename}>{f.filename.split("/").pop()?.replace(/-00001-of-\d{5}(?=\.gguf$)/i, "")}{/-00001-of-\d{5}\.gguf$/i.test(f.filename) && ` · ${Number(f.filename.match(/-of-(\d{5})\.gguf$/i)?.[1])} ${locale === "es" ? "fragmentos" : "shards"}`}</div>
+                              <div className="hf-file-name truncate-text" title={f.filename}>{f.filename.split("/").pop()?.replace(/-00001-of-\d{5}(?=\.gguf$)/i, "")}{/-00001-of-\d{5}\.gguf$/i.test(f.filename) && ` · ${Number(f.filename.match(/-of-(\d{5})\.gguf$/i)?.[1])} ${tr(locale, "shards")}`}</div>
                                 {isThisDownloading && (
                                   <div className="quant-inline-dl">
                                     <div className="dl-progress-track">
@@ -217,7 +198,7 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                                     <span className="tabular-nums">
                                       {thisPct != null ? `${thisPct.toFixed(1)}%` : "…"}
                                       {isThisPaused
-                                        ? ` · ${locale === "es" ? "En pausa" : "Paused"}`
+                                        ? ` · ${tr(locale, "Paused")}`
                                         : thisSpeed ? ` · ${thisSpeed}` : ""}
                                     </span>
                                   </div>
@@ -226,11 +207,11 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
 
                             <div className="hf-file-size">
                               <span className="tabular-nums">{formatBytes(f.size_bytes)}</span>
-                              {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={locale === "es" ? "Estimación de pesos; no incluye KV cache ni memoria de ejecución." : "Weight estimate; excludes KV cache and runtime memory."}>{fit.label}</span>}
+                              {!meta.isMmproj && <span className={`local-model-fit ${fit.cls}`} title={tr(locale, "Weight estimate; excludes KV cache and runtime memory.")}>{fit.label}</span>}
                             </div>
                             <div className="hf-file-actions">
-                              {localMatch && meta.isMmproj ? (
-                                <span className="local-model-fit"><Check size={14} /> {locale === "es" ? "Instalado" : "Installed"}</span>
+                              {localMatch && (meta.isMmproj || isSpeechModel(f.filename)) ? (
+                                <span className="local-model-fit"><Check size={14} /> {tr(locale, "Installed")}</span>
                               ) : localMatch ? (
                                 <button
                                   type="button"
@@ -244,12 +225,8 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                                   <Check size={14} />
                                   <span>
                                     {effectiveActivePath === localMatch.path
-                                      ? locale === "es"
-                                        ? "Activo"
-                                        : "Active"
-                                      : locale === "es"
-                                        ? "Usar"
-                                        : "Use"}
+                                      ? tr(locale, "Active")
+                                      : tr(locale, "Use")}
                                   </span>
                                 </button>
                               ) : isThisDownloading ? (
@@ -259,8 +236,8 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                                     className="btn-secondary"
                                     title={
                                       isThisPaused
-                                        ? locale === "es" ? "Reanudar descarga" : "Resume download"
-                                        : locale === "es" ? "Pausar descarga" : "Pause download"
+                                        ? tr(locale, "Resume download")
+                                        : tr(locale, "Pause download")
                                     }
                                     onClick={() =>
                                       void (isThisPaused ? resumeModelDownload : pauseModelDownload)(
@@ -272,21 +249,21 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                                     {isThisPaused ? <Play size={14} /> : <Pause size={14} />}
                                     <span>
                                       {isThisPaused
-                                        ? locale === "es" ? "Reanudar" : "Resume"
-                                        : locale === "es" ? "Pausar" : "Pause"}
+                                        ? tr(locale, "Resume")
+                                        : tr(locale, "Pause")}
                                     </span>
                                   </button>
                                   <button
                                     type="button"
                                     className="btn-secondary"
-                                    title={locale === "es" ? "Cancelar descarga" : "Cancel download"}
+                                    title={tr(locale, "Cancel download")}
                                     onClick={() =>
                                       void cancelModelDownload(selectedRepo, f.filename)
                                     }
                                   >
                                     <X size={14} />
                                     <span>
-                                      {locale === "es" ? "Cancelar" : "Cancel"}
+                                      {tr(locale, "Cancel")}
                                     </span>
                                   </button>
                                 </>
@@ -300,7 +277,7 @@ export function DiscoverTab({ ctx }: { ctx: ModelsModalState }) {
                                 >
                                   <Download size={14} />
                                   <span>
-                                    {locale === "es" ? "Descargar" : "Download"}
+                                    {tr(locale, "Download")}
                                   </span>
                                 </button>
                               )}

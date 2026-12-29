@@ -1,6 +1,7 @@
 ﻿import {  } from "../ModalBackdrop";
 import {  } from "lucide-react";
 import { type DxgiMemoryBudget } from "../../types/graph";
+import { tr, type Locale, type Text } from "../../translations/translate.ts";
 
 export interface HfModelRepo {
   id: string;
@@ -46,166 +47,147 @@ export const CHATGPT_PLAN_KIND = "chatgpt_plan";
 
 export const PROVIDER_BRAND: Record<
   string,
-  { badge: string; color: string; bg: string; descEn: string; descEs: string; keyUrl?: string }
+  { badge: string; color: string; bg: string; desc: Text; address?: string; keyUrl?: string }
 > = {
   openai: {
     badge: "OA",
     color: "var(--success)",
     bg: "color-mix(in srgb, var(--success) 14%, transparent)",
-    descEn: "OpenAI API, paid per use with your key",
-    descEs: "API de OpenAI, pago por uso con tu clave",
+    desc: "OpenAI API, paid per use with your key",
     keyUrl: "https://platform.openai.com/api-keys",
   },
   chatgpt: {
     badge: "GP",
     color: "var(--success)",
     bg: "color-mix(in srgb, var(--success) 14%, transparent)",
-    descEn: "Your ChatGPT Plus or Pro plan, no API key",
-    descEs: "Tu plan Plus o Pro de ChatGPT, sin clave de API",
+    desc: "Your ChatGPT Plus or Pro plan, no API key",
   },
   anthropic: {
     badge: "AN",
     color: "var(--warning)",
     bg: "color-mix(in srgb, var(--warning) 14%, transparent)",
-    descEn: "Claude Sonnet, Opus & Haiku",
-    descEs: "Claude Sonnet, Opus y Haiku",
+    desc: "Claude Sonnet, Opus & Haiku",
     keyUrl: "https://console.anthropic.com/settings/keys",
   },
   gemini: {
     badge: "GM",
     color: "var(--info)",
     bg: "color-mix(in srgb, var(--info) 14%, transparent)",
-    descEn: "Gemini models through Google AI Studio",
-    descEs: "Modelos Gemini a través de Google AI Studio",
+    desc: "Gemini models through Google AI Studio",
     keyUrl: "https://aistudio.google.com/apikey",
   },
   github: {
     badge: "GH",
     color: "var(--text)",
     bg: "color-mix(in srgb, var(--overlay) 9%, transparent)",
-    descEn: "GitHub Models with a personal access token",
-    descEs: "GitHub Models con un token de acceso personal",
+    desc: "GitHub Models with a personal access token",
     keyUrl: "https://github.com/settings/tokens",
   },
   openrouter: {
     badge: "OR",
     color: "var(--accent-fg)",
     bg: "color-mix(in srgb, var(--accent) 16%, transparent)",
-    descEn: "Unified gateway for 200+ cloud models",
-    descEs: "Pasarela unificada para +200 modelos cloud",
+    desc: "Unified gateway for 200+ cloud models",
     keyUrl: "https://openrouter.ai/keys",
   },
   opencode: {
     badge: "OC",
     color: "var(--info)",
     bg: "color-mix(in srgb, var(--info) 16%, transparent)",
-    descEn: "OpenCode Zen curated models API",
-    descEs: "API de modelos curados OpenCode Zen",
+    desc: "OpenCode Zen curated models API",
     keyUrl: "https://opencode.ai/auth",
   },
   deepseek: {
     badge: "DS",
     color: "#4d6bfe",
     bg: "color-mix(in srgb, #4d6bfe 16%, transparent)",
-    descEn: "DeepSeek V3 & R1 reasoning models",
-    descEs: "Modelos DeepSeek V3 y de razonamiento R1",
+    desc: "DeepSeek V3 & R1 reasoning models",
     keyUrl: "https://platform.deepseek.com/api_keys",
   },
   qwen: {
     badge: "QW",
     color: "#615ced",
     bg: "color-mix(in srgb, #615ced 16%, transparent)",
-    descEn: "Qwen models via Alibaba Cloud Model Studio (international)",
-    descEs: "Modelos Qwen vía Alibaba Cloud Model Studio (internacional)",
+    desc: "Qwen models via Alibaba Cloud Model Studio (international)",
     keyUrl: "https://www.alibabacloud.com/help/en/model-studio/get-api-key",
   },
   mistral: {
     badge: "MI",
     color: "#fa520f",
     bg: "color-mix(in srgb, #fa520f 16%, transparent)",
-    descEn: "Mistral Large, Medium, Codestral & open models",
-    descEs: "Mistral Large, Medium, Codestral y modelos abiertos",
+    desc: "Mistral Large, Medium, Codestral & open models",
     keyUrl: "https://console.mistral.ai/api-keys",
   },
   xai: {
     badge: "XA",
     color: "var(--text)",
     bg: "color-mix(in srgb, var(--overlay) 9%, transparent)",
-    descEn: "Grok models from xAI",
-    descEs: "Modelos Grok de xAI",
+    desc: "Grok models from xAI",
     keyUrl: "https://console.x.ai",
   },
   groq: {
     badge: "GQ",
     color: "#f55036",
     bg: "color-mix(in srgb, #f55036 16%, transparent)",
-    descEn: "Very fast inference for open models",
-    descEs: "Inferencia muy rápida de modelos abiertos",
+    desc: "Very fast inference for open models",
     keyUrl: "https://console.groq.com/keys",
   },
   moonshot: {
     badge: "KM",
     color: "var(--text)",
     bg: "color-mix(in srgb, var(--overlay) 9%, transparent)",
-    descEn: "Kimi models from Moonshot AI",
-    descEs: "Modelos Kimi de Moonshot AI",
+    desc: "Kimi models from Moonshot AI",
     keyUrl: "https://platform.moonshot.ai/console/api-keys",
   },
   zai: {
     badge: "ZA",
     color: "#3d7cf4",
     bg: "color-mix(in srgb, #3d7cf4 16%, transparent)",
-    descEn: "GLM models from Z.ai (Zhipu)",
-    descEs: "Modelos GLM de Z.ai (Zhipu)",
+    desc: "GLM models from Z.ai (Zhipu)",
     keyUrl: "https://z.ai/manage-apikey/apikey-list",
   },
   together: {
     badge: "TG",
     color: "#0f6fff",
     bg: "color-mix(in srgb, #0f6fff 16%, transparent)",
-    descEn: "Hosted open models: Llama, Qwen, DeepSeek and more",
-    descEs: "Modelos abiertos alojados: Llama, Qwen, DeepSeek y más",
+    desc: "Hosted open models: Llama, Qwen, DeepSeek and more",
     keyUrl: "https://api.together.ai/settings/api-keys",
   },
   fireworks: {
     badge: "FW",
     color: "#a855f7",
     bg: "color-mix(in srgb, #a855f7 16%, transparent)",
-    descEn: "Fast hosted open models",
-    descEs: "Modelos abiertos alojados y rápidos",
+    desc: "Fast hosted open models",
     keyUrl: "https://fireworks.ai/account/api-keys",
   },
   cerebras: {
     badge: "CB",
     color: "#f15a29",
     bg: "color-mix(in srgb, #f15a29 16%, transparent)",
-    descEn: "Wafer-scale inference for open models",
-    descEs: "Inferencia a escala de oblea para modelos abiertos",
+    desc: "Wafer-scale inference for open models",
     keyUrl: "https://cloud.cerebras.ai",
   },
   lmstudio: {
     badge: "LM",
     color: "var(--accent-fg)",
     bg: "color-mix(in srgb, var(--accent) 14%, transparent)",
-    descEn: "Models served by LM Studio on this computer",
-    descEs: "Modelos servidos por LM Studio en este equipo",
+    desc: "Models served by LM Studio on this computer",
   },
   ollama: {
     badge: "OL",
     color: "var(--info)",
     bg: "color-mix(in srgb, var(--info) 14%, transparent)",
-    descEn: "Models served by Ollama on this computer",
-    descEs: "Modelos servidos por Ollama en este equipo",
+    desc: "Models served by Ollama on this computer",
   },
 };
 
 export type HfSortMode = "trendingScore" | "downloads" | "likes" | "lastModified";
 
-export const HF_SORT_OPTIONS: { id: HfSortMode; labelEn: string; labelEs: string }[] = [
-  { id: "trendingScore", labelEn: "Trending", labelEs: "Tendencia" },
-  { id: "downloads", labelEn: "Most Downloaded", labelEs: "Más descargados" },
-  { id: "likes", labelEn: "Most Liked", labelEs: "Más valorados" },
-  { id: "lastModified", labelEn: "Most Recent", labelEs: "Más recientes" },
+export const HF_SORT_OPTIONS: { id: HfSortMode; label: Text }[] = [
+  { id: "trendingScore", label: "Trending" },
+  { id: "downloads", label: "Most Downloaded" },
+  { id: "likes", label: "Most Liked" },
+  { id: "lastModified", label: "Most Recent" },
 ];
 
 export function formatBytes(bytes: number): string {
@@ -228,41 +210,41 @@ export function formatCount(n: number): string {
 export function getHardwareFit(
   sizeGb: number,
   budgetGb: number,
-  locale: "en" | "es"
+  locale: Locale
 ): { label: string; cls: "fit-good" | "fit-warn" | "fit-heavy" } {
   if (!Number.isFinite(budgetGb) || !Number.isFinite(sizeGb) || budgetGb <= 0 || sizeGb <= 0) {
-    return { label: locale === "es" ? "Sin estimación" : "Not estimated", cls: "fit-warn" };
+    return { label: tr(locale, "Not estimated"), cls: "fit-warn" };
   }
   if (sizeGb <= budgetGb * 0.68) {
-    return { label: locale === "es" ? "Probable ajuste" : "Likely fit", cls: "fit-good" };
+    return { label: tr(locale, "Likely fit"), cls: "fit-good" };
   }
   if (sizeGb <= budgetGb * 0.95) {
-    return { label: locale === "es" ? "Ajustado" : "Tight", cls: "fit-warn" };
+    return { label: tr(locale, "Tight"), cls: "fit-warn" };
   }
-  return { label: locale === "es" ? "Pesado" : "Heavy", cls: "fit-heavy" };
+  return { label: tr(locale, "Heavy"), cls: "fit-heavy" };
 }
 
-export function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number; gpuMeasured: boolean; sharedLikely: boolean; metalWorkingSet: number | null }, locale: "en" | "es") {
+export function getExecutionFit(sizeGb: number, budget: { host: number; gpu: number; gpuMeasured: boolean; sharedLikely: boolean; metalWorkingSet: number | null }, locale: Locale) {
   const gpu = getHardwareFit(sizeGb, budget.gpu, locale);
   const host = getHardwareFit(sizeGb, budget.host, locale);
   if (gpu.cls === "fit-good" && budget.gpuMeasured) {
-    return { ...gpu, label: locale === "es" ? "Pesos en VRAM libre" : "Weights fit free VRAM" };
+    return { ...gpu, label: tr(locale, "Weights fit free VRAM") };
   }
   if (host.cls === "fit-good") {
     if (budget.metalWorkingSet != null) {
       const metalFit = getHardwareFit(sizeGb, budget.metalWorkingSet, locale);
       if (metalFit.cls === "fit-good") {
-        return { ...host, label: locale === "es" ? "Pesos dentro del umbral Metal" : "Weights within Metal guidance" };
+        return { ...host, label: tr(locale, "Weights within Metal guidance") };
       }
-      return { cls: "fit-warn" as const, label: locale === "es" ? "Memoria Metal ajustada" : "Tight Metal memory" };
+      return { cls: "fit-warn" as const, label: tr(locale, "Tight Metal memory") };
     }
     if (budget.sharedLikely) {
-      return { ...host, label: locale === "es" ? "Pesos en RAM (GPU por verificar)" : "Weights fit RAM (GPU unverified)" };
+      return { ...host, label: tr(locale, "Weights fit RAM (GPU unverified)") };
     }
-    return { ...host, label: locale === "es" ? "Pesos en RAM" : "Weights fit RAM" };
+    return { ...host, label: tr(locale, "Weights fit RAM") };
   }
   if (!budget.gpuMeasured && gpu.cls === "fit-good") {
-    return { cls: "fit-warn" as const, label: locale === "es" ? "VRAM libre desconocida" : "Free VRAM unknown" };
+    return { cls: "fit-warn" as const, label: tr(locale, "Free VRAM unknown") };
   }
   return getHardwareFit(sizeGb, Math.max(budget.host, budget.gpu), locale);
 }

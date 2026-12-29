@@ -71,7 +71,7 @@ describe("SimulateButton", () => {
   });
 
   it("says what a step does according to its mode, and shows the text it would use", () => {
-    const says = (kind: string, summary: Record<string, unknown>) => describeStep({ nodeId: "n", title: "n", port: "exec", kind, summary }, false);
+    const says = (kind: string, summary: Record<string, unknown>) => describeStep({ nodeId: "n", title: "n", port: "exec", kind, summary }, "en");
     expect(says("git_checkpoint", { mode: "rollback" })).toBe("Would discard the uncommitted changes in Git");
     expect(says("git_checkpoint", {})).toBe("Would read the pending changes in Git");
     expect(says("email", { action: "fetch" })).toBe("Would read the incoming emails");

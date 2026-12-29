@@ -9,6 +9,7 @@ mod profiles;
 pub mod reasoning_caps;
 #[cfg(test)]
 mod tests;
+pub mod transcription;
 mod types;
 pub use self::profiles::*;
 pub use self::types::*;

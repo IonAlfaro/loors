@@ -1,6 +1,7 @@
 import { Check, ChevronDown, ChevronRight, Cloud, Eye, EyeOff, Pin, PinOff } from "lucide-react";
-import { isLocalProjector, parseGgufMetadata, type CloudProviderConfig, type LocalModelFile } from "../types/graph";
+import { isAuxiliaryModel, parseGgufMetadata, type CloudProviderConfig, type LocalModelFile } from "../types/graph";
 import type { useAgentModelGroups } from "./useAgentModelGroups";
+import { tr, type Locale } from "../translations/translate.ts";
 
 export function AgentModelList({ modelPath, cloudProviders, localModels, groupedPickerModels, modelPickerQuery, pinnedModels, hiddenModels, showHiddenModels, collapsedModelGroups, locale, onSelect, onToggleGroup, togglePinModel, toggleHideModel }: {
   modelPath: string;
@@ -12,7 +13,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
   hiddenModels: string[];
   showHiddenModels: boolean;
   collapsedModelGroups: Record<string, boolean>;
-  locale: string;
+  locale: Locale;
   onSelect: (path: string) => void;
   onToggleGroup: (key: string, collapsed: boolean) => void;
   togglePinModel: (path: string) => void;
@@ -48,7 +49,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                             }
                             const pinnedLocalItems = localModels
                               .filter((f) => {
-                                if (isLocalProjector(f) || !pinnedModels.includes(f.path)) return false;
+                                if (isAuxiliaryModel(f) || !pinnedModels.includes(f.path)) return false;
                                 if (hiddenModels.includes(f.path) && !showHiddenModels) return false;
                                 if (!q) return true;
                                 const meta = parseGgufMetadata(f.name, undefined, f.architecture, f.is_projector);
@@ -69,7 +70,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                 <div className="model-pop-group-head">
                                   <span className="truncate-text" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                                     <Pin size={12} className="u-accent-fg" />
-                                    {locale === "es" ? "Fijados" : "Pinned"}
+                                    {tr(locale, "Pinned##plural")}
                                   </span>
                                   <span className="composer-model-quant">
                                     {pinnedCloudItems.length + pinnedLocalItems.length}
@@ -95,7 +96,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                         <button
                                           type="button"
                                           className="model-pop-action-btn pinned"
-                                          title={locale === "es" ? "Desfijar modelo" : "Unpin model"}
+                                          title={tr(locale, "Unpin model")}
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             togglePinModel(item.key);
@@ -108,12 +109,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                           className="model-pop-action-btn"
                                           title={
                                             isHidden
-                                              ? locale === "es"
-                                                ? "Mostrar modelo"
-                                                : "Unhide model"
-                                              : locale === "es"
-                                                ? "Ocultar modelo"
-                                                : "Hide model"
+                                              ? tr(locale, "Unhide model")
+                                              : tr(locale, "Hide model")
                                           }
                                           onClick={(e) => {
                                             e.stopPropagation();
@@ -150,7 +147,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                         <button
                                           type="button"
                                           className="model-pop-action-btn pinned"
-                                          title={locale === "es" ? "Desfijar modelo" : "Unpin model"}
+                                          title={tr(locale, "Unpin model")}
                                           onClick={(e) => {
                                             e.stopPropagation();
                                             togglePinModel(file.path);
@@ -163,12 +160,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                           className="model-pop-action-btn"
                                           title={
                                             isHidden
-                                              ? locale === "es"
-                                                ? "Mostrar modelo"
-                                                : "Unhide model"
-                                              : locale === "es"
-                                                ? "Ocultar modelo"
-                                                : "Hide model"
+                                              ? tr(locale, "Unhide model")
+                                              : tr(locale, "Hide model")
                                           }
                                           onClick={(e) => {
                                             e.stopPropagation();
@@ -247,12 +240,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                               className={`model-pop-action-btn ${isPinned ? "pinned" : ""}`}
                                               title={
                                                 isPinned
-                                                  ? locale === "es"
-                                                    ? "Desfijar modelo"
-                                                    : "Unpin model"
-                                                  : locale === "es"
-                                                    ? "Fijar modelo"
-                                                    : "Pin model"
+                                                  ? tr(locale, "Unpin model")
+                                                  : tr(locale, "Pin model")
                                               }
                                               onClick={(e) => {
                                                 e.stopPropagation();
@@ -266,12 +255,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                               className="model-pop-action-btn"
                                               title={
                                                 isHidden
-                                                  ? locale === "es"
-                                                    ? "Mostrar modelo"
-                                                    : "Unhide model"
-                                                  : locale === "es"
-                                                    ? "Ocultar modelo"
-                                                    : "Hide model"
+                                                  ? tr(locale, "Unhide model")
+                                                  : tr(locale, "Hide model")
                                               }
                                               onClick={(e) => {
                                                 e.stopPropagation();
@@ -295,8 +280,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                             cloudProviders.some((p) => p.enabled && p.models.length > 0) ? null : (
                               <div className="muted-empty" style={{ padding: 10 }}>
                                 {localModels.length === 0
-                                  ? (locale === "es" ? "No hay modelos descargados ni APIs activas todavía." : "No downloaded models or active APIs yet.")
-                                  : (locale === "es" ? "Sin coincidencias en tus modelos locales." : "No matches in your local models.")}
+                                  ? (tr(locale, "No downloaded models or active APIs yet."))
+                                  : (tr(locale, "No matches in your local models."))}
                               </div>
                             )
                           ) : (
@@ -358,12 +343,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                               className={`model-pop-action-btn ${isPinned ? "pinned" : ""}`}
                                               title={
                                                 isPinned
-                                                  ? locale === "es"
-                                                    ? "Desfijar modelo"
-                                                    : "Unpin model"
-                                                  : locale === "es"
-                                                    ? "Fijar modelo"
-                                                    : "Pin model"
+                                                  ? tr(locale, "Unpin model")
+                                                  : tr(locale, "Pin model")
                                               }
                                               onClick={(e) => {
                                                 e.stopPropagation();
@@ -377,12 +358,8 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                               className="model-pop-action-btn"
                                               title={
                                                 isHidden
-                                                  ? locale === "es"
-                                                    ? "Mostrar modelo"
-                                                    : "Unhide model"
-                                                  : locale === "es"
-                                                    ? "Ocultar modelo"
-                                                    : "Hide model"
+                                                  ? tr(locale, "Unhide model")
+                                                  : tr(locale, "Hide model")
                                               }
                                               onClick={(e) => {
                                                 e.stopPropagation();

@@ -13,6 +13,34 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 #[tokio::test]
+async fn lists_and_searches_say_when_they_were_cut() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().to_str().unwrap();
+    let fill = |count: usize| {
+        for n in 0..count {
+            std::fs::write(workspace.path().join(format!("f{n}.txt")), "word").unwrap();
+        }
+    };
+    let calls = [
+        ("list_files", json!({"path": "."})),
+        ("list_files", json!({"path": ".", "recursive": true})),
+        ("find_files", json!({"pattern": "f"})),
+        ("grep_search", json!({"pattern": "word"})),
+    ];
+    for (files, cut) in [(80, false), (260, true)] {
+        fill(files);
+        for (tool, args) in &calls {
+            let text = execute_tool(root, tool, args).await;
+            assert_eq!(
+                text.contains("[Partial"),
+                cut,
+                "{files} files, {tool}: {text}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn document_tools_write_and_read_csv_with_quoted_fields() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path().to_str().unwrap();

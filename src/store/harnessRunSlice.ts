@@ -2,6 +2,7 @@ import type { StateCreator } from "zustand";
 import type { GraphStoreState } from "./useGraphStore";
 import { applyEventToTabState, snapshotActiveTab } from "./harnessRunState.ts";
 import { appendSwarmMessage, beginSwarmRun, putSwarmAgent } from "./swarmRunState.ts";
+import { tr } from "../translations/translate.ts";
 
 type HarnessRunActions = Pick<GraphStoreState, "applyEngineEvent" | "prepareRun" | "clearLogs" | "clearPendingGate">;
 
@@ -129,10 +130,12 @@ export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], Harnes
     }));
     set({
       runStatus: "running",
+      // The previous run's id would pass for the one that is starting.
+      activeRunId: null,
       currentIteration: 1,
       maxIterations: null,
       runSummary: null,
-      activeActivity: state.locale === "es" ? "Iniciando flujo de trabajo…" : "Starting workflow…",
+      activeActivity: tr(state.locale, "Starting workflow…"),
       logs: [],
       consoleOpen: true,
       pendingGate: null,
@@ -142,10 +145,11 @@ export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], Harnes
           ? {
               ...snapshotActiveTab(state),
               runStatus: "running",
+              activeRunId: null,
               currentIteration: 1,
               maxIterations: null,
               runSummary: null,
-              activeActivity: state.locale === "es" ? "Iniciando flujo de trabajo…" : "Starting workflow…",
+              activeActivity: tr(state.locale, "Starting workflow…"),
               logs: [],
               pendingGate: null,
               nodes: resetNodes,

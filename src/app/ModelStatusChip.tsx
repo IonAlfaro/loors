@@ -4,6 +4,7 @@ import { invoke, listen } from "../lib/bridge";
 import { usePopover } from "../lib/usePopover";
 import { parseGgufMetadata, type CloudProviderConfig } from "../types/graph";
 import type { StudioCtx } from "./useStudioState";
+import { tr, type Locale } from "../translations/translate.ts";
 
 /** A model in use and who uses it (sent by the backend on loors://model-uses). */
 export type ModelUse = {
@@ -42,14 +43,14 @@ export function useModelUses(): ModelUse[] {
   return uses;
 }
 
-function ownerLabel(use: ModelUse, es: boolean): string {
+function ownerLabel(use: ModelUse, locale: Locale): string {
   const kind =
-    use.kind === "chat" ? (es ? "Chat" : "Chat")
-    : use.kind === "harness" ? (es ? "Arnés" : "Harness")
-    : use.kind === "designer" ? (es ? "Diseñador" : "Designer")
+    use.kind === "chat" ? (tr(locale, "Chat"))
+    : use.kind === "harness" ? (tr(locale, "Harness"))
+    : use.kind === "designer" ? (tr(locale, "Designer"))
     : "";
   if (kind && use.name) return `${kind} · ${use.name}`;
-  return kind || use.name || (es ? "En uso" : "In use");
+  return kind || use.name || (tr(locale, "In use"));
 }
 
 function UseList({ title, items }: { title: string; items: { key: string; main: ReactNode; sub: string }[] }) {
@@ -76,7 +77,6 @@ function UseList({ title, items }: { title: string; items: { key: string; main: 
  */
 export function ModelStatusChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[] }) {
   const { locale, loadedModelName, loadedContextSize, modelLoadProgress, activeRuntimeLabel, handleUnloadModel, setSettingsTab, setSettingsOpen } = ctx;
-  const es = locale === "es";
   const { open, setOpen, rootRef } = usePopover();
 
   const loading = Boolean(
@@ -91,10 +91,10 @@ export function ModelStatusChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
   const using = local.filter((u) => !u.waiting);
   const waiting = local.filter((u) => u.waiting);
   const title = loading
-    ? `${es ? "Cargando" : "Loading"} ${name}${modelLoadProgress?.percent != null ? ` · ${modelLoadProgress.percent}%` : ""}`
+    ? `${tr(locale, "Loading")} ${name}${modelLoadProgress?.percent != null ? ` · ${modelLoadProgress.percent}%` : ""}`
     : loadedName
-      ? `${es ? "Modelo local en memoria" : "Local model in memory"}: ${loadedName}${waiting.length ? ` · ${waiting.length} ${es ? "esperando" : "waiting"}` : ""}`
-      : `${waiting.length} ${es ? "esperando al modelo local" : "waiting for the local model"}`;
+      ? `${tr(locale, "Local model in memory")}: ${loadedName}${waiting.length ? ` · ${waiting.length} ${tr(locale, "waiting")}` : ""}`
+      : `${waiting.length} ${tr(locale, "waiting for the local model")}`;
 
   return (
     <div className="model-chip" ref={rootRef}>
@@ -118,9 +118,9 @@ export function ModelStatusChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
         {waiting.length > 0 && <span className="model-chip-count is-waiting">{waiting.length}</span>}
       </button>
       {open && (
-        <div className="model-chip-pop" role="dialog" aria-label={es ? "Modelo local" : "Local model"}>
-          <div className="model-chip-pop-label">{loading ? (es ? "Cargando" : "Loading") : es ? "En memoria" : "In memory"}</div>
-          <div className="model-chip-pop-name" title={name}>{name || (es ? "Ninguno" : "None")}</div>
+        <div className="model-chip-pop" role="dialog" aria-label={tr(locale, "Local model")}>
+          <div className="model-chip-pop-label">{loading ? (tr(locale, "Loading")) : tr(locale, "In memory")}</div>
+          <div className="model-chip-pop-name" title={name}>{name || (tr(locale, "None"))}</div>
           {loading ? (
             <>
               <div className="topbar-load-track">
@@ -135,22 +135,20 @@ export function ModelStatusChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
             </div>
           ) : null}
           <UseList
-            title={es ? "Lo usa" : "Used by"}
-            items={using.map((u) => ({ key: `u-${u.model}-${u.kind}-${u.name}`, main: ownerLabel(u, es), sub: "" }))}
+            title={tr(locale, "Used by")}
+            items={using.map((u) => ({ key: `u-${u.model}-${u.kind}-${u.name}`, main: ownerLabel(u, locale), sub: "" }))}
           />
           <UseList
-            title={es ? "Esperando su turno" : "Waiting for its turn"}
+            title={tr(locale, "Waiting for its turn")}
             items={waiting.map((u) => ({
               key: `w-${u.model}-${u.kind}-${u.name}`,
               main: parseGgufMetadata(u.model).baseName,
-              sub: ownerLabel(u, es),
+              sub: ownerLabel(u, locale),
             }))}
           />
           {waiting.length > 0 && (
             <div className="model-chip-pop-meta">
-              {es
-                ? "Solo cabe un modelo local a la vez: cambia cuando termine el paso en curso."
-                : "One local model at a time: it switches when the current step ends."}
+              {tr(locale, "One local model at a time: it switches when the current step ends.")}
             </div>
           )}
           <div className="model-chip-pop-actions">
@@ -164,20 +162,20 @@ export function ModelStatusChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
               }}
             >
               <Boxes size={13} />
-              <span>{es ? "Gestionar modelos" : "Manage models"}</span>
+              <span>{tr(locale, "Manage models")}</span>
             </button>
             {!loading && loadedModelName && (
               <button
                 type="button"
                 className="btn-secondary"
-                title={es ? "Libera la VRAM; recargarlo tarda" : "Frees VRAM; reloading takes a while"}
+                title={tr(locale, "Frees VRAM; reloading takes a while")}
                 onClick={() => {
                   setOpen(false);
                   void handleUnloadModel();
                 }}
               >
                 <X size={13} />
-                <span>{es ? "Descargar" : "Unload"}</span>
+                <span>{tr(locale, "Unload")}</span>
               </button>
             )}
           </div>
@@ -190,7 +188,6 @@ export function ModelStatusChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
 /** The cloud/API models in use and who uses each one. */
 export function CloudModelsChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[] }) {
   const { locale, setSettingsTab, setSettingsOpen } = ctx;
-  const es = locale === "es";
   const { open, setOpen, rootRef } = usePopover();
   const [providerNames, setProviderNames] = useState<Record<string, string>>({});
   const cloud = uses.filter((u) => u.cloud);
@@ -211,7 +208,7 @@ export function CloudModelsChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
     return cut > 0 ? { provider: model.slice(0, cut), name: model.slice(cut + 1) } : { provider: "", name: model };
   };
   const models = [...new Set(cloud.map((u) => u.model))];
-  const title = `${es ? "En la nube" : "Cloud"}: ${models.map((m) => split(m).name).join(", ")}`;
+  const title = `${tr(locale, "Cloud")}: ${models.map((m) => split(m).name).join(", ")}`;
 
   return (
     <div className="model-chip" ref={rootRef}>
@@ -227,12 +224,12 @@ export function CloudModelsChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
         {models.length > 1 && <span className="model-chip-count">{models.length}</span>}
       </button>
       {open && (
-        <div className="model-chip-pop" role="dialog" aria-label={es ? "Modelos en la nube" : "Cloud models"}>
-          <div className="model-chip-pop-label">{es ? "En la nube" : "Cloud"}</div>
+        <div className="model-chip-pop" role="dialog" aria-label={tr(locale, "Cloud models")}>
+          <div className="model-chip-pop-label">{tr(locale, "Cloud")}</div>
           <ul className="model-chip-uses">
             {models.map((model) => {
               const { provider, name } = split(model);
-              const owners = cloud.filter((u) => u.model === model).map((u) => ownerLabel(u, es));
+              const owners = cloud.filter((u) => u.model === model).map((u) => ownerLabel(u, locale));
               return (
                 <li key={model}>
                   <span className="model-chip-use-main" title={model}>
@@ -255,7 +252,7 @@ export function CloudModelsChip({ ctx, uses }: { ctx: StudioCtx; uses: ModelUse[
               }}
             >
               <Cloud size={13} />
-              <span>{es ? "Proveedores" : "Providers"}</span>
+              <span>{tr(locale, "Providers")}</span>
             </button>
           </div>
         </div>

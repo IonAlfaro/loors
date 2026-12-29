@@ -62,12 +62,12 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
                 }}
               >
                 <Globe size={12} className="embedded-browser-tab-icon" />
-                <span className="truncate-text">{tab.title || L("New Tab", "Nueva pestaña")}</span>
+                <span className="truncate-text">{tab.title || L("New Tab")}</span>
                 <button
                   type="button"
                   className="embedded-browser-tab-close"
                   disabled={agentBusy}
-                  title={L("Close tab", "Cerrar pestaña")}
+                  title={L("Close tab")}
                   onClick={(e) => {
                     e.stopPropagation();
                     if (!agentBusy) {
@@ -82,14 +82,14 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
           ) : (
             <div className="embedded-browser-tab active">
               <Globe size={12} className="embedded-browser-tab-icon" />
-              <span className="truncate-text">{L("New Tab", "Inicio")}</span>
+              <span className="truncate-text">{L("New Tab##home")}</span>
             </div>
           )}
           <button
             type="button"
             className="embedded-browser-icon-btn"
             disabled={agentBusy}
-            title={L("New tab", "Nueva pestaña")}
+            title={L("New tab")}
             onClick={() => {
               if (agentBusy) return;
               setOmnibox("");
@@ -104,7 +104,7 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
           <button
             type="button"
             className="embedded-browser-icon-btn"
-            title={expanded ? L("Restore width", "Restaurar ancho") : L("Expand browser pane", "Expandir panel del navegador")}
+            title={expanded ? L("Restore width") : L("Expand browser pane")}
             onClick={onToggleExpand}
           >
             {expanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
@@ -112,7 +112,7 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
           <button
             type="button"
             className="embedded-browser-icon-btn"
-            title={L("Close panel", "Cerrar panel")}
+            title={L("Close panel")}
             onClick={onClosePane}
           >
             <X size={14} />
@@ -127,7 +127,7 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
             type="button"
             className="embedded-browser-icon-btn"
             disabled={!canGoBack || agentBusy}
-            title={L("Back", "Atrás")}
+            title={L("Back")}
             onClick={() => void callBrowser({ action: "back" }, { showSpinner: true })}
           >
             <ArrowLeft size={14} />
@@ -136,7 +136,7 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
             type="button"
             className="embedded-browser-icon-btn"
             disabled={!canGoForward || agentBusy}
-            title={L("Forward", "Adelante")}
+            title={L("Forward")}
             onClick={() => void callBrowser({ action: "forward" }, { showSpinner: true })}
           >
             <ArrowRight size={14} />
@@ -145,7 +145,7 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
             type="button"
             className="embedded-browser-icon-btn"
             disabled={!active || agentBusy}
-            title={L("Reload", "Recargar")}
+            title={L("Reload")}
             onClick={() => void callBrowser({ action: "reload" }, { showSpinner: true })}
           >
             <RotateCw size={14} className={loading ? "spin" : ""} />
@@ -169,7 +169,7 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
             type="text"
             disabled={agentBusy}
             value={omnibox}
-            placeholder={L("Enter URL or search...", "Escribe una URL o busca en la web...")}
+            placeholder={L("Enter URL or search...")}
             onFocus={(e) => {
               setOmniboxFocused(true);
               e.currentTarget.select();
@@ -184,7 +184,7 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
             type="button"
             className="embedded-browser-icon-btn"
             disabled={!url}
-            title={copiedUrl ? L("Copied!", "¡Copiado!") : L("Copy URL", "Copiar URL")}
+            title={copiedUrl ? L("Copied!") : L("Copy URL")}
             onClick={handleCopyUrl}
           >
             {copiedUrl ? <Check size={14} /> : <Copy size={14} />}
@@ -193,7 +193,7 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
             type="button"
             className="embedded-browser-icon-btn"
             disabled={!url}
-            title={L("Open in external browser", "Abrir en navegador externo")}
+            title={L("Open in external browser")}
             onClick={() => void callBrowser({ action: "open_external", url }, { silent: true })}
           >
             <ExternalLink size={14} />
@@ -237,17 +237,17 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
           <div className="embedded-browser-start">
             <Globe size={24} style={{ color: "var(--muted)", opacity: 0.55 }} />
             <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
-              {L("Enter a URL above to browse", "Escribe una URL arriba para navegar")}
+              {L("Enter a URL above to browse")}
             </span>
           </div>
         )}
 
         {handoff && (
           <div className="embedded-browser-handoff">
-            <span>{agentFrame?.target_label || L("The agent needs you to continue in the browser.", "El agente necesita que continúes en el navegador.")}</span>
+            <span>{agentFrame?.target_label || L("The agent needs you to continue in the browser.")}</span>
             <button type="button" onClick={resume}>
               <Check size={13} />
-              {L("Done", "Listo")}
+              {L("Done")}
             </button>
           </div>
         )}
@@ -261,7 +261,7 @@ export function InteractiveBrowserPane({ sessionId, agentFrame, agentBusy: agent
             <div className="embedded-browser-agent-pill">
               <span className="embedded-browser-agent-dot" />
               <span>
-                {L("Agent is controlling the browser…", "El agente está controlando el navegador…")}
+                {L("Agent is controlling the browser…")}
               </span>
             </div>
           </div>

@@ -4,6 +4,7 @@ import { Square } from "lucide-react";
 import { useGraphStore } from "../../store/useGraphStore";
 import type { StudioCore } from "./studioCore";
 import type { StudioHandlers } from "./studioHandlers";
+import { tr } from "../../translations/translate.ts";
 
 export function useStudioShell(prev: StudioCore & StudioHandlers) {
   const {
@@ -70,25 +71,19 @@ export function useStudioShell(prev: StudioCore & StudioHandlers) {
               <div className="bg-run-pill is-harness">
                 <span className="live-pulse" />
                 <span>
-                  {locale === "es"
-                    ? runningHarnessCount > 1
-                      ? `${runningHarnessCount} arneses ejecutándose`
-                      : "Flujo de trabajo ejecutándose"
-                    : runningHarnessCount > 1
-                      ? `${runningHarnessCount} workflows running`
-                      : "Workflow running"}
+                  {(runningHarnessCount > 1 ? tr(locale, "{runningHarnessCount} workflows running", { runningHarnessCount }) : tr(locale, "Workflow running"))}
                 </span>
                 <button
                   type="button"
                   className="bg-pill-link"
                   onClick={() => setAppMode("harness")}
                 >
-                  {locale === "es" ? "Ver" : "View"}
+                  {tr(locale, "View")}
                 </button>
                 <button
                   type="button"
                   className="vram-unload"
-                  title={locale === "es" ? "Detener todos los flujos de trabajo" : "Stop all workflows"}
+                  title={tr(locale, "Stop all workflows")}
                   onClick={() => void invoke("stop_workflow", { tabId: null }).catch(ignoreFailure("stop all workflows"))}
                 >
                   <Square size={12} />
@@ -100,20 +95,20 @@ export function useStudioShell(prev: StudioCore & StudioHandlers) {
               <div className="bg-run-pill is-agent">
                 <span className="live-pulse" />
                 <span className="truncate-text" style={{ maxWidth: 160 }}>
-                  {locale === "es" ? "Agente" : "Agent"}: {agentActiveTitle || (locale === "es" ? "respondiendo" : "responding")}
+                  {tr(locale, "Agent")}: {agentActiveTitle || (tr(locale, "responding"))}
                 </span>
                 <button
                   type="button"
                   className="bg-pill-link"
                   onClick={() => setAppMode("agent")}
                 >
-                  {locale === "es" ? "Ver" : "View"}
+                  {tr(locale, "View")}
                 </button>
                 <button
                   type="button"
                   className="vram-unload"
-                  title={locale === "es" ? "Detener agente" : "Stop agent"}
-                  aria-label={locale === "es" ? "Detener agente" : "Stop agent"}
+                  title={tr(locale, "Stop agent")}
+                  aria-label={tr(locale, "Stop agent")}
                   onClick={() => void handleStopAgentFromTopbar()}
                 >
                   <Square size={12} />

@@ -479,7 +479,7 @@ pub(super) async fn export_harness_file(
     };
     let filename = format!("{safe_name}.loors.json");
     let title = if spanish {
-        "Exportar arnés"
+        "Exportar flujo de trabajo"
     } else {
         "Export workflow"
     };
@@ -503,8 +503,8 @@ pub(super) async fn export_agent_sessions(
     if window.label() != "main" {
         return Err("Export unavailable".into());
     }
-    let default_name = format!("loors-conversaciones-{}.json", chrono_date_stamp());
-    let Some(path) = pick_json_file(true, &default_name, "Exportar conversaciones").await? else {
+    let default_name = format!("loors-conversations-{}.json", chrono_date_stamp());
+    let Some(path) = pick_json_file(true, &default_name, "Export conversations").await? else {
         return Ok(None);
     };
     let target = path.clone();
@@ -525,7 +525,7 @@ pub(super) async fn import_agent_sessions(
     if window.label() != "main" {
         return Err("Import unavailable".into());
     }
-    let Some(path) = pick_json_file(false, "", "Importar conversaciones").await? else {
+    let Some(path) = pick_json_file(false, "", "Import conversations").await? else {
         return Ok(None);
     };
     tokio::task::spawn_blocking(move || agent_chat::import_sessions_in(&sessions_dir(), &path))
@@ -573,7 +573,7 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
         let script = format!(
             "Add-Type -AssemblyName System.Windows.Forms; \
              $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-             $d.Description = 'Selecciona la carpeta del proyecto (Workspace)'; \
+             $d.Description = 'Select the project folder (Workspace)'; \
              $d.UseDescriptionForTitle = $true; \
              if ('{init}' -ne '' -and (Test-Path '{init}')) {{ $d.SelectedPath = (Resolve-Path '{init}').Path }}; \
              $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
@@ -585,7 +585,7 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
         let output = cmd
             .output()
             .await
-            .map_err(|e| format!("No se pudo abrir el selector de carpetas: {e}"))?;
+            .map_err(|e| format!("Could not open the folder picker: {e}"))?;
         let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
         if selected.is_empty() {
             Ok(None)
@@ -600,11 +600,11 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
         let output = crate::host_env::host(tokio::process::Command::new("osascript"))
             .args([
                 "-e",
-                "POSIX path of (choose folder with prompt \"Selecciona la carpeta del proyecto (Workspace)\")",
+                "POSIX path of (choose folder with prompt \"Select the project folder (Workspace)\")",
             ])
             .output()
             .await
-            .map_err(|e| format!("No se pudo abrir el selector de carpetas: {e}"))?;
+            .map_err(|e| format!("Could not open the folder picker: {e}"))?;
         let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
         Ok(if selected.is_empty() {
             None
@@ -620,11 +620,11 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
             .args([
                 "--file-selection",
                 "--directory",
-                "--title=Selecciona Workspace",
+                "--title=Select Workspace",
             ])
             .output()
             .await
-            .map_err(|e| format!("No se pudo abrir el selector de carpetas (zenity): {e}"))?;
+            .map_err(|e| format!("Could not open the folder picker (zenity): {e}"))?;
         if let Some(err) = crate::host_env::zenity_failure(&output) {
             return Err(err);
         }

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { KeyRound, Lock, RefreshCw } from "lucide-react";
 import { setServerToken } from "../lib/bridge";
 import { useI18n } from "../i18n";
+import { translator } from "../translations/translate.ts";
 
 interface WebAuthGateProps {
   onAuthenticated: () => void;
@@ -10,7 +11,7 @@ interface WebAuthGateProps {
 
 export function WebAuthGate({ onAuthenticated }: WebAuthGateProps) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
 
   const [token, setToken] = useState("");
   const [checking, setChecking] = useState(false);
@@ -28,13 +29,13 @@ export function WebAuthGate({ onAuthenticated }: WebAuthGateProps) {
         headers: { Authorization: `Bearer ${trimmed}` },
       });
       if (!resp.ok) {
-        setError(L("Invalid server token.", "Token de servidor inválido."));
+        setError(L("Invalid server token."));
         return;
       }
       setServerToken(trimmed);
       onAuthenticated();
     } catch {
-      setError(L("Could not reach Loors Headless Server.", "No se pudo conectar con el servidor Loors."));
+      setError(L("Could not reach Loors Headless Server."));
     } finally {
       setChecking(false);
     }
@@ -68,7 +69,7 @@ export function WebAuthGate({ onAuthenticated }: WebAuthGateProps) {
               Loors Headless Server
             </div>
             <div style={{ fontSize: 12, color: "var(--muted)" }}>
-              {L("Enter the server access token to continue.", "Introduce el token de acceso del servidor.")}
+              {L("Enter the server access token to continue.")}
             </div>
           </div>
         </div>
@@ -80,7 +81,7 @@ export function WebAuthGate({ onAuthenticated }: WebAuthGateProps) {
             autoFocus
             value={token}
             onChange={(e) => setToken(e.target.value)}
-            placeholder={L("Bearer token...", "Token Bearer...")}
+            placeholder={L("Bearer token...")}
             className="cloud-field-input"
           />
         </div>
@@ -94,7 +95,7 @@ export function WebAuthGate({ onAuthenticated }: WebAuthGateProps) {
           style={{ justifyContent: "center", padding: "8px 14px" }}
         >
           {checking && <RefreshCw size={14} className="spin" />}
-          <span>{L("Connect to Loors", "Conectar a Loors")}</span>
+          <span>{L("Connect to Loors")}</span>
         </button>
       </form>
     </ModalBackdrop>

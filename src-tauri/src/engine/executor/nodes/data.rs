@@ -153,7 +153,7 @@ pub(in crate::engine::executor) async fn run_compare_documents_node(
                 iter,
                 LogStreamKind::System,
                 format!(
-                    "Compare Documents ('{}' vs '{}'): {} chars generados en {{{{node:{}}}}}.",
+                    "Compare Documents ('{}' vs '{}'): {} characters written to {{{{node:{}}}}}.",
                     path_a.trim(),
                     path_b.trim(),
                     diff_text.len(),

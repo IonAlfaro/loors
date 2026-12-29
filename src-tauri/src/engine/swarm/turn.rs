@@ -203,7 +203,7 @@ pub(super) async fn run_single_swarm_agent_turn(
 
 impl AgentTurn<'_> {
     async fn run(&mut self, backend: &RuntimeBackendKind) -> Result<(), String> {
-        self.emit_status("working", "Pensando y ejecutando turno...");
+        self.emit_status("working", "Working on its turn...");
         self.resolve_local_config(backend)?;
 
         let mut all_tool_defs = tools::tool_definitions(self.enabled_tools);
@@ -214,7 +214,7 @@ impl AgentTurn<'_> {
 
         for step in 1..=self.max_steps.max(1) {
             if self.cancelled() {
-                self.emit_status("waiting", "Detenido");
+                self.emit_status("waiting", "Stopped");
                 return Err(CANCELLED.into());
             }
             if !self.run_step(step, &all_tool_defs).await? {
@@ -281,7 +281,7 @@ impl AgentTurn<'_> {
             return Ok(());
         }
         let Some(rt) = find_installed_binary(backend.clone()) else {
-            self.emit_status("error", "Runtime llama.cpp no instalado");
+            self.emit_status("error", "The llama.cpp runtime is not installed");
             return Err("No llama.cpp runtime is installed to run the local model.".into());
         };
         if !Path::new(self.model_path).exists() {
@@ -368,7 +368,7 @@ impl AgentTurn<'_> {
         let resp = match self.infer(req).await? {
             Ok(r) => r,
             Err(e) if e == CANCELLED => {
-                self.emit_status("waiting", "Detenido");
+                self.emit_status("waiting", "Stopped");
                 return Err(CANCELLED.into());
             }
             Err(e) => {
@@ -683,7 +683,7 @@ impl AgentTurn<'_> {
 
     /// Forces one reporting turn with ONLY swarm coordination tools so the board never stays silent.
     async fn wrap_up(&mut self) -> Result<(), String> {
-        self.emit_status("working", "Sintetizando entrega final...");
+        self.emit_status("working", "Writing the final delivery...");
         self.messages.push(text_message(
             "user",
             if self.is_coordinator {

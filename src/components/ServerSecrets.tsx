@@ -2,11 +2,12 @@ import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { serverCall } from "./serverCall";
+import { translator } from "../translations/translate.ts";
 
 /** The secrets a server's workflows name with `${secret:…}`. Values go in and never come back. */
 export function ServerSecrets({ serverId }: { serverId: string }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [names, setNames] = useState<string[] | null>(null);
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
@@ -29,23 +30,23 @@ export function ServerSecrets({ serverId }: { serverId: string }) {
 
   return (
     <details className="server-secrets" onToggle={(e) => { if (e.currentTarget.open) void run(); }}>
-      <summary>{L("Secrets", "Secretos")}</summary>
+      <summary>{L("Secrets")}</summary>
       {error && <p className="mcp-settings-error">{error}</p>}
       <ul>
         {names?.map((item) => (
           <li key={item}>
             <code>{`\${secret:${item}}`}</code>
-            <button type="button" className="icon-btn danger" disabled={busy} aria-label={L("Delete", "Eliminar")} title={L("Delete", "Eliminar")} onClick={() => void run("delete_secret", { name: item })}>
+            <button type="button" className="icon-btn danger" disabled={busy} aria-label={L("Delete")} title={L("Delete")} onClick={() => void run("delete_secret", { name: item })}>
               <Trash2 size={14} />
             </button>
           </li>
         ))}
       </ul>
-      {names?.length === 0 && <p className="mcp-settings-note">{L("This server has no secrets yet.", "Este servidor todavía no tiene secretos.")}</p>}
+      {names?.length === 0 && <p className="mcp-settings-note">{L("This server has no secrets yet.")}</p>}
       <form className="server-secret-form" onSubmit={(e) => { e.preventDefault(); void run("set_secret", { name: name.trim(), value }); }}>
-        <input aria-label={L("Name", "Nombre")} placeholder={L("Name, e.g. erp-token", "Nombre, p. ej. erp-token")} autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
-        <input aria-label={L("Value", "Valor")} placeholder={L("Value", "Valor")} type="password" autoComplete="new-password" value={value} onChange={(e) => setValue(e.target.value)} />
-        <button type="submit" className="btn-secondary" disabled={busy || !name.trim() || !value}>{L("Save", "Guardar")}</button>
+        <input aria-label={L("Name")} placeholder={L("Name, e.g. erp-token")} autoComplete="off" value={name} onChange={(e) => setName(e.target.value)} />
+        <input aria-label={L("Value")} placeholder={L("Value")} type="password" autoComplete="new-password" value={value} onChange={(e) => setValue(e.target.value)} />
+        <button type="submit" className="btn-secondary" disabled={busy || !name.trim() || !value}>{L("Save")}</button>
       </form>
     </details>
   );

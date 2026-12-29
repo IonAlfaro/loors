@@ -5,7 +5,7 @@ use super::*;
 pub(super) async fn final_synthesis(
     request: ChatRequest,
     port: Option<u16>,
-    model_path: &str,
+    model: &ConnectedModel<'_>,
     llama: &LlamaCppManager,
     cancel: &Arc<AtomicBool>,
     ctx: &mut ExecutionContext,
@@ -13,12 +13,7 @@ pub(super) async fn final_synthesis(
 ) -> Result<String, NodeStepOutcome> {
     let iter = ctx.iteration;
     reserve_llm_call(ctx)?;
-    let synth_res = if let Some(p) = port {
-        llama.chat_stream(p, request, Some(cancel), |_, _| {}).await
-    } else {
-        crate::inference::cloud::chat_stream_cloud(model_path, request, Some(cancel), |_, _| {})
-            .await
-    };
+    let synth_res = model.ask(llama, port, request, cancel, |_, _| {}).await;
     match synth_res {
         Ok(resp) if resp.finish_reason.as_deref() == Some("length") => Err(
             NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, AGENT_SYNTHESIS_TRUNCATED.into()),
@@ -38,7 +33,7 @@ pub(super) async fn final_synthesis(
             RunOutcomeKind::Failed,
             "Final synthesis is invalid or empty.".into(),
         )),
-        Err(err) if err == "__CANCELLED__" => Err(NodeStepOutcome::Finish(
+        Err(err) if err == MODEL_CANCELLED => Err(NodeStepOutcome::Finish(
             RunOutcomeKind::Cancelled,
             "Final synthesis cancelled.".into(),
         )),

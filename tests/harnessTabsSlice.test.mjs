@@ -29,6 +29,7 @@ function makeSliceState() {
     activeHarnessTabId: active.id,
     harnessTabs: [active, background],
     activeModelPath: "",
+    savedWorkflowNames: [],
     cloudReviewByTab: { background: ["model"] },
     swarmAgents: {},
     swarmMessages: [],

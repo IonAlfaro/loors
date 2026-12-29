@@ -3,6 +3,7 @@ import { MarkdownContent } from "../../ChatActivity";
 import { Reveal } from "../../../lib/motion";
 import { saveAgentAuxMap } from "../agentHelpers";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
+import { tr } from "../../../translations/translate.ts";
 
 export function ComposerArtifact({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const {
@@ -42,31 +43,27 @@ export function ComposerArtifact({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       className="agent-artifact-btn"
                       title={
                         copiedId === "artifact-copy"
-                          ? locale === "es"
-                            ? "¡Copiado!"
-                            : "Copied!"
-                          : locale === "es"
-                            ? "Copiar contenido"
-                            : "Copy content"
+                          ? tr(locale, "Copied!")
+                          : tr(locale, "Copy content")
                       }
                       onClick={() => copyText("artifact-copy", activeArtifact.content)}
                     >
                       {copiedId === "artifact-copy" ? (
                         <>
                           <Check size={12} className="u-success" />
-                          <span>{locale === "es" ? "Copiado" : "Copied"}</span>
+                          <span>{tr(locale, "Copied")}</span>
                         </>
                       ) : (
                         <>
                           <Copy size={12} />
-                          <span>{locale === "es" ? "Copiar" : "Copy"}</span>
+                          <span>{tr(locale, "Copy")}</span>
                         </>
                       )}
                     </button>
                     <button
                       type="button"
                       className="agent-artifact-close"
-                      title={locale === "es" ? "Cerrar artefacto" : "Dismiss artifact"}
+                      title={tr(locale, "Dismiss artifact")}
                       onClick={() => { artifactsBySession.current.delete(session.id); saveAgentAuxMap("loors_agent_artifacts_v1", artifactsBySession.current); setActiveArtifact(null); }}
                     >
                       <X size={14} />

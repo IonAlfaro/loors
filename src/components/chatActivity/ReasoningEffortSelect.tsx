@@ -3,6 +3,7 @@ import { detectModelReasoningCaps, type ReasoningEffort } from "../../types/grap
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
 import { Brain, Check, ChevronUp } from "lucide-react";
+import { tr } from "../../translations/translate.ts";
 
 export type EffortLevel = ReasoningEffort;
 
@@ -112,8 +113,8 @@ export function ReasoningEffortSelect({
     };
   }, [open]);
 
-  const lang = locale === "es" ? "es" : "en";
-  const effortLabel = locale === "es" ? "Esfuerzo de razonamiento" : "Reasoning effort";
+  const lang = locale;
+  const effortLabel = tr(locale, "Reasoning effort");
   const modelCaps = useReasoningCaps(modelPath);
   const guess = modelPath
     ? detectModelReasoningCaps(modelPath, locale)
@@ -134,9 +135,9 @@ export function ReasoningEffortSelect({
   const visibleOptions = offered.map((id) => ({ id, label: EFFORT_TEXT[id][lang][0], short: EFFORT_TEXT[id][lang][0], desc: EFFORT_TEXT[id][lang][1] }));
   const current = visibleOptions.find((o) => o.id === effectiveValue);
   const hint = noReasoning
-    ? locale === "es" ? "Este modelo no tiene razonamiento" : "This model has no reasoning mode"
+    ? tr(locale, "This model has no reasoning mode")
     : caps.fromModel
-      ? locale === "es" ? "Niveles que ofrece el modelo" : "Levels the model offers"
+      ? tr(locale, "Levels the model offers")
       : guess.hint;
 
   // Keep the stored choice valid for the model that is loaded now.
@@ -150,7 +151,7 @@ export function ReasoningEffortSelect({
       <div className="effort-pop-wrap">
         <button type="button" disabled className="effort-pill-btn is-off" aria-label={`${effortLabel}: ${hint}`} title={hint}>
           <Brain size={12} />
-          <span>{locale === "es" ? "Sin razonamiento" : "No reasoning"}</span>
+          <span>{tr(locale, "No reasoning")}</span>
         </button>
       </div>
     );
@@ -169,7 +170,7 @@ export function ReasoningEffortSelect({
         onClick={() => setOpen((v) => !v)}
       >
         <Brain size={12} />
-        <span>{showLabel ? `${locale === "es" ? "Razonamiento" : "Reasoning"} · ${shown.short}` : shown.short}</span>
+        <span>{showLabel ? `${tr(locale, "Reasoning")} · ${shown.short}` : shown.short}</span>
         <ChevronUp size={12} className="effort-pill-chev" />
       </button>
 

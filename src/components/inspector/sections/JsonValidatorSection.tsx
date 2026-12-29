@@ -2,6 +2,7 @@
 
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
+import { tr } from "../../../translations/translate.ts";
 
 export function JsonValidatorSection({ ctx }: { ctx: InspectorCtx }) {
   const { locale, L, updateNodeConfig, cfg, node } = ctx;
@@ -9,7 +10,7 @@ export function JsonValidatorSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{locale === "es" ? "Fuente a validar" : "Source to validate"}</span>
+              <span>{tr(locale, "Source to validate")}</span>
               <input
                 type="text"
                 value={String(cfg.sourceTemplate ?? "{{agent_output}}")}
@@ -24,7 +25,7 @@ export function JsonValidatorSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{locale === "es" ? "Tipo JSON esperado" : "Expected JSON type"}</span>
+              <span>{tr(locale, "Expected JSON type")}</span>
               <select
                 value={String(cfg.expectType ?? "object")}
                 onChange={(e) =>
@@ -37,7 +38,7 @@ export function JsonValidatorSection({ ctx }: { ctx: InspectorCtx }) {
               </select>
             </label>
             <label className="field">
-              <span>{locale === "es" ? "Claves obligatorias (separadas por comas)" : "Required keys (comma-separated)"}</span>
+              <span>{tr(locale, "Required keys (comma-separated)")}</span>
               <input
                 type="text"
                 placeholder="title, summary, url"
@@ -48,14 +49,14 @@ export function JsonValidatorSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Value checks (JSON array)", "Comprobaciones de valores (array JSON)")}</span>
+              <span>{L("Value checks (JSON array)")}</span>
               <textarea
                 rows={5}
                 placeholder={'[{"field":"supplier.nif","check":"spanish_id"},{"check":"sum","fields":["base","iva"],"equals":"total"}]'}
                 value={String(cfg.rules ?? "")}
                 onChange={(e) => updateNodeConfig(node.id, { rules: e.target.value })}
               />
-              <small>{L("Checks: required, spanish_id, nif, nie, cif, iban, luhn, date, number, range, regex, enum, email, sum. A failed check takes the invalid port; {{judge_reason}} lists what failed.", "Comprobaciones: required, spanish_id, nif, nie, cif, iban, luhn, date, number, range, regex, enum, email, sum. Si falla alguna, sale por «invalid» y {{judge_reason}} dice cuál.")}</small>
+              <small>{L("Checks: required, spanish_id, nif, nie, cif, iban, luhn, date, number, range, regex, enum, email, sum. A failed check takes the invalid port; {{judge_reason}} lists what failed.")}</small>
             </label>
           </>
     </>

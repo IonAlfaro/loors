@@ -6,7 +6,7 @@ import {
 } from "@xyflow/react";
 import {
   NODE_BLUEPRINTS,
-  parseGgufMetadata,
+  isAuxiliaryModel,
   isDownloadInFlight,
   type LocalModelFile,
   type AppMode,
@@ -44,6 +44,7 @@ import { createHarnessTabsSlice } from "./harnessTabsSlice";
 import { createWorkflowIoSlice } from "./workflowIoSlice";
 import { createWorkflowLifecycleSlice } from "./workflowLifecycleSlice";
 import { createGraphCanvasSlice } from "./graphCanvasSlice";
+import { tr, type Locale } from "../translations/translate.ts";
 export type { HarnessTabState } from "./harnessRunState";
 
 const INITIAL_NODES: LoorsFlowNode[] = [
@@ -136,6 +137,8 @@ export interface GraphStoreState {
   autoSaveHarnesses: boolean;
   setAutoSaveHarnesses: (enabled: boolean) => void;
   markSaved: (libraryName?: string) => void;
+  /** Names of the files in the workflow library. */
+  savedWorkflowNames: string[];
   createHarnessTab: () => void;
   switchHarnessTab: (tabId: string) => void;
   closeHarnessTab: (tabId: string) => void;
@@ -164,7 +167,7 @@ export interface GraphStoreState {
   pendingGate: HumanGatePrompt | null;
   customNodes: CustomNodeDef[];
   appMode: AppMode;
-  locale: "en" | "es";
+  locale: Locale;
   leftPanelOpen: boolean;
   rightPanelOpen: boolean;
   rightPanelTab: "inspector" | "architect";
@@ -178,7 +181,7 @@ export interface GraphStoreState {
   agentActiveTitle: string | null;
   activeModelPath: string;
   setAppMode: (mode: AppMode) => void;
-  setLocale: (locale: "en" | "es") => void;
+  setLocale: (locale: Locale) => void;
   setLeftPanelOpen: (open: boolean) => void;
   setRightPanelOpen: (open: boolean) => void;
   setActiveModelPath: (modelPath: string) => void;
@@ -326,6 +329,7 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   swarmLatestRunByTab: {},
   logs: [],
   consoleOpen: false,
+  savedWorkflowNames: [],
   pendingGate: null,
   architectSeedPrompt: null,
   architectSeedAutoSend: false,
@@ -391,9 +395,7 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
           saved_path: null,
           stage: "starting",
           message:
-            get().locale === "es"
-              ? `Iniciando descarga: ${filename}...`
-              : `Starting download: ${filename}...`,
+            tr(get().locale, "Starting download: {filename}...", { filename }),
           updatedAt: Date.now(),
         },
       },
@@ -422,9 +424,7 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
               saved_path: savedPath,
               stage: "done",
               message:
-                get().locale === "es"
-                  ? `Descargado: ${filename}`
-                  : `Downloaded: ${filename}`,
+                tr(get().locale, "Downloaded: {filename}", { filename }),
               updatedAt: Date.now(),
             },
           },
@@ -433,13 +433,13 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("loors:models-changed"));
       }
-      // A vision projector is an auxiliary weight file, never a standalone LLM.
+      // A vision projector or the speech model is never a model to chat with.
       if (!get().activeModelPath) {
         // Auto-select only after discovery confirms the downloaded file is a model.
         try {
           const models = await invoke<LocalModelFile[]>("scan_local_models");
           const downloaded = models.find((m) => m.path.replace(/\\/g, "/") === savedPath.replace(/\\/g, "/"));
-          if (downloaded && !parseGgufMetadata(downloaded.path, undefined, downloaded.architecture).isMmproj && !get().activeModelPath) {
+          if (downloaded && !isAuxiliaryModel(downloaded) && !get().activeModelPath) {
             get().setActiveModelPath(savedPath);
           }
         } catch {

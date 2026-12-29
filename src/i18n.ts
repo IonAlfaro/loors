@@ -120,6 +120,26 @@ const TRANSLATIONS = {
     "models.modelsCount": "models",
     "models.close": "Close",
 
+    // Dictation
+    "dictation.start": "Dictate",
+    "dictation.stop": "Stop and write it down",
+    "dictation.discard": "Discard the recording",
+    "dictation.transcribing": "Writing down what you said…",
+    "dictation.needsRuntime": "Dictation runs on the machine where Loors runs and needs the llama.cpp engine, which is not installed.",
+    "dictation.openRuntime": "Install the engine",
+    "dictation.needsModel": "To dictate, Loors needs a speech model. It runs on the machine where Loors runs: your voice is not sent to any other service.",
+    "dictation.download": "Download",
+    "dictation.downloading": "Downloading…",
+    "dictation.paused": "Paused in Downloads:",
+    "dictation.ready": "Dictation is ready. Press the microphone and speak.",
+    "dictation.problem.insecure": "The browser only allows the microphone over HTTPS or on localhost.",
+    "dictation.problem.unsupported": "This system does not let Loors record audio.",
+    "dictation.problem.denied": "Loors has no permission to use the microphone. Allow it in the system or browser settings and try again.",
+    "dictation.problem.missing": "No microphone was found.",
+    "dictation.problem.failed": "The microphone could not be started.",
+    "dictation.problem.silence": "Nothing was heard. Check that the right microphone is selected and not muted.",
+    "dictation.problem.transcription": "What you said could not be written down.",
+
     // Architect Chat
     "architect.subtitle": "Visual workflow designer (.loors.json)",
     "architect.placeholder": "Describe the workflow…",
@@ -281,6 +301,26 @@ const TRANSLATIONS = {
     "models.filterModels": "Filtrar modelos…",
     "models.modelsCount": "modelos",
     "models.close": "Cerrar",
+
+    // Dictation
+    "dictation.start": "Dictar",
+    "dictation.stop": "Parar y escribirlo",
+    "dictation.discard": "Descartar la grabación",
+    "dictation.transcribing": "Escribiendo lo que has dicho…",
+    "dictation.needsRuntime": "El dictado funciona en el equipo donde está Loors y necesita el motor llama.cpp, que no está instalado.",
+    "dictation.openRuntime": "Instalar el motor",
+    "dictation.needsModel": "Para dictar, Loors necesita un modelo de voz. Se ejecuta en el equipo donde está Loors: tu voz no se envía a ningún otro servicio.",
+    "dictation.download": "Descargar",
+    "dictation.downloading": "Descargando…",
+    "dictation.paused": "En pausa en Descargas:",
+    "dictation.ready": "El dictado está listo. Pulsa el micrófono y habla.",
+    "dictation.problem.insecure": "El navegador solo permite el micrófono con HTTPS o en localhost.",
+    "dictation.problem.unsupported": "Este sistema no permite que Loors grabe audio.",
+    "dictation.problem.denied": "Loors no tiene permiso para usar el micrófono. Permítelo en los ajustes del sistema o del navegador y prueba otra vez.",
+    "dictation.problem.missing": "No se ha encontrado ningún micrófono.",
+    "dictation.problem.failed": "No se pudo iniciar el micrófono.",
+    "dictation.problem.silence": "No se ha oído nada. Comprueba que el micrófono elegido es el correcto y no está silenciado.",
+    "dictation.problem.transcription": "No se pudo escribir lo que has dicho.",
 
     // Architect Chat
     "architect.subtitle": "Diseñador de flujos de trabajo .loors.json",

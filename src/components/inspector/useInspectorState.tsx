@@ -1,4 +1,4 @@
-import { isLocalProjector } from "../../types/graph";
+import { isAuxiliaryModel } from "../../types/graph";
 import { useReactFlow } from "@xyflow/react";
 import { useEffect, useState } from "react";
 import { invoke } from "../../lib/bridge";
@@ -13,6 +13,7 @@ import {
 } from "../../types/graph";
 import { useGraphStore } from "../../store/useGraphStore";
 import { useI18n } from "../../i18n";
+import { translator } from "../../translations/translate.ts";
 
 
 
@@ -25,7 +26,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
   const { getZoom, setCenter } = useReactFlow();
   const workflowName = useGraphStore((s) => s.workflowName);
   const runStatus = useGraphStore((s) => s.runStatus);
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const nodes = useGraphStore((s) => s.nodes);
   const edges = useGraphStore((s) => s.edges);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
@@ -57,7 +58,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
 
   useEffect(() => {
     invoke<LocalModelFile[]>("scan_local_models")
-      .then((list) => setScannedModels(list.filter((m) => !isLocalProjector(m))))
+      .then((list) => setScannedModels(list.filter((m) => !isAuxiliaryModel(m))))
       .catch(() => setScannedModels([]));
     invoke<CloudProviderConfig[]>("get_cloud_providers")
       .then((list) => setCloudProviders(list))
@@ -124,13 +125,13 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
       try {
         envObj = JSON.parse(String(cfg.envJson ?? "{}"));
       } catch {
-        throw new Error(L("The Env JSON field is not valid JSON.", "El campo Env JSON no es un JSON válido."));
+        throw new Error(L("The Env JSON field is not valid JSON."));
       }
       let headersObj: Record<string, string> = {};
       try {
         headersObj = JSON.parse(String(cfg.headersJson ?? "{}"));
       } catch {
-        throw new Error(L("The Headers JSON field is not valid JSON.", "El campo Headers JSON no es un JSON válido."));
+        throw new Error(L("The Headers JSON field is not valid JSON."));
       }
       const args = String(cfg.args ?? "")
         .trim()
@@ -195,7 +196,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
           if (val) setActiveModelPath(val);
         }}
       >
-        <option value="">{L("Select local or API model...", "Seleccionar modelo local o API...")}</option>
+        <option value="">{L("Select local or API model...")}</option>
         {cloudProviders
           .filter((p) => p.enabled && p.models.length > 0)
           .map((p) => (
@@ -226,7 +227,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
                 : current.split(/[\\/]/).pop()}
             </option>
           )}
-        <option value="__open_hub__">{L("Browse models or configure an API…", "Explorar modelos o configurar una API…")}</option>
+        <option value="__open_hub__">{L("Browse models or configure an API…")}</option>
       </select>
     );
   };

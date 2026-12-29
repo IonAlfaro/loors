@@ -1,5 +1,6 @@
 import { Shield } from "lucide-react";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+import { tr, type Locale } from "../../translations/translate.ts";
 
 export type ChatStateKind = "waiting" | "running" | "failed" | "unread";
 const PROBLEMS = ["error", "blocked", "incomplete", "step_limit"];
@@ -21,13 +22,12 @@ export function topChatState(states: (ChatStateKind | null)[]): ChatStateKind | 
   return ORDER.find((kind) => states.includes(kind)) ?? null;
 }
 
-export function ChatState({ kind, locale }: { kind: ChatStateKind; locale: string }) {
-  const es = locale === "es";
+export function ChatState({ kind, locale }: { kind: ChatStateKind; locale: Locale }) {
   const label = {
-    waiting: es ? "Te está esperando" : "Waiting for you",
-    running: es ? "Trabajando" : "Working",
-    failed: es ? "Terminó con un problema" : "Ended with a problem",
-    unread: es ? "Terminado, sin leer" : "Finished, not read yet",
+    waiting: tr(locale, "Waiting for you"),
+    running: tr(locale, "Working"),
+    failed: tr(locale, "Ended with a problem"),
+    unread: tr(locale, "Finished, not read yet"),
   }[kind];
   return (
     <span className={`chat-state is-${kind}`} role="img" aria-label={label} title={label}>

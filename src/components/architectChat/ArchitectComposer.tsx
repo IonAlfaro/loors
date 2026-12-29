@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Cloud, FolderPlus, Paperclip, RefreshCw, Square, X } from "lucide-react";
 import { ReasoningEffortSelect } from "../ChatActivity";
+import { DictationButton } from "../DictationButton";
 import type { ArchitectChatState } from "./useArchitectChatState";
 import { getAttachTag } from "./useArchitectChatState";
 
@@ -68,7 +69,7 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
                 </span>
                 <button
                   type="button"
-                  title={L("Remove attachment", "Quitar adjunto")}
+                  title={L("Remove attachment")}
                   onClick={() =>
                     setPendingAttachments((prev) => prev.filter((x) => x !== att))
                   }
@@ -81,7 +82,7 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
           {stagingFiles && (
             <span className="attachment-chip">
               <RefreshCw size={12} className="spin" />
-              <span>{L("Processing…", "Procesando…")}</span>
+              <span>{L("Processing…")}</span>
             </span>
           )}
         </div>
@@ -116,8 +117,8 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
             <button
               type="button"
               className="composer-icon-pill"
-              title={L("Attach files or images", "Adjuntar archivos o imágenes")}
-              aria-label={L("Attach files or images", "Adjuntar archivos o imágenes")}
+              title={L("Attach files or images")}
+              aria-label={L("Attach files or images")}
               onClick={() => void handlePickFiles()}
             >
               <Paperclip size={14} />
@@ -125,8 +126,8 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
             <button
               type="button"
               className="composer-icon-pill"
-              title={L("Attach a project folder", "Adjuntar carpeta de proyecto")}
-              aria-label={L("Attach a project folder", "Adjuntar carpeta de proyecto")}
+              title={L("Attach a project folder")}
+              aria-label={L("Attach a project folder")}
               onClick={() => void handlePickFolder()}
             >
               <FolderPlus size={14} />
@@ -136,7 +137,7 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
               <button
                 type="button"
                 className={`effort-pill-btn${activeModelPath ? "" : " is-empty"}`}
-                title={activeModelPath || L("Choose model", "Elegir modelo")}
+                title={activeModelPath || L("Choose model")}
                 onClick={() => setModelMenuOpen((v) => !v)}
               >
                 {activeModelPath.startsWith("cloud::") && (
@@ -193,7 +194,7 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
 
                   {localModels.length > 0 && (
                     <div>
-                      {groupTitle("local", L("Local models (GGUF)", "Modelos locales (GGUF)"), localModels.length,
+                      {groupTitle("local", L("Local models (GGUF)"), localModels.length,
                         localModels.some((m) => m.path === activeModelPath))}
                       {isGroupOpen("local", localModels.length, localModels.some((m) => m.path === activeModelPath)) && localModels.map((m) => {
                         const active = activeModelPath === m.path;
@@ -227,7 +228,7 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
                   {localModels.length === 0 &&
                     !cloudProviders.some((p) => p.enabled && p.models.length > 0) && (
                       <div style={{ padding: "8px 10px", fontSize: 11.5, color: "var(--muted)" }}>
-                        {L("No local models or connected APIs.", "No hay modelos locales ni APIs conectadas.")}
+                        {L("No local models or connected APIs.")}
                       </div>
                     )}
 
@@ -246,7 +247,7 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
                   >
                     <div className="effort-pop-item-text">
                       <span className="effort-pop-item-label u-info">
-                        {L("Set up models or APIs…", "Configurar modelos o APIs…")}
+                        {L("Set up models or APIs…")}
                       </span>
                     </div>
                   </button>
@@ -268,12 +269,13 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
             />
           </div>
           <div className="composer-action-group">
+            <DictationButton buttonClass="composer-icon-pill" inputRef={inputRef} onDictated={setInput} />
             {sending && (
               <button
                 type="button"
                 className="composer-send-btn is-stop"
-                title={L("Stop", "Detener")}
-                aria-label={L("Stop", "Detener")}
+                title={L("Stop")}
+                aria-label={L("Stop")}
                 onClick={() => void handleStop()}
               >
                 <Square size={12} fill="currentColor" />
@@ -283,8 +285,8 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
               <button
                 type="button"
                 className="composer-send-btn"
-                title={sending ? L("Queue message", "Encolar mensaje") : L("Send", "Enviar")}
-                aria-label={sending ? L("Queue message", "Encolar mensaje") : L("Send", "Enviar")}
+                title={sending ? L("Queue message") : L("Send")}
+                aria-label={sending ? L("Queue message") : L("Send")}
                 disabled={!input.trim() && pendingAttachments.length === 0}
                 onClick={() => void sendPrompt(input)}
               >

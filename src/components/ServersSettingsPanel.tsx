@@ -4,6 +4,7 @@ import { invoke } from "../lib/bridge";
 import { useI18n } from "../i18n";
 import { Notice } from "./Notice";
 import { ServerWorkflows } from "./ServerWorkflows";
+import { translator } from "../translations/translate.ts";
 
 interface SavedServer {
   id: string;
@@ -23,7 +24,7 @@ const EMPTY = { name: "", url: "", environment: "test" as SavedServer["environme
 
 export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) => void }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [servers, setServers] = useState<SavedServer[]>([]);
   const [draft, setDraft] = useState<typeof EMPTY | null>(null);
   const [status, setStatus] = useState<Record<string, string>>({});
@@ -38,11 +39,11 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
   useEffect(() => { void load(); }, [load]);
 
   const describe = (check: ServerCheck) =>
-    `${L("Connected", "Conectado")} · Loors ${check.version} · ${L("role", "rol")} ${check.role}` +
-    (check.sameVersion ? "" : ` · ${L("different version from this app", "versión distinta a la de esta aplicación")}`);
+    `${L("Connected")} · Loors ${check.version} · ${L("role")} ${check.role}` +
+    (check.sameVersion ? "" : ` · ${L("different version from this app")}`);
 
   const test = async (id: string) => {
-    setStatus((all) => ({ ...all, [id]: L("Checking…", "Comprobando…") }));
+    setStatus((all) => ({ ...all, [id]: L("Checking…") }));
     try {
       const check = await invoke<ServerCheck>("test_server", { id });
       setStatus((all) => ({ ...all, [id]: describe(check) }));
@@ -61,7 +62,7 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
       const check = await invoke<ServerCheck>("add_server", { server: { id, ...server }, token });
       setStatus((all) => ({ ...all, [id]: describe(check) }));
       setDraft(null);
-      onNotice?.(L("Server added", "Servidor añadido"));
+      onNotice?.(L("Server added"));
       await load();
     } catch (err) {
       setError(String(err));
@@ -80,10 +81,10 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
   return (
     <div className="mcp-settings">
       <div className="mcp-list-head">
-        <p className="mcp-settings-note">{L("Loors servers, where workflows can run with this computer off.", "Servidores de Loors, donde los flujos pueden ejecutarse con este equipo apagado.")}</p>
+        <p className="mcp-settings-note">{L("Loors servers, where workflows can run with this computer off.")}</p>
         {!draft && (
           <button type="button" className="btn-primary" onClick={() => setDraft(EMPTY)}>
-            <Plus size={14} /> {L("Add server", "Añadir servidor")}
+            <Plus size={14} /> {L("Add server")}
           </button>
         )}
       </div>
@@ -94,13 +95,13 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
             <div className="mcp-server-row">
               <span className="mcp-server-icon"><ServerIcon size={16} /></span>
               <div className="mcp-server-meta">
-                <strong className="truncate-text">{server.name} · {server.environment === "production" ? L("production", "producción") : L("test", "pruebas")}</strong>
+                <strong className="truncate-text">{server.name} · {server.environment === "production" ? L("production") : L("test")}</strong>
                 <code className="truncate-text">{server.url}</code>
               </div>
               <div className="mcp-server-actions">
-                <button type="button" className="btn-secondary" aria-expanded={open === server.id} onClick={() => setOpen(open === server.id ? null : server.id)}>{L("Workflows", "Flujos")}</button>
-                <button type="button" className="btn-secondary" onClick={() => void test(server.id)}>{L("Test", "Probar")}</button>
-                <button type="button" className="icon-btn danger" aria-label={L("Delete", "Eliminar")} onClick={() => void invoke("delete_server", { id: server.id }).then(load).catch((err) => setError(String(err)))}>
+                <button type="button" className="btn-secondary" aria-expanded={open === server.id} onClick={() => setOpen(open === server.id ? null : server.id)}>{L("Workflows")}</button>
+                <button type="button" className="btn-secondary" onClick={() => void test(server.id)}>{L("Test")}</button>
+                <button type="button" className="icon-btn danger" aria-label={L("Delete")} onClick={() => void invoke("delete_server", { id: server.id }).then(load).catch((err) => setError(String(err)))}>
                   <Trash2 size={14} />
                 </button>
               </div>
@@ -115,22 +116,22 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
       {draft && (
         <form className="mcp-add-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <div className="mcp-form-grid">
-            {field("name", L("Name", "Nombre"), L("Office server", "Servidor de la oficina"))}
+            {field("name", L("Name"), L("Office server"))}
             <label className="field">
-              <span>{L("Environment", "Entorno")}</span>
+              <span>{L("Environment")}</span>
               <select value={draft.environment} onChange={(e) => setDraft({ ...draft, environment: e.target.value as SavedServer["environment"] })}>
-                <option value="test">{L("Test", "Pruebas")}</option>
-                <option value="production">{L("Production", "Producción")}</option>
+                <option value="test">{L("Test##environment")}</option>
+                <option value="production">{L("Production")}</option>
               </select>
             </label>
           </div>
-          {field("url", L("Address", "Dirección"), "https://loors.empresa.com")}
-          {field("token", L("Pairing code (or an access token)", "Código de emparejamiento (o un token)"), "", "password")}
-          <p className="mcp-settings-note">{L('On the server, run: loors server enroll --role deploy --name "Your name" (without --role deploy you cannot publish)', 'En el servidor, ejecuta: loors server enroll --role deploy --name "Tu nombre" (sin --role deploy no podrás publicar)')}</p>
+          {field("url", L("Address"), "https://loors.empresa.com")}
+          {field("token", L("Pairing code (or an access token)"), "", "password")}
+          <p className="mcp-settings-note">{L("On the server, run: loors server enroll --role deploy --name \"Your name\" (without --role deploy you cannot publish)")}</p>
           <div className="mcp-form-footer">
-            <button type="button" className="btn-secondary" onClick={() => setDraft(null)}>{L("Cancel", "Cancelar")}</button>
+            <button type="button" className="btn-secondary" onClick={() => setDraft(null)}>{L("Cancel")}</button>
             <button type="submit" className="btn-primary" disabled={busy || !draft.name.trim() || !draft.url.trim() || !draft.token.trim()}>
-              {busy ? L("Checking…", "Comprobando…") : L("Connect", "Conectar")}
+              {busy ? L("Checking…") : L("Connect")}
             </button>
           </div>
         </form>

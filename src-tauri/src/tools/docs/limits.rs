@@ -121,7 +121,7 @@ pub fn read_document_or_text_sync(path: &Path) -> Result<String, String> {
         "pdf" => extract_pdf_sync(path),
         ext if is_ocr_image_ext(ext) => {
             let text = ocr_image_file(path)?;
-            Ok(format!("--- [Imagen OCR] ---\n{}", text.trim()))
+            Ok(format!("--- [Image OCR] ---\n{}", text.trim()))
         }
         "csv" => {
             let mut text = String::new();

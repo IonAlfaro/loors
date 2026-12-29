@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type RefObject } from "react";
 import { prefersReducedMotion } from "../../lib/motion";
 import type { AgentChatMessage } from "../../types/graph";
+import { tr, type Locale } from "../../translations/translate.ts";
 
 /** Marks beyond this many would not fit; the latest ones are kept. */
 const MAX_MARKS = 30;
@@ -12,7 +13,7 @@ const MAX_MARKS = 30;
 export function TurnNav({ feedRef, messages, locale, onLeaveEnd }: {
   feedRef: RefObject<HTMLDivElement | null>;
   messages: AgentChatMessage[];
-  locale: string;
+  locale: Locale;
   /** The person goes somewhere else in the chat: stop following its end. */
   onLeaveEnd: () => void;
 }) {
@@ -74,18 +75,17 @@ export function TurnNav({ feedRef, messages, locale, onLeaveEnd }: {
     for (const type of ["wheel", "pointerdown", "keydown"]) feed.addEventListener(type, stop, { passive: true });
     land("smooth");
   };
-  const es = locale === "es";
-  const textOf = (index: number) => messages[index]?.content.trim().replace(/\s+/g, " ").slice(0, 160) || (es ? "Archivo adjunto" : "Attachment");
+  const textOf = (index: number) => messages[index]?.content.trim().replace(/\s+/g, " ").slice(0, 160) || (tr(locale, "Attachment"));
   const marks = view.marks ? view.marks.split(",").map(Number).filter((index) => messages[index]) : [];
   const pinned = view.gone && Boolean(messages[view.current]);
   return (
     <div className="agent-turn-nav">
       <button type="button" className={`agent-pinned-question${pinned ? " is-shown" : ""}`} inert={!pinned || undefined}
-        title={es ? "Volver a tu mensaje" : "Back to your message"} onClick={() => go(view.current)}>
+        title={tr(locale, "Back to your message")} onClick={() => go(view.current)}>
         <span className="truncate-text">{messages[view.current] ? textOf(view.current) : ""}</span>
       </button>
       {marks.length > 2 && (
-        <nav className="agent-turn-marks" aria-label={es ? "Tus mensajes" : "Your messages"}>
+        <nav className="agent-turn-marks" aria-label={tr(locale, "Your messages")}>
           {marks.map((index) => (
             <button key={index} type="button" title={textOf(index)} aria-label={textOf(index)} aria-current={index === view.current ? "true" : undefined} onClick={() => go(index)} />
           ))}

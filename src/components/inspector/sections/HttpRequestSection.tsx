@@ -8,7 +8,7 @@ export function HttpRequestSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("HTTP method", "Método HTTP")}</span>
+              <span>{L("HTTP method")}</span>
               <select
                 value={String(cfg.method ?? "GET")}
                 onChange={(e) =>
@@ -33,7 +33,7 @@ export function HttpRequestSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("OAuth connection (id from connections.json, optional)", "Conexión OAuth (id de connections.json, opcional)")}</span>
+              <span>{L("OAuth connection (id from connections.json, optional)")}</span>
               <input
                 type="text"
                 list="loors-accounts"
@@ -44,7 +44,7 @@ export function HttpRequestSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L('Headers JSON (use "${TOKEN}" for secrets)', 'Headers JSON (usa "${TOKEN}" para secretos)')}</span>
+              <span>{L("Headers JSON (use \"${TOKEN}\" for secrets)")}</span>
               <textarea
                 rows={4}
                 value={String(cfg.headersJson ?? "{}")}
@@ -54,7 +54,7 @@ export function HttpRequestSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("JSON body (for POST/PUT/PATCH)", "Body JSON (para POST/PUT/PATCH)")}</span>
+              <span>{L("JSON body (for POST/PUT/PATCH)")}</span>
               <textarea
                 rows={4}
                 value={String(cfg.bodyTemplate ?? "")}

@@ -52,6 +52,7 @@ import { getNodeLabel } from "../../i18n";
 import { arePortsCompatible, getPortLabel, getVisibleNodePorts, PORT_COLORS } from "../nodePorts";
 import { useGraphStore } from "../../store/useGraphStore";
 import { formatDuration } from "../../lib/formatDuration";
+import { tr } from "../../translations/translate.ts";
 
 export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
   const props = { size: 14, strokeWidth: 1.9 };
@@ -146,9 +147,11 @@ export function LoorsNode({ id, data, selected }: NodeProps<LoorsFlowNode>) {
   const locale = useGraphStore((s) => s.locale);
   const swarmAgents = useGraphStore((s) => s.swarmAgents);
   const bp = NODE_BLUEPRINTS[data.kind];
-  const statusLabels = locale === "es"
-    ? { running: "En ejecución", success: "Completado", idle: "En espera" }
-    : { running: "Running", success: "Completed", idle: "Idle" };
+  const statusLabels = {
+    running: tr(locale, "Running##tool"),
+    success: tr(locale, "Completed"),
+    idle: tr(locale, "Idle"),
+  };
   const statusLabel = data.statusMessage ||
     (data.status in statusLabels
       ? statusLabels[data.status as keyof typeof statusLabels]
@@ -291,8 +294,8 @@ export function LoorsNode({ id, data, selected }: NodeProps<LoorsFlowNode>) {
         <button
           type="button"
           className="loors-node-add nodrag nopan"
-          aria-label={locale === "es" ? "Añadir el siguiente paso" : "Add the next step"}
-          title={locale === "es" ? "Añadir el siguiente paso" : "Add the next step"}
+          aria-label={tr(locale, "Add the next step")}
+          title={tr(locale, "Add the next step")}
           onClick={(event) => {
             event.stopPropagation();
             const rect = event.currentTarget.getBoundingClientRect();

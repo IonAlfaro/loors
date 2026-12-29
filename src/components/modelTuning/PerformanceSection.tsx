@@ -5,15 +5,15 @@ export function PerformanceSection({ s }: { s: ModelTuningState }) {
   const { L, profile, patch, saving } = s;
   const mode = profile.gpuLayers === -2 ? "auto" : profile.gpuLayers === -1 ? "all" : "manual";
   const modes = [
-    { id: "auto", label: L("Auto", "Auto"), value: -2 },
-    { id: "all", label: L("All", "Todas"), value: -1 },
-    { id: "manual", label: L("Manual", "Manual"), value: 32 },
+    { id: "auto", label: L("Auto"), value: -2 },
+    { id: "all", label: L("All##feminine"), value: -1 },
+    { id: "manual", label: L("Manual"), value: 32 },
   ] as const;
   return (
     <>
       <div className="tune-field">
         <div className="sheet-row-top">
-          <span className="sheet-label" id="tune-gpu-label">{L("GPU layers", "Capas en GPU")}</span>
+          <span className="sheet-label" id="tune-gpu-label">{L("GPU layers")}</span>
           <div className="seg-group" role="radiogroup" aria-labelledby="tune-gpu-label">
             {modes.map((m) => (
               <button
@@ -47,16 +47,16 @@ export function PerformanceSection({ s }: { s: ModelTuningState }) {
         )}
         <p className="context-hint">
           {mode === "auto"
-            ? L("llama.cpp fits as many layers as memory allows.", "llama.cpp coloca en la GPU tantas capas como quepan.")
+            ? L("llama.cpp fits as many layers as memory allows.")
             : mode === "all"
-              ? L("Every layer on the GPU (-ngl 999).", "Todas las capas en la GPU (-ngl 999).")
-              : L("A fixed number of layers on the GPU (-ngl); the rest run on the CPU.", "Un número fijo de capas en la GPU (-ngl); el resto va a la CPU.")}
+              ? L("Every layer on the GPU (-ngl 999).")
+              : L("A fixed number of layers on the GPU (-ngl); the rest run on the CPU.")}
         </p>
       </div>
 
       <div className="tune-field">
         <div className="sheet-row-top">
-          <label className="sheet-label" htmlFor="model-temperature">{L("Temperature", "Temperatura")}</label>
+          <label className="sheet-label" htmlFor="model-temperature">{L("Temperature")}</label>
           <span className="sheet-readout tabular-nums">{profile.temperature.toFixed(2)}</span>
         </div>
         <input

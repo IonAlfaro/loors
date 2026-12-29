@@ -1,6 +1,7 @@
 import { Check, ChevronUp, Folder } from "lucide-react";
 import { normWs } from "../agentHelpers";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
+import { tr } from "../../../translations/translate.ts";
 
 export function ComposerMeta({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const {
@@ -33,7 +34,7 @@ export function ComposerMeta({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 <button
                   type="button"
                   className={`composer-env-pill ${!session.workspace || session.workspace === "." ? "is-none" : ""}`}
-                  title={session.workspace && session.workspace !== "." ? session.workspace : (locale === "es" ? "Sin proyecto enlazado" : "No linked project")}
+                  title={session.workspace && session.workspace !== "." ? session.workspace : (tr(locale, "No linked project"))}
                   onClick={() => setWsMenuOpen((v) => !v)}
                 >
                   <Folder size={12} />
@@ -46,9 +47,7 @@ export function ComposerMeta({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 {wsMenuOpen && (
                   <div className="effort-popover" role="menu" style={{ minWidth: 220 }}>
                     <div className="effort-popover-title">
-                      {locale === "es"
-                        ? "Proyecto de esta conversación"
-                        : "Conversation workspace"}
+                      {tr(locale, "Conversation workspace")}
                     </div>
                     <button
                       type="button"
@@ -61,10 +60,10 @@ export function ComposerMeta({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     >
                       <div className="effort-pop-item-text">
                         <span className="effort-pop-item-label">
-                          {locale === "es" ? "Sin proyecto" : "No project"}
+                          {tr(locale, "No project")}
                         </span>
                         <span className="effort-pop-item-desc">
-                          {locale === "es" ? "Conversación libre" : "General chat"}
+                          {tr(locale, "General chat")}
                         </span>
                       </div>
                       {(!session.workspace || session.workspace === ".") && (
@@ -106,9 +105,7 @@ export function ComposerMeta({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     >
                       <div className="effort-pop-item-text">
                         <span className="effort-pop-item-label u-accent-fg">
-                          {locale === "es"
-                            ? "+ Elegir otra carpeta…"
-                            : "+ Choose another folder…"}
+                          {tr(locale, "+ Choose another folder…")}
                         </span>
                       </div>
                     </button>
@@ -117,9 +114,7 @@ export function ComposerMeta({ ctx }: { ctx: AgentWorkspaceCtx }) {
               </div>
               {effectiveMaxTokens > 0 && (
                 <div className="composer-ctx-meter tabular-nums" data-level={poolChats > 1 && poolPct >= 90 ? "high" : contextLevel}
-                  title={`${contextLabel}: ${formatTokens(usage?.used_tokens ?? 0)} / ${formatTokens(effectiveMaxTokens)} tokens\n${contextHint}${poolChats > 1 ? `\n\n${locale === "es"
-                    ? `Hay ${poolChats} conversaciones generando a la vez con este modelo y comparten la misma ventana: ahora suman ${formatTokens(poolUsedTokens)} de ${formatTokens(effectiveMaxTokens)} tokens. Cada barra mide solo la última petición de su conversación.`
-                    : `${poolChats} conversations are generating at once with this model and share one window: together they use ${formatTokens(poolUsedTokens)} of ${formatTokens(effectiveMaxTokens)} tokens. Each bar measures only that conversation's latest request.`}` : ""}`}>
+                  title={`${contextLabel}: ${formatTokens(usage?.used_tokens ?? 0)} / ${formatTokens(effectiveMaxTokens)} tokens\n${contextHint}${poolChats > 1 ? `\n\n${tr(locale, "{poolChats} conversations are generating at once with this model and share one window: together they use {poolUsedTokens} of {effectiveMaxTokens} tokens. Each bar measures only that conversation's latest request.", { poolChats, poolUsedTokens: formatTokens(poolUsedTokens), effectiveMaxTokens: formatTokens(effectiveMaxTokens) })}` : ""}`}>
                   <span className="composer-ctx-label">{contextLabel}</span>
                   <span className="composer-ctx-bar" aria-hidden="true">
                     <span className="context-fill" style={{ width: `${Math.min(100, usedPct)}%` }} />
@@ -129,7 +124,7 @@ export function ComposerMeta({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   {usage && <span className="composer-ctx-pct">{Math.round(usedPct)}%</span>}
                   {poolChats > 1 && (
                     <span className="composer-ctx-pool" data-level={poolPct >= 90 ? "high" : "ok"}>
-                      {locale === "es" ? "Compartido" : "Shared"} {compactTokens(poolUsedTokens)} / {compactTokens(effectiveMaxTokens)} · {poolChats}
+                      {tr(locale, "Shared")} {compactTokens(poolUsedTokens)} / {compactTokens(effectiveMaxTokens)} · {poolChats}
                     </span>
                   )}
                 </div>

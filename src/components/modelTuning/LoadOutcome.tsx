@@ -15,17 +15,17 @@ export function LoadProgress({ L }: Pick<State, "L">) {
   }, [progress]);
   const percent = progress?.percent ?? null;
   const label = restoring
-    ? L("It did not load. Bringing back the previous model…", "No se ha podido cargar. Recuperando el modelo anterior…")
+    ? L("It did not load. Bringing back the previous model…")
     : progress?.stage === "unloading"
-      ? L("Freeing the memory of the current model…", "Liberando la memoria del modelo actual…")
-      : L("Loading the model…", "Cargando el modelo…");
+      ? L("Freeing the memory of the current model…")
+      : L("Loading the model…");
   return (
     <div className="sheet-load-progress">
       <span role="status">{label}</span>
       <div className="topbar-load-track">
         <div className="topbar-load-fill" style={{ width: `${Math.max(4, percent ?? 4)}%` }} />
       </div>
-      <span>{L("You can close this window; it keeps loading.", "Puedes cerrar esta ventana; la carga continúa.")}</span>
+      <span>{L("You can close this window; it keeps loading.")}</span>
     </div>
   );
 }
@@ -43,30 +43,30 @@ export function LoadFailureNotice({ failure, s }: { failure: LoadFailure; s: Sta
     <div className="sheet-status sheet-load-failure" role="alert" ref={ref}>
       <strong>
         {memory
-          ? L("Not enough memory to load the model with these settings", "No hay memoria suficiente para cargar el modelo con estos ajustes")
+          ? L("Not enough memory to load the model with these settings")
           : unsaved
-            ? L("The model loaded, but its settings were not saved", "El modelo se ha cargado, pero sus ajustes no se han guardado")
-            : L("The model did not load with these settings", "El modelo no se ha podido cargar con estos ajustes")}
+            ? L("The model loaded, but its settings were not saved")
+            : L("The model did not load with these settings")}
       </strong>
       {memory && (
-        <p>{L("Reduce the context, compress the KV cache or close other programs, and try again.", "Reduce el contexto, comprime la caché KV o cierra otros programas y vuelve a intentarlo.")}</p>
+        <p>{L("Reduce the context, compress the KV cache or close other programs, and try again.")}</p>
       )}
       {failure.previous === "restored" && (
-        <p>{L("The model that was loaded before is running again, with the settings it had.", "Vuelve a estar en marcha el modelo que había antes, con los ajustes que tenía.")}</p>
+        <p>{L("The model that was loaded before is running again, with the settings it had.")}</p>
       )}
       {failure.previous === "lost" && (
-        <p>{L("The previous model could not be brought back either: no model is loaded now.", "Tampoco se ha podido recuperar el modelo anterior: ahora no hay ninguno cargado.")}</p>
+        <p>{L("The previous model could not be brought back either: no model is loaded now.")}</p>
       )}
       {!unsaved && (
-        <p>{L("The settings you tried are still below, not saved.", "Los ajustes que has probado siguen abajo, sin guardar.")}</p>
+        <p>{L("The settings you tried are still below, not saved.")}</p>
       )}
       {smaller && (
         <button type="button" className="btn-secondary" disabled={s.saving} onClick={() => patch({ contextSize: smaller })}>
-          {L(`Lower the context to ${smaller.toLocaleString(locale)}`, `Bajar el contexto a ${smaller.toLocaleString(locale)}`)}
+          {L("Lower the context to {value}", { value: smaller.toLocaleString(locale) })}
         </button>
       )}
       <details>
-        <summary>{L("Technical details", "Detalles técnicos")}</summary>
+        <summary>{L("Technical details")}</summary>
         <pre>{failure.detail}</pre>
       </details>
     </div>

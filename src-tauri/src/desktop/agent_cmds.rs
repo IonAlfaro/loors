@@ -116,7 +116,7 @@ pub(super) async fn run_agent_turn(
     } else {
         let rt = runtime::find_installed_binary(backend.unwrap_or(RuntimeBackendKind::Auto))
             .ok_or_else(|| {
-                "No hay runtime llama.cpp instalado. Abre Runtime para descargarlo.".to_string()
+                "The llama.cpp runtime is not installed. Open Runtime to download it.".to_string()
             })?;
         let model_short = Path::new(&session.model_path)
             .file_name()

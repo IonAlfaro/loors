@@ -3,6 +3,7 @@ import { PlugZap } from "lucide-react";
 
 import { MCP_PRESETS } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
+import { tr } from "../../../translations/translate.ts";
 
 export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
   const { locale, L, updateNodeTitle, updateNodeConfig, mcpTools, mcpTesting, mcpError, handleTestMcp, cfg, node } = ctx;
@@ -10,7 +11,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <div className="field">
-              <span>{L("Quick MCP presets", "Presets rápidos de MCP")}</span>
+              <span>{L("Quick MCP presets")}</span>
               <div className="tool-chips">
                 {Object.entries(MCP_PRESETS).map(([label, preset]) => (
                   <button
@@ -28,7 +29,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             </div>
             <label className="field">
-              <span>{L("Server name (prefix mcp__name__)", "Nombre del servidor (prefijo mcp__nombre__)")}</span>
+              <span>{L("Server name (prefix mcp__name__)")}</span>
               <input
                 type="text"
                 value={String(cfg.serverName ?? "")}
@@ -38,10 +39,10 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Command (stdio)", "Comando (stdio)")}</span>
+              <span>{L("Command (stdio)")}</span>
               <input
                 type="text"
-                placeholder={L("npx / uvx / node / binary", "npx / uvx / node / binario")}
+                placeholder={L("npx / uvx / node / binary")}
                 value={String(cfg.command ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { command: e.target.value })
@@ -49,7 +50,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Arguments", "Argumentos")}</span>
+              <span>{L("Arguments")}</span>
               <input
                 type="text"
                 placeholder="-y @modelcontextprotocol/server-filesystem ."
@@ -60,7 +61,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Env JSON (use ${VAR} for secrets)", "Env JSON (usa ${VAR} para secretos)")}</span>
+              <span>{L("Env JSON (use ${VAR} for secrets)")}</span>
               <textarea
                 rows={3}
                 value={String(cfg.envJson ?? "{}")}
@@ -70,7 +71,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("HTTP URL (Streamable HTTP; replaces the command)", "URL HTTP (Streamable HTTP; sustituye al comando)")}</span>
+              <span>{L("HTTP URL (Streamable HTTP; replaces the command)")}</span>
               <input
                 type="text"
                 placeholder="https://mcp.company.internal/mcp"
@@ -81,7 +82,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
             {String(cfg.url ?? "").trim() !== "" && (
               <>
                 <label className="field">
-                  <span>{L("OAuth connection (optional)", "Conexión OAuth (opcional)")}</span>
+                  <span>{L("OAuth connection (optional)")}</span>
                   <input
                     type="text"
                     list="loors-accounts"
@@ -90,7 +91,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
                   />
                 </label>
                 <label className="field">
-                  <span>{L("Headers JSON (use ${VAR} for credentials)", "Headers JSON (usa ${VAR} para credenciales)")}</span>
+                  <span>{L("Headers JSON (use ${VAR} for credentials)")}</span>
                   <textarea
                     rows={3}
                     value={String(cfg.headersJson ?? "{}")}
@@ -98,7 +99,7 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
                   />
                 </label>
                 <label className="field">
-                  <span>{L("This server is on a private network", "Este servidor está en una red privada")}</span>
+                  <span>{L("This server is on a private network")}</span>
                   <input
                     type="checkbox"
                     checked={cfg.allowPrivateNetwork === true}
@@ -108,10 +109,10 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
               </>
             )}
             <label className="field">
-              <span>{L("Tool allowlist (optional, comma-separated)", "Lista de herramientas permitidas (opcional, separadas por coma)")}</span>
+              <span>{L("Tool allowlist (optional, comma-separated)")}</span>
               <input
                 type="text"
-                placeholder={L("e.g. get_issue, add_comment (empty = all)", "Ej: get_issue, add_comment (vacío = todas)")}
+                placeholder={L("e.g. get_issue, add_comment (empty = all)")}
                 value={String(cfg.allowedTools ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { allowedTools: e.target.value })
@@ -127,17 +128,15 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
               <PlugZap size={14} />
               <span>
                 {mcpTesting
-                  ? L("Testing MCP connection…", "Probando conexión MCP…")
-                  : L("Test MCP & list tools", "Probar MCP y listar herramientas")}
+                  ? L("Testing MCP connection…")
+                  : L("Test MCP & list tools")}
               </span>
             </button>
             {mcpError && <div className="hw-error">{mcpError}</div>}
             {mcpTools !== null && (
               <div className="scanned-models">
                 <div className="hw-note">
-                  {locale === "es"
-                    ? `${mcpTools.length} herramienta(s) descubierta(s):`
-                    : `${mcpTools.length} tool(s) discovered:`}
+                  {tr(locale, "{count} tool(s) discovered:", { count: mcpTools.length })}
                 </div>
                 {mcpTools.map((t) => (
                   <div key={t.name} className="installed-item">

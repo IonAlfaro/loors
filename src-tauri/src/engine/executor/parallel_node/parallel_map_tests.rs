@@ -329,3 +329,27 @@ async fn an_attempt_that_edits_its_protected_file_is_a_violation_and_cannot_win(
         "the tampered file is put back once the attempts have been judged"
     );
 }
+
+#[tokio::test]
+async fn attempts_of_a_workflow_started_by_a_trigger_keep_their_number_and_variant() {
+    let ws = tempfile::tempdir().unwrap();
+    let mut g = graph(ws.path(), "best_score", "good\nfine", check_command());
+    // The run comes in through a trigger, with a budget of its own.
+    g.nodes.insert(
+        0,
+        node(
+            "hook",
+            "trigger",
+            json!({"triggerType": "webhook", "workspace": ws.path(), "maxLlmCalls": 7}),
+        ),
+    );
+    g.nodes.retain(|n| n.id != "in");
+    g.edges.retain(|e| e.source != "in");
+    g.edges.push(edge("hook", "exec", "map"));
+    let (outcome, summary) = run(g, "map-trigger").await;
+    assert!(
+        matches!(outcome, RunOutcomeKind::Completed),
+        "{outcome:?} {summary}"
+    );
+    assert!(summary.contains("chosen=work-2-fine"), "{summary}");
+}

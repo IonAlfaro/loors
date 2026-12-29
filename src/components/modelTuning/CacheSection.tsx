@@ -1,3 +1,4 @@
+import type { Text } from "../../translations/translate.ts";
 import { cacheCost, fmtGib } from "./ContextMemoryMeter";
 import type { ModelTuningState } from "./useModelTuningState";
 
@@ -10,10 +11,10 @@ export function CacheSection({ s }: { s: ModelTuningState }) {
   const cost = cacheCost(s);
   const same = profile.cacheTypeK === profile.cacheTypeV;
   const custom = !same || !COMMON_TYPES.includes(profile.cacheTypeK);
-  const quality: Record<string, [string, string]> = {
-    f16: ["Full quality", "Calidad completa"],
-    q8_0: ["Near lossless", "Casi sin pérdida"],
-    q4_0: ["Smallest", "La más ligera"],
+  const quality: Record<string, Text> = {
+    f16: "Full quality",
+    q8_0: "Near lossless",
+    q4_0: "Smallest",
   };
   const f16Gib = cost?.gibFor({ k: "f16", v: "f16" }, maxModelCtx);
   const saved = cost && f16Gib != null ? f16Gib - cost.cacheGib : 0;
@@ -21,11 +22,10 @@ export function CacheSection({ s }: { s: ModelTuningState }) {
   return (
     <>
       <div className="tune-field">
-        <span className="sheet-label" id="tune-cache-label">{L("Precision", "Precisión")}</span>
+        <span className="sheet-label" id="tune-cache-label">{L("Precision")}</span>
         <div className="tune-choice-row" role="radiogroup" aria-labelledby="tune-cache-label">
           {COMMON_TYPES.map((type) => {
             const active = same && profile.cacheTypeK === type;
-            const [en, es] = quality[type];
             return (
               <button
                 key={type}
@@ -37,7 +37,7 @@ export function CacheSection({ s }: { s: ModelTuningState }) {
                 onClick={() => patch({ cacheTypeK: type, cacheTypeV: type })}
               >
                 <b>{type.toUpperCase()}</b>
-                <span>{L(en, es)}</span>
+                <span>{L(quality[type])}</span>
                 {cost && <span className="tabular-nums">{fmtGib(cost.gibFor({ k: type, v: type }, maxModelCtx))} GiB</span>}
               </button>
             );
@@ -45,10 +45,10 @@ export function CacheSection({ s }: { s: ModelTuningState }) {
         </div>
         <p className="context-hint">
           {custom
-            ? L(`Custom: K ${profile.cacheTypeK.toUpperCase()}, V ${profile.cacheTypeV.toUpperCase()} (set in Advanced).`, `Personalizada: K ${profile.cacheTypeK.toUpperCase()}, V ${profile.cacheTypeV.toUpperCase()} (en Avanzado).`)
+            ? L("Custom: K {value}, V {value2} (set in Advanced).", { value: profile.cacheTypeK.toUpperCase(), value2: profile.cacheTypeV.toUpperCase() })
             : saved > 0.05
-              ? L(`Saves ${fmtGib(saved)} GiB against F16 at this context.`, `Ahorra ${fmtGib(saved)} GiB frente a F16 con este contexto.`)
-              : L("Applies to both K and V.", "Se aplica a K y a V.")}
+              ? L("Saves {saved} GiB against F16 at this context.", { saved: fmtGib(saved) })
+              : L("Applies to both K and V.")}
         </p>
       </div>
 
@@ -57,8 +57,8 @@ export function CacheSection({ s }: { s: ModelTuningState }) {
           <span className="sheet-label">Flash Attention</span>
           <span className="context-hint">
             {vForcedFa
-              ? L("Always on with a quantized V cache.", "Siempre activa con la caché V cuantizada.")
-              : L("Faster attention and less memory on most GPUs.", "Atención más rápida y con menos memoria en la mayoría de GPU.")}
+              ? L("Always on with a quantized V cache.")
+              : L("Faster attention and less memory on most GPUs.")}
           </span>
         </span>
         <input

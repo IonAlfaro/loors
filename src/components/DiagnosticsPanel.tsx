@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Copy, RefreshCw, Search, X } from "lucide-react";
 import { invoke } from "../lib/bridge";
+import { tr, type Locale } from "../translations/translate.ts";
 
 const LEVELS = ["ERROR", "WARN", "INFO", "DEBUG"] as const;
 type Level = (typeof LEVELS)[number];
@@ -51,8 +52,7 @@ function readLog() {
   return invoke<[boolean, string[]]>("read_diagnostics");
 }
 
-export function DiagnosticsPanel({ spanish }: { spanish: boolean }) {
-  const es = spanish;
+export function DiagnosticsPanel({ locale }: { locale: Locale }) {
   const [snapshot, setSnapshot] = useState<[boolean, string[]]>();
   const [error, setError] = useState(false);
   const [levels, setLevels] = useState<Set<Level>>(new Set(LEVELS));
@@ -123,11 +123,11 @@ export function DiagnosticsPanel({ spanish }: { spanish: boolean }) {
   return (
     <section className="diag">
       <p className="diag-intro">
-        {es ? "Hasta 250 eventos recientes de los últimos siete días." : "Up to 250 recent events from the past seven days."}
+        {tr(locale, "Up to 250 recent events from the past seven days.")}
       </p>
 
       <div className="diag-toolbar">
-        <div className="diag-levels" role="group" aria-label={es ? "Niveles" : "Levels"}>
+        <div className="diag-levels" role="group" aria-label={tr(locale, "Levels")}>
           {LEVELS.map((level) => (
             <button
               key={level}
@@ -145,18 +145,18 @@ export function DiagnosticsPanel({ spanish }: { spanish: boolean }) {
           <input
             type="search"
             value={query}
-            placeholder={es ? "Buscar en el registro…" : "Search the log…"}
-            aria-label={es ? "Buscar" : "Search"}
+            placeholder={tr(locale, "Search the log…")}
+            aria-label={tr(locale, "Search")}
             onChange={(e) => setQuery(e.target.value)}
           />
           {query && (
-            <button type="button" className="icon-btn" aria-label={es ? "Borrar búsqueda" : "Clear search"} onClick={() => setQuery("")}>
+            <button type="button" className="icon-btn" aria-label={tr(locale, "Clear search")} onClick={() => setQuery("")}>
               <X size={12} />
             </button>
           )}
         </label>
-        <select aria-label={es ? "Origen" : "Source"} value={source} onChange={(e) => setSource(e.target.value)}>
-          <option value="ALL">{es ? "Todos los orígenes" : "All sources"}</option>
+        <select aria-label={tr(locale, "Source")} value={source} onChange={(e) => setSource(e.target.value)}>
+          <option value="ALL">{tr(locale, "All sources")}</option>
           {sources.map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
       </div>
@@ -164,40 +164,40 @@ export function DiagnosticsPanel({ spanish }: { spanish: boolean }) {
       <div className="diag-toolbar diag-toolbar-sub">
         <label className="diag-check">
           <input type="checkbox" checked={group} onChange={(e) => setGroup(e.target.checked)} />
-          {es ? "Agrupar repetidos" : "Group repeats"}
+          {tr(locale, "Group repeats")}
         </label>
         <label className="diag-check">
           <input type="checkbox" checked={newestFirst} onChange={(e) => setNewestFirst(e.target.checked)} />
-          {es ? "Más recientes primero" : "Newest first"}
+          {tr(locale, "Newest first")}
         </label>
-        <label className="diag-check" title={es ? "Registra también mensajes de depuración hasta que cierres la aplicación" : "Also record debug messages until you close the app"}>
+        <label className="diag-check" title={tr(locale, "Also record debug messages until you close the app")}>
           <input type="checkbox" checked={snapshot?.[0] ?? false} disabled={!snapshot} onChange={(e) => void refresh(e.target.checked)} />
-          {es ? "DEBUG en esta ejecución" : "DEBUG for this run"}
+          {tr(locale, "DEBUG for this run")}
         </label>
         <span className="diag-spacer" />
         <button type="button" className="btn-secondary" onClick={() => void copyVisible()} disabled={!visible.length}>
-          <Copy size={13} /> {copied ? (es ? "Copiado" : "Copied") : es ? "Copiar" : "Copy"}
+          <Copy size={13} /> {copied ? (tr(locale, "Copied")) : tr(locale, "Copy")}
         </button>
         <button type="button" className="btn-secondary" onClick={() => void refresh()}>
-          <RefreshCw size={13} /> {es ? "Actualizar" : "Refresh"}
+          <RefreshCw size={13} /> {tr(locale, "Refresh")}
         </button>
       </div>
 
-      {error && <p role="alert" className="diag-error">{es ? "No se pudo acceder al registro." : "The log could not be accessed."}</p>}
+      {error && <p role="alert" className="diag-error">{tr(locale, "The log could not be accessed.")}</p>}
 
       <div className="diag-status">
-        {es ? `${visible.length} filas · ${entries.length} eventos` : `${visible.length} rows · ${entries.length} events`}
+        {tr(locale, "{count} rows · {count2} events", { count: visible.length, count2: entries.length })}
         {filtering && (
-          <button type="button" className="diag-reset" onClick={reset}>{es ? "Quitar filtros" : "Clear filters"}</button>
+          <button type="button" className="diag-reset" onClick={reset}>{tr(locale, "Clear filters")}</button>
         )}
       </div>
 
-      <div className="diag-log" role="log" tabIndex={0} aria-label={es ? "Registro de la aplicación" : "Application log"}>
+      <div className="diag-log" role="log" tabIndex={0} aria-label={tr(locale, "Application log")}>
         {visible.length === 0 ? (
           <div className="diag-empty">
             {entries.length === 0
-              ? es ? "Todavía no hay eventos." : "No events yet."
-              : es ? "Ningún evento coincide con los filtros." : "No events match the filters."}
+              ? tr(locale, "No events yet.")
+              : tr(locale, "No events match the filters.")}
           </div>
         ) : (
           visible.map((e, i) => (
@@ -207,7 +207,7 @@ export function DiagnosticsPanel({ spanish }: { spanish: boolean }) {
               <span className="diag-source">{e.source}</span>
               <span className="diag-msg">
                 {e.message}
-                {e.count > 1 && <b className="diag-count" title={es ? "Repetido" : "Repeated"}>×{e.count}</b>}
+                {e.count > 1 && <b className="diag-count" title={tr(locale, "Repeated")}>×{e.count}</b>}
               </span>
             </div>
           ))

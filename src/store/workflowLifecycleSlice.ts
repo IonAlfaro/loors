@@ -2,7 +2,9 @@ import type { StateCreator } from "zustand";
 import { NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
 import { HARNESS_TEMPLATES } from "../templates/harnesses.ts";
 import { graphDocumentHistory } from "./graphCanvasSlice.ts";
+import { freeName } from "../lib/freeName.ts";
 import { snapshotActiveTab } from "./harnessRunState.ts";
+import { takenWorkflowNames } from "./harnessTabsSlice.ts";
 import type { GraphStoreState } from "./useGraphStore";
 
 type WorkflowLifecycleActions = Pick<GraphStoreState, "newWorkflow" | "loadTemplate" | "setWorkflowName">;
@@ -147,7 +149,7 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
 
     get().createHarnessTab();
     set({
-      workflowName: tpl.id,
+      workflowName: freeName(tpl.id, takenWorkflowNames(get(), get().activeHarnessTabId)),
       dirty: true,
       nodes: structuredClone(tpl.nodes).map((n) => {
         const nextConfig = { ...n.data.config };

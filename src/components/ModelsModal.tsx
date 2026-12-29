@@ -6,7 +6,8 @@ import { LocalTab } from "./models/LocalTab";
 import { DiscoverTab } from "./models/DiscoverTab";
 import type { ModelsModalProps } from "./models/modelsHelpers";
 import { Notice } from "./Notice";
-import { parseGgufMetadata } from "../types/graph";
+import { isAuxiliaryModel } from "../types/graph";
+import { tr } from "../translations/translate.ts";
 
 export function ModelsModal({
   open,
@@ -34,8 +35,8 @@ export function ModelsModal({
     fmtBudget,
     dxgiDetails,
   } = state;
-  // Vision projectors are add-ons of a model, not models: they do not count.
-  const modelCount = localModels.filter((m) => !parseGgufMetadata(m.path, undefined, m.architecture, m.is_projector).isMmproj).length;
+  // Vision projectors and the speech model are not models to chat with: they do not count.
+  const modelCount = localModels.filter((m) => !isAuxiliaryModel(m)).length;
 
   const content = (
     <>
@@ -47,15 +48,15 @@ export function ModelsModal({
               <span>{t("models.title")}</span>
             </div>
             {(gpuLabel || ramLabel) && (
-              <div className="hub-hw-pill" title={locale === "es" ? "GTT y el umbral recomendado por Metal no se suman a RAM o VRAM ni garantizan asignación." : "GTT and Metal's recommended working set are not additive with RAM or VRAM and do not guarantee allocation."}>
+              <div className="hub-hw-pill" title={tr(locale, "GTT and Metal's recommended working set are not additive with RAM or VRAM and do not guarantee allocation.")}>
                 <Cpu size={12} />
                 <span>{[gpuLabel, ramLabel, gttLabel, metalLabel].filter(Boolean).join(" · ")}</span>
               </div>
             )}
             {dxgi.length > 0 && (
-              <div className="hub-hw-pill" title={dxgiDetails + "\n" + (locale === "es" ? "Presupuesto del proceso Loors; no es VRAM libre global ni un límite del runtime." : "Loors process budget; not global free VRAM or the runtime's allocation limit.")}>
+              <div className="hub-hw-pill" title={dxgiDetails + "\n" + (tr(locale, "Loors process budget; not global free VRAM or the runtime's allocation limit."))}>
                 <Cpu size={12} />
-                <span>{locale === "es" ? "Presupuestos DXGI" : "DXGI budgets"}: {dxgi.map((adapter) => `${adapter.name} ${fmtBudget(adapter.local_budget_mb)}`).join(" · ")}</span>
+                <span>{tr(locale, "DXGI budgets")}: {dxgi.map((adapter) => `${adapter.name} ${fmtBudget(adapter.local_budget_mb)}`).join(" · ")}</span>
               </div>
             )}
           </div>

@@ -17,35 +17,29 @@ export function ArchitectEmptyState({ s }: { s: ArchitectChatState }) {
             <div className="architect-hero-icon" aria-hidden="true">
               <Sparkles size={20} />
             </div>
-            <h3>{L("Workflow Designer", "Diseñador de flujos")}</h3>
+            <h3>{L("Workflow Designer")}</h3>
             <p>
-              {L(
-                "Describe what you want and I'll propose changes to this workflow. You review them before applying.",
-                "Describe lo que quieres y propondré cambios para este flujo de trabajo. Tú los revisas antes de aplicarlos.",
-              )}
+              {L("Describe what you want and I'll propose changes to this workflow. You review them before applying.")}
             </p>
             <div className="architect-quick">
               {[
                 {
                   icon: <Wand2 size={16} />,
-                  label: L("Create a workflow", "Crear un flujo de trabajo"),
-                  hint: L("From a goal, step by step", "A partir de un objetivo, paso a paso"),
+                  label: L("Create a workflow"),
+                  hint: L("From a goal, step by step"),
                   prompt: t("architect.p2"),
                 },
                 {
                   icon: <ListChecks size={16} />,
-                  label: L("Review this workflow", "Revisar este flujo"),
-                  hint: L("Find gaps, loops and risks", "Detecta huecos, bucles y riesgos"),
+                  label: L("Review this workflow"),
+                  hint: L("Find gaps, loops and risks"),
                   prompt: t("architect.p4"),
                 },
                 {
                   icon: <PencilLine size={16} />,
-                  label: L("Improve a node", "Mejorar un nodo"),
-                  hint: L("Prompts, limits and wiring", "Prompts, límites y conexiones"),
-                  prompt: L(
-                    "Help me improve a node in this workflow. Ask which node and what I want to change.",
-                    "Ayúdame a mejorar un nodo de este flujo de trabajo. Pregúntame cuál y qué quiero cambiar.",
-                  ),
+                  label: L("Improve a node"),
+                  hint: L("Prompts, limits and wiring"),
+                  prompt: L("Help me improve a node in this workflow. Ask which node and what I want to change."),
                 },
               ].map(({ icon, label, hint, prompt }) => (
                 <button

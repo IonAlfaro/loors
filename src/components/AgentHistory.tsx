@@ -2,13 +2,14 @@ import { memo, useMemo, useState, useRef, useLayoutEffect, type ComponentProps }
 import { AgentUserMessage } from "./AgentUserMessage";
 import { AgentAssistantMessage } from "./AgentAssistantMessage";
 import type { AgentChatMessage } from "../types/graph";
+import { tr, type Locale } from "../translations/translate.ts";
 
 type AssistantProps = ComponentProps<typeof AgentAssistantMessage>;
 interface Props {
   messages: AgentChatMessage[];
   sessionId: string;
   running: boolean;
-  locale: string;
+  locale: Locale;
   modelPath: string;
   expandedThinking: Record<string, boolean>;
   copiedId: string | null;
@@ -92,7 +93,7 @@ export const AgentHistory = memo(function AgentHistory(props: Props) {
       const first = anchor.current?.nextElementSibling;
       if (first instanceof HTMLElement) pendingAnchor.current = { element: first, top: first.getBoundingClientRect().top };
       setLimit(n => n + 80);
-    }}>{locale === "es" ? "Cargar mensajes anteriores" : "Load older messages"} ({start})</button>
+    }}>{tr(locale, "Load older messages")} ({start})</button>
   </div>}
   <div ref={anchor} style={{ height: 0 }} aria-hidden="true" />
   {rows.slice(start).map(({ msg, index, owners, ownThinking, ownCalls, ownThinkingMs }, offset) => {

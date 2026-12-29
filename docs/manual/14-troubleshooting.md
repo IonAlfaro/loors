@@ -13,6 +13,7 @@
 | Gate decision refused | `fourEyes` and you started the run, or a form is invalid | Ask someone else; fix the form data |
 | Run fails at a gate with an SLA error | Escalation earlier than the reminder, or bad `businessHours` | Fix the gate settings; escalation must be after the reminder |
 | After a restart a run is `interrupted` | Resume policy `safe` refused a node with side effects | Inspect the run; resume by hand with `resume_run` (add `force` only if repeating is safe) |
+| A Telegram, Slack or email trigger is on but nothing arrives | Wrong token or password, or its server is down | See `lastError` in `get_trigger_status`; the Studio also shows it |
 | Trigger events stuck as `dead` | Run failed more than `maxAttempts` times | Fix the cause; `retry_trigger_event` or `discard_trigger_event` |
 | `Rendering pages needs pdftoppm` | Poppler is not installed | Install `poppler-utils` (Linux/Docker) or set `LOORS_PDFTOPPM` (Windows needs a Poppler build) |
 | Template fill fails with a list of names | The JSON lacks values the template asks for | Provide them or set `allowMissing` |
@@ -22,6 +23,8 @@
 | An error about a private or loopback address on HTTP, MCP or search | SSRF guard | Set `allowPrivateNetwork` on that node/server/collection, or `LOORS_HTTP_ALLOW_PRIVATE=1` |
 | OAuth call refused | The host is not in the connection's `allowedHosts` | Add the exact host or `*.suffix` |
 | Windows: "Credential Manager rejected…" when saving sessions | Credential quota full from old deletion markers | Markers now expire (7 days); wait or lower `LOORS_DELETION_MARKER_DAYS` |
+| Dictation says the runtime cannot transcribe audio, or the speech model does not load | The llama.cpp runtime is older than its speech support | Update it in **Settings → Local engine** |
+| Dictation hears nothing | Another microphone is the system default, or it is muted | Choose the microphone in the system or browser settings |
 | Shell nodes fail in a container | Unprivileged user namespaces unavailable | Run the deployment preflight; see the [Headless guide](16-headless-deployment.md#container-deployment-docker--compose) |
 | Run ended `exhausted` | A budget, call limit, timeout or Loop Guard was reached | Read the message: it names which one |
 

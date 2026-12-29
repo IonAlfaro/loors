@@ -104,6 +104,9 @@ pub(super) struct GithubAsset {
     pub(super) name: String,
     pub(super) browser_download_url: String,
     pub(super) size: u64,
+    /// `sha256:<hex>`, as GitHub computed it when the file was uploaded.
+    #[serde(default)]
+    pub(super) digest: Option<String>,
 }
 
 pub fn runtimes_base_dir() -> PathBuf {

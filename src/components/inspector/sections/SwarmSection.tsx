@@ -125,7 +125,7 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
           return (
             <>
               <label className="field">
-                <span>{L("Team Planning Mode", "Planificación del equipo")}</span>
+                <span>{L("Team Planning Mode")}</span>
                 <select
                   value={planningMode}
                   onChange={(e) =>
@@ -133,46 +133,37 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
                   }
                 >
                   <option value="auto">
-                    {L(
-                      "Auto (Planner decides worker count & roles from task + hardware)",
-                      "Auto (El Planner decide cuántos workers y tareas según hardware)"
-                    )}
+                    {L("Auto (Planner decides worker count & roles from task + hardware)")}
                   </option>
                   <option value="manual">
-                    {L(
-                      "Manual (Fixed roster configured below)",
-                      "Manual (Equipo fijo configurado abajo)"
-                    )}
+                    {L("Manual (Fixed roster configured below)")}
                   </option>
                 </select>
               </label>
 
               {planningMode === "auto" && (
                 <div className="hw-note">
-                  {L(
-                    "In Auto mode, the Coordinator analyzes your prompt and your machine's RAM/CPU/VRAM (or Cloud API) to spawn the exact workers or batch subtasks (1 to 200) on the fly, queued safely through the hardware pool.",
-                    "En modo Auto, el Coordinador analiza tu tarea y la RAM/CPU/VRAM de tu PC (o Cloud API) para crear los workers o lotes de subtareas exactos sobre la marcha (de 1 a 200), encolándolos de forma segura."
-                  )}
+                  {L("In Auto mode, the Coordinator analyzes your prompt and your machine's RAM/CPU/VRAM (or Cloud API) to spawn the exact workers or batch subtasks (1 to 200) on the fly, queued safely through the hardware pool.")}
                 </div>
               )}
 
               <div className="field">
-                <span>{L("Team Presets (switches to Manual)", "Presets de equipo (pasa a Manual)")}</span>
+                <span>{L("Team Presets (switches to Manual)")}</span>
                 <div className="swarm-presets-row">
                   <button type="button" className="btn-secondary" onClick={() => applyPreset("engineering")}>
-                    {L("Engineering (3)", "Ingeniería (3)")}
+                    {L("Engineering (3)")}
                   </button>
                   <button type="button" className="btn-secondary" onClick={() => applyPreset("research")}>
-                    {L("Research (3)", "Investigación (3)")}
+                    {L("Research (3)")}
                   </button>
                   <button type="button" className="btn-secondary" onClick={() => applyPreset("security")}>
-                    {L("Security (2)", "Seguridad (2)")}
+                    {L("Security (2)")}
                   </button>
                 </div>
               </div>
 
               <label className="field">
-                <span>{L("Objective Template", "Objetivo del equipo")}</span>
+                <span>{L("Objective Template")}</span>
                 <textarea
                   rows={2}
                   value={String(cfg.objectiveTemplate ?? "{{current_prompt}}")}
@@ -181,7 +172,7 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
               </label>
 
               <label className="field">
-                <span>{L("Coordinator Instructions", "Instrucciones del Coordinador")}</span>
+                <span>{L("Coordinator Instructions")}</span>
                 <textarea
                   rows={3}
                   value={String(cfg.coordinatorPrompt ?? "")}
@@ -190,11 +181,11 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
               </label>
 
               <details className="inspector-disclosure">
-                <summary>{L("Advanced settings", "Ajustes avanzados")}</summary>
+                <summary>{L("Advanced settings")}</summary>
                 <div className="inspector-advanced-fields">
                   <div className="swarm-grid-2">
                     <label className="field">
-                      <span>{L("Max Rounds", "Máx. rondas")}</span>
+                      <span>{L("Max Rounds")}</span>
                       <input
                         type="number"
                         min={1}
@@ -206,7 +197,7 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
                       />
                     </label>
                     <label className="field">
-                      <span>{L("Max Parallel (0 = Auto HW)", "Paralelo máx. (0 = Auto HW)")}</span>
+                      <span>{L("Max Parallel (0 = Auto HW)")}</span>
                       <input
                         type="number"
                         min={0}
@@ -228,16 +219,16 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
                   />
 
                   <label className="field">
-                    <span>{L("Git Worktree Isolation", "Aislamiento con Git Worktrees")}</span>
+                    <span>{L("Git Worktree Isolation")}</span>
                     <select
                       value={cfg.useWorktrees ? "true" : "false"}
                       onChange={(e) => updateNodeConfig(node.id, { useWorktrees: e.target.value === "true" })}
                     >
                       <option value="false">
-                        {L("No — shared workspace (research / sequential edits)", "No — workspace compartido (investigación / edición ligera)")}
+                        {L("No — shared workspace (research / sequential edits)")}
                       </option>
                       <option value="true">
-                        {L("Yes — isolated worktree per worker + auto-patch", "Sí — worktree aislado por worker + parche automático")}
+                        {L("Yes — isolated worktree per worker + auto-patch")}
                       </option>
                     </select>
                   </label>
@@ -247,7 +238,7 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
               {planningMode === "manual" && (
                 <section className="swarm-worker-section">
                   <div className="swarm-worker-section-head">
-                    <h3>{L("Workers", "Workers")} <span>{workers.length}</span></h3>
+                    <h3>{L("Workers")} <span>{workers.length}</span></h3>
                     <button type="button" className="btn-secondary" onClick={() => {
                       let suffix = workers.length + 1;
                       while (workers.some((item) => item.id === `worker-${suffix}`)) suffix += 1;
@@ -262,7 +253,7 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
                       }]);
                       setOpenWorker({ nodeId: node.id, index: workers.length });
                     }}>
-                      <Plus size={14} /> {L("Add worker", "Añadir worker")}
+                      <Plus size={14} /> {L("Add worker")}
                     </button>
                   </div>
                   <div className="swarm-workers-editor">
@@ -282,7 +273,7 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
                             onClick={() => setOpenWorker(expanded ? null : { nodeId: node.id, index })}
                           >
                             <span className="swarm-worker-identity">
-                              <strong>{worker.role || worker.name || L("Worker", "Worker")}</strong>
+                              <strong>{worker.role || worker.name || L("Worker")}</strong>
                               <small>@{worker.id}</small>
                             </span>
                             <ChevronRight size={16} />
@@ -292,30 +283,30 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
                               <>
                                 <div className="swarm-worker-fields-pair">
                                   <label className="field">
-                                    <span>{L("Worker ID", "ID del worker")}</span>
+                                    <span>{L("Worker ID")}</span>
                                     <input type="text" value={worker.id} onChange={(event) => updateWorker({ id: event.target.value })} />
                                   </label>
                                   <label className="field">
-                                    <span>{L("Role", "Rol")}</span>
+                                    <span>{L("Role")}</span>
                                     <input type="text" value={worker.role} onChange={(event) => updateWorker({
                                       role: event.target.value, name: event.target.value || worker.id,
                                     })} />
                                   </label>
                                 </div>
                                 <label className="field">
-                                  <span>{L("Instructions", "Instrucciones")}</span>
+                                  <span>{L("Instructions")}</span>
                                   <textarea rows={6} value={worker.systemPrompt} onChange={(event) => updateWorker({ systemPrompt: event.target.value })} />
                                 </label>
                                 <details className="inspector-disclosure">
-                                  <summary>{L("Tools and model", "Herramientas y modelo")}</summary>
+                                  <summary>{L("Tools and model")}</summary>
                                   <div className="inspector-advanced-fields">
-                                    <WorkerTools key={node.id} tools={worker.tools ?? []} label={L("Allowed tools", "Herramientas permitidas")} onChange={(tools) => updateWorker({ tools })} />
+                                    <WorkerTools key={node.id} tools={worker.tools ?? []} label={L("Allowed tools")} onChange={(tools) => updateWorker({ tools })} />
                                     <label className="field">
-                                      <span>{L("Model override", "Modelo propio")}</span>
+                                      <span>{L("Model override")}</span>
                                       <input
                                         type="text"
                                         value={worker.modelPath ?? ""}
-                                        placeholder={L("Uses the team model", "Usa el modelo del equipo")}
+                                        placeholder={L("Uses the team model")}
                                         onChange={(event) => updateWorker({ modelPath: event.target.value })}
                                       />
                                     </label>
@@ -325,7 +316,7 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
                                   setWorkers(workers.filter((_, i) => i !== index));
                                   setOpenWorker(null);
                                 }}>
-                                  <Trash2 size={14} /> {L("Remove worker", "Quitar worker")}
+                                  <Trash2 size={14} /> {L("Remove worker")}
                                 </button>
                               </>
                             )}
@@ -338,10 +329,7 @@ export function SwarmSection({ ctx }: { ctx: InspectorCtx }) {
               )}
 
               <div className="hw-note">
-                {L(
-                  "Connect a local_model or cloud model to 'model'. Outputs are published to {{swarm_output}}, {{swarm_board}}, and {{agent_output}}.",
-                  "Conecta un modelo al puerto 'model'. El resultado se publica en {{swarm_output}}, {{swarm_board}} y {{agent_output}}."
-                )}
+                {L("Connect a local_model or cloud model to 'model'. Outputs are published to {{swarm_output}}, {{swarm_board}}, and {{agent_output}}.")}
               </div>
             </>
           );

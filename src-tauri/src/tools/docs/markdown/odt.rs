@@ -251,7 +251,7 @@ impl Odt<'_> {
 pub(crate) fn odt_to_markdown(path: &Path) -> Result<String, String> {
     let mut archive = open_archive(path, "ODT")?;
     let xml = read_entry(&mut archive, "content.xml")
-        .ok_or_else(|| "El ODT no contiene content.xml".to_string())?;
+        .ok_or_else(|| "The ODT does not contain content.xml".to_string())?;
     let root = parse_xml(&xml)?;
     drop(xml);
     let styles = parse_odt_styles(&root);

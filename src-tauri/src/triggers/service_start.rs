@@ -100,7 +100,7 @@ impl TriggerManager {
     }
 }
 
-fn new_service_runtime(
+pub(super) fn new_service_runtime(
     service_id: &str,
     spec: &TriggerSpec,
     graph: &WorkflowGraph,
@@ -132,6 +132,7 @@ fn new_service_runtime(
         total_runs: Arc::new(AtomicU64::new(0)),
         failed_runs: Arc::new(AtomicU64::new(0)),
         last_triggered_at: Arc::new(Mutex::new(None)),
+        poll_failures: Mutex::new((0, String::new())),
         run_seq: Arc::new(AtomicU64::new(0)),
         queue_tx: Mutex::new(queue_tx),
         max_attempts: trigger_max_attempts(graph),
@@ -167,6 +168,52 @@ async fn bind_trigger_listener(spec: &TriggerSpec) -> Result<Option<TcpListener>
     }
 }
 
+/// Runs the events of a `queue` service one after another until the service stops. The events still
+/// waiting then go back to the store, where the service finds them when it starts again.
+pub(super) async fn run_queued_events(
+    runtime: Arc<ServiceRuntime>,
+    backend: RuntimeBackendKind,
+    engine: EngineManager,
+    emit: TriggerEventSink,
+    mut rx: mpsc::Receiver<(WorkflowGraph, Option<String>)>,
+) {
+    let give_back = |event: Option<String>| {
+        if let Some(id) = event {
+            crate::runstore::trigger_requeue(&id, 0, "The service stopped before running it.");
+        }
+    };
+    while let Some((graph, event)) = rx.recv().await {
+        if runtime.stop_flag.load(Ordering::SeqCst) {
+            give_back(event);
+            break;
+        }
+        match start_run_tracked(
+            &runtime,
+            graph,
+            backend.clone(),
+            &engine,
+            &emit,
+            event.as_deref(),
+        ) {
+            Ok((_, done_rx)) => {
+                tokio::select! {
+                    _ = done_rx => {}
+                    _ = runtime.stop_notify.notified() => break,
+                }
+            }
+            Err(err) => {
+                if let Some(id) = &event {
+                    crate::runstore::trigger_requeue(id, 5_000, &err);
+                }
+            }
+        }
+    }
+    rx.close();
+    while let Some((_, event)) = rx.recv().await {
+        give_back(event);
+    }
+}
+
 /// Everything a trigger's background task needs to start runs of its workflow.
 struct ServiceLaunch {
     runtime: Arc<ServiceRuntime>,
@@ -189,38 +236,14 @@ impl ServiceLaunch {
     }
 
     /// Runs the events of a `queue` service one after another.
-    fn spawn_queue_worker(&self, mut rx: mpsc::Receiver<(WorkflowGraph, Option<String>)>) {
-        let rt_q = self.runtime.clone();
-        let eng_q = self.engine.clone();
-        let emit_q = self.emit.clone();
-        let be_q = self.backend.clone();
-        spawn_async(async move {
-            while let Some((next_graph, next_event)) = rx.recv().await {
-                if rt_q.stop_flag.load(Ordering::SeqCst) {
-                    break;
-                }
-                match start_run_tracked(
-                    &rt_q,
-                    next_graph,
-                    be_q.clone(),
-                    &eng_q,
-                    &emit_q,
-                    next_event.as_deref(),
-                ) {
-                    Ok((_, done_rx)) => {
-                        tokio::select! {
-                            _ = done_rx => {}
-                            _ = rt_q.stop_notify.notified() => break,
-                        }
-                    }
-                    Err(err) => {
-                        if let Some(id) = &next_event {
-                            crate::runstore::trigger_requeue(id, 5_000, &err);
-                        }
-                    }
-                }
-            }
-        });
+    fn spawn_queue_worker(&self, rx: mpsc::Receiver<(WorkflowGraph, Option<String>)>) {
+        spawn_async(run_queued_events(
+            self.runtime.clone(),
+            self.backend.clone(),
+            self.engine.clone(),
+            self.emit.clone(),
+            rx,
+        ));
     }
 
     /// Starts the background task that waits for this trigger's events.
@@ -286,6 +309,7 @@ impl ServiceLaunch {
                 bot_token,
                 allowed_chat_ids,
             } => spawn_async(run_telegram_loop(
+                format!("https://api.telegram.org/bot{bot_token}/getUpdates"),
                 bot_token,
                 allowed_chat_ids,
                 self.runtime,

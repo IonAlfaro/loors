@@ -164,7 +164,7 @@ pub(super) fn read_image_attachment(path: &str) -> Result<(&'static str, Vec<u8>
             .map_err(|err| format!("Could not read the image {path}: {err}"))?;
     }
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
-        return Err(format!("La imagen {path} supera 20 MiB."));
+        return Err(format!("The image {path} is larger than 20 MiB."));
     }
     let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
@@ -176,13 +176,24 @@ pub(super) fn read_image_attachment(path: &str) -> Result<(&'static str, Vec<u8>
         "image/gif"
     } else {
         return Err(format!(
-            "Formato de imagen incompatible en {path}. Usa PNG, JPEG, WebP o GIF."
+            "Unsupported image format in {path}. Use PNG, JPEG, WebP or GIF."
         ));
     };
     Ok((mime, bytes))
 }
 
 impl ChatMessage {
+    /// A message that is only text.
+    pub fn text(role: &str, content: impl Into<String>) -> Self {
+        Self {
+            role: role.to_string(),
+            content: Some(content.into()),
+            tool_calls: None,
+            tool_call_id: None,
+            image_paths: Vec::new(),
+        }
+    }
+
     pub fn to_openai_json(&self) -> Result<Value, String> {
         let mut obj = serde_json::Map::new();
         obj.insert("role".into(), json!(self.role));

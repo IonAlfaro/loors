@@ -64,6 +64,8 @@ pub struct TriggerServiceStatus {
     pub total_runs: u64,
     pub failed_runs: u64,
     pub last_triggered_at: Option<u64>,
+    /// Why the service is not receiving anything, once it has failed twice in a row.
+    pub last_error: Option<String>,
     pub running: bool,
 }
 
@@ -408,6 +410,8 @@ pub(super) struct ServiceRuntime {
     pub(super) total_runs: Arc<AtomicU64>,
     pub(super) failed_runs: Arc<AtomicU64>,
     pub(super) last_triggered_at: Arc<Mutex<Option<u64>>>,
+    /// Failed attempts in a row to ask for new messages, and the reason of the last one.
+    pub(super) poll_failures: Mutex<(u32, String)>,
     pub(super) run_seq: Arc<AtomicU64>,
     pub(super) queue_tx: Mutex<Option<mpsc::Sender<QueuedWorkflow>>>,
     /// How many times a failed run is tried before its event goes to the dead-letter queue.
@@ -424,6 +428,22 @@ impl ServiceRuntime {
         }
     }
 
+    /// Notes how an attempt to ask for new messages went, for the status and the server's log.
+    pub(super) fn note_poll(&self, outcome: Result<(), String>) {
+        let Ok(mut failures) = self.poll_failures.lock() else {
+            return;
+        };
+        match outcome {
+            Ok(()) => *failures = (0, String::new()),
+            Err(reason) => {
+                if failures.1 != reason {
+                    eprintln!("[trigger:{}] {reason}", self.id);
+                }
+                *failures = (failures.0.saturating_add(1), reason);
+            }
+        }
+    }
+
     pub(super) fn snapshot(&self) -> TriggerServiceStatus {
         TriggerServiceStatus {
             id: self.id.clone(),
@@ -435,6 +455,13 @@ impl ServiceRuntime {
             total_runs: self.total_runs.load(Ordering::SeqCst),
             failed_runs: self.failed_runs.load(Ordering::SeqCst),
             last_triggered_at: self.last_triggered_at.lock().ok().and_then(|g| *g),
+            last_error: self
+                .poll_failures
+                .lock()
+                .ok()
+                // A single one is often a network hiccup.
+                .filter(|failures| failures.0 >= 2)
+                .map(|failures| failures.1.clone()),
             running: !self.stop_flag.load(Ordering::SeqCst),
         }
     }

@@ -1,3 +1,4 @@
+import type { Locale } from "../translations/translate.ts";
 import {
   validateGraphBeforeRun,
   type GraphValidationIssue,
@@ -24,7 +25,7 @@ export interface HarnessReadiness {
 export function getHarnessReadiness(
   nodes: LoorsFlowNode[],
   edges: LoorsFlowEdge[],
-  locale: "en" | "es" = "en",
+  locale: Locale = "en",
 ): HarnessReadiness {
   const issues = validateGraphBeforeRun(nodes, edges, locale);
   const taskNode = nodes.find((item) => item.data.kind === "task_input");
@@ -33,7 +34,8 @@ export function getHarnessReadiness(
   const hasProject = !taskNode || Boolean(project && project !== ".");
   const hasTask = !taskNode || Boolean(String(taskNode.data.config.prompt ?? "").trim());
   const modelIssueNode = nodes.find((item) => issues.some((problem) => problem.nodeId === item.id) &&
-    (item.data.kind === "local_model" || ((item.data.kind === "agent" || item.data.kind === "llm_judge" || item.data.kind === "llm_dispatcher")
+    (item.data.kind === "local_model" || ((item.data.kind === "agent" || item.data.kind === "llm_judge" || item.data.kind === "llm_dispatcher"
+      || (item.data.kind === "custom" && item.data.config.runner === "prompt"))
       && !edges.some((edge) => edge.target === item.id && edge.targetHandle === "model_ref"))));
   const otherIssues = issues.filter((problem) => {
     const projectIssue = problem.nodeId === taskNode?.id && problem.field === "workspace";

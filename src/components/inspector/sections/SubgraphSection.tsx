@@ -9,10 +9,10 @@ export function SubgraphSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("Sub-workflow .loors.json file", "Archivo .loors.json del Sub-flujo")}</span>
+              <span>{L("Sub-workflow .loors.json file")}</span>
               <input
                 type="text"
-                placeholder={L("Path to a .loors.json workflow", "Ruta a un flujo .loors.json")}
+                placeholder={L("Path to a .loors.json workflow")}
                 value={String(cfg.workflowPath ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { workflowPath: e.target.value })
@@ -25,16 +25,13 @@ export function SubgraphSection({ ctx }: { ctx: InspectorCtx }) {
               onClick={handleScanWorkflows}
             >
               <FolderSearch size={14} />
-              <span>{L("Choose from Library", "Elegir flujo de Biblioteca")}</span>
+              <span>{L("Choose from Library")}</span>
             </button>
             {savedWorkflows !== null && (
               <div className="scanned-models">
                 {savedWorkflows.length === 0 ? (
                   <div className="hw-note">
-                    {L(
-                      "No saved workflows in library yet (use Workflows / Import → Save).",
-                      "Aún no hay flujos guardados en la biblioteca (usa Flujos / Importar → Guardar)."
-                    )}
+                    {L("No saved workflows in library yet (use Workflows / Import → Save).")}
                   </div>
                 ) : (
                   savedWorkflows.map((wf) => (
@@ -55,7 +52,7 @@ export function SubgraphSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             )}
             <label className="field">
-              <span>{L("Prompt injected into sub-workflow", "Prompt inyectado al sub-flujo")}</span>
+              <span>{L("Prompt injected into sub-workflow")}</span>
               <textarea
                 rows={3}
                 value={String(cfg.inputTemplate ?? "{{current_prompt}}")}

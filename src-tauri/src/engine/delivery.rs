@@ -73,7 +73,7 @@ pub(super) async fn publish(delivery: &DeliveryBranch) -> Result<String, String>
     git(workspace, &["add", "--all"]).await?;
     let tree = git(workspace, &["write-tree"]).await?;
     if tree == git(workspace, &["rev-parse", "HEAD^{tree}"]).await? {
-        return Err("La rama no contiene cambios para publicar.".into());
+        return Err("The branch has no changes to publish.".into());
     }
     git(workspace, &["commit", "-m", &delivery.message]).await?;
     let commit = git(workspace, &["rev-parse", "--verify", "HEAD"]).await?;

@@ -52,7 +52,7 @@ pub async fn run_debug_crash(
             let output = json!({ "crash_detected": false, "error": format!("Could not run: {e}") }).to_string();
             ToolResult::from_io_error("Could not run", e).with_output(output)
         },
-        Err(_) => ToolResult::timeout(format!("Timeout tras {timeout_sec}s")).with_output(json!({ "crash_detected": false, "timeout": true, "error": format!("Timeout tras {timeout_sec}s") }).to_string()),
+        Err(_) => ToolResult::timeout(format!("Timed out after {timeout_sec}s")).with_output(json!({ "crash_detected": false, "timeout": true, "error": format!("Timed out after {timeout_sec}s") }).to_string()),
     }
 }
 

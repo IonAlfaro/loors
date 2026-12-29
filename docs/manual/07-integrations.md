@@ -107,7 +107,7 @@ The `email` node fetches (IMAP), sends (SMTP) or drafts. The e-mail trigger work
 
 ## HTTP requests
 
-`http_request` and `notify` (Discord, webhook) validate every URL, DNS answer and redirect (up to 5 hops) against loopback, private, link-local/IMDS, CGNAT and internal names, strip `Authorization` across redirects and cap responses at 8 MiB. `allowPrivateNetwork` (per node) or `LOORS_HTTP_ALLOW_PRIVATE=1` allows internal targets; `LOORS_HTTP_BLOCK_PRIVATE=1` forbids them everywhere.
+`http_request`, custom nodes with the `http` runner and `notify` (Discord, webhook) validate every URL, DNS answer and redirect (up to 5 hops) against loopback, private, link-local/IMDS, CGNAT and internal names, strip `Authorization` across redirects and cap responses at 8 MiB. `allowPrivateNetwork` (per node) or `LOORS_HTTP_ALLOW_PRIVATE=1` allows internal targets; `LOORS_HTTP_BLOCK_PRIVATE=1` forbids them everywhere.
 
 ## Databases
 

@@ -5,6 +5,7 @@ import { NodeIcon } from "./nodes/LoorsNode";
 import { useI18n } from "../i18n";
 import { HARNESS_TEMPLATES, type HarnessTemplate } from "../templates/harnesses";
 import { isResourceKind } from "../types/graph";
+import { translator } from "../translations/translate.ts";
 
 interface NewHarnessLauncherProps {
   open: boolean;
@@ -26,7 +27,7 @@ function templateSteps(template: HarnessTemplate) {
 
 export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTemplate, onBasic }: NewHarnessLauncherProps) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [description, setDescription] = useState("");
   const describeRef = useRef<HTMLTextAreaElement>(null);
 
@@ -45,15 +46,14 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
   };
 
   return (
-    <ModalBackdrop label={L("New workflow", "Nuevo flujo")} onClose={onClose}>
+    <ModalBackdrop label={L("New workflow")} onClose={onClose}>
       <div className="modal-card harness-launcher" onClick={(event) => event.stopPropagation()}>
         <header className="harness-launcher-head">
           <div>
-            <h2>{L("New workflow", "Nuevo flujo")}</h2>
-            <p>{L("Describe what you want, start from a template, or build it yourself.",
-              "Describe lo que quieres, parte de una plantilla o constrúyelo tú.")}</p>
+            <h2>{L("New workflow")}</h2>
+            <p>{L("Describe what you want, start from a template, or build it yourself.")}</p>
           </div>
-          <button type="button" className="icon-btn" aria-label={L("Close", "Cerrar")} onClick={onClose}>
+          <button type="button" className="icon-btn" aria-label={L("Close")} onClick={onClose}>
             <X size={16} />
           </button>
         </header>
@@ -61,18 +61,15 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
         <section className="harness-launcher-describe" aria-labelledby="launcher-describe-title">
           <div className="harness-launcher-section-title" id="launcher-describe-title">
             <Sparkles size={16} aria-hidden="true" />
-            {L("Describe it", "Descríbelo")}
+            {L("Describe it")}
           </div>
           <div className="harness-launcher-prompt">
             <textarea
               ref={describeRef}
               rows={2}
               value={description}
-              aria-label={L("Describe the workflow", "Describe el flujo de trabajo")}
-              placeholder={L(
-                "Every night, run the tests, fix what fails and retry up to 3 times",
-                "Cada noche, ejecuta los tests, arregla lo que falle y reintenta hasta 3 veces",
-              )}
+              aria-label={L("Describe the workflow")}
+              placeholder={L("Every night, run the tests, fix what fails and retry up to 3 times")}
               onChange={(event) => setDescription(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -82,17 +79,17 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
               }}
             />
             <button type="button" className="btn-primary" disabled={!description.trim()} onClick={submitDescription}>
-              {L("Build it", "Construir")} <ArrowRight size={16} />
+              {L("Build it")} <ArrowRight size={16} />
             </button>
           </div>
-          <small className="harness-launcher-hint">{L("Ctrl + Enter to send", "Ctrl + Enter para enviar")}</small>
+          <small className="harness-launcher-hint">{L("Ctrl + Enter to send")}</small>
         </section>
 
         <button type="button" className="harness-launcher-basic" onClick={onBasic}>
           <SquarePlus size={16} aria-hidden="true" />
           <span>
-            <strong>{L("Basic workflow", "Flujo de trabajo básico")}</strong>
-            <small>{L("Task → Agent → Output, ready to edit", "Tarea → Agente → Salida, listo para editar")}</small>
+            <strong>{L("Basic workflow")}</strong>
+            <small>{L("Task → Agent → Output, ready to edit")}</small>
           </span>
           <ChevronRight size={16} aria-hidden="true" />
         </button>
@@ -101,7 +98,7 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
         <section aria-labelledby="launcher-templates-title">
           <div className="harness-launcher-section-title" id="launcher-templates-title">
             <LayoutTemplate size={16} aria-hidden="true" />
-            {L("Start from a template", "Parte de una plantilla")}
+            {L("Start from a template")}
           </div>
           <div className="harness-launcher-templates">
             {HARNESS_TEMPLATES.map((template) => {

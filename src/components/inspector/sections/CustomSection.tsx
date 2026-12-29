@@ -44,7 +44,7 @@ export function CustomSection({ ctx }: { ctx: InspectorCtx }) {
               ))}
             {cfg.runner === "shell" && (
               <label className="field">
-                <span>{L("Command template", "Plantilla de comando")}</span>
+                <span>{L("Command template")}</span>
                 <input
                   type="text"
                   value={String(cfg.commandTemplate ?? "")}
@@ -59,7 +59,7 @@ export function CustomSection({ ctx }: { ctx: InspectorCtx }) {
             {cfg.runner === "prompt" && (
               <>
                 <label className="field">
-                  <span>{L("Prompt template", "Plantilla de prompt")}</span>
+                  <span>{L("Prompt template")}</span>
                   <textarea
                     rows={4}
                     value={String(cfg.promptTemplate ?? "")}
@@ -79,16 +79,23 @@ export function CustomSection({ ctx }: { ctx: InspectorCtx }) {
               </>
             )}
             {cfg.runner === "http" && (
-              <label className="field">
-                <span>URL</span>
-                <input
-                  type="text"
-                  value={String(cfg.httpUrl ?? "")}
-                  onChange={(e) =>
-                    updateNodeConfig(node.id, { httpUrl: e.target.value })
-                  }
-                />
-              </label>
+              <>
+                <label className="field">
+                  <span>URL</span>
+                  <input
+                    type="text"
+                    value={String(cfg.httpUrl ?? "")}
+                    onChange={(e) =>
+                      updateNodeConfig(node.id, { httpUrl: e.target.value })
+                    }
+                  />
+                </label>
+                <label className="check-inline">
+                  <input type="checkbox" checked={cfg.allowPrivateNetwork === true}
+                    onChange={(e) => updateNodeConfig(node.id, { allowPrivateNetwork: e.target.checked })} />
+                  <span>{L("Allow addresses on private networks")}</span>
+                </label>
+              </>
             )}
           </>
     </>

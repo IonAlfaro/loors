@@ -173,7 +173,7 @@ fn resolve_sheet<'a>(
         }
     }
     if matches!(format, TableFormat::Excel) && columns.len() > 16_384 {
-        return Err("Excel admite hasta 16.384 columnas.".into());
+        return Err("Excel allows up to 16,384 columns.".into());
     }
     if columns.iter().collect::<BTreeSet<_>>().len() != columns.len() {
         return Err("Columns must be unique.".into());

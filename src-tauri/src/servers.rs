@@ -63,7 +63,7 @@ fn write(servers: &[Server]) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let raw = serde_json::to_vec_pretty(servers).map_err(|e| e.to_string())?;
-    std::fs::write(path, raw).map_err(|e| e.to_string())
+    crate::safe_write::replace_file(&path, &raw).map_err(|e| e.to_string())
 }
 
 /// The address without a trailing slash, or why it cannot be used.

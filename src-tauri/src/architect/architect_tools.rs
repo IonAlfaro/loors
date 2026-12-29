@@ -568,7 +568,7 @@ pub(super) async fn conversation_messages(
                             .to_string()
                     })
                     .collect();
-                txt.push_str(&format!("\n[Adjuntos: {}]", names.join(", ")));
+                txt.push_str(&format!("\n[Attachments: {}]", names.join(", ")));
             }
             chat_msgs.push(chat_message(m.role, Some(txt)));
         }

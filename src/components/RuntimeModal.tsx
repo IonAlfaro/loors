@@ -12,6 +12,7 @@ import type {
   RuntimeStatusSnapshot,
 } from "../types/graph";
 import { Notice } from "./Notice";
+import { tr, translator, type Text } from "../translations/translate.ts";
 
 interface RuntimeModalProps {
   open: boolean;
@@ -19,13 +20,13 @@ interface RuntimeModalProps {
   onClose: () => void;
 }
 
-const BACKENDS: Record<RuntimeBackendKind, { name: string; en: string; es: string }> = {
-  auto: { name: "Automatic", en: "Picks the best engine for this device", es: "Elige el mejor motor para este equipo" },
-  cuda: { name: "NVIDIA CUDA", en: "Fastest on NVIDIA graphics cards", es: "El más rápido en tarjetas gráficas NVIDIA" },
-  vulkan: { name: "Vulkan", en: "Graphics card acceleration on AMD, Intel and NVIDIA", es: "Aceleración con la gráfica en AMD, Intel y NVIDIA" },
-  rocm: { name: "AMD ROCm", en: "AMD graphics cards on Linux; needs ROCm installed", es: "Gráficas AMD en Linux; necesita ROCm instalado" },
-  metal: { name: "Apple Metal", en: "Macs with Apple silicon", es: "Macs con chip de Apple" },
-  cpu: { name: "CPU only", en: "Works on any computer, but it is the slowest", es: "Funciona en cualquier equipo, pero es el más lento" },
+const BACKENDS: Record<RuntimeBackendKind, { name: string; desc: Text }> = {
+  auto: { name: "Automatic", desc: "Picks the best engine for this device" },
+  cuda: { name: "NVIDIA CUDA", desc: "Fastest on NVIDIA graphics cards" },
+  vulkan: { name: "Vulkan", desc: "Graphics card acceleration on AMD, Intel and NVIDIA" },
+  rocm: { name: "AMD ROCm", desc: "AMD graphics cards on Linux; needs ROCm installed" },
+  metal: { name: "Apple Metal", desc: "Macs with Apple silicon" },
+  cpu: { name: "CPU only", desc: "Works on any computer, but it is the slowest" },
 };
 
 /** Trash icon that asks for a second click before deleting anything. */
@@ -95,12 +96,8 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
       refreshStatus();
       setCustomNotice(
         nextPath
-          ? locale === "es"
-            ? "Runtime personalizado guardado"
-            : "Custom runtime saved"
-          : locale === "es"
-            ? "Restaurado al runtime gestionado por Loors"
-            : "Reset to Loors-managed runtime"
+          ? tr(locale, "Custom runtime saved")
+          : tr(locale, "Reset to Loors-managed runtime")
       );
     } catch (err) {
       setError(typeof err === "string" ? err : String(err));
@@ -137,7 +134,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         if (cancelled) return;
         // In a plain browser there is no engine to ask: that is a note, not a failure.
         if (!isTauriDesktop()) setPreviewNote(true);
-        else setError(locale === "es" ? "No se pudo detectar el hardware." : "Could not detect the hardware.");
+        else setError(tr(locale, "Could not detect the hardware."));
       });
 
     refreshStatus();
@@ -202,7 +199,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
       await invoke("install_runtime", { backend, locale });
       refreshStatus();
     } catch (err) {
-      setError(typeof err === "string" ? err : (locale === "es" ? "Error instalando llama.cpp" : "Error installing llama.cpp"));
+      setError(typeof err === "string" ? err : (tr(locale, "Error installing llama.cpp")));
     } finally {
       setInstalling(null);
     }
@@ -216,7 +213,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
       await invoke("activate_runtime_version", { backend, version, locale });
       refreshStatus();
     } catch (err) {
-      setError(typeof err === "string" ? err : (locale === "es" ? "Error cambiando de versión" : "Error switching version"));
+      setError(typeof err === "string" ? err : (tr(locale, "Error switching version")));
     } finally {
       setSwitching(false);
     }
@@ -227,7 +224,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
       await invoke("delete_runtime_version", { backend, version, locale });
       refreshStatus();
     } catch (err) {
-      setError(typeof err === "string" ? err : (locale === "es" ? "Error eliminando la versión" : "Error removing the version"));
+      setError(typeof err === "string" ? err : (tr(locale, "Error removing the version")));
     }
   };
 
@@ -236,25 +233,25 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
       await invoke("uninstall_runtime", { backend, locale });
       refreshStatus();
     } catch (err) {
-      setError(typeof err === "string" ? err : (locale === "es" ? "Error eliminando runtime" : "Error removing runtime"));
+      setError(typeof err === "string" ? err : (tr(locale, "Error removing runtime")));
     }
   };
 
-  const L = (en: string, es: string) => locale === "es" ? es : en;
+  const L = translator(locale);
   const backendLabel = (backend: RuntimeBackendKind) => backend === "auto"
     ? status?.auto_backend
-      ? `${L("Automatic", "Automático")} · ${BACKENDS[status.auto_backend].name}`
-      : L("Automatic", "Automático")
+      ? `${L("Automatic")} · ${BACKENDS[status.auto_backend].name}`
+      : L("Automatic")
     : BACKENDS[backend].name;
-  const backendDesc = (backend: RuntimeBackendKind) => L(BACKENDS[backend].en, BACKENDS[backend].es);
+  const backendDesc = (backend: RuntimeBackendKind) => L(BACKENDS[backend].desc);
   const deviceLine = hardware
     ? [
         hardware.gpus.length
           ? hardware.gpus.map((gpu) => `${gpu.name}${hardware.shared_memory_likely
-            ? ` (${L("shared memory", "memoria compartida")})`
+            ? ` (${L("shared memory")})`
             : gpu.vram_mb ? ` (${(gpu.vram_mb / 1024).toFixed(1)} GB VRAM)` : ""}`).join(", ")
-          : L("No graphics card detected", "Sin tarjeta gráfica detectada"),
-        `${hardware.cpu_brand} · ${hardware.cpu_cores} ${L("threads", "hilos")}`,
+          : L("No graphics card detected"),
+        `${hardware.cpu_brand} · ${hardware.cpu_cores} ${L("threads")}`,
         `${(hardware.total_ram_mb / 1024).toFixed(1)} GB RAM`,
       ].join(" · ")
     : null;
@@ -274,14 +271,14 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
           <span className="runtime-section-icon"><Gauge size={16} /></span>
           <div>
             <label className="runtime-section-title" htmlFor="runtime-backend">
-              {L("Engine to use", "Motor que se usa")}
+              {L("Engine to use")}
             </label>
             {hardware ? (
               <p>
-                {L("Recommended here", "Recomendado aquí")}: <strong>{backendLabel(hardware.recommended_backend)}</strong>
+                {L("Recommended here")}: <strong>{backendLabel(hardware.recommended_backend)}</strong>
                 <span className="runtime-device-line">{deviceLine}</span>
               </p>
-            ) : !error && !previewNote && <p>{L("Detecting this device…", "Detectando este equipo…")}</p>}
+            ) : !error && !previewNote && <p>{L("Detecting this device…")}</p>}
           </div>
         </div>
         <select id="runtime-backend" className="cloud-field-input" value={selectedBackend} disabled={downloading}
@@ -295,40 +292,40 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
       {Object.keys(updates).length > 0 && (
         <section className="runtime-update-banner" role="status">
           <div>
-            <strong>{L("A newer llama.cpp runtime is available", "Hay un runtime llama.cpp más reciente")}</strong>
+            <strong>{L("A newer llama.cpp runtime is available")}</strong>
             <p>
               {installed.filter((r) => updates[r.backend]).map((r) => `${shortBackend(r.backend)} ${r.version} → ${updates[r.backend]}`).join(" · ")}
-              {" · "}{L("A loaded model is stopped and loaded again automatically.", "Si hay un modelo cargado, se detiene y se vuelve a cargar automáticamente.")}
+              {" · "}{L("A loaded model is stopped and loaded again automatically.")}
             </p>
           </div>
           <button type="button" className="btn-primary" disabled={downloading || switching}
             onClick={() => void handleUpdateAll()}>
-            <Download size={14} /> {downloading ? L("Updating…", "Actualizando…") : L("Update and reload", "Actualizar y recargar")}
+            <Download size={14} /> {downloading ? L("Updating…") : L("Update and reload")}
           </button>
         </section>
       )}
 
       <section className="runtime-installed">
         <div className="runtime-section-head">
-          <h3 className="runtime-section-title">{L("Engines", "Motores")}</h3>
+          <h3 className="runtime-section-title">{L("Engines")}</h3>
           {installed.length > 0 && updateCheck !== "idle" && (
             <span className="runtime-head-status" role="status">
-              {updateCheck === "checking" && L("Checking for updates…", "Buscando actualizaciones…")}
-              {updateCheck === "error" && L("Could not check for updates", "No se pudo buscar actualizaciones")}
-              {updateCheck === "done" && !Object.keys(updates).length && L("Up to date", "Al día")}
+              {updateCheck === "checking" && L("Checking for updates…")}
+              {updateCheck === "error" && L("Could not check for updates")}
+              {updateCheck === "done" && !Object.keys(updates).length && L("Up to date")}
             </span>
           )}
           <button type="button" className="btn-secondary" disabled={updateCheck === "checking" || downloading || installed.length === 0}
             onClick={() => setCheckNonce((n) => n + 1)}>
             <RefreshCw size={14} className={updateCheck === "checking" ? "spin" : undefined} />
-            {L("Check for updates", "Buscar actualizaciones")}
+            {L("Check for updates")}
           </button>
         </div>
         {reloadNote && (
           <p className={`runtime-reload-note is-${reloadNote.status}`} role="status">
-            {reloadNote.status === "reloading" && `${L("Loading", "Cargando")} ${reloadNote.model} ${L("with the new runtime…", "con el nuevo runtime…")}`}
-            {reloadNote.status === "loaded" && `${reloadNote.model} ${L("is loaded again with the new runtime.", "se ha vuelto a cargar con el nuevo runtime.")}`}
-            {reloadNote.status === "failed" && `${L("Could not load", "No se pudo cargar")} ${reloadNote.model}: ${reloadNote.message ?? ""}`}
+            {reloadNote.status === "reloading" && `${L("Loading")} ${reloadNote.model} ${L("with the new runtime…")}`}
+            {reloadNote.status === "loaded" && `${reloadNote.model} ${L("is loaded again with the new runtime.")}`}
+            {reloadNote.status === "failed" && `${L("Could not load")} ${reloadNote.model}: ${reloadNote.message ?? ""}`}
           </p>
         )}
         {installed.length > 0 ? (
@@ -345,8 +342,8 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                     <div className="rt-meta">
                       <strong>
                         {BACKENDS[runtime.backend].name}
-                        {selected && <span className="runtime-badge">{L("In use", "En uso")}</span>}
-                        {updates[runtime.backend] && <span className="runtime-badge is-update">{L("Update available", "Actualización disponible")}</span>}
+                        {selected && <span className="runtime-badge">{L("In use")}</span>}
+                        {updates[runtime.backend] && <span className="runtime-badge is-update">{L("Update available")}</span>}
                       </strong>
                       <span className="runtime-installed-path truncate-text" title={runtime.binary_path}>
                         {backendDesc(runtime.backend)}
@@ -357,41 +354,41 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                       {updates[runtime.backend] && (
                         <button type="button" className="btn-primary" disabled={downloading}
                           onClick={() => void handleInstall(runtime.backend)}>
-                          <Download size={13} /> {L("Update to", "Actualizar a")} {updates[runtime.backend]}
+                          <Download size={13} /> {L("Update to")} {updates[runtime.backend]}
                         </button>
                       )}
                       {!selected && (
                         <button type="button" className="btn-secondary" disabled={downloading}
                           onClick={() => setSelectedBackend(runtime.backend)}>
-                          {L("Use this engine", "Usar este motor")}
+                          {L("Use this engine")}
                         </button>
                       )}
                       <TrashButton id={`rt:${runtime.backend}`} confirming={confirming} setConfirming={setConfirming}
-                        disabled={downloading} title={L("Uninstall runtime", "Desinstalar runtime")}
-                        label={`${L("Uninstall", "Desinstalar")} ${BACKENDS[runtime.backend].name}`}
-                        confirmLabel={L("Uninstall", "Desinstalar")}
+                        disabled={downloading} title={L("Uninstall runtime")}
+                        label={`${L("Uninstall")} ${BACKENDS[runtime.backend].name}`}
+                        confirmLabel={L("Uninstall")}
                         onConfirm={() => void handleUninstall(runtime.backend)} />
                     </div>
                   </div>
                   {previous.length > 0 && (
                     <details className="rt-prev">
                       <summary>
-                        {L("Previous versions", "Versiones anteriores")} <span className="rt-count">{previous.length}</span>
+                        {L("Previous versions")} <span className="rt-count">{previous.length}</span>
                       </summary>
                       {previous.map((old) => (
                         <div key={old.version} className="rt-prev-row">
                           <span className="runtime-version">{old.version}</span>
-                          <span className="rt-prev-note">{L("Installed, not in use", "Instalada, sin usar")}</span>
+                          <span className="rt-prev-note">{L("Installed, not in use")}</span>
                           <div className="rt-actions">
                             <button type="button" className="btn-secondary" disabled={downloading || switching}
-                              title={L("A loaded model is stopped and loaded again with this version.", "Si hay un modelo cargado, se detiene y se vuelve a cargar con esta versión.")}
+                              title={L("A loaded model is stopped and loaded again with this version.")}
                               onClick={() => void handleUseVersion(old.backend, old.version)}>
-                              {L("Use this version", "Usar esta versión")}
+                              {L("Use this version")}
                             </button>
                             <TrashButton id={`rtv:${old.backend}:${old.version}`} confirming={confirming} setConfirming={setConfirming}
-                              disabled={downloading || switching} title={L("Delete this version", "Eliminar esta versión")}
-                              label={`${L("Delete version", "Eliminar versión")} ${old.version}`}
-                              confirmLabel={L("Delete", "Eliminar")}
+                              disabled={downloading || switching} title={L("Delete this version")}
+                              label={`${L("Delete version")} ${old.version}`}
+                              confirmLabel={L("Delete")}
                               onConfirm={() => void handleDeleteVersion(old.backend, old.version)} />
                           </div>
                         </div>
@@ -403,10 +400,10 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
             })}
           </div>
         ) : status && (
-          <p className="runtime-empty">{L("No engine installed yet. Install the recommended one to run local models.", "Aún no hay ningún motor instalado. Instala el recomendado para usar modelos locales.")}</p>
+          <p className="runtime-empty">{L("No engine installed yet. Install the recommended one to run local models.")}</p>
         )}
         {installable.length > 0 && (
-          <div className="rt-list" role="group" aria-label={L("Engines you can install", "Motores que puedes instalar")}>
+          <div className="rt-list" role="group" aria-label={L("Engines you can install")}>
             {installable.map((backend) => {
               const recommended = hardware?.recommended_backend === backend;
               return (
@@ -416,14 +413,14 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                     <div className="rt-meta">
                       <strong>
                         {BACKENDS[backend].name}
-                        {recommended && <span className="runtime-badge">{L("Recommended", "Recomendado")}</span>}
+                        {recommended && <span className="runtime-badge">{L("Recommended")}</span>}
                       </strong>
                       <span className="runtime-installed-path">{backendDesc(backend)}</span>
                     </div>
                     <div className="rt-actions">
                       <button type="button" className={recommended ? "btn-primary" : "btn-secondary"}
                         disabled={downloading || !hardware} onClick={() => void handleInstall(backend)}>
-                        {installing === backend ? L("Downloading…", "Descargando…") : L("Install", "Instalar")}
+                        {installing === backend ? L("Downloading…") : L("Install")}
                       </button>
                     </div>
                   </div>
@@ -446,27 +443,27 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
 
       <details className="runtime-advanced">
         <summary>
-          <span>{L("Use my own llama-server", "Usar mi propio llama-server")}</span>
-          {status?.custom_binary_path && <span className="runtime-version">{L("In use", "En uso")}</span>}
+          <span>{L("Use my own llama-server")}</span>
+          {status?.custom_binary_path && <span className="runtime-version">{L("In use")}</span>}
         </summary>
         <div className="runtime-custom-body">
-          <p>{L("Use a compatible llama-server binary instead of the Loors-managed runtime.", "Usa un binario llama-server compatible en lugar del runtime gestionado por Loors.")}</p>
+          <p>{L("Use a compatible llama-server binary instead of the Loors-managed runtime.")}</p>
           <label className="cloud-field-label">
-            <span>{L("Binary path", "Ruta del binario")}</span>
+            <span>{L("Binary path")}</span>
             <input type="text" className="cloud-field-input" value={customPath}
               onChange={(event) => setCustomPath(event.target.value)}
-              placeholder={L("/path/to/llama-server", "Ruta a llama-server")} />
+              placeholder={L("/path/to/llama-server")} />
           </label>
           <div className="runtime-custom-actions">
             <button type="button" className="btn-secondary" disabled={savingCustom} onClick={() => void handleBrowseCustomRuntime()}>
-              <FolderOpen size={14} /> {L("Browse…", "Examinar…")}
+              <FolderOpen size={14} /> {L("Browse…")}
             </button>
             <button type="button" className="btn-primary" disabled={savingCustom} onClick={() => void handleSaveCustomRuntime()}>
-              {L("Apply", "Aplicar")}
+              {L("Apply")}
             </button>
             {status?.custom_binary_path && (
               <button type="button" className="btn-secondary" disabled={savingCustom} onClick={() => void handleSaveCustomRuntime("")}>
-                {L("Use Loors runtime", "Usar runtime de Loors")}
+                {L("Use Loors runtime")}
               </button>
             )}
           </div>
@@ -476,10 +473,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
 
       {previewNote && !error && (
         <Notice level="info">
-          {L(
-            "Browser preview mode: run the Loors desktop app (Tauri) to detect hardware and download llama.cpp.",
-            "Modo navegador: ejecuta Loors con Tauri para detectar hardware real y descargar llama.cpp.",
-          )}
+          {L("Browser preview mode: run the Loors desktop app (Tauri) to detect hardware and download llama.cpp.")}
         </Notice>
       )}
       {error && <Notice>{error}</Notice>}

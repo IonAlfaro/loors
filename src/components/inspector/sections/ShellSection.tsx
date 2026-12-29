@@ -9,7 +9,7 @@ export function ShellSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("Command", "Comando")}</span>
+              <span>{L("Command")}</span>
               <input
                 type="text"
                 value={String(cfg.command ?? "")}
@@ -22,7 +22,7 @@ export function ShellSection({ ctx }: { ctx: InspectorCtx }) {
               <span>Docker Image (Sandbox opcional)</span>
               <input
                 type="text"
-                placeholder={L("Empty = local host · e.g. ubuntu:24.04 or rust:1.85", "Vacío = host local · Ej.: ubuntu:24.04 o rust:1.85")}
+                placeholder={L("Empty = local host · e.g. ubuntu:24.04 or rust:1.85")}
                 value={String(cfg.dockerImage ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { dockerImage: e.target.value })
@@ -43,9 +43,9 @@ export function ShellSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <WorkspaceField
-              label={L("Workspace override (optional, multi-project)", "Workspace override (opcional, multi-proyecto)")}
+              label={L("Workspace override (optional, multi-project)")}
               value={String(cfg.workspace ?? "")}
-              placeholder={L("Empty = inherit from Task Input", "Vacío = heredar de Task Input")}
+              placeholder={L("Empty = inherit from Task Input")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
           </>

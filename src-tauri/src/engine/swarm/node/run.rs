@@ -91,7 +91,7 @@ impl SwarmRun<'_> {
 
     pub(super) fn announce_roster(&self) {
         self.log(format!(
-            "Swarm modo={} | Pool={} slots ({})",
+            "Swarm mode={} | Pool={} slots ({})",
             self.cfg.planning_mode, self.effective_concurrency, self.hw_note
         ));
         let status = |agent_id: &str, agent_name: &str, role: &str, summary: String| {
@@ -434,7 +434,7 @@ impl SwarmRun<'_> {
                 output: format!(
                     "Partial delivery; no valid delivery from: {}.\n\n{}",
                     if missing.is_empty() {
-                        "ninguna".to_string()
+                        "none".to_string()
                     } else {
                         missing.join(", ")
                     },

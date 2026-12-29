@@ -177,7 +177,7 @@ mod sqlite {
 
         if req.write && !existed && !req.schema_sql.trim().is_empty() {
             conn.execute_batch(&req.schema_sql)
-                .map_err(|e| format!("Error en el esquema inicial: {e}"))?;
+                .map_err(|e| format!("Error in the initial schema: {e}"))?;
         }
 
         let mut stmt = conn
@@ -270,7 +270,7 @@ mod tests {
         let err = execute(r)
             .await
             .expect_err("ATTACH in schemaSql must be refused");
-        assert!(err.contains("esquema"), "{err}");
+        assert!(err.contains("schema"), "{err}");
         assert!(
             !outside.exists(),
             "no file may be created outside the database"
