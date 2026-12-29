@@ -162,6 +162,8 @@ pub(super) async fn within_run_deadline(
                 });
             }
             for request_id in abandoned {
+                // Otherwise the history would keep offering it for as long as the parent run goes on.
+                crate::runstore::gate_close(&request_id, "expired");
                 emit(EngineEvent::HumanGateResolved {
                     request_id,
                     run_id: run_id.to_string(),

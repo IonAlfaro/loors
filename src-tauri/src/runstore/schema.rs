@@ -135,7 +135,7 @@ pub struct GateRow {
 }
 
 /// What the engine knows when a gate node starts waiting.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NewGate {
     pub request_id: String,
     pub run_id: String,

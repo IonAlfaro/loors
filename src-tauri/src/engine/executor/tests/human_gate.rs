@@ -826,3 +826,42 @@ async fn a_branch_that_runs_out_of_time_leaves_the_gates_of_the_others_open() {
     assert!(open.lock().unwrap().keys().eq(["other"]));
     assert_eq!(resolved_gates(&events.lock().unwrap()), ["own"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_gate_left_by_a_branch_out_of_time_is_closed_in_the_history() {
+    let db = tempfile::tempdir().unwrap();
+    let store = Arc::new(crate::runstore::RunStore::open(&db.path().join("loors.db")).unwrap());
+    for request_id in ["own", "other"] {
+        let run_id = format!("run-{request_id}");
+        store.record(&EngineEvent::RunStarted {
+            run_id: run_id.clone(),
+            workflow_name: "branch".into(),
+        });
+        let gate = crate::runstore::NewGate {
+            request_id: request_id.into(),
+            run_id,
+            node_id: "gate".into(),
+            ..Default::default()
+        };
+        store.open_gate(&gate).unwrap();
+    }
+    let open = OpenGates::default();
+    let (other, _still_waiting) = tokio::sync::oneshot::channel();
+    open.lock().unwrap().insert("other".into(), other);
+    let step = async {
+        let (own, answer) = tokio::sync::oneshot::channel::<HumanDecision>();
+        open.lock().unwrap().insert("own".into(), own);
+        let _ = answer.await;
+        NodeStepOutcome::Continue("approved".into())
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let emit: EventEmitter = Arc::new(|_| {});
+    crate::runstore::with_store(
+        store.clone(),
+        within_run_deadline(step, Some(deadline), &open, "run-own", &emit),
+    )
+    .await;
+    let status = |request_id| store.get_gate(request_id).unwrap().unwrap().status;
+    assert_eq!(status("own"), "closed");
+    assert_eq!(status("other"), "pending");
+}
