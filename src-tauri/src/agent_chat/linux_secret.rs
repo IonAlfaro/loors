@@ -169,7 +169,8 @@ pub(crate) fn operate(
     // `value` is a NUL-terminated string that is read before `password_free` releases it once.
     let result = unsafe {
         if remove {
-            let ok = clear(
+            // The answer says whether there was anything to remove; a failure sets `error`.
+            let _ = clear(
                 schema.0,
                 cancellable.0,
                 &mut error,
@@ -181,11 +182,7 @@ pub(crate) fn operate(
                 account.as_ptr(),
                 null,
             );
-            if ok != 0 {
-                Ok(String::new())
-            } else {
-                Err("Native credential clear failed")
-            }
+            Ok(String::new())
         } else if let Some(secret) = &secret {
             let ok = store(
                 schema.0,

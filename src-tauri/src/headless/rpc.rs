@@ -49,7 +49,7 @@ impl RpcAccess {
             "deploy" => Ok(Self::Deploy),
             "full" | "admin" => Ok(Self::Full),
             other => Err(format!(
-                "Invalid RPC access role '{other}' (expected readonly, approver, operator, execute, or full)"
+                "Invalid RPC access role '{other}' (expected readonly, approver, operator, execute, deploy, or full)"
             )),
         }
     }
@@ -93,7 +93,7 @@ impl RpcAccess {
                 "execute" => Ok(Self::Execute),
                 "deploy" => Ok(Self::Deploy),
                 "full" => Ok(Self::Full),
-                _ => Err("Invalid LOORS_HEADLESS_RPC_ACCESS (readonly, approver, operator, execute, full)".into()),
+                _ => Err("Invalid LOORS_HEADLESS_RPC_ACCESS (readonly, approver, operator, execute, deploy, full)".into()),
             },
             Err(std::env::VarError::NotPresent) => Ok(Self::Full),
             Err(_) => Err("Invalid RPC access configuration".into()),
@@ -116,7 +116,6 @@ impl RpcAccess {
                 | "list_agent_sessions"
                 | "get_trigger_status"
                 | "get_update_repo"
-                | "list_custom_nodes"
                 | "get_shell_isolation"
                 | "whoami"
         ) {
@@ -474,7 +473,9 @@ pub async fn dispatch_rpc_as(
         let connection: crate::connections::Connection =
             serde_json::from_value(args.get("connection").cloned().unwrap_or(Value::Null))
                 .map_err(|e| format!("Invalid account: {e}"))?;
-        return Ok(json!(crate::connections::create_connection(connection)?));
+        return Ok(json!(
+            crate::connections::create_public_connection(connection).await?
+        ));
     }
     if let Some(value) = rpc_group_1(&state, cmd, &args).await? {
         return Ok(value);

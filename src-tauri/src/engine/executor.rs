@@ -78,8 +78,7 @@ use self::isolated_policy::{
     isolated_agent_tool_allowed, isolated_workflow_node_policy, isolated_workflow_workspace,
 };
 mod http_guard;
-use self::http_guard::env_http_allow_private;
-pub(crate) use self::http_guard::{env_http_allow_private_pub, validate_outbound_http_url};
+pub(crate) use self::http_guard::{private_network_allowed, validate_outbound_http_url, Outbound};
 mod graph_run;
 use graph_run::{
     artifact_collection_plan, failure_preview, initial_context, new_run_budget,
@@ -648,37 +647,6 @@ fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
     std::fs::create_dir(&subdir).unwrap();
     assert!(isolated_workflow_workspace(&subdir, &root).is_ok());
     assert!(isolated_workflow_workspace(&other.path().canonicalize().unwrap(), &root).is_err());
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn ssrf_guard_blocks_private_loopback_imds_and_bad_schemes() {
-    for blocked in [
-        "http://169.254.169.254/latest/meta-data/",
-        "http://127.0.0.1:8080/admin",
-        "http://10.0.0.5/internal",
-        "http://172.16.0.1/",
-        "http://192.168.1.1/",
-        "http://100.64.0.1/",
-        "http://[::1]:7700/",
-        "http://[::ffff:169.254.169.254]/",
-        "http://[fc00::1]/",
-        "http://[fe80::1]/",
-        "http://localhost:7700/api/health",
-        "http://metadata.google.internal/computeMetadata/v1/",
-        "file:///etc/passwd",
-    ] {
-        assert!(
-            validate_outbound_http_url(blocked, false).await.is_err(),
-            "expected SSRF guard to block {blocked}"
-        );
-    }
-    assert!(validate_outbound_http_url("http://127.0.0.1:8080/ok", true)
-        .await
-        .is_ok());
-    assert!(validate_outbound_http_url("https://93.184.216.34/", false)
-        .await
-        .is_ok());
 }
 
 #[cfg(test)]

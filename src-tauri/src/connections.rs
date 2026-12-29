@@ -306,14 +306,35 @@ pub fn save_connection(connection: Connection) -> Result<Connection, String> {
 /// existing account could send its credentials somewhere else, and a stored secret would be sent
 /// to whatever token address the publisher wrote, where they could read it.
 pub fn create_connection(connection: Connection) -> Result<Connection, String> {
-    if !connection.client_secret.trim().is_empty() {
-        return Err(
-            "Without the full role an account cannot carry a client secret: ask someone with the \
-             full role to add it"
-                .into(),
-        );
-    }
+    without_secret(&connection)?;
     store_connection(connection, true)
+}
+
+fn without_secret(connection: &Connection) -> Result<(), String> {
+    if connection.client_secret.trim().is_empty() {
+        return Ok(());
+    }
+    Err(
+        "Without the full role an account cannot carry a client secret: ask someone with the \
+         full role to add it"
+            .into(),
+    )
+}
+
+/// [`create_connection`] for a publisher, whose sign-in addresses have to be public: the server
+/// calls them, and must not reach its own network on behalf of someone who cannot.
+pub(crate) async fn create_public_connection(connection: Connection) -> Result<Connection, String> {
+    without_secret(&connection)?;
+    let resolved = connection.clone().resolved()?;
+    let allow_private = crate::engine::executor::private_network_allowed(false);
+    for url in [&resolved.token_url, &resolved.device_url] {
+        if !url.is_empty() {
+            crate::engine::executor::validate_outbound_http_url(url, allow_private)
+                .await
+                .map_err(|e| format!("{e}. Accounts of internal services need the full role"))?;
+        }
+    }
+    create_connection(connection)
 }
 
 fn store_connection(connection: Connection, create_only: bool) -> Result<Connection, String> {
@@ -337,7 +358,7 @@ fn store_connection(connection: Connection, create_only: bool) -> Result<Connect
                 || old.grant != connection.grant)
     });
     if changed {
-        crate::secrets::store::remove(&connection.id);
+        crate::secrets::store::discard(&connection.id)?;
     }
     list.retain(|c| c.id != connection.id);
     list.push(connection.clone());
@@ -357,9 +378,9 @@ pub fn delete_connection(id: &str) -> Result<bool, String> {
     if list.len() == before {
         return Ok(false);
     }
+    crate::secrets::store::discard(id)?;
     write_connections(&list)?;
     forget(id);
-    crate::secrets::store::remove(id);
     Ok(true)
 }
 
@@ -405,23 +426,37 @@ fn forget(id: &str) {
     }
 }
 
-fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(20))
-        .user_agent("loors-studio/0.1")
-        .build()
-        .map_err(|e| e.to_string())
-}
-
-/// Posts a form to a token endpoint and returns the JSON answer. Errors never echo the form.
-async fn token_request(url: &str, form: &[(&str, String)]) -> Result<Value, String> {
-    let response = http_client()?
+/// Posts a form to an address of the identity service, named `what` in errors. The service may be
+/// on the company's network, but the addresses that hand out a cloud machine's own credentials
+/// are always refused.
+async fn post_form(
+    what: &str,
+    url: &str,
+    form: &[(&str, String)],
+) -> Result<reqwest::Response, String> {
+    use crate::engine::executor::{private_network_allowed, Outbound};
+    let outbound = Outbound::new(private_network_allowed(true));
+    let url = outbound
+        .check(url)
+        .await
+        .map_err(|e| format!("{what} refused: {e}"))?;
+    outbound
+        .client(
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .user_agent("loors-studio/0.1"),
+        )
+        .map_err(|e| e.to_string())?
         .post(url)
         .form(form)
         .send()
         .await
-        .map_err(|e| format!("Token endpoint unreachable: {e}"))?;
+        .map_err(|e| format!("{what} unreachable: {e}"))
+}
+
+/// Posts a form to a token endpoint and returns the JSON answer. Errors never echo the form.
+async fn token_request(url: &str, form: &[(&str, String)]) -> Result<Value, String> {
+    let response = post_form("Token endpoint", url, form).await?;
     let status = response.status();
     let body: Value = response.json().await.unwrap_or(Value::Null);
     if status.is_success() && body.get("access_token").is_some() {
@@ -497,7 +532,9 @@ async fn obtain(connection: &Connection, state: &mut TokenState) -> Result<(), S
             Err(err) if is_person_grant(&connection.grant) => {
                 // The refresh token was revoked or expired: only a new authorization helps.
                 state.refresh_token = None;
-                crate::secrets::store::remove(&connection.id);
+                if let Err(e) = crate::secrets::store::discard(&connection.id) {
+                    eprintln!("[secrets] {e}");
+                }
                 return Err(format!(
                     "Connection '{}' needs to be authorized again ({err})",
                     connection.id
@@ -635,12 +672,7 @@ pub async fn authorize_start(id: &str) -> Result<DeviceAuthorization, String> {
     if !connection.scope.is_empty() {
         form.push(("scope", connection.scope.clone()));
     }
-    let response = http_client()?
-        .post(&connection.device_url)
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| format!("Device endpoint unreachable: {e}"))?;
+    let response = post_form("Device endpoint", &connection.device_url, &form).await?;
     let body: Value = response
         .json()
         .await

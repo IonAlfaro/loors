@@ -256,7 +256,7 @@ Every run started by the desktop app, `serve`, `up` and `daemon` is recorded in 
 
 Outbound HTTP requests and Discord/custom webhooks validate URLs (and every redirect target up to 5 hops) against loopback, RFC1918 private networks, link-local / cloud IMDS (`169.254.169.254`), CGNAT (`100.64.0.0/10`), IPv6 ULA/link-local/`::ffff:*`, and internal hostnames (`localhost`, `*.local`, `*.internal`, `metadata.google.internal`), stripping `Authorization` headers across redirects and capping responses at 8 MiB.
 
-- To allow internal endpoints globally: `LOORS_HTTP_ALLOW_PRIVATE=1` (or `allowPrivateNetwork: true` on an individual `http_request` node or custom node with the `http` runner).
+- To allow internal endpoints globally: `LOORS_HTTP_ALLOW_PRIVATE=1` (or `allowPrivateNetwork: true` on an individual `http_request` node or custom node with the `http` runner, which leaves the cloud metadata addresses blocked).
 - To force-block private networks regardless of node config: `LOORS_HTTP_BLOCK_PRIVATE=1`.
 
 ### Database Node (`database`)
@@ -729,7 +729,7 @@ A deployment is a workflow the server keeps running with its `trigger` node, and
 | `activate_deployment` | `{"id": "…", "version": 2}` | Resumes; with `version`, goes back to that one |
 | `pause_deployment` / `delete_deployment` | `{"id": "…"}` | Stops it; delete also forgets its versions |
 
-All but the list need the `deploy` or `full` role. A client without `full` can only publish steps that do not run programs or write files (triggers, inputs, models, judges, conditions, loops, data transforms, HTTP, notifications, e-mail without an `.eml` path, human gates, outputs), so that publishing cannot be turned into more permissions on the server. E-mail steps may not attach files, and nothing published may name a value kept on the server (`${secret:…}` or `${VAR}`): a step could carry it to an address the publisher chose and read it there. A workflow that uses the server's secrets or settings is published with the `full` role. With `LOORS_REQUIRE_ISOLATED_TOOLS=1`, and the data directory outside `LOORS_ISOLATED_WORKSPACE`, a publisher can also publish Run Command and Agent steps, which then run sandboxed. Accounts a publisher adds cannot carry a client secret.
+All but the list need the `deploy` or `full` role. A client without `full` can only publish steps that do not run programs or write files (triggers, inputs, models, judges, conditions, loops, data transforms, HTTP, notifications, e-mail without an `.eml` path, human gates, outputs), so that publishing cannot be turned into more permissions on the server. E-mail steps may not attach files, entry steps may not keep result files (`artifacts`), no step may set `allowPrivateNetwork`, and nothing published may name a value kept on the server (`${secret:…}` or `${VAR}`): a step could carry it to an address the publisher chose and read it there. A workflow that uses the server's secrets or settings is published with the `full` role. With `LOORS_REQUIRE_ISOLATED_TOOLS=1`, and the data directory outside `LOORS_ISOLATED_WORKSPACE`, a publisher can also publish Run Command and Agent steps, which then run sandboxed, and keep result files of folders inside `LOORS_ISOLATED_WORKSPACE`. Accounts a publisher adds cannot carry a client secret, and their sign-in addresses must be public.
 
 A workflow with **Sub-workflow** steps is published with those files inside it, so publish again after changing one. Without the `full` role, their steps follow the same rules as the main workflow.
 

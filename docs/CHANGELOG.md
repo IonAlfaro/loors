@@ -97,6 +97,14 @@ All notable changes to **Loors** are documented in this file.
 - Too many levels of parallel steps stop the run with a message instead of going on with old data.
 - On Windows, git warnings about line endings are no longer shown as changes.
 - A trigger's folder is kept when the task input after it has none.
+- Web requests are checked again when the connection opens, so an address that changes after the first check can no longer reach your private network. More kinds of private addresses are recognised.
+- Allowing the private network for one step no longer opens the addresses where cloud machines hand out their own credentials.
+- `LOORS_HTTP_BLOCK_PRIVATE=1` now also applies to notifications, knowledge ingest and external search.
+- People who can publish to a server but do not have the `full` role can no longer publish workflows that keep files from the server's folders or reach its private network, nor add accounts whose sign-in address is internal.
+- Runs started through `POST /api/runs` are always recorded under the token that started them.
+- The live view of the web panel closes when that access is revoked or expires.
+- Listing custom nodes on a server needs the `full` role, because it reads the folder it is given.
+- Deleting a secret says so when it could not be removed from the system, instead of only hiding its name.
 
 ## [0.3.2] - 2026-12-24 — Faster long turns with local models
 

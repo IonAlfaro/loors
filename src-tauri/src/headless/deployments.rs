@@ -232,6 +232,18 @@ fn beyond_publisher(
     if !readable {
         return Err("A sub-workflow cannot be read or nests too deep".into());
     }
+    // Loopback and the company's network answer the server, not whoever publishes.
+    let already_open = crate::engine::executor::private_network_allowed(false);
+    if let Some(node) = nodes.iter().find(|node| {
+        let wanted = node.data.config.get("allowPrivateNetwork");
+        !already_open && wanted.is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)))
+    }) {
+        return Err(format!(
+            "'{}' asks to reach the server's private network: publishing it needs the full role, \
+             or LOORS_HTTP_ALLOW_PRIVATE=1 on the server",
+            node.data.title
+        ));
+    }
     let blocked: Vec<&str> = nodes
         .iter()
         .filter(|node| {
@@ -246,10 +258,19 @@ fn beyond_publisher(
             // A publisher has no step that writes files, so attachments could only be files
             // already on the server: its data, keys or system files.
             let writes_draft = kind == "email" && (set("emlPath") || set("attachmentsTemplate"));
+            // The files a run keeps can be downloaded, so they may only come from the project
+            // the sandbox is limited to, never from the server's own folders.
+            let project = node.data.config.get("workspace").and_then(Value::as_str);
+            let keeps_files = set("artifacts")
+                && !(sandboxed
+                    && crate::tools::commands::authorize_workspace(Path::new(
+                        project.unwrap_or(".").trim(),
+                    ))
+                    .is_ok());
             let audited = sandboxed && matches!(kind, "shell" | "agent");
             // A sub-workflow is as safe as its steps, which are all in this list.
             let carried = kind == "subgraph" && subflows::embedded(node).is_some();
-            !(audited || carried || PLAIN_STEPS.contains(&kind)) || writes_draft
+            !(audited || carried || PLAIN_STEPS.contains(&kind)) || writes_draft || keeps_files
         })
         .map(|node| node.data.title.as_str())
         .collect();
@@ -608,6 +629,19 @@ mod tests {
         assert!(check("email", json!({}), false).is_ok());
         let mail_out = json!({"workspace": "/", "attachmentsTemplate": "etc/passwd"});
         assert!(check("email", mail_out, false).is_err());
+        let data = tempfile::tempdir().unwrap();
+        let kept = json!({"workspace": data.path(), "artifacts": "*"});
+        assert!(check("task_input", kept.clone(), false).is_err());
+        assert!(check("trigger", kept.clone(), false).is_err());
+        assert!(check("trigger", kept, true).is_ok());
+        assert!(check(
+            "trigger",
+            json!({"workspace": "/", "artifacts": " "}),
+            false
+        )
+        .is_ok());
+        let inside = json!({"url": "http://10.0.0.5/", "allowPrivateNetwork": true});
+        assert!(check("http_request", inside, true).is_err());
         let carried = |kind: &str| {
             json!({"workflowPath": "a.loors.json", "workflowGraph": {"name": "s", "nodes": [
                 {"id": "i", "data": {"kind": kind, "title": "Inner", "config": {}}}

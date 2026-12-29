@@ -266,9 +266,8 @@ pub fn delete(id: &str) -> Result<(), String> {
     let _guard = LOCK.lock().map_err(|_| "servers lock unavailable")?;
     let mut servers = list()?;
     servers.retain(|s| s.id != id);
-    write(&servers)?;
-    crate::secrets::store::remove(&token_key(id));
-    Ok(())
+    crate::secrets::store::discard(&token_key(id))?;
+    write(&servers)
 }
 
 #[cfg(test)]

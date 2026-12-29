@@ -375,13 +375,11 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
                 return Ok(());
             }
         };
-        let allow_private = !std::env::var("LOORS_HTTP_BLOCK_PRIVATE")
-            .is_ok_and(|x| x == "1" || x.eq_ignore_ascii_case("true"))
-            && (env_http_allow_private()
-                || self
-                    .config("allowPrivateNetwork")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false));
+        let allow_private = private_network_allowed(
+            self.config("allowPrivateNetwork")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        );
         self.say(
             LogStreamKind::System,
             format!("Checking {} citation(s).", items.len()),

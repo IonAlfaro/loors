@@ -9,7 +9,7 @@ const MAX_HTTP_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 struct HttpPlan {
     headers: Vec<(String, String)>,
     connection: Option<String>,
-    allow_private: bool,
+    outbound: Outbound,
 }
 
 /// Status, success flag and body of a finished request, or why it failed.
@@ -78,28 +78,26 @@ pub(super) async fn send_guarded(
     connection: Option<String>,
     body: Option<String>,
 ) -> HttpOutcome {
-    let force_block_private = std::env::var("LOORS_HTTP_BLOCK_PRIVATE")
-        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    let node_allow_private = node
-        .data
-        .config
-        .get("allowPrivateNetwork")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let allow_private = !force_block_private && (env_http_allow_private() || node_allow_private);
-    let initial_url = validate_outbound_http_url(url, allow_private)
+    let outbound = Outbound::new(private_network_allowed(config_bool(
+        node,
+        "allowPrivateNetwork",
+        false,
+    )));
+    let initial_url = outbound
+        .check(url)
         .await
         .map_err(|err| format!("HTTP error (blocked by the SSRF policy): {err}"))?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("loors-studio/0.1")
-        .timeout(Duration::from_secs(30))
-        .build()
+    let client = outbound
+        .client(
+            reqwest::Client::builder()
+                .user_agent("loors-studio/0.1")
+                .timeout(Duration::from_secs(30)),
+        )
         .map_err(|_| "Could not initialise the HTTP client.".to_string())?;
     let plan = HttpPlan {
         headers: parse_header_object(headers_json)?,
         connection,
-        allow_private,
+        outbound,
     };
     send_following_redirects(&client, &plan, initial_url, method, body).await
 }
@@ -190,9 +188,7 @@ async fn send_following_redirects(
             let Ok(next_url) = current_url.join(loc) else {
                 return Err("Invalid HTTP redirect target".to_string());
             };
-            if let Err(err) =
-                validate_outbound_http_url(next_url.as_str(), plan.allow_private).await
-            {
+            if let Err(err) = plan.outbound.check(next_url.as_str()).await {
                 return Err(format!("Redirect blocked by SSRF policy: {err}"));
             }
             if status == 303

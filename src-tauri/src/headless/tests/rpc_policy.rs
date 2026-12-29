@@ -23,6 +23,8 @@ pub(super) fn rpc_policy_rejects_unlisted_and_mutating_methods() {
         assert!(!RpcAccess::Execute.allows(cmd));
         assert!(!RpcAccess::ReadOnly.allows(cmd));
     }
+    // It reads whatever folder the caller names.
+    assert!(!RpcAccess::Deploy.allows("list_custom_nodes"));
     assert!(RpcAccess::Full.allows("install_runtime"));
     assert!(!RpcAccess::Execute.allows("resume_run"));
 }

@@ -272,6 +272,32 @@ pub(super) async fn serve_artifact(
     Ok(StepFlow::Next(()))
 }
 
+/// Writes who is calling into the arguments. Always overwritten: a value the client sent must
+/// never pass as identity.
+fn stamp_identity(args: &mut Value, client: &AuthenticatedClient) {
+    if let Some(args) = args.as_object_mut() {
+        args.insert("__principal".to_string(), json!(client.principal));
+        args.remove("__channel");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_identity_a_client_sends_is_replaced() {
+    let client = AuthenticatedClient {
+        principal: "ops".into(),
+        role: RpcAccess::Full,
+    };
+    let mut args = json!({"__principal": "boss", "__channel": "mail", "backend": "auto"});
+    stamp_identity(&mut args, &client);
+    assert_eq!(args, json!({"__principal": "ops", "backend": "auto"}));
+}
+
+/// Whether the client behind `req` may follow the event stream right now.
+pub(super) fn may_follow_events(req: &ParsedRequest, state: &HeadlessState) -> bool {
+    identify(req, state).is_some_and(|c| c.role.cap(state.rpc_access) == RpcAccess::Full)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn serve_rpc(
     can_keep_alive: &bool,
@@ -326,11 +352,7 @@ pub(super) async fn serve_rpc(
                 }
             }
         };
-        if let Some(obj) = args.as_object_mut() {
-            // Always overwrite: a (*client)-sent value must never pass as identity.
-            obj.insert("__principal".to_string(), json!(client.principal));
-            obj.remove("__channel");
-        }
+        stamp_identity(&mut args, client);
         state
             .metrics
             .rpc_calls_total
@@ -421,9 +443,10 @@ pub(super) async fn serve_runs(
             }
             return Ok(StepFlow::Continue);
         }
-        let body_val: Value = match serde_json::from_slice::<Value>(&req.body) {
+        let mut body_val: Value = match serde_json::from_slice::<Value>(&req.body) {
             Ok(v) if v.is_object() => v,
             _ => {
+                audit(Some("start_workflow"), 400);
                 write_json_opts(
                     out,
                     400,
@@ -442,6 +465,7 @@ pub(super) async fn serve_runs(
             .metrics
             .rpc_calls_total
             .fetch_add(1, Ordering::Relaxed);
+        stamp_identity(&mut body_val, client);
         match dispatch_rpc_as(state.clone(), *effective_role, "start_workflow", body_val).await {
             Ok(run_id) => {
                 audit(Some("start_workflow"), 200);
@@ -519,6 +543,13 @@ pub(super) async fn serve_events(
         audit(Some("events"), 200);
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
         let mut events = state.events_tx.subscribe();
+        let (state, request) = (
+            state.clone(),
+            ParsedRequest {
+                body: Vec::new(),
+                ..req.clone()
+            },
+        );
         tokio::spawn(async move {
             let _event_permit = _event_permit;
             let write_timeout = crate::gateway::STREAM_WRITE_TIMEOUT;
@@ -549,6 +580,8 @@ pub(super) async fn serve_events(
                         }
                     }
                     _ = ping.tick() => {
+                        // Access taken away meanwhile ends the stream too.
+                        if !may_follow_events(&request, &state) { break; }
                         if !send(b": ping\n\n".to_vec()).await { break; }
                     }
                 }

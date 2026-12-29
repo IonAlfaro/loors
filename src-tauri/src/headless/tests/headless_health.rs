@@ -575,3 +575,33 @@ async fn the_app_checks_a_server_and_its_token() {
     assert!(refused.unwrap_err().contains("did not accept"));
     server.abort();
 }
+
+#[tokio::test]
+async fn a_revoked_access_stops_following_the_events() {
+    let _env = crate::connections::tests::a_connection::ENV_LOCK
+        .lock()
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("LOORS_DATA_DIR", dir.path());
+    let state = HeadlessState::new(Some("secret-token-123".to_string()), None);
+    let paired = |role: RpcAccess| {
+        let code = enroll::create_code(role, "Ana", 10, 90).unwrap();
+        enroll::redeem(&code, "pc").unwrap().unwrap().token
+    };
+    let request = |token: &str| ParsedRequest {
+        method: "GET".into(),
+        path: "/api/events".into(),
+        headers: [("authorization".to_string(), format!("Bearer {token}"))].into(),
+        body: Vec::new(),
+        keep_alive: true,
+    };
+    let (full, limited) = (paired(RpcAccess::Full), paired(RpcAccess::Execute));
+    assert!(may_follow_events(&request("secret-token-123"), &state));
+    assert!(may_follow_events(&request(&full), &state));
+    assert!(!may_follow_events(&request(&limited), &state));
+    for token in enroll::enrolled().unwrap() {
+        enroll::revoke(&token.id).unwrap();
+    }
+    assert!(!may_follow_events(&request(&full), &state));
+    std::env::remove_var("LOORS_DATA_DIR");
+}

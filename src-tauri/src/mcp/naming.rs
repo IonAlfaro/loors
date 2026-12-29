@@ -183,12 +183,11 @@ impl McpSession {
             header_value.set_sensitive(true);
             headers.push((header_name, header_value));
         }
-        let force_block = std::env::var("LOORS_HTTP_BLOCK_PRIVATE")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let env_allow = std::env::var("LOORS_HTTP_ALLOW_PRIVATE")
-            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let allow_private = !force_block && (env_allow || config.allow_private_network);
-        let url = crate::engine::executor::validate_outbound_http_url(&config.url, allow_private)
+        let allow_private =
+            crate::engine::executor::private_network_allowed(config.allow_private_network);
+        let outbound = crate::engine::executor::Outbound::new(allow_private);
+        let url = outbound
+            .check(&config.url)
             .await
             .map_err(|e| format!("MCP '{}': {e}", config.name))?;
         let loopback = crate::email::is_loopback_host(url.host_str().unwrap_or(""));
@@ -198,11 +197,12 @@ impl McpSession {
         {
             return Err("MCP over plain http is only allowed for loopback or an explicitly private server without OAuth".into());
         }
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent("loors-studio/0.1")
-            .timeout(Duration::from_secs(20))
-            .build()
+        let client = outbound
+            .client(
+                reqwest::Client::builder()
+                    .user_agent("loors-studio/0.1")
+                    .timeout(Duration::from_secs(20)),
+            )
             .map_err(|_| "Cannot initialize the MCP HTTP client".to_string())?;
         Ok(HttpTransport {
             client,
