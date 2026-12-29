@@ -151,7 +151,7 @@ ${CRITIC_SHAPE}`,
   }),
   ...planAnswer.nodes,
   node("planGood", "condition", "Plan approved?", 9, 1, { expression: "{{node:planJudged.problems}} == []" }),
-  node("planRounds", "loop_guard", "Rework the plan?", 9, 2, { maxIterations: 3, feedbackTemplate: "{{agent_output}}" }),
+  node("planRounds", "loop_guard", "Another reading?", 9, 2, { maxIterations: 3, feedbackTemplate: "{{agent_output}}" }),
   agent("planFix", "Author: rework the plan", 9, 3, {
     reasoningEffort: "high",
     tools: WRITE,
@@ -287,7 +287,7 @@ The chapter:
   }),
   ...criticAnswer.nodes,
   node("chapterGood", "condition", "Ready to print?", 39, 1, { expression: "{{node:judged.problems}} == []" }),
-  node("revisions", "loop_guard", "Another revision?", 39, 2, {
+  node("revisions", "loop_guard", "Another reading?", 39, 2, {
     maxIterations: 3, resetEach: "chapters", feedbackTemplate: "{{agent_output}}",
   }),
   agent("revise", "Author: revise", 39, 3, {
@@ -407,8 +407,8 @@ The outline:
   }),
   ...outlineCheck.nodes,
   node("outlineGood", "condition", "Outline approved?", 21, 1, { expression: "{{node:outlineJudged.problems}} == []" }),
-  node("outlineRounds", "loop_guard", "Rework the outline?", 21, 2, {
-    maxIterations: 3, resetEach: "parts", feedbackTemplate: "{{agent_output}}",
+  node("outlineRounds", "loop_guard", "Another reading?", 21, 2, {
+    maxIterations: 4, resetEach: "parts", feedbackTemplate: "{{agent_output}}",
   }),
   agent("outlineFix", "Author: rework the outline", 21, 3, {
     reasoningEffort: "high",
@@ -459,19 +459,19 @@ export const novelist: HarnessTemplate = {
     edge("bibleRounds", "bibleFix", "retry"), edge("bibleRounds", "noBible", "exhausted"), edge("bibleFix", "bible"),
     ...planAnswer.edges, edge("planEditor", "structure", "error"),
     edge("planJudged", "planGood", "valid"),
-    edge("planGood", "structure", "true"), edge("planGood", "planRounds", "false"),
-    edge("planRounds", "planFix", "retry"), edge("planRounds", "structure", "exhausted"),
-    edge("planFix", "planEditor"),
+    // In every round the notes are solved before counting it, so the last ones are never left unsolved.
+    edge("planGood", "structure", "true"), edge("planGood", "planFix", "false"), edge("planFix", "planRounds"),
+    edge("planRounds", "planEditor", "retry"), edge("planRounds", "structure", "exhausted"),
     ...structureAnswer.edges, edge("structured", "saveStructure", "valid"), edge("saveStructure", "book"),
 
     edge("book", "titlePage", "valid"), edge("book", "stopped", "invalid"),
     edge("titlePage", "parts"),
     edge("parts", "partPage", "each"), edge("partPage", "savedOutline"), edge("partPage", "savedOutline", "error"), edge("savedOutline", "needsOutline"),
     edge("needsOutline", "written", "true"), edge("written", "outline"), edge("needsOutline", "part", "false"),
-    ...outlineAnswer.edges, edge("outlined", "outlineEditor", "valid"), edge("outlineEditor", "saveOutline", "error"),
+    ...outlineAnswer.edges, edge("outlined", "outlineRounds", "valid"),
+    edge("outlineRounds", "outlineEditor", "retry"), edge("outlineRounds", "saveOutline", "exhausted"), edge("outlineEditor", "saveOutline", "error"),
     ...outlineCheck.edges, edge("outlineJudged", "outlineGood", "valid"),
-    edge("outlineGood", "saveOutline", "true"), edge("outlineGood", "outlineRounds", "false"),
-    edge("outlineRounds", "outlineFix", "retry"), edge("outlineRounds", "saveOutline", "exhausted"),
+    edge("outlineGood", "saveOutline", "true"), edge("outlineGood", "outlineFix", "false"),
     edge("outlineFix", "outlined"), edge("outlineFix", "saveOutline", "error"), edge("saveOutline", "part"),
     edge("part", "chapters", "valid"), edge("part", "stopped", "invalid"),
 
@@ -486,19 +486,18 @@ export const novelist: HarnessTemplate = {
     edge("scenes", "whole", "done"), edge("whole", "critic"),
     ...criticAnswer.edges, edge("critic", "keeper", "error"),
     edge("judged", "chapterGood", "valid"),
-    edge("chapterGood", "keeper", "true"), edge("chapterGood", "revisions", "false"),
-    edge("revisions", "revise", "retry"), edge("revisions", "keeper", "exhausted"),
-    edge("revise", "whole"), edge("revise", "keeper", "error"),
+    edge("chapterGood", "keeper", "true"), edge("chapterGood", "revise", "false"), edge("revise", "revisions"),
+    edge("revisions", "whole", "retry"), edge("revisions", "keeper", "exhausted"), edge("revise", "keeper", "error"),
     edge("keeper", "addSummary"), edge("addSummary", "final"), edge("final", "publish"), edge("publish", "chapters"),
     edge("chapters", "parts", "done"),
 
     edge("parts", "bookEditor", "done"),
     ...bookAnswer.edges, edge("bookEditor", "assemble", "error"),
     edge("bookJudged", "bookGood", "valid"),
-    edge("bookGood", "assemble", "true"), edge("bookGood", "bookRounds", "false"),
-    edge("bookRounds", "fixes", "retry"), edge("bookRounds", "assemble", "exhausted"),
+    edge("bookGood", "assemble", "true"), edge("bookGood", "fixes", "false"),
+    edge("bookRounds", "bookEditor", "retry"), edge("bookRounds", "assemble", "exhausted"),
     edge("fixes", "fixStyle", "each"), edge("fixStyle", "fixBook"), edge("fixBook", "fixes"), edge("fixBook", "fixes", "error"),
-    edge("fixes", "bookEditor", "done"),
+    edge("fixes", "bookRounds", "done"),
 
     edge("assemble", "joined"), edge("joined", "manuscript", "true"), edge("joined", "stopped", "false"),
     edge("manuscript", "word"), edge("word", "done"),

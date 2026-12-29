@@ -95,6 +95,17 @@ test("only the software builder's agents that try out the product may open local
   }
 });
 
+test("no template goes on with the last notes of a critic unsolved", () => {
+  const next = (id, from, handle) => find(id).edges.filter((e) => e.source === from && e.sourceHandle === handle).map((e) => e.target);
+  const notApproved = {
+    novelist: { planGood: "planFix", outlineGood: "outlineFix", chapterGood: "revise", bookGood: "fixes" },
+    "software-builder": { isComplete: "queueGaps", isExcellent: "queuePolish" },
+  };
+  for (const [id, verdicts] of Object.entries(notApproved)) {
+    for (const [verdict, solver] of Object.entries(verdicts)) assert.deepEqual(next(id, verdict, "false"), [solver], verdict);
+  }
+});
+
 test("novelist: a missing style guide is put in place before the plan is judged", () => {
   const { edges } = find("novelist");
   const goes = (source, handle, target) =>
