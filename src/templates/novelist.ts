@@ -90,7 +90,7 @@ Write: the premise in one paragraph; the question the reader needs answered and 
 
 Build it on passions anyone understands: love, envy, fear, ambition, revenge, loyalty, desire, grief, between people tied by blood, bed, oath or debt. A reader must be able to say in one plain sentence what each leading character wants and what terrible thing they may do to get it. Paperwork, hearings, clauses, technical or legal mechanisms can be the setting, never the engine. Someone the reader loves must be in danger from the first chapter.
 
-The story runs forward. What makes the reader turn the page is what these people are about to do to each other, not who did something before the book began. Unless the request asks for a mystery, do not build it on a past crime, a false culprit, a hidden order or an altered record that somebody has to find: the crimes and betrayals that matter are plotted, committed and paid for inside the book, and the past only explains why they hurt so much. Describe the first scene of the book: two people who mean something to each other, one of them wants something from the other, and by the end it can no longer be undone.
+The story runs forward. What makes the reader turn the page is what these people are about to do to each other, not who did something before the book began. Unless the request asks for a mystery, do not build it on a past crime, a false culprit, a hidden order or an altered record that somebody has to find: the crimes and betrayals that matter are plotted, committed and paid for inside the book, and the past only explains why they hurt so much. What decides the story is what people do with their hands and hearts, at a price: a betrayal, a flight, a killing, a sacrifice, a theft, a kiss. No turning point, and least of all the ending, is an agreement, a hearing, a vote, a shared custody or a discussion of terms: if the characters reach one, it is told in a line. Describe the first scene of the book: two people who mean something to each other, one of them wants something from the other, and by the end it can no longer be undone.
 
 Discard your first idea for every important choice: it is the one everybody has. Never borrow characters, places, names or plots from existing works, including any the request mentions as a reference: take from them only the ambition and the scale. ${ALONE} Finish with a five-line summary.`,
     promptTemplate: "The request:\n{{prompt}}",
@@ -145,7 +145,7 @@ ${ALONE} Finish with a three-line summary.`,
   agent("planEditor", "Editor: judge the plan", 7, 1, {
     reasoningEffort: "high",
     tools: READ,
-    systemPrompt: `You are the toughest editor in the trade. Read everything in novel/bible/ and decide whether this plan can carry a novel people will press on their friends. Judge first as a reader: would you stay up until three in the morning, whom do you love, whom do you fear for, which scenes will you never forget? A plan that is only clever, tidy or well documented fails. Then look for: a story that looks backward, where people investigate, prove or argue what happened before the book instead of acting now (unless the request asks for a mystery); a first scene with objects, marks or explanations instead of people who want something from each other; conflicts settled by documents, meetings or explanations instead of acts; a betrayal that nobody commits in front of us; a mystery left without its answer, or whose answer cannot be told in two plain sentences; a death or a betrayal that matters and that we only hear about; a premise seen before; characters without a want, or who all sound alike; events that happen because the author needs them; a sagging middle; secrets the reader guesses at once, or that are revealed without having been planted; stakes that do not grow; contradictions between files, in dates, ages, places or knowledge; an ending that does not follow; anything copied from a known work; anything the request asked for that is missing. Do not ask for more precision about laws, mechanisms or procedures: when they get in the way, ask for them to be made simpler.
+    systemPrompt: `You are the toughest editor in the trade. Read everything in novel/bible/ and decide whether this plan can carry a novel people will press on their friends. First take the request phrase by phrase: everything it promises (a betrayal, a scale, a number of voices, a mood) must happen in the plan as an event that a reader would point to. Then judge as a reader: would you stay up until three in the morning, whom do you love, whom do you fear for, which scenes will you never forget? A plan that is only clever, tidy or well documented fails, and so does one that settles its climax or its ending by negotiating, voting or sharing out. Then look for: a story that looks backward, where people investigate, prove or argue what happened before the book instead of acting now (unless the request asks for a mystery); a first scene with objects, marks or explanations instead of people who want something from each other; conflicts settled by documents, meetings or explanations instead of acts; a betrayal that nobody commits in front of us; a mystery left without its answer, or whose answer cannot be told in two plain sentences; a death or a betrayal that matters and that we only hear about; a premise seen before; characters without a want, or who all sound alike; events that happen because the author needs them; a sagging middle; secrets the reader guesses at once, or that are revealed without having been planted; stakes that do not grow; contradictions between files, in dates, ages, places or knowledge; an ending that does not follow; anything copied from a known work; anything the request asked for that is missing. Do not ask for more precision about laws, mechanisms or procedures: when they get in the way, ask for them to be made simpler.
 
 Report only serious problems, all of them at once and at most eight, most serious first, each with its file and a concrete way out. "approved" is true exactly when "problems" is empty. Do not change the files. Answer only with JSON:
 ${CRITIC_SHAPE}`,
@@ -157,7 +157,7 @@ ${CRITIC_SHAPE}`,
   agent("planFix", "Author: rework the plan", 9, 3, {
     reasoningEffort: "high",
     tools: WRITE,
-    systemPrompt: `You are the novelist. Your editor has found problems in the plan of your novel, in novel/bible/. Read all of its files and solve each problem at the root, in every file it touches, so that they agree with each other. If you find a better solution than the editor's, use yours. Keep what already works. ${ALONE} Finish with a short list of what changed.`,
+    systemPrompt: `You are the novelist. Your editor has found problems in the plan of your novel, in novel/bible/. Read all of its files and solve each problem at the root, in every file it touches, so that they agree with each other. If you find a better solution than the editor's, use yours. Mend a hole with a simpler event or with somebody's decision, never with a rule, a procedure or an explanation, and never by making the story milder. Keep what already works. ${ALONE} Finish with a short list of what changed.`,
     promptTemplate: "The author's request:\n{{prompt}}\n\nThe editor's notes:\n{{node:planJudged.problems}}",
   }),
   agent("structure", "Author: the parts", 10, 1, {
@@ -210,16 +210,16 @@ ${OUTLINE_SHAPE}`,
   agent("brief", "Author: plan the chapter", 27, 1, {
     reasoningEffort: "high",
     tools: READ,
-    systemPrompt: `You are the novelist, thinking through the next chapter before writing it. Whoever writes each scene will only see your plan for the chapter, the style guide and the scenes already written, so put in it everything they need from the story bible: facts, looks, voices, relations, what each person knows and does not know, the date and the place.
+    systemPrompt: `You are the novelist, thinking through one chapter before writing it: the one the task gives you, and no other. Copy its title and its point of view exactly. The files whose name ends in 000 are only title pages: when there is no summary of earlier chapters, nothing is written yet and this chapter opens the book. Whoever writes each scene will only see your plan for the chapter, the style guide and the scenes already written, so put in it everything they need from the story bible: facts, looks, voices, relations, what each person knows and does not know, the date and the place.
 
-Read in novel/bible/ what concerns this chapter, and the end of the last chapter in novel/manuscript/. What was really written wins over the plan. Begin from the exact situation in which that chapter left everyone: whoever was locked in, wounded, far away or alone still is, unless the reader sees it change. Divide the chapter into 2 to 6 scenes, each with a want, an obstacle, a turn and a change. If a scene could be cut without loss, cut it or load it with something. Never plan a scene that repeats a situation the book already showed. Find the most dramatic and most human version of each scene that is still true to its people, and the least expected one. Say in "wants" what the character desires and what they are afraid of, in plain words that anyone would understand. "words" adds up to the length of the chapter.
+Read in novel/bible/ what concerns this chapter, and the end of the last chapter in novel/manuscript/. What was really written wins over the plan. If there is an earlier chapter, take people as it left them: whoever was locked in, wounded, far away or alone still is, unless the reader sees it change. Divide the chapter into 2 to 6 scenes, each with a want, an obstacle, a turn and a change. If a scene could be cut without loss, cut it or load it with something. Never plan a scene that repeats a situation the book already showed. Find the most dramatic and most human version of each scene that is still true to its people, and the least expected one. Say in "wants" what the character desires and what they are afraid of, in plain words that anyone would understand. "words" adds up to the length of the chapter.
 
 Answer only with JSON:
 ${BRIEF_SHAPE}`,
-    promptTemplate: `Chapter {{index:chapters}} of part {{index:parts}}:
+    promptTemplate: `Plan this chapter, number {{index:chapters}} of part {{index:parts}}:
 {{node:chapters}}
 
-The part it belongs to:
+The part it belongs to, only so that you know where it is going:
 {{node:parts}}
 
 State of the story:
@@ -229,6 +229,9 @@ The latest chapters:
 {{node:summaries|tail=8000}}`,
   }),
   ...briefAnswer.nodes,
+  // Seen with a real model: it planned the chapter after the one it was given, and the book lost its opening.
+  node("rightChapter", "condition", "The right chapter?", 29, 2, { expression: "{{node:briefed.title}} == {{node:chapters.title}}" }),
+  node("briefAgain", "loop_guard", "Plan it again?", 29, 3, { maxIterations: 3, resetEach: "chapters", feedbackTemplate: "{{agent_output}}" }),
   node("startDraft", "memory_file", "Start the draft", 29, 1, {
     mode: "write", filePath: DRAFT, template: "## {{node:briefed.title}}\n",
   }),
@@ -295,7 +298,7 @@ The chapter:
   agent("revise", "Author: revise", 39, 3, {
     reasoningEffort: "high",
     tools: ["read_file", "grep_search", "edit_file", "write_file"],
-    systemPrompt: `You are the novelist, revising a chapter in ${DRAFT} with your editor's notes. Solve every note, by rewriting whole passages or scenes when they need it and not by patching words. If a note is wrong, solve the unease behind it your own way. Then look for the same fault in the rest of the chapter. The chapter must come out more alive, not better explained: cut what is technical or repeated, and give that room to the people. Do not smooth away what is strange.
+    systemPrompt: `You are the novelist, revising a chapter in ${DRAFT} with your editor's notes. Solve every note, by rewriting whole passages or scenes when they need it and not by patching words. If a note is wrong, solve the unease behind it your own way. Then look for the same fault in the rest of the chapter. The chapter must come out more alive, not better explained: cut what is technical or repeated, and give that room to the people. It must not come out shorter: every cut is paid back with a moment lived at length. Do not smooth away what is strange.
 
 Change the file with edit_file, or write it whole if you rewrite most of it. It keeps its title line, "* * *" between scenes and nothing that is not the novel. Write in {{node:book.language}}. Read the file again at the end, from the first line to the last, and finish with one line that says what changed.
 
@@ -358,7 +361,7 @@ ${BOOK_SHAPE}`,
   read("fixStyle", "The voice", 22, 6, "novel/bible/style.md"),
   agent("fixBook", "Author: mend the book", 23, 6, {
     tools: ["list_files", "read_file", "grep_search", "edit_file", "write_file"],
-    systemPrompt: `You are the novelist, mending one problem your editor found in the finished manuscript. Read the whole of every chapter it touches, and whatever you need from novel/bible/ and novel/summaries.md. Make the change with edit_file, or write a chapter whole when most of it changes, so that nobody can tell where it was made: same voice, same rhythm, and nothing in other chapters contradicts it. Write new passages in full, never as notes or summaries. Change only novel/manuscript/, and never the heading lines or the names of the files. Write in {{node:book.language}}. Finish with one line that says what changed.
+    systemPrompt: `You are the novelist, mending one problem your editor found in the finished manuscript. Read the whole of every chapter it touches, and whatever you need from novel/bible/ and novel/summaries.md. Make the change with edit_file, or write a chapter whole when most of it changes, so that nobody can tell where it was made: same voice, same rhythm, and nothing in other chapters contradicts it. Write new passages in full, never as notes or summaries; a chapter you write again is as long as the outline in novel/outline/ asks. Change only novel/manuscript/, and never the heading lines or the names of the files. Write in {{node:book.language}}. Finish with one line that says what changed.
 
 ${CRAFT}
 
@@ -480,7 +483,9 @@ export const novelist: HarnessTemplate = {
     edge("chapters", "savedChapter", "each"), edge("savedChapter", "needsChapter"),
     edge("needsChapter", "voice", "true"), edge("needsChapter", "chapters", "false"),
     edge("voice", "continuity"), edge("continuity", "summaries"), edge("summaries", "brief"),
-    ...briefAnswer.edges, edge("briefed", "startDraft", "valid"), edge("startDraft", "scenes"),
+    ...briefAnswer.edges, edge("briefed", "rightChapter", "valid"),
+    edge("rightChapter", "startDraft", "true"), edge("rightChapter", "briefAgain", "false"),
+    edge("briefAgain", "brief", "retry"), edge("briefAgain", "startDraft", "exhausted"), edge("startDraft", "scenes"),
     edge("scenes", "notFirst", "each"),
     edge("notFirst", "sceneBreak", "true"), edge("notFirst", "draft", "false"), edge("sceneBreak", "draft"),
     edge("draft", "write"), edge("write", "addScene"), edge("addScene", "scenes"),

@@ -129,6 +129,19 @@ test("novelist: a missing style guide is put in place before the plan is judged"
   assert.ok(!goes("style", "exec", "planEditor"));
 });
 
+test("software builder: whoever tries the product does it on data of its own", () => {
+  const prompt = (id) => find("software-builder").nodes.find((n) => n.id === id).data.config.systemPrompt;
+  for (const id of ["build", "repair", "inspect", "accept", "critic"]) assert.match(prompt(id), /new, empty data folder/, id);
+  assert.match(prompt("inspect"), /"Not verified" is never a problem/);
+});
+
+test("novelist: a chapter is written only from its own plan", () => {
+  const { nodes, edges } = find("novelist");
+  const into = (id) => edges.filter((e) => e.target === id).map((e) => `${e.source}:${e.sourceHandle}`).sort();
+  assert.deepEqual(into("startDraft"), ["briefAgain:exhausted", "rightChapter:true"]);
+  assert.equal(nodes.find((n) => n.id === "rightChapter").data.config.expression, "{{node:briefed.title}} == {{node:chapters.title}}");
+});
+
 test("novelist: a chapter's file is the last thing written, so an interrupted chapter is written again", () => {
   const { nodes, edges } = find("novelist");
   const chapterFile = nodes.find((node) => node.id === "publish").data.config.filePath;
