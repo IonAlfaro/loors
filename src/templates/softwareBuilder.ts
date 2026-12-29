@@ -16,7 +16,7 @@ const TRY_OUT = [...READ, "run_cmd", "run_bg_cmd", "browser_action"];
 const TASKS_SHAPE = '{"tasks":[{"id":"T01","title":"…","goal":"what works for the user when it is done","details":"…","requirements":["R1"],"files":["…"],"acceptance":["…"]}]}';
 const REVIEW_SHAPE = '{"screens":["for each screen: what its screenshot shows, first in the normal window and then at 768 pixels, and what a designer would correct; [] when the product has no screens"],"complete":false,"evidence":"what was run and what it showed","tasks":[{"id":"G01","title":"…","goal":"…","details":"steps to reproduce, expected and actual result, files","requirements":["R1"],"files":["…"],"acceptance":["…"]}]}';
 
-const INSPECTION_SHAPE = '{"evidence":"for each acceptance criterion: what was done in the running product and what it showed","notes":"at most eight lines for the engineers who come next: what works now, the files and interfaces they need, decisions that affect them","problems":[{"problem":"what does not work or is missing, and how to see it","fix":"what must be there instead"}]}';
+const INSPECTION_SHAPE = '{"evidence":"for each acceptance criterion: what was done in the running product and what it showed","notes":"at most eight lines for the engineers who come next: what works now, the files and interfaces they need, decisions that affect them","problems":[{"did":"the exact steps or command you carried out in this visit","saw":"the wrong thing that happened, as you saw it","fix":"what must happen instead"}]}';
 
 // The workflow writes it and gives its end to every engineer. It is not among the documents of the
 // project, because engineers who found it there rewrote it and the others lost what they had to know.
@@ -216,7 +216,7 @@ nodes.push(
 
 Start the product as its README or docs/architecture.md says and do what every acceptance criterion describes, as the person who will use it: from the first screen or the documented command, with realistic data, in the way that person would find it. When it has screens, use browser_action, look at the screenshots, also with width 768, and check that what was typed is saved and shown. Fill in the forms and save: looking at them is not trying them. ${TRIAL_DATA} ${SHORT_PROCESSES}
 
-Go through every criterion before you answer. A problem is something you did and saw go wrong. "Not verified" is never a problem, nor is a test you would have liked: if you have not tried a criterion yet, try it now; if this computer or your tools do not let you, say so in "evidence" and go on.
+Go through every criterion before you answer. A problem is something you did and saw go wrong: when you cannot fill in what you did and what wrong thing you saw, it is not a problem and does not go in the list. "Not verified" is never a problem, nor is a test you would have liked: if you have not tried a criterion yet, try it now; if this computer or your tools do not let you, say so in "evidence" and go on.
 
 It is a problem when: something the task promises is missing, only says that it will come, cannot be reached from the navigation or does not work; wrong input is accepted or breaks it; a screen of this task looks unfinished (no styles, things stuck together, cut or empty); something that worked before is broken; the code is compressed into long lines that nobody can maintain. What belongs to other tasks (all of them are in .loors/build/tasks.json; until they are done, their sections may be empty), matters of taste and new ideas are not problems. Be quick and exact: a few well-chosen actions, all the problems at once.
 
