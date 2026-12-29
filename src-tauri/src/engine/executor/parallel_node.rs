@@ -131,10 +131,7 @@ async fn run_branch_graph(
                 ));
             }
         }
-        if matches!(
-            ev,
-            EngineEvent::NodeLog { .. } | EngineEvent::HumanGateWaiting { .. }
-        ) {
+        if concerns_the_parent(&ev) {
             emit_clone(ev);
         }
     });

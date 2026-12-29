@@ -120,7 +120,7 @@ export function HumanGateModal() {
         },
       });
       setFeedback("");
-      clearPendingGate();
+      clearPendingGate(pendingGate.requestId);
     } catch (err) {
       // The server checks the form and the four-eyes rule; show why it refused.
       setError(err instanceof Error ? err.message : String(err));

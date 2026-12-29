@@ -176,7 +176,17 @@ impl AgentToolbox {
         }
 
         for mn in mcp_nodes {
-            let mcp_cfg = mcp_config_from_node(mn);
+            let mcp_cfg = match mcp_config_from_node(mn) {
+                Ok(config) => config,
+                Err(err) => {
+                    log(
+                        iter,
+                        LogStreamKind::Stderr,
+                        format!("MCP server '{}' was not connected: {err}.", mn.data.title),
+                    );
+                    continue;
+                }
+            };
             log(
                 iter,
                 LogStreamKind::System,

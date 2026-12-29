@@ -49,6 +49,19 @@ test("an approval requested while disconnected appears", async () => {
   assert.deepEqual(events, [{ type: "human_gate_waiting", tabId: "a", run_id: "run-a", request_id: "r1" }]);
 });
 
+test("an approval answered elsewhere while disconnected closes, one still open in a branch stays", async () => {
+  const waiting = tab("a", { pendingGate: { requestId: "r1" } });
+  const answered = await resync([waiting], { "run-a": row("running"), gates: [] });
+  assert.deepEqual(answered.events, [{ type: "human_gate_resolved", tabId: "a", run_id: "run-a", request_id: "r1" }]);
+
+  const inBranch = [{ run_id: "run-a-m1", request_id: "r1" }];
+  assert.deepEqual((await resync([waiting], { "run-a": row("running"), gates: inBranch })).events, []);
+
+  const next = [{ run_id: "run-a", request_id: "r2" }];
+  const { events } = await resync([waiting], { "run-a": row("waiting_human"), gates: next });
+  assert.deepEqual(events.map((e) => [e.type, e.request_id]), [["human_gate_resolved", "r1"], ["human_gate_waiting", "r2"]]);
+});
+
 test("an old answer does not end the run that started in the meantime", async () => {
   let current = [tab("a")];
   const events = [];

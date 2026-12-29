@@ -58,6 +58,11 @@ test("gate, status, and finish transitions update only the execution snapshot", 
   });
   assert.equal(escalated.pendingGate.slaStage, "escalated");
 
+  const answered = (request_id) => applyEventToTabState(escalated, { type: "human_gate_resolved", request_id, run_id: "run-1" });
+  assert.equal(answered("another"), escalated);
+  assert.equal(answered("gate-1").pendingGate, null);
+  assert.equal(answered("gate-1").runStatus, "running");
+
   const finished = applyEventToTabState(escalated, {
     type: "run_finished", run_id: "run-1", outcome: "completed", total_iterations: 3, summary: "done",
   });

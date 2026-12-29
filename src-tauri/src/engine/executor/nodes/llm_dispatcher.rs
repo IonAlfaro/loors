@@ -1,4 +1,4 @@
-use super::model::{ConnectedModel, MODEL_CANCELLED};
+use super::model::{no_decision, ConnectedModel};
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -42,7 +42,7 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
     );
     let lease = match model.lease(llama, cancel).await {
         Ok(lease) => lease,
-        Err(err) => return judge_unavailable(&err),
+        Err(err) => return no_decision(&err, "LLM Router"),
     };
 
     let mut route_lines = String::new();
@@ -80,13 +80,7 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
                 None => return judge_unavailable("invalid route returned"),
             }
         }
-        Err(err) if err == MODEL_CANCELLED => {
-            return NodeStepOutcome::Finish(
-                RunOutcomeKind::Cancelled,
-                "Run stopped during LLM Router.".to_string(),
-            );
-        }
-        Err(err) => return judge_unavailable(&err),
+        Err(err) => return no_decision(&err, "LLM Router"),
     };
 
     ctx.last_dispatch_route = chosen_route.clone();

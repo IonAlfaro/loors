@@ -21,25 +21,34 @@ const OUTCOMES: Record<string, FinishedEvent["outcome"]> = {
 
 /**
  * The live events of a run may be lost while the web panel is disconnected. Asks the server how
- * the runs shown as going on really are, and applies the end or the approval that was missed.
+ * the runs shown as going on really are, and applies what was missed: the end, an approval that
+ * was requested or one that was answered elsewhere.
  */
 export async function resyncRuns(
   tabs: () => HarnessTabState[],
   invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
   apply: (event: EngineEvent & { tabId?: string }) => void,
 ): Promise<void> {
-  for (const { id: tabId, runStatus, activeRunId: runId } of tabs()) {
+  for (const { id: tabId, runStatus, activeRunId: runId, pendingGate: shown } of tabs()) {
     if (runStatus !== "running" || !runId) continue;
     const run = await invoke<StoredRun | null>("get_run", { runId });
     if (!run) continue;
-    const gate = run.status === "waiting_human"
-      ? (await invoke<GateEvent[]>("list_pending_gates")).find((pending) => pending.run_id === runId)
-      : undefined;
+    const outcome = OUTCOMES[run.status];
+    // The end of a run already closes its approval.
+    const gates = !outcome && (run.status === "waiting_human" || shown)
+      ? await invoke<GateEvent[]>("list_pending_gates")
+      : [];
+    const gate = gates.find((pending) => pending.run_id === runId);
     // Events keep arriving while the server answers: the tab may have moved on.
     const tab = tabs().find((candidate) => candidate.id === tabId);
     if (tab?.activeRunId !== runId || tab.runStatus !== "running") continue;
-    if (gate && !tab.pendingGate) apply({ ...gate, type: "human_gate_waiting", tabId });
-    const outcome = OUTCOMES[run.status];
+    // Looked up by its own id: a gate in a branch or a sub-workflow belongs to another run.
+    const answered = !outcome && shown && tab.pendingGate?.requestId === shown.requestId
+      && !gates.some((pending) => pending.request_id === shown.requestId);
+    if (answered) {
+      apply({ type: "human_gate_resolved", tabId, run_id: runId, request_id: shown.requestId });
+    }
+    if (gate && (answered || !tab.pendingGate)) apply({ ...gate, type: "human_gate_waiting", tabId });
     if (!outcome) continue;
     for (const node of tab.nodes) {
       if (node.data.status !== "running") continue;

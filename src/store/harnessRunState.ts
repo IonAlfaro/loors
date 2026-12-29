@@ -154,6 +154,8 @@ export function applyEventToTabState(initial: HarnessTabState, event: EngineEven
       return tab.pendingGate && tab.pendingGate.requestId === event.request_id
         ? { ...tab, pendingGate: { ...tab.pendingGate, slaStage: event.stage } }
         : tab;
+    case "human_gate_resolved":
+      return tab.pendingGate?.requestId === event.request_id ? { ...tab, pendingGate: null } : tab;
     case "run_finished":
       return {
         ...tab,

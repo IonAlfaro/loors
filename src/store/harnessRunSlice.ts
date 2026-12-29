@@ -121,7 +121,9 @@ export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], Harnes
       } : {}),
     },
   })),
-  clearPendingGate: () => set({ pendingGate: null }),
+  clearPendingGate: (requestId) => set((state) => (
+    state.pendingGate?.requestId === requestId ? { pendingGate: null } : {}
+  )),
   prepareRun: () => {
     const state = get();
     const resetNodes = state.nodes.map((node) => ({

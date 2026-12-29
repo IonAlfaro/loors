@@ -570,3 +570,96 @@ pub(super) async fn document_nodes_pass_the_created_path_to_the_reader() {
         if node_id == "csv_reader" && preview == "total\r\n42\r\n"
     )));
 }
+
+/// Runs a graph with a gate inside another run, answers it, and returns the requests that the
+/// outer run announced as waiting and as resolved.
+async fn answer_inner_gate(graph: WorkflowGraph) -> (Vec<String>, Vec<String>) {
+    let slot: GateSlot = Arc::new(Mutex::new(None));
+    let seen = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+    let emit: EventEmitter = {
+        let (slot, seen) = (slot.clone(), seen.clone());
+        Arc::new(move |event| match event {
+            EngineEvent::HumanGateWaiting { request_id, .. } => {
+                let (id, reply) = slot.lock().unwrap().take().unwrap();
+                let decision = HumanDecision {
+                    request_id: id,
+                    approved: true,
+                    feedback: None,
+                    channel: Some("telegram".into()),
+                    decided_by: Some("fixture".into()),
+                    data: None,
+                };
+                assert!(reply.send(decision).is_ok());
+                seen.lock().unwrap().0.push(request_id);
+            }
+            EngineEvent::HumanGateResolved { request_id, .. } => {
+                seen.lock().unwrap().1.push(request_id);
+            }
+            _ => {}
+        })
+    };
+    let run = execute_graph(
+        format!("run-{}", crate::headless::generate_random_token()),
+        graph,
+        RuntimeBackendKind::Cpu,
+        LlamaCppManager::new(),
+        slot,
+        Arc::new(AtomicBool::new(false)),
+        emit,
+    );
+    let outcome = tokio::time::timeout(Duration::from_secs(20), run).await;
+    assert!(matches!(outcome, Ok(RunOutcomeKind::Completed)));
+    let seen = seen.lock().unwrap();
+    seen.clone()
+}
+
+#[tokio::test]
+async fn a_gate_in_a_branch_or_a_sub_workflow_says_it_was_answered() {
+    use super::git_changes::{graph, node};
+    let ws = tempfile::tempdir().unwrap();
+    let input = || {
+        let config = json!({"workspace": ws.path(), "prompt": "go"});
+        node("in", "task_input", config)
+    };
+    let gate = || node("gate", "human_gate", json!({"previewTemplate": "x"}));
+    let done = |id: &str| node(id, "output", json!({"label": "done"}));
+
+    let branches = graph(
+        vec![
+            input(),
+            node("fork", "parallel_fanout", json!({"useWorktrees": false})),
+            gate(),
+            done("inner"),
+            done("done"),
+        ],
+        &[
+            ("in", "exec", "fork"),
+            ("fork", "branch_a", "gate"),
+            ("gate", "approved", "inner"),
+            ("fork", "merged", "done"),
+        ],
+    );
+    let inner = graph(
+        vec![input(), gate(), done("inner")],
+        &[("in", "exec", "gate"), ("gate", "approved", "inner")],
+    );
+    let file = ws.path().join("inner.loors.json");
+    std::fs::write(file, serde_json::to_string(&inner).unwrap()).unwrap();
+    let nested = graph(
+        vec![
+            input(),
+            node(
+                "sub",
+                "subgraph",
+                json!({"workflowPath": "inner.loors.json"}),
+            ),
+            done("done"),
+        ],
+        &[("in", "exec", "sub"), ("sub", "ok", "done")],
+    );
+    for outer in [branches, nested] {
+        let (waiting, resolved) = answer_inner_gate(outer).await;
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting, resolved);
+    }
+}
