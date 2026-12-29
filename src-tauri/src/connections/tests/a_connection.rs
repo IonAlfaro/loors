@@ -399,7 +399,7 @@ pub(super) async fn run_http_node(url: &str) -> String {
         graph,
         crate::hardware::RuntimeBackendKind::Cpu,
         crate::inference::llama_cpp::LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         emitter,
     )

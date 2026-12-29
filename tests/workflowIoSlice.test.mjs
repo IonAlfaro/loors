@@ -18,7 +18,7 @@ const initialTab = {
   runSummary: null,
   activeActivity: "working",
   logs: [],
-  pendingGate: { id: "gate" },
+  pendingGates: [{ id: "gate" }],
 };
 
 function makeStore() {
@@ -30,7 +30,7 @@ function makeStore() {
     cloudReviewByTab: { "tab-1": ["cloud::openai::old"] },
     architectEpochByTab: {},
     createHarnessTab: () => {
-      const fresh = { ...initialTab, id: `tab-${state.harnessTabs.length + 1}`, runStatus: "idle", activeRunId: null, nodeResults: {}, pendingGate: null };
+      const fresh = { ...initialTab, id: `tab-${state.harnessTabs.length + 1}`, runStatus: "idle", activeRunId: null, nodeResults: {}, pendingGates: [] };
       state = { ...state, ...fresh, harnessTabs: [...state.harnessTabs, fresh], activeHarnessTabId: fresh.id };
     },
     bumpArchitectEpoch: (tabId) => {

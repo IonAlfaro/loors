@@ -61,7 +61,7 @@ function makeDraftStore() {
     runSummary: null,
     activeActivity: null,
     logs: [],
-    pendingGate: null,
+    pendingGates: [],
     activeHarnessTabId: "tab-1",
     harnessTabs: [],
     cloudReviewByTab: {},

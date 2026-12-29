@@ -1,5 +1,5 @@
 use super::super::effects::{Call, EffectPolicy, Mode};
-use super::super::executor::{execute_graph, EventEmitter, GateSlot};
+use super::super::executor::{execute_graph, EventEmitter, OpenGates};
 use super::super::types::{EngineEvent, NodeStatusKind, RunOutcomeKind, WorkflowGraph};
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::llama_cpp::LlamaCppManager;
@@ -320,7 +320,7 @@ pub async fn observe_run(
         }
     });
     let cancel = Arc::new(AtomicBool::new(false));
-    let gate: GateSlot = Arc::new(Mutex::new(None));
+    let gate = OpenGates::default();
     let started = execute_graph(
         run_id.into(),
         graph,

@@ -86,7 +86,7 @@ export function GateForm({
 }
 
 export function HumanGateModal() {
-  const pendingGate = useGraphStore((s) => s.pendingGate);
+  const pendingGates = useGraphStore((s) => s.pendingGates);
   const activeHarnessTabId = useGraphStore((s) => s.activeHarnessTabId);
   const clearPendingGate = useGraphStore((s) => s.clearPendingGate);
   const { locale } = useI18n();
@@ -97,11 +97,14 @@ export function HumanGateModal() {
   const [formFor, setFormFor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // One at a time, in the order they were asked.
+  const pendingGate = pendingGates[0];
   if (!pendingGate) return null;
-  // Start each gate's form from the values the workflow pre-filled.
+  // Start each gate with no feedback and its form with the values the workflow pre-filled.
   if (formFor !== pendingGate.requestId) {
     setFormFor(pendingGate.requestId);
     setFormData({ ...(pendingGate.formInitial ?? {}) });
+    setFeedback("");
     setError(null);
   }
   const hasForm = !!pendingGate.formSchema;
@@ -119,7 +122,6 @@ export function HumanGateModal() {
           data: approved && hasForm ? formData : null,
         },
       });
-      setFeedback("");
       clearPendingGate(pendingGate.requestId);
     } catch (err) {
       // The server checks the form and the four-eyes rule; show why it refused.
@@ -152,6 +154,13 @@ export function HumanGateModal() {
         </div>
 
         <div className="modal-body">
+          {pendingGates.length > 1 && (
+            <div className="hw-note">
+              {L("Approvals waiting: {count}. The next one opens when you answer this one.", {
+                count: pendingGates.length,
+              })}
+            </div>
+          )}
           <div className="hw-note">{pendingGate.message}</div>
 
           <div className="field">

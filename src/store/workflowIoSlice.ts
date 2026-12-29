@@ -94,7 +94,7 @@ export const createWorkflowIoSlice: StateCreator<GraphStoreState, [], [], Workfl
       activeRunId: null,
       nodeResults: {},
       runSummary: null,
-      pendingGate: null,
+      pendingGates: [],
       harnessTabs: get().harnessTabs.map((t) =>
         t.id === get().activeHarnessTabId
           ? {
@@ -105,7 +105,7 @@ export const createWorkflowIoSlice: StateCreator<GraphStoreState, [], [], Workfl
               runStatus: "idle",
               activeRunId: null,
               nodeResults: {},
-              pendingGate: null,
+              pendingGates: [],
             }
           : t
       ),

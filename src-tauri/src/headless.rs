@@ -222,7 +222,7 @@ impl HeadlessState {
                         .as_secs();
                     obj.insert("created_at".to_string(), json!(ts));
                 }
-                // Bound memory: gates are one-per-run, but never let this grow unchecked.
+                // Bound memory: a run has few gates open at once, but never let this grow unchecked.
                 if gates.len() < 256 {
                     gates.insert(request_id.to_string(), entry);
                 }

@@ -25,7 +25,8 @@ export interface HarnessTabState {
   runSummary: string | null;
   activeActivity: string | null;
   logs: RunLogEntry[];
-  pendingGate: HumanGatePrompt | null;
+  /** Approvals waiting for an answer, oldest first: parallel branches can ask at once. */
+  pendingGates: HumanGatePrompt[];
 }
 
 type ActiveTabSource = Omit<HarnessTabState, "id"> & { activeHarnessTabId: string };
@@ -47,12 +48,12 @@ export function snapshotActiveTab(state: ActiveTabSource): HarnessTabState {
     runSummary,
     activeActivity,
     logs,
-    pendingGate,
+    pendingGates,
   } = state;
   return {
     id, workflowName, savedLibraryName, dirty, nodes, edges, selectedNodeId,
     runStatus, activeRunId, nodeResults, currentIteration, maxIterations,
-    runSummary, activeActivity, logs, pendingGate,
+    runSummary, activeActivity, logs, pendingGates,
   };
 }
 
@@ -68,6 +69,13 @@ function adoptRunInProgress(tab: HarnessTabState, event: EngineEvent): HarnessTa
     || event.type === "human_gate_waiting"
     || (event.type === "node_status" && event.status === "running");
   return live ? { ...tab, activeRunId: event.run_id, runStatus: "running" } : tab;
+}
+
+const hasGate = (tab: HarnessTabState, requestId: string) =>
+  tab.pendingGates.some((gate) => gate.requestId === requestId);
+
+export function withoutGate(gates: HumanGatePrompt[], requestId: string): HumanGatePrompt[] {
+  return gates.filter((gate) => gate.requestId !== requestId);
 }
 
 /** When each node of a live run started, keyed by run and node. */
@@ -135,9 +143,10 @@ export function applyEventToTabState(initial: HarnessTabState, event: EngineEven
     case "iteration_changed":
       return { ...tab, currentIteration: event.iteration, maxIterations: event.max_iterations };
     case "human_gate_waiting":
+      if (hasGate(tab, event.request_id)) return tab;
       return {
         ...tab,
-        pendingGate: {
+        pendingGates: [...tab.pendingGates, {
           requestId: event.request_id,
           runId: event.run_id,
           nodeId: event.node_id,
@@ -148,14 +157,19 @@ export function applyEventToTabState(initial: HarnessTabState, event: EngineEven
           formSchema: event.form_schema ?? null,
           formInitial: event.form_initial ?? null,
           fourEyes: event.four_eyes ?? false,
-        },
+        }],
       };
     case "human_gate_sla":
-      return tab.pendingGate && tab.pendingGate.requestId === event.request_id
-        ? { ...tab, pendingGate: { ...tab.pendingGate, slaStage: event.stage } }
-        : tab;
+      if (!hasGate(tab, event.request_id)) return tab;
+      return {
+        ...tab,
+        pendingGates: tab.pendingGates.map((gate) => (
+          gate.requestId === event.request_id ? { ...gate, slaStage: event.stage } : gate
+        )),
+      };
     case "human_gate_resolved":
-      return tab.pendingGate?.requestId === event.request_id ? { ...tab, pendingGate: null } : tab;
+      if (!hasGate(tab, event.request_id)) return tab;
+      return { ...tab, pendingGates: withoutGate(tab.pendingGates, event.request_id) };
     case "run_finished":
       return {
         ...tab,
@@ -163,7 +177,7 @@ export function applyEventToTabState(initial: HarnessTabState, event: EngineEven
         currentIteration: event.total_iterations,
         runSummary: event.summary,
         activeActivity: null,
-        pendingGate: null,
+        pendingGates: [],
       };
     default:
       return tab;

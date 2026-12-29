@@ -34,7 +34,7 @@ pub(super) async fn human_gate_resolves_routes_feedback_cancellation_and_expiry(
         (None, true),
     ] {
         let started = tokio::time::Instant::now();
-        let slot: GateSlot = Arc::new(Mutex::new(None));
+        let slot = OpenGates::default();
         let cancel = Arc::new(AtomicBool::new(false));
         let events = Arc::new(Mutex::new(Vec::new()));
         let emit: EventEmitter = {
@@ -52,7 +52,7 @@ pub(super) async fn human_gate_resolves_routes_feedback_cancellation_and_expiry(
                     assert_eq!(message, "Review original goal");
                     assert_eq!(git_diff, "Preview original goal");
                     if let Some(approved) = approved {
-                        let (id, reply) = slot.lock().unwrap().take().unwrap();
+                        let (id, reply) = slot.lock().unwrap().drain().next().unwrap();
                         assert_eq!(&id, request_id);
                         reply
                             .send(HumanDecision {
@@ -87,7 +87,7 @@ pub(super) async fn human_gate_resolves_routes_feedback_cancellation_and_expiry(
         )
         .await
         .expect("human gate did not resolve");
-        assert!(slot.lock().unwrap().is_none());
+        assert!(slot.lock().unwrap().is_empty());
         let events = events.lock().unwrap();
         let requests: Vec<_> = events
             .iter()
@@ -206,7 +206,7 @@ pub(super) async fn workspace_shell_and_condition_route_real_exit_codes() {
             graph,
             RuntimeBackendKind::Cpu,
             LlamaCppManager::new(),
-            Arc::new(Mutex::new(None)),
+            Arc::default(),
             Arc::new(AtomicBool::new(false)),
             Arc::new(move |event| {
                 if let EngineEvent::RunFinished { summary, .. } = event {
@@ -236,7 +236,7 @@ pub(super) async fn workspace_shell_and_condition_route_real_exit_codes() {
 #[tokio::test]
 pub(super) async fn deterministic_node_ports_and_state() {
     let llama = LlamaCppManager::new();
-    let gate = Arc::new(Mutex::new(None));
+    let gate = OpenGates::default();
     let cancel = Arc::new(AtomicBool::new(false));
     let emit: EventEmitter = Arc::new(|_| {});
     let cases = [
@@ -373,7 +373,7 @@ pub(super) async fn deterministic_node_ports_and_state() {
 #[tokio::test]
 pub(super) async fn json_validator_rules_route_bad_values_to_invalid_and_keep_the_data() {
     let llama = LlamaCppManager::new();
-    let gate = Arc::new(Mutex::new(None));
+    let gate = OpenGates::default();
     let cancel = Arc::new(AtomicBool::new(false));
     let emit: EventEmitter = Arc::new(|_| {});
     let rules = r#"[{"field":"nif","check":"spanish_id"},{"check":"sum","fields":["base","iva"],"equals":"total"}]"#;
@@ -550,7 +550,7 @@ pub(super) async fn document_nodes_pass_the_created_path_to_the_reader() {
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(move |event| captured.lock().unwrap().push(event)),
     )
@@ -574,13 +574,13 @@ pub(super) async fn document_nodes_pass_the_created_path_to_the_reader() {
 /// Runs a graph with a gate inside another run, answers it, and returns the requests that the
 /// outer run announced as waiting and as resolved.
 async fn answer_inner_gate(graph: WorkflowGraph) -> (Vec<String>, Vec<String>) {
-    let slot: GateSlot = Arc::new(Mutex::new(None));
+    let slot = OpenGates::default();
     let seen = Arc::new(Mutex::new((Vec::new(), Vec::new())));
     let emit: EventEmitter = {
         let (slot, seen) = (slot.clone(), seen.clone());
         Arc::new(move |event| match event {
             EngineEvent::HumanGateWaiting { request_id, .. } => {
-                let (id, reply) = slot.lock().unwrap().take().unwrap();
+                let (id, reply) = slot.lock().unwrap().drain().next().unwrap();
                 let decision = HumanDecision {
                     request_id: id,
                     approved: true,
@@ -662,4 +662,167 @@ async fn a_gate_in_a_branch_or_a_sub_workflow_says_it_was_answered() {
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting, resolved);
     }
+}
+
+/// Two attempts of a `parallel_map` that wait at the same gate at the same time. The run starts
+/// in the tab `t`; what it emits is added to `events`.
+fn start_two_gates(
+    workspace: &std::path::Path,
+    map_config: Value,
+    events: &Arc<Mutex<Vec<EngineEvent>>>,
+) -> EngineManager {
+    use super::git_changes::{graph, node};
+    let graph = graph(
+        vec![
+            node(
+                "in",
+                "task_input",
+                json!({"workspace": workspace, "prompt": "go"}),
+            ),
+            node("map", "parallel_map", map_config),
+            node(
+                "gate",
+                "human_gate",
+                json!({"message": "Attempt {{branch_index}}", "previewTemplate": "x"}),
+            ),
+            node("inner", "output", json!({"label": "done"})),
+            node("done", "output", json!({"label": "done"})),
+        ],
+        &[
+            ("in", "exec", "map"),
+            ("map", "each", "gate"),
+            ("gate", "approved", "inner"),
+            ("map", "merged", "done"),
+        ],
+    );
+    let engine = EngineManager::default();
+    let sink = events.clone();
+    engine
+        .start_run_in_tab(
+            Some("t".into()),
+            graph,
+            RuntimeBackendKind::Cpu,
+            None,
+            move |event| sink.lock().unwrap().push(event),
+        )
+        .unwrap();
+    engine
+}
+
+/// Waits until `found` sees what it looks for in the events of a run.
+async fn once_seen<T>(
+    events: &Mutex<Vec<EngineEvent>>,
+    found: impl Fn(&[EngineEvent]) -> Option<T>,
+) -> T {
+    let seen = async {
+        loop {
+            if let Some(it) = found(&events.lock().unwrap()) {
+                return it;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), seen)
+        .await
+        .unwrap_or_else(|_| panic!("not seen in {:?}", events.lock().unwrap()))
+}
+
+/// The gates announced so far, by message.
+fn waiting_gates(events: &[EngineEvent]) -> HashMap<String, String> {
+    let gates = events.iter().filter_map(|event| match event {
+        EngineEvent::HumanGateWaiting {
+            message,
+            request_id,
+            ..
+        } => Some((message.clone(), request_id.clone())),
+        _ => None,
+    });
+    gates.collect()
+}
+
+fn resolved_gates(events: &[EngineEvent]) -> Vec<String> {
+    let gates = events.iter().filter_map(|event| match event {
+        EngineEvent::HumanGateResolved { request_id, .. } => Some(request_id.clone()),
+        _ => None,
+    });
+    gates.collect()
+}
+
+fn run_end(events: &[EngineEvent]) -> Option<RunOutcomeKind> {
+    events.iter().find_map(|event| match event {
+        EngineEvent::RunFinished { outcome, .. } => Some(outcome.clone()),
+        _ => None,
+    })
+}
+
+fn approval(request_id: &str) -> HumanDecision {
+    HumanDecision {
+        request_id: request_id.into(),
+        approved: true,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn two_gates_open_at_once_are_answered_each_on_its_own() {
+    let ws = tempfile::tempdir().unwrap();
+    let events = Arc::default();
+    let engine = start_two_gates(ws.path(), json!({"count": 2}), &events);
+    let both = |seen: &[EngineEvent]| Some(waiting_gates(seen)).filter(|gates| gates.len() == 2);
+    let gates = once_seen(&events, both).await;
+    let (first, second) = (&gates["Attempt 1"], &gates["Attempt 2"]);
+
+    engine
+        .resolve_human_gate_for(Some("t"), approval(second))
+        .unwrap();
+    let answered = |seen: &[EngineEvent]| Some(resolved_gates(seen)).filter(|g| !g.is_empty());
+    assert_eq!(
+        once_seen(&events, answered).await,
+        std::slice::from_ref(second)
+    );
+    let again = engine.resolve_human_gate_for(Some("t"), approval(second));
+    assert!(again.is_err(), "a gate is answered once");
+    engine
+        .resolve_human_gate_for(Some("t"), approval(first))
+        .unwrap();
+    let end = once_seen(&events, run_end).await;
+    assert!(matches!(end, RunOutcomeKind::Completed));
+    assert_eq!(resolved_gates(&events.lock().unwrap()).len(), 2);
+}
+
+#[tokio::test]
+async fn stopping_a_run_closes_every_gate_it_had_open() {
+    let ws = tempfile::tempdir().unwrap();
+    let events = Arc::default();
+    let engine = start_two_gates(ws.path(), json!({"count": 2}), &events);
+    let both = |seen: &[EngineEvent]| (waiting_gates(seen).len() == 2).then_some(());
+    once_seen(&events, both).await;
+    engine.stop_run_for(Some("t")).unwrap();
+    let end = once_seen(&events, run_end).await;
+    assert!(matches!(end, RunOutcomeKind::Cancelled));
+    assert_eq!(resolved_gates(&events.lock().unwrap()).len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_branch_that_runs_out_of_time_leaves_the_gates_of_the_others_open() {
+    let open = OpenGates::default();
+    let (other, _still_waiting) = tokio::sync::oneshot::channel();
+    open.lock().unwrap().insert("other".into(), other);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let emit: EventEmitter = Arc::new(move |event| sink.lock().unwrap().push(event));
+    let step = async {
+        let (own, answer) = tokio::sync::oneshot::channel::<HumanDecision>();
+        open.lock().unwrap().insert("own".into(), own);
+        let _ = answer.await;
+        NodeStepOutcome::Continue("approved".into())
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let end = within_run_deadline(step, Some(deadline), &open, "run", &emit).await;
+    assert!(matches!(
+        end,
+        NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, _)
+    ));
+    assert!(open.lock().unwrap().keys().eq(["other"]));
+    assert_eq!(resolved_gates(&events.lock().unwrap()), ["own"]);
 }
