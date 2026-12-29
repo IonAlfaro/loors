@@ -641,7 +641,7 @@ async fn run_agent_node(
                     .collect::<Vec<_>>()
                     .join("|");
 
-                let mut screenshot_to_attach: Option<String> = None;
+                let mut screenshots: Vec<String> = Vec::new();
 
                 for tc in effective_tool_calls {
                     if !toolbox.tool_defs.iter().any(|tool| {
@@ -703,7 +703,7 @@ async fn run_agent_node(
                                             backend,
                                             has_mmproj,
                                             cancel,
-                                            &mut screenshot_to_attach,
+                                            &mut screenshots,
                                         )
                                         .await
                                 }
@@ -728,16 +728,16 @@ async fn run_agent_node(
                     });
                 }
 
-                if let Some(shot_path) = screenshot_to_attach {
+                if !screenshots.is_empty() {
                     messages.push(ChatMessage {
                         role: "user".into(),
                         content: Some(
-                            "[Current browser screenshot attached for VLM visual inspection]"
+                            "[Screenshots of the browser actions above, in order. Judge what they show]"
                                 .into(),
                         ),
                         tool_calls: None,
                         tool_call_id: None,
-                        image_paths: vec![shot_path],
+                        image_paths: screenshots,
                     });
                 }
 

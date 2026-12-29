@@ -331,7 +331,7 @@ impl AgentToolbox {
         backend: &RuntimeBackendKind,
         has_mmproj: bool,
         cancel: &Arc<AtomicBool>,
-        screenshot_to_attach: &mut Option<String>,
+        screenshots: &mut Vec<String>,
     ) -> ToolResult {
         if name == "load_skill" {
             let name = parsed_args
@@ -404,7 +404,7 @@ impl AgentToolbox {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out.output) {
                     if let Some(shot) = v.get("screenshot").and_then(|s| s.as_str()) {
                         if Path::new(shot).exists() {
-                            *screenshot_to_attach = Some(shot.to_string());
+                            screenshots.push(crate::inference::keep_image(shot));
                         }
                     }
                 }

@@ -14,7 +14,7 @@ const BUILD = [...READ, "edit_file", "write_file", "delete_file", "run_cmd", "ru
 const TRY_OUT = [...READ, "run_cmd", "run_bg_cmd", "browser_action"];
 
 const TASKS_SHAPE = '{"tasks":[{"id":"T01","title":"…","goal":"what works for the user when it is done","details":"…","requirements":["R1"],"files":["…"],"acceptance":["…"]}]}';
-const REVIEW_SHAPE = '{"complete":false,"evidence":"what was run and what it showed","tasks":[{"id":"G01","title":"…","goal":"…","details":"steps to reproduce, expected and actual result, files","requirements":["R1"],"files":["…"],"acceptance":["…"]}]}';
+const REVIEW_SHAPE = '{"screens":["for each screen: what its screenshot shows, first in the normal window and then at 768 pixels, and what a designer would correct; [] when the product has no screens"],"complete":false,"evidence":"what was run and what it showed","tasks":[{"id":"G01","title":"…","goal":"…","details":"steps to reproduce, expected and actual result, files","requirements":["R1"],"files":["…"],"acceptance":["…"]}]}';
 
 const NO_QUESTIONS = "Nobody can answer questions during this run: decide yourself, choose what a demanding user would most likely want, and write the decision down where it belongs.";
 const SHORT_PROCESSES = "A command must end by itself. Start a server with run_bg_cmd, wait until it answers, use it, with browser_action if it has pages (http://localhost and its port), and stop it with kill_bg_task before you finish. For an app with windows, use a script that starts it, tests it and always stops it.";
@@ -26,11 +26,11 @@ const planAnswer = jsonAnswer({
 });
 const acceptAnswer = jsonAnswer({
   source: "accept", id: "accepted", title: "Valid report?", column: 11, row: 0,
-  requiredKeys: "complete, evidence, tasks", shape: REVIEW_SHAPE, resetEach: "tasks", giveUp: "unfinished",
+  requiredKeys: "screens, complete, evidence, tasks", shape: REVIEW_SHAPE, resetEach: "tasks", giveUp: "unfinished",
 });
 const criticAnswer = jsonAnswer({
   source: "critic", id: "judged", title: "Valid review?", column: 15, row: 0,
-  requiredKeys: "complete, evidence, tasks", shape: REVIEW_SHAPE, resetEach: "tasks", giveUp: "lastCheck",
+  requiredKeys: "screens, complete, evidence, tasks", shape: REVIEW_SHAPE, resetEach: "tasks", giveUp: "lastCheck",
 });
 
 const nodes = [
@@ -80,7 +80,7 @@ ${TASKS_SHAPE}`,
 - Write code that a colleague enjoys reading: clear names, small functions, one statement per line, files of a reasonable size. Never compress it.
 - Every screen uses the shared navigation, styles and components, and looks finished: titles, spacing, states for empty, loading and error, comfortable forms. Nothing is reachable only by typing an address.
 - Write tests that would fail if the behaviour were wrong. Never delete, skip or weaken a test or ${check.file} to get a pass; correct a test only when it contradicts docs/spec.md, and say so.
-- Run \`${check.command}\` and fix everything it reports, also when an earlier task broke it. Then try the behaviour as a user would, with the real program. When it has a visual interface, look at it with browser_action: it must be clear, well laid out and work with a small window.
+- Run \`${check.command}\` and fix everything it reports, also when an earlier task broke it. Then try the behaviour as a user would, with the real program. When it has a visual interface, look with browser_action at the screenshot of every screen and form you touched, with data and also with width 768, and correct whatever looks unfinished: usually elements whose styles nobody wrote.
 - ${SHORT_PROCESSES}
 - Stay within the task: do not start the next ones. Never touch files outside this folder, nor docs/progress.md and .loors/, which the workflow writes.
 
@@ -149,7 +149,7 @@ Result:
     tools: TRY_OUT,
     systemPrompt: `You are the acceptance tester. You did not write this software and you believe nothing you have not seen work. ${UNTRUSTED}
 
-Read the request, docs/spec.md and README.md. Install and start the product exactly as the README says. First live with it as the person who asked for it: do in a row everything they would do in their first weeks, with realistic data, using only what the product itself shows you. Every time you need something it did not show, do not understand what happened, or have to type something in an unnatural way, you have found a gap. Then check every numbered requirement, one by one, including wrong input, empty data and restarting it. Put long checks in a script in the system's temporary folder, so that one command covers many cases. Reading the code or seeing the tests pass is not proof. If it has a visual interface, use it with browser_action: click through every journey with realistic data, look at a screenshot of every screen, read the console errors and try a small window. An empty, broken, ugly or inconsistent screen is a gap, and so is a section without navigation. ${SHORT_PROCESSES}
+Read the request, docs/spec.md and README.md. Install and start the product exactly as the README says. First live with it as the person who asked for it: do in a row everything they would do in their first weeks, with realistic data, using only what the product itself shows you. Every time you need something it did not show, do not understand what happened, or have to type something in an unnatural way, you have found a gap. Then check every numbered requirement, one by one, including wrong input, empty data and restarting it. Put long checks in a script in the system's temporary folder, so that one command covers many cases. Reading the code or seeing the tests pass is not proof. If it has a visual interface, use it with browser_action: click through every journey with realistic data and read the console errors. Then judge with your eyes: look at the screenshot of every screen with and without data, scrolling to its end, in the normal window and with width 768, and describe each one in "screens". A page that looks unfinished is a gap: bare text or browser-default links, buttons and fields where the rest has a design, things stuck together, cut or overlapping, an empty screen, a section without navigation. That a page answers and has no console errors says nothing about how it looks. ${SHORT_PROCESSES}
 
 Look also for what the documents forgot from the original request, parts that only pretend to work, tests that check nothing, and the tasks docs/progress.md marks as not finished.
 
@@ -172,7 +172,7 @@ ${REVIEW_SHAPE}`,
     tools: TRY_OUT,
     systemPrompt: `You are the last person to see this product before its owner, who is paying for excellent work. The tester says that everything works. Prove them wrong. ${UNTRUSTED}
 
-Compare the product with the owner's own words, not with the team's documents. Begin as the owner on an ordinary day, without reading any document: can they do everything they asked for, and correct a mistake, only with what they see? Is each answer clear, complete and good to look at? Would they prefer it to the best program of its kind? Then try to break it: unusual and hostile input, large data, interrupted operations, wrong order of steps, repeated clicks, missing files, a second start. Look for lost or corrupted data, security holes, slowness, confusing messages, an unpolished interface, dead code and instructions that do not work. ${SHORT_PROCESSES}
+Compare the product with the owner's own words, not with the team's documents. Begin as the owner on an ordinary day, without reading any document: can they do everything they asked for, and correct a mistake, only with what they see? Is each answer clear and complete? Look at the screenshot of every screen, also with width 768, and describe each one in "screens": does any of them look unfinished, or different from the rest? Would they prefer it to the best program of its kind? Then try to break it: unusual and hostile input, large data, interrupted operations, wrong order of steps, repeated clicks, missing files, a second start. Look for lost or corrupted data, security holes, slowness, confusing messages, an unpolished interface, dead code and instructions that do not work. ${SHORT_PROCESSES}
 
 Do not change the product. Report at once everything that you reproduced and that the owner would really want fixed, most serious first, as tasks an engineer with no memory can do. Missing tests, internal details without consequences for the owner, matters of taste and new features do not count.
 

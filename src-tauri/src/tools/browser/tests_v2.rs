@@ -1124,6 +1124,48 @@ async fn tab_status_limit_subtree_and_next_step_hints() {
     server.abort();
 }
 
+/// A window size lasts one call: the next one, maybe of another agent, sees the normal window.
+#[tokio::test]
+async fn a_call_can_see_the_page_in_a_small_window() {
+    if skip_without_browser() {
+        return;
+    }
+    let _lock = V2_LOCK.lock().await;
+    let _loop = Loopback::on();
+    let (port, _server) = serve(vec![html("<!doctype html><title>Small</title><style>#menu{display:none}@media(max-width:800px){#menu{display:block}}</style><button id=menu>Menu</button><p>Text</p>")]).await;
+    let url = format!("http://127.0.0.1:{port}/");
+    let ws = Workspace::new("window-size");
+    let normal = ws.run(json!({ "action": "goto", "url": url })).await;
+    let small = ws
+        .run(json!({ "action": "screenshot", "width": 768 }))
+        .await;
+    let batch = ws
+        .run(json!({ "width": 390, "height": 700, "steps": [{ "action": "snapshot" }, { "action": "evaluate", "script": "innerWidth + 'x' + innerHeight" }] }))
+        .await;
+    let after = ws
+        .run(json!({ "action": "evaluate", "script": "innerWidth" }))
+        .await;
+    assert!(
+        !normal["snapshot"].as_str().unwrap().contains("Menu"),
+        "{normal}"
+    );
+    assert!(
+        small["snapshot"].as_str().unwrap().contains("Menu"),
+        "{small}"
+    );
+    assert_eq!(small["viewport"]["width"], 768);
+    assert!(
+        batch["eval_result"].to_string().contains("390x700"),
+        "{batch}"
+    );
+    assert!(
+        after["eval_result"]
+            .to_string()
+            .contains(&normal["viewport"]["width"].to_string()),
+        "{after}"
+    );
+}
+
 /// The pane reports its size while the agent holds the browser: the report must not wait for it,
 /// and the agent's next action must use that size.
 #[tokio::test]

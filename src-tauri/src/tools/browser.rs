@@ -68,7 +68,25 @@ fn set_preferred_viewport(w: u32, h: u32, dpr: f64) {
     }
 }
 
+tokio::task_local! {
+    /// The window size one call asked for, to see a page as in a tablet or a phone.
+    static CALL_VIEWPORT: (u32, u32);
+}
+
+fn call_viewport(args: &Value) -> Option<(u32, u32)> {
+    let (_, height, _) = get_preferred_viewport();
+    let width = args.get("width")?.as_f64()? as u32;
+    let height = args
+        .get("height")
+        .and_then(Value::as_f64)
+        .map_or(height, |h| h as u32);
+    Some((width.clamp(320, 2400), height.clamp(300, 1600)))
+}
+
 fn get_preferred_viewport() -> (u32, u32, f64) {
+    if let Ok((width, height)) = CALL_VIEWPORT.try_with(|size| *size) {
+        return (width, height, 1.0);
+    }
     let slot = PREFERRED_VIEWPORT.get_or_init(|| std::sync::Mutex::new((1024, 840, 1.0)));
     slot.lock().map(|g| *g).unwrap_or((1024, 840, 1.0))
 }
@@ -207,6 +225,17 @@ async fn run_handoff(workspace: &str, args: &Value) -> String {
 }
 
 pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
+    match call_viewport(args) {
+        Some(size) => {
+            CALL_VIEWPORT
+                .scope(size, Box::pin(run_sized_browser_action(workspace, args)))
+                .await
+        }
+        None => run_sized_browser_action(workspace, args).await,
+    }
+}
+
+async fn run_sized_browser_action(workspace: &str, args: &Value) -> String {
     if let Some(steps) = args.get("steps").and_then(Value::as_array) {
         return run_browser_batch(workspace, args, steps).await;
     }

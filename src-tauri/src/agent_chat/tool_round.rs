@@ -150,7 +150,7 @@ where
         if self.has_mmproj {
             if let Some(ref shot) = record.screenshot_path {
                 if Path::new(shot).exists() {
-                    attach_shots.push(shot.clone());
+                    attach_shots.push(crate::inference::keep_image(shot));
                 }
             }
         }

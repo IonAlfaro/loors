@@ -10,6 +10,7 @@ All notable changes to **Loors** are documented in this file.
 - An Agent step can have its own message, so it gets only the context it needs, and can start again by itself when the model server drops, is busy or answers nothing.
 - An Agent step can let its browser open pages of this computer, such as `localhost:3000`, to try out a program it builds. It is off unless you turn it on; the software builder template has it on.
 - An Agent step can start servers and watchers that keep running (`run_bg_cmd`), look at their output and stop them. They end with the step.
+- An agent can see a page in a window of another size, for example as in a tablet or a phone (`width` and `height` in `browser_action`).
 - Repeat Until can count again for each item of a For Each, so every item gets all of its retries.
 - An Output can end the run as incomplete, for the branch where the goal was not reached.
 - Any variable can be cut or padded: `{{stdout|tail=4000}}`, `{{memory|chars=4000}}`, `{{index:chapters|pad=3}}`. `{{index:<id>}}` is the position in a given For Each, also inside another one.
@@ -26,6 +27,7 @@ All notable changes to **Loors** are documented in this file.
 
 - On Windows, the commands an agent or a workflow runs get the usual system variables (`SystemDrive`, `ProgramData`, `ProgramFiles`…). Without them a folder called `%SystemDrive%` could appear in the project, and some compilers were not found.
 - On Windows, a command that times out or is stopped also ends the programs it started that come from the Microsoft Store, Python among them. A server started that way kept running.
+- An agent that visits several pages sees the screenshot of each one. Before, all of them showed the last page, which also made every step slower.
 - A long answer of an agent without tools that reaches the output limit is continued and joined, instead of keeping only its last part.
 - An agent that answers nothing after its retries follows its `error` edge if it has one, like any other failure.
 - The Browser pane no longer shows the page cut off until the agent finishes: the page follows the size of the pane while the agent works, and a resize during another action is not lost.
