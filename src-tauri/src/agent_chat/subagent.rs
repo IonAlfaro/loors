@@ -191,27 +191,7 @@ impl Subagent<'_> {
                     format!("Denied: {host} has not been allowed in this conversation. Say in your report that it needs to be opened; the main agent can ask the user."),
                 )
         } else {
-            let mut record = AgentToolCallRecord {
-                id: tc.id.clone(),
-                name: tc.function.name.clone(),
-                args_json: tc.function.arguments.clone(),
-                status: "running".into(),
-                output_preview: String::new(),
-                duration_ms: 0,
-                exit_code: None,
-                task_id: None,
-                file_path: None,
-                previous_content: None,
-                undo_expected_state: None,
-                file_existed: false,
-                diff_preview: None,
-                added_lines: 0,
-                removed_lines: 0,
-                screenshot_path: None,
-                cursor_x: None,
-                cursor_y: None,
-                undone: false,
-            };
+            let mut record = super::tool_round::new_call_record(&tc);
             let out = run_single_tool(
                 self.workspace,
                 &tc.function.name,

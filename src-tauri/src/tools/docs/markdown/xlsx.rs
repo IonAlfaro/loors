@@ -533,23 +533,7 @@ pub(crate) fn xlsx_to_markdown(path: &Path) -> Result<String, String> {
             }
             continue;
         }
-        // Drop columns that are empty in every row.
-        let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-        let keep: Vec<usize> = (0..width)
-            .filter(|&c| {
-                rows.iter()
-                    .any(|r| r.get(c).is_some_and(|v| !v.trim().is_empty()))
-            })
-            .collect();
-        let rows: Vec<Vec<String>> = rows
-            .into_iter()
-            .map(|r| {
-                keep.iter()
-                    .map(|&c| r.get(c).cloned().unwrap_or_default())
-                    .collect()
-            })
-            .collect();
-        out.push_str(&md_table(rows));
+        out.push_str(&md_table(without_empty_columns(rows)));
         out.push_str("\n\n");
         for chart in charts {
             out.push_str(&chart);
@@ -560,4 +544,22 @@ pub(crate) fn xlsx_to_markdown(path: &Path) -> Result<String, String> {
         }
     }
     Ok(out.trim().to_string())
+}
+
+/// Drops the columns that are empty in every row.
+pub(super) fn without_empty_columns(rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let keep: Vec<usize> = (0..width)
+        .filter(|&c| {
+            rows.iter()
+                .any(|r| r.get(c).is_some_and(|v| !v.trim().is_empty()))
+        })
+        .collect();
+    rows.into_iter()
+        .map(|r| {
+            keep.iter()
+                .map(|&c| r.get(c).cloned().unwrap_or_default())
+                .collect()
+        })
+        .collect()
 }

@@ -1,4 +1,5 @@
 pub(crate) mod context;
+mod loop_inference;
 mod loop_steps;
 mod no_tools;
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]

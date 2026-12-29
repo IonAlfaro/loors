@@ -6,6 +6,47 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// The address of the next page, from the `Link` header of a page.
+fn next_page_link(response: &reqwest::Response) -> Option<String> {
+    response
+        .headers()
+        .get_all(reqwest::header::LINK)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .find_map(|link| {
+            let (target, params) = link.trim().split_once('>')?;
+            if !params
+                .split(';')
+                .any(|p| matches!(p.trim(), "rel=\"next\"" | "rel=next"))
+            {
+                return None;
+            }
+            target.strip_prefix('<').map(str::to_owned)
+        })
+}
+
+/// Resolves the address of the next page; only the same path of Hugging Face is followed.
+fn follow_page_link(
+    current: &reqwest::Url,
+    next: &str,
+    expected_path: &str,
+) -> Result<reqwest::Url, String> {
+    let candidate = current
+        .join(next)
+        .map_err(|e| format!("Invalid pagination URL: {e}"))?;
+    if candidate.scheme() != "https"
+        || candidate.host_str() != Some("huggingface.co")
+        || candidate.port_or_known_default() != Some(443)
+        || !candidate.username().is_empty()
+        || candidate.password().is_some()
+        || candidate.path() != expected_path
+    {
+        return Err("Unexpected Hugging Face pagination URL".into());
+    }
+    Ok(candidate)
+}
+
 pub async fn search_hf_models(query: &str, sort: Option<&str>) -> Result<Vec<HfModelRepo>, String> {
     const RESULT_LIMIT: usize = 24;
     const MAX_PAGES: usize = 5;
@@ -55,22 +96,7 @@ pub async fn search_hf_models(query: &str, sort: Option<&str>) -> Result<Vec<HfM
             .map_err(|e| format!("Error querying Hugging Face: {e}"))?
             .error_for_status()
             .map_err(|e| format!("Hugging Face returned HTTP error: {e}"))?;
-        let next = response
-            .headers()
-            .get_all(reqwest::header::LINK)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .find_map(|link| {
-                let (target, params) = link.trim().split_once('>')?;
-                if !params
-                    .split(';')
-                    .any(|p| matches!(p.trim(), "rel=\"next\"" | "rel=next"))
-                {
-                    return None;
-                }
-                target.strip_prefix('<').map(str::to_owned)
-            });
+        let next = next_page_link(&response);
         let page: Vec<HfApiModel> = response
             .json()
             .await
@@ -92,19 +118,7 @@ pub async fn search_hf_models(query: &str, sort: Option<&str>) -> Result<Vec<HfM
         let Some(next) = next else {
             break;
         };
-        let candidate = url
-            .join(&next)
-            .map_err(|e| format!("Invalid pagination URL: {e}"))?;
-        if candidate.scheme() != "https"
-            || candidate.host_str() != Some("huggingface.co")
-            || candidate.port_or_known_default() != Some(443)
-            || !candidate.username().is_empty()
-            || candidate.password().is_some()
-            || candidate.path() != "/api/models"
-        {
-            return Err("Unexpected Hugging Face pagination URL".into());
-        }
-        url = candidate;
+        url = follow_page_link(&url, &next, "/api/models")?;
     }
     Ok(results)
 }
@@ -172,22 +186,7 @@ pub(super) async fn list_hf_raw_gguf_files(
             .map_err(|e| format!("Error listing files of '{repo_id}': {e}"))?
             .error_for_status()
             .map_err(|e| format!("Error HTTP listando '{repo_id}': {e}"))?;
-        let next = response
-            .headers()
-            .get_all(reqwest::header::LINK)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .find_map(|link| {
-                let (target, params) = link.trim().split_once('>')?;
-                if !params
-                    .split(';')
-                    .any(|p| matches!(p.trim(), "rel=\"next\"" | "rel=next"))
-                {
-                    return None;
-                }
-                target.strip_prefix('<').map(str::to_owned)
-            });
+        let next = next_page_link(&response);
         let page: Vec<HfTreeEntry> = response
             .json()
             .await
@@ -196,19 +195,7 @@ pub(super) async fn list_hf_raw_gguf_files(
         let Some(next) = next else {
             break;
         };
-        let candidate = url
-            .join(&next)
-            .map_err(|e| format!("Invalid pagination URL: {e}"))?;
-        if candidate.scheme() != "https"
-            || candidate.host_str() != Some("huggingface.co")
-            || candidate.port_or_known_default() != Some(443)
-            || !candidate.username().is_empty()
-            || candidate.password().is_some()
-            || candidate.path() != expected_path
-        {
-            return Err("Unexpected Hugging Face pagination URL".into());
-        }
-        url = candidate;
+        url = follow_page_link(&url, &next, &expected_path)?;
     }
 
     let mut files: Vec<HfGgufFile> = entries

@@ -1,27 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { FolderOpen, Plus, FilePlus2 } from "lucide-react";
+import { usePopover } from "../lib/usePopover";
 import { tr, type Locale } from "../translations/translate.ts";
 
 /** The "+" at the end of the workflow tabs: a new workflow, or open one from the library. */
 export function TabAddMenu({ locale, onNew, onOpenLibrary }: { locale: Locale; onNew: () => void; onOpenLibrary: () => void }) {
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, rootRef } = usePopover();
   const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
-  const rootRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
   const label = tr(locale, "New or open");
   return (
     <div className="tab-add-menu" ref={rootRef}>

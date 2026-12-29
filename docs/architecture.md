@@ -38,7 +38,7 @@ loors (src-tauri/src/bin/loors.rs) ─────► loors_lib::headless
 `run_agent_turn_with_retry` (in `mod.rs`) prepares a turn, then drives `TurnLoop` (`turn_loop.rs`), a struct that holds all the state of one turn. Each model call is one *round*:
 
 1. `turn_setup.rs` builds the system prompt, the tool list (`tool_catalog.rs`: a few tools are always visible, the rest load on demand through `enable_tools`) and the history, compacted by `context.rs` when it nears the context window.
-2. `loop_steps.rs::run_round` checks cancellation, stagnation and the inference budget, builds the request, streams tokens to the UI (`TokenSink`) and handles a failed call.
+2. `loop_steps.rs::run_round` checks cancellation, stagnation and the inference budget; `loop_inference.rs` builds the request, streams tokens to the UI (`TokenSink`) and handles a failed call.
 3. If the model asked for tools, `tool_round.rs::execute_tool_call` runs each call: `tool_call.rs` decides whether it is denied (permission mode, safety review in `tool_safety.rs`, repeated calls), needs a prompt, or goes on; `tool_dispatch.rs` routes it to a built-in tool, a background task, an MCP server or an isolated command.
 4. If it asked for none, the turn is over (`no_tools.rs`): the loop is free, like a person at the keyboard. The one exception is files the model changed with nothing run successfully afterwards; it is reminded once to run its work, and the turn ends as *unverified* if it still does not.
 
@@ -86,5 +86,5 @@ The agent's browser is one persistent Chromium driven over CDP. Each `browser_ac
 - `refs.rs` keeps refs stable per tab: identity is (frame, backend node id, document). A navigation makes old refs stale; there is no fallback by name.
 - `resolve.rs` turns a selector (`[3]`, `role=button[name="Save"]`, `text=…`, CSS) into one element and a safe click point (largest visible rect, hit-test, re-check after the pointer moves). Failures say whether waiting helps (transient) or not.
 - Errors carry the next step to try; results list the tabs with a one-line `tabs_status`. A conversation keeps at most 8 tabs: `new_tab` refuses past that and surplus popups are closed.
-- `drive.rs` runs the actions; `browser.rs` also handles `steps` (batches) and `handoff` (waits for the person, who presses "Done" in the panel, without holding the browser lock).
+- `drive.rs` runs the actions, with one file in `drive/` for each kind (pointer, keyboard, forms, page); `browser.rs` also handles `steps` (batches) and `handoff` (waits for the person, who presses "Done" in the panel, without holding the browser lock).
 

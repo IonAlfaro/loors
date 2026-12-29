@@ -240,7 +240,8 @@ pub(crate) fn advance_loop_guard(
     }
 }
 
-fn config_str(node: &GraphNode, key: &str, default: &str) -> String {
+/// A text setting of a node, without the spaces around it.
+pub(super) fn config_str(node: &GraphNode, key: &str, default: &str) -> String {
     node.data
         .config
         .get(key)
@@ -250,7 +251,7 @@ fn config_str(node: &GraphNode, key: &str, default: &str) -> String {
         .to_string()
 }
 
-fn config_u64(node: &GraphNode, key: &str, default: u64) -> u64 {
+pub(super) fn config_u64(node: &GraphNode, key: &str, default: u64) -> u64 {
     node.data
         .config
         .get(key)

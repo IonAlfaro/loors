@@ -37,31 +37,7 @@ pub(super) fn append_audit_event_to(path: &Path, record: &AuditRecord<'_>) {
         Ok(g) => g,
         Err(_) => return,
     };
-    if path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .is_some_and(|parent| fs::create_dir_all(parent).is_err())
-    {
-        return;
-    }
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if !meta.is_file() {
-            return;
-        }
-        if meta.len() >= MAX_AUDIT_LOG_BYTES {
-            let mut rotated = path.as_os_str().to_os_string();
-            rotated.push(".1");
-            let _ = fs::rename(path, PathBuf::from(rotated));
-        }
-    }
-    let mut opts = fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let Ok(mut file) = opts.open(path) else {
+    let Some(mut file) = crate::append_log::open(path, MAX_AUDIT_LOG_BYTES) else {
         return;
     };
     let ts = SystemTime::now()

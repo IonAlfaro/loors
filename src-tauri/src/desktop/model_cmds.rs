@@ -118,6 +118,20 @@ pub(super) fn runs_on_backend(binary: &str, base: &Path, backend: &RuntimeBacken
     Path::new(binary).starts_with(base.join(runtime::backend_key(&backend)))
 }
 
+/// Tells the interface which model is loaded now, if any.
+async fn announce_active_model(app: &AppHandle, engine: &EngineManager) {
+    let active = engine.llama.active_model().await;
+    let _ = app.emit(
+        "loors://engine-event",
+        engine::types::EngineEvent::ModelState {
+            loaded: active.is_some(),
+            model_name: active.as_ref().map(|(name, _)| name.clone()),
+            context_size: active.as_ref().map(|(_, ctx)| *ctx),
+            cloud: false,
+        },
+    );
+}
+
 /// Loads the model that was running before a runtime change, now on `binary` (or on the
 /// unchanged binary when `None`). Reports progress on `loors://runtime-reload`.
 pub(super) async fn restore_runtime_model(
@@ -149,16 +163,7 @@ pub(super) async fn restore_runtime_model(
     }
     emit("reloading", None);
     let result = engine.llama.reload(config).await;
-    let active = engine.llama.active_model().await;
-    let _ = app.emit(
-        "loors://engine-event",
-        engine::types::EngineEvent::ModelState {
-            loaded: active.is_some(),
-            model_name: active.as_ref().map(|(name, _)| name.clone()),
-            context_size: active.as_ref().map(|(_, ctx)| *ctx),
-            cloud: false,
-        },
-    );
+    announce_active_model(app, engine).await;
     match result {
         Ok(_) => emit("loaded", None),
         Err(error) => emit("failed", Some(error)),
@@ -432,16 +437,7 @@ pub(super) async fn reload_model_with_profile(
         None,
     );
     let result = engine.llama.reload(load_cfg).await;
-    let active = engine.llama.active_model().await;
-    let _ = app.emit(
-        "loors://engine-event",
-        engine::types::EngineEvent::ModelState {
-            loaded: active.is_some(),
-            model_name: active.as_ref().map(|(name, _)| name.clone()),
-            context_size: active.as_ref().map(|(_, ctx)| *ctx),
-            cloud: false,
-        },
-    );
+    announce_active_model(&app, &engine).await;
     result?;
     // Persist only a configuration that actually loaded.
     inference::save_model_profile(&model_path, &normalized)
