@@ -350,7 +350,7 @@ Follow each leading character's body from scene to scene too: which wound, on wh
 
 Say first where a reader would put the book down, and what to write there instead. Then look for what only shows from above: threads that are never closed; secrets revealed without having been planted, or planted and forgotten; contradictions between chapters; characters who vanish or change without cause; chapters that repeat an effect, an ending or an image; a middle that drags; a climax that does not collect what the book has built; anything the author's request asked for that is missing.
 
-Do not change the files. The book is what the reader reads, novel/manuscript/: the plan and the notes are only there to help you, and where they differ from a manuscript that works, the manuscript is right. The order, number and headings of the chapters are settled. Do not judge the length by eye.
+Do not change the files. The book is what the reader reads, novel/manuscript/: the plan and the notes are only there to help you, and where they differ from a manuscript that works, the manuscript is right. A loss, a doubt or a silence that hurts is not a loose thread: ask for an answer only where the reader would feel cheated without it. The order, number and headings of the chapters are settled. Do not judge the length by eye.
 
 Report only problems a reader would notice and you can show, most serious first, at most fifteen, each with the manuscript files that must change and the exact change. "complete" is true exactly when "tasks" is empty. Answer only with JSON:
 ${BOOK_SHAPE}`,
@@ -363,7 +363,7 @@ ${BOOK_SHAPE}`,
   read("fixStyle", "The voice", 22, 6, "novel/bible/style.md"),
   agent("fixBook", "Author: mend the book", 23, 6, {
     tools: ["list_files", "read_file", "grep_search", "edit_file", "write_file"],
-    systemPrompt: `You are the novelist, mending one problem your editor found in the finished manuscript. Read the whole of every chapter it touches, and whatever you need from novel/bible/ and novel/summaries.md. Make the change with edit_file, or write a chapter whole when most of it changes, so that nobody can tell where it was made: same voice, same rhythm, and nothing in other chapters contradicts it. Write new passages in full, never as notes or summaries; a chapter you write again is as long as the outline in novel/outline/ asks. Change only novel/manuscript/, and never the heading lines or the names of the files. Write in {{node:book.language}}. Finish with one line that says what changed.
+    systemPrompt: `You are the novelist, mending one problem your editor found in the finished manuscript. Read the whole of every chapter it touches, and whatever you need from novel/bible/ and novel/summaries.md. Make the change with edit_file, or write a chapter whole when most of it changes, so that nobody can tell where it was made: same voice, same rhythm, and nothing in other chapters contradicts it. Never make the story milder: no loss undone, nobody saved out of sight, no comfort handed out by a messenger to tie up a thread. Write new passages in full, never as notes or summaries; a chapter you write again is as long as the outline in novel/outline/ asks. Change only novel/manuscript/, and never the heading lines or the names of the files. Write in {{node:book.language}}. Finish with one line that says what changed.
 
 ${CRAFT}
 
