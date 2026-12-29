@@ -194,6 +194,13 @@ export function useStudioCore() {
     return () => window.removeEventListener("loors:quick-add-after", onQuickAddAfter);
   }, [screenToFlowPosition]);
 
+  // Read again when a new workflow may be about to start and when one is saved.
+  useEffect(() => {
+    invoke<{ name: string }[]>("list_saved_workflows")
+      .then((saved) => useGraphStore.setState({ savedWorkflowNames: saved.map((entry) => entry.name) }))
+      .catch(() => {});
+  }, [launcherOpen, ioOpen, savedLibraryName]);
+
   useTriggerProblems(triggerArmed, (workflowName, reason) => setBanner(locale === "es"
     ? `El disparador de «${workflowName}» no recibe nada: ${reason}`
     : `The trigger of "${workflowName}" is not receiving anything: ${reason}`));

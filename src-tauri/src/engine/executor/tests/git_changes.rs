@@ -159,6 +159,45 @@ async fn a_prompt_node_whose_model_is_missing_takes_the_error_port() {
     assert!(summary.starts_with("not answered"), "{summary}");
 }
 
+#[tokio::test]
+async fn steps_with_no_model_connected_do_not_make_up_an_answer() {
+    let ws = tempfile::tempdir().unwrap();
+    let run_step = |kind: &str| {
+        graph(
+            vec![
+                node(
+                    "in",
+                    "task_input",
+                    json!({"workspace": ws.path(), "prompt": "go"}),
+                ),
+                node(
+                    "step",
+                    kind,
+                    json!({"runner": "prompt", "promptTemplate": "hi"}),
+                ),
+                node("good", "output", json!({"label": "answered"})),
+                node("bad", "output", json!({"label": "not answered"})),
+            ],
+            &[
+                ("in", "exec", "step"),
+                ("step", if kind == "agent" { "exec" } else { "ok" }, "good"),
+                ("step", "error", "bad"),
+            ],
+        )
+    };
+    for kind in ["agent", "custom"] {
+        let (_, summary) = run(run_step(kind)).await;
+        assert!(summary.starts_with("not answered"), "{kind}: {summary}");
+    }
+    let mut unhandled = run_step("agent");
+    unhandled
+        .edges
+        .retain(|edge| edge.source_handle.as_deref() != Some("error"));
+    let (outcome, summary) = run(unhandled).await;
+    assert!(matches!(outcome, RunOutcomeKind::Failed), "{summary}");
+    assert!(summary.contains("No model is connected"), "{summary}");
+}
+
 /// Answers each request with the next reply, and returns the `Authorization` each one carried.
 async fn answer_in_turn(
     listener: tokio::net::TcpListener,

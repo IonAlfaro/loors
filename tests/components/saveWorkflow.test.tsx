@@ -4,7 +4,8 @@ import { act, renderHook } from "@testing-library/react";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("../../src/lib/bridge", async (original) => ({ ...(await original<object>()), invoke }));
 
-import { freeNodeId } from "../../src/components/CustomNodeModal";
+import { freeName } from "../../src/lib/freeName";
+import { getHarnessReadiness } from "../../src/lib/harnessReadiness";
 import { useStudioHandlers } from "../../src/app/studio/studioHandlers";
 import type { StudioCore } from "../../src/app/studio/studioCore";
 import { useGraphStore } from "../../src/store/useGraphStore";
@@ -42,7 +43,32 @@ test("a new workflow edited while it is saved keeps the file it was given", asyn
   expect(useGraphStore.getState().dirty).toBe(false);
 });
 
-test("a new custom node does not take the id of another", () => {
-  expect(freeNodeId("lint", [])).toBe("lint");
-  expect(freeNodeId("lint", ["lint", "lint-2"])).toBe("lint-3");
+test("a new name does not repeat one in use", () => {
+  expect(freeName("lint", [])).toBe("lint");
+  expect(freeName("lint", ["Lint", "lint-2"])).toBe("lint-3");
+});
+
+test("new workflows take a name that is neither open nor in the library", () => {
+  const store = useGraphStore.getState;
+  const second = store().activeHarnessTabId;
+  store().createHarnessTab();
+  const open = store().harnessTabs.map((tab) => tab.workflowName);
+  store().closeHarnessTab(second);
+  store().createHarnessTab();
+  expect(new Set(store().harnessTabs.map((tab) => tab.workflowName)).size).toBe(store().harnessTabs.length);
+
+  useGraphStore.setState({ savedWorkflowNames: [...open, "harness-7", "fix-tests-loop"] });
+  store().createHarnessTab();
+  expect(store().savedWorkflowNames).not.toContain(store().workflowName);
+  store().loadTemplate("fix-tests-loop");
+  expect(store().workflowName).toBe("fix-tests-loop-2");
+  expect(store().harnessTabs.find((tab) => tab.id === store().activeHarnessTabId)?.workflowName).toBe("fix-tests-loop-2");
+});
+
+test("a custom prompt step asks for a model before running", () => {
+  const nodes = [{ id: "ask", type: "loorsNode" as const, position: { x: 0, y: 0 }, data: { kind: "custom" as const, title: "Ask", status: "idle" as const, config: { customNodeId: "ask", runner: "prompt" } } }];
+  const missing = () => getHarnessReadiness(nodes, []).modelIssueNode?.id;
+  expect(missing()).toBe("ask");
+  nodes[0].data.config.runner = "shell";
+  expect(missing()).toBeUndefined();
 });

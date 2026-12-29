@@ -33,7 +33,8 @@ All notable changes to **Loors** are documented in this file.
 - Parallel Map in a workflow started by a trigger gives each attempt its number, its variant and its own limits.
 - Parallel branches with worktrees report the files they create and what they commit, not only their edits, and an approval lists the new files next to the diff.
 - A Git rollback that fails stops the run instead of going on with the changes in place.
-- A custom prompt step whose model or runtime is missing takes the error exit instead of answering with a made-up text.
+- An agent or custom prompt step with no model, or without the llama.cpp runtime it needs, fails (or takes its error exit) and says what is missing. With no model connected, the step answered with a made-up text and the run went on. Studio asks for the model of a custom prompt before running.
+- A new workflow no longer gets the name of another that is open or saved, which kept it from being saved.
 - A new custom node no longer replaces another with the same name, and one present in two folders is listed once.
 - A workflow edited while it is saved for the first time can be saved again.
 - Lists of files and search results given to the agent say when they were cut short.

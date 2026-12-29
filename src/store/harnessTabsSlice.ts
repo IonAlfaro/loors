@@ -4,6 +4,15 @@ import { graphDocumentHistory } from "./graphCanvasSlice.ts";
 import { snapshotActiveTab, type HarnessTabState } from "./harnessRunState.ts";
 import type { GraphStoreState } from "./useGraphStore";
 
+/** The names a new workflow cannot take: those of the other open ones and of the files in the library. */
+export function takenWorkflowNames(state: Pick<GraphStoreState, "harnessTabs" | "savedWorkflowNames">, ownTabId?: string): string[] {
+  return [
+    ...state.savedWorkflowNames,
+    ...state.harnessTabs.filter((tab) => tab.id !== ownTabId)
+      .flatMap((tab) => [tab.workflowName, tab.savedLibraryName ?? ""]),
+  ];
+}
+
 type HarnessTabsActions = Pick<GraphStoreState, "createHarnessTab" | "switchHarnessTab" | "closeHarnessTab">;
 
 function makeHarnessTabId(): string {
@@ -82,9 +91,12 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
       { id: "e-m", source: "model-1", sourceHandle: "model_ref", target: "agent-1", targetHandle: "model_ref", style: { stroke: "#a855f7", strokeDasharray: "5 4" } },
       { id: "e-2", source: "agent-1", sourceHandle: "exec", target: "out-1", targetHandle: "exec" },
     ];
+    const taken = new Set(takenWorkflowNames({ ...s, harnessTabs: updatedTabs }).map((name) => name.toLowerCase()));
+    let number = updatedTabs.length + 1;
+    while (taken.has(`harness-${number}`)) number += 1;
     const newTab: HarnessTabState = {
       id: newId,
-      workflowName: `harness-${updatedTabs.length + 1}`,
+      workflowName: `harness-${number}`,
       savedLibraryName: null,
       dirty: false,
       nodes: newNodes,

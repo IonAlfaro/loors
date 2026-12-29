@@ -243,7 +243,8 @@ export function validateGraphBeforeRun(
         });
       }
     }
-    if (n.data.kind === "agent" || n.data.kind === "llm_judge" || n.data.kind === "llm_dispatcher") {
+    if (n.data.kind === "agent" || n.data.kind === "llm_judge" || n.data.kind === "llm_dispatcher"
+      || (n.data.kind === "custom" && n.data.config.runner === "prompt")) {
       const hasModel = edges.some(
         (e) => e.target === n.id && e.targetHandle === "model_ref"
       );
