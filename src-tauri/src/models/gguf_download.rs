@@ -4,11 +4,19 @@
 use super::*;
 use bytes::Bytes;
 use std::io::{Seek, SeekFrom};
+use std::time::Duration;
 
 type ByteStream =
     std::pin::Pin<Box<dyn futures_util::Stream<Item = reqwest::Result<Bytes>> + Send>>;
 
 const CANCELLED: &str = "Download cancelled by the user.";
+
+/// Attempts to bring back a lost connection, each after twice the wait of the one before: half a
+/// minute in all, enough for a router to restart. Any progress gives all of them back.
+const RESUME_ATTEMPTS: u32 = 5;
+const RESUME_WAIT: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 1000 });
+/// How often a download reports how far it got.
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 
 fn percent_f64(bytes: u64, total: u64) -> f32 {
     (bytes as f64 / total as f64 * 100.0) as f32
@@ -29,12 +37,12 @@ struct Partial {
 struct Transfer {
     partial: Partial,
     total: Option<u64>,
-    /// `None` only while paused with the connection released.
+    /// `None` while there is no connection: paused, or lost.
     stream: Option<ByteStream>,
     initial_downloaded: u64,
-    last_reported_bytes: u64,
     last_reported_at: Instant,
     started_at: Instant,
+    /// Connections lost in a row, without a single byte in between.
     resume_attempts: u32,
 }
 
@@ -48,6 +56,19 @@ impl Transfer {
             }
         })
     }
+}
+
+/// Free space where a folder is, when the system says it.
+pub(super) fn available_space(folder: &std::path::Path) -> Result<Option<u64>, String> {
+    let target =
+        fs::canonicalize(folder).map_err(|e| format!("Error resolving model directory: {e}"))?;
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    Ok(disks
+        .list()
+        .iter()
+        .filter(|disk| target.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().components().count())
+        .map(|disk| disk.available_space()))
 }
 
 struct Download<'a, F> {
@@ -313,18 +334,9 @@ where
         else {
             return Ok(());
         };
-        let target = fs::canonicalize(dest_dir)
-            .map_err(|e| format!("Error resolving model directory: {e}"))?;
-        let disks = sysinfo::Disks::new_with_refreshed_list();
-        let Some(disk) = disks
-            .list()
-            .iter()
-            .filter(|disk| target.starts_with(disk.mount_point()))
-            .max_by_key(|disk| disk.mount_point().components().count())
-        else {
+        let Some(available) = available_space(dest_dir)? else {
             return Ok(());
         };
-        let available = disk.available_space();
         if available < required {
             return Err(self.fail(
                 format!(
@@ -350,16 +362,17 @@ where
         let resp = if partial.downloaded > 0 {
             self.resume_response(client, &mut partial).await?
         } else {
-            self.fresh_response(client).await?
+            Some(self.fresh_response(client).await?)
         };
-        let total = self.expected_size.or(resp.content_length());
+        let total = self
+            .expected_size
+            .or(resp.as_ref().and_then(|resp| resp.content_length()));
         let downloaded = partial.downloaded;
         Ok(Transfer {
             partial,
             total,
-            stream: Some(Box::pin(resp.bytes_stream())),
+            stream: resp.map(|resp| Box::pin(resp.bytes_stream()) as ByteStream),
             initial_downloaded: downloaded,
-            last_reported_bytes: downloaded,
             last_reported_at: Instant::now(),
             started_at: Instant::now(),
             resume_attempts: 0,
@@ -370,17 +383,14 @@ where
         &self,
         client: &reqwest::Client,
         partial: &mut Partial,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<Option<reqwest::Response>, String> {
         let size = self.expected_size.ok_or("Missing GGUF partial size")?;
-        let (response, restart) = resume_gguf_response(
-            client,
-            &self.url,
-            partial.downloaded,
-            size,
-            self.cancel,
-            true,
-        )
-        .await?;
+        let Some((response, restart)) = self
+            .request_rest(client, partial.downloaded, size, 0, true)
+            .await?
+        else {
+            return Ok(None);
+        };
         if restart {
             if self.cancelled() {
                 return Err(CANCELLED.into());
@@ -405,7 +415,50 @@ where
                 Some(0.0),
             );
         }
-        Ok(response)
+        Ok(Some(response))
+    }
+
+    /// Asks for the bytes that are missing, again and again while the connection or the server
+    /// fail for a moment. `None` when paused meanwhile.
+    async fn request_rest(
+        &self,
+        client: &reqwest::Client,
+        downloaded: u64,
+        size: u64,
+        failed_before: u32,
+        allow_restart: bool,
+    ) -> Result<Option<(reqwest::Response, bool)>, String> {
+        let mut failed = failed_before;
+        loop {
+            if failed > 0 {
+                self.report(
+                    "downloading",
+                    format!("Resuming GGUF transfer ({failed}/{RESUME_ATTEMPTS})..."),
+                    downloaded,
+                    Some(size),
+                    Some(percent_f64(downloaded, size)),
+                );
+                tokio::select! {
+                    _ = tokio::time::sleep(RESUME_WAIT * (1 << (failed - 1))) => {},
+                    _ = wait_for_download_pause(self.pause) => return Ok(None),
+                    _ = wait_for_download_cancel(self.cancel) => return Err(CANCELLED.into()),
+                }
+            }
+            match resume_gguf_response(
+                client,
+                &self.url,
+                downloaded,
+                size,
+                self.cancel,
+                allow_restart,
+            )
+            .await
+            {
+                Ok(answer) => return Ok(Some(answer)),
+                Err(error) if error.transient && failed < RESUME_ATTEMPTS => failed += 1,
+                Err(error) => return Err(error.message),
+            }
+        }
     }
 
     async fn fresh_response(&self, client: &reqwest::Client) -> Result<reqwest::Response, String> {
@@ -479,11 +532,12 @@ where
     ) -> Result<(), String> {
         loop {
             if self.pause.load(Ordering::SeqCst) {
-                self.wait_while_paused(client, t).await?;
+                self.wait_while_paused(t).await?;
                 continue;
             }
             let Some(active) = t.stream.as_mut() else {
-                return Err("Download stream is unavailable".into());
+                self.reconnect(client, t).await?;
+                continue;
             };
             let chunk = tokio::select! {
                 chunk = active.next() => chunk,
@@ -505,9 +559,9 @@ where
             }
 
             // Resume only verified, immutable LFS objects with known lengths.
-            if chunk.as_ref().is_none_or(|result| result.is_err())
-                && self.reopen_after_interruption(client, t).await?
-            {
+            if chunk.as_ref().is_none_or(|result| result.is_err()) && self.can_reconnect(t) {
+                t.resume_attempts += 1;
+                t.stream = None;
                 continue;
             }
             let bytes = match chunk {
@@ -529,11 +583,7 @@ where
 
     /// Pause handling: the partial file is the checkpoint, and a verified object releases its
     /// connection while waiting.
-    async fn wait_while_paused(
-        &self,
-        client: &reqwest::Client,
-        t: &mut Transfer,
-    ) -> Result<(), String> {
+    async fn wait_while_paused(&self, t: &mut Transfer) -> Result<(), String> {
         let downloaded = t.partial.downloaded;
         // Flush it so a pause survives an app exit.
         let _ = t.partial.staging.file.sync_data();
@@ -557,17 +607,9 @@ where
         if self.cancelled() {
             return Err(self.report_cancelled(downloaded, t.total));
         }
-        if t.stream.is_none() {
-            let size = self.expected_size.ok_or("Missing GGUF size to resume")?;
-            let (response, _) =
-                resume_gguf_response(client, &self.url, downloaded, size, self.cancel, false)
-                    .await?;
-            t.stream = Some(Box::pin(response.bytes_stream()));
-        }
         // Speed must not average in the time spent paused.
         t.initial_downloaded = downloaded;
         t.started_at = Instant::now();
-        t.last_reported_bytes = downloaded;
         t.last_reported_at = Instant::now();
         self.report(
             "downloading",
@@ -579,37 +621,23 @@ where
         Ok(())
     }
 
-    /// After a dropped connection, re-requests the remaining range (twice at most).
-    /// True when the stream was reopened.
-    async fn reopen_after_interruption(
-        &self,
-        client: &reqwest::Client,
-        t: &mut Transfer,
-    ) -> Result<bool, String> {
+    /// Whether the rest of the file can be asked for again after losing the connection.
+    fn can_reconnect(&self, t: &Transfer) -> bool {
         let downloaded = t.partial.downloaded;
-        let (Some(size), Some(_)) = (self.expected_size, self.expected_hash) else {
-            return Ok(false);
-        };
-        if !(downloaded > 0 && downloaded < size && t.resume_attempts < 2) {
-            return Ok(false);
-        }
-        t.resume_attempts += 1;
-        let attempts = t.resume_attempts;
-        self.report(
-            "downloading",
-            format!("Resuming GGUF transfer ({attempts}/2)..."),
-            downloaded,
-            Some(size),
-            Some(percent_f64(downloaded, size)),
-        );
-        tokio::select! {
-            _ = tokio::time::sleep(std::time::Duration::from_secs(attempts as u64)) => {},
-            _ = wait_for_download_cancel(self.cancel) => return Err(CANCELLED.into()),
-        }
-        let (response, _) =
-            resume_gguf_response(client, &self.url, downloaded, size, self.cancel, false).await?;
-        t.stream = Some(Box::pin(response.bytes_stream()));
-        Ok(true)
+        self.expected_hash.is_some()
+            && self.expected_size.is_some_and(|size| downloaded < size)
+            && downloaded > 0
+            && t.resume_attempts < RESUME_ATTEMPTS
+    }
+
+    /// Opens a connection for the rest of the file; leaves none when paused meanwhile.
+    async fn reconnect(&self, client: &reqwest::Client, t: &mut Transfer) -> Result<(), String> {
+        let size = self.expected_size.ok_or("Missing GGUF size to resume")?;
+        let answer = self
+            .request_rest(client, t.partial.downloaded, size, t.resume_attempts, false)
+            .await?;
+        t.stream = answer.map(|(response, _)| Box::pin(response.bytes_stream()) as ByteStream);
+        Ok(())
     }
 
     fn write_chunk(&self, t: &mut Transfer, bytes: &Bytes) -> Result<(), String> {
@@ -633,20 +661,19 @@ where
         }
         t.partial.hasher.update(bytes);
         t.partial.downloaded += bytes.len() as u64;
+        if !bytes.is_empty() {
+            t.resume_attempts = 0;
+        }
         Ok(())
     }
 
     fn report_progress(&self, t: &mut Transfer) {
         let downloaded = t.partial.downloaded;
         let total = t.total;
-        let elapsed_since_report = t.last_reported_at.elapsed().as_millis();
-        if downloaded - t.last_reported_bytes < 512 * 1024
-            && elapsed_since_report < 350
-            && total != Some(downloaded)
-        {
+        // By time alone: on a fast connection, one for every half megabyte would be hundreds a second.
+        if t.last_reported_at.elapsed() < PROGRESS_EVERY && total != Some(downloaded) {
             return;
         }
-        t.last_reported_bytes = downloaded;
         t.last_reported_at = Instant::now();
         let pct = total.map(|t| {
             if t > 0 {
@@ -765,5 +792,80 @@ mod tests {
         assert_eq!(percent_f64(0, 200), 0.0);
         assert_eq!(percent_f64(50, 200), 25.0);
         assert_eq!(percent_f64(200, 200), 100.0);
+    }
+
+    /// Serves `body` from the offset each request asks for, a piece per connection: it is cut
+    /// after `piece` bytes, and every request in `busy` is answered with a 503.
+    async fn flaky_server(body: Vec<u8>, piece: usize, busy: &'static [usize]) -> reqwest::Url {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/m.gguf", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for request_number in 0..100 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = [0u8; 4096];
+                let read = socket.read(&mut buffer).await.unwrap();
+                let request = String::from_utf8_lossy(&buffer[..read]).to_ascii_lowercase();
+                let offset = request
+                    .split_once("range: bytes=")
+                    .and_then(|(_, rest)| rest.split_once('-'))
+                    .map(|(start, _)| start.parse::<usize>().unwrap());
+                let total = body.len();
+                let head = match offset {
+                    _ if busy.contains(&request_number) => {
+                        "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n".to_owned()
+                    }
+                    None => format!("HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\r\n"),
+                    Some(at) => format!(
+                        "HTTP/1.1 206 Partial\r\nContent-Length: {}\r\nContent-Range: bytes {at}-{}/{total}\r\n\r\n",
+                        total - at,
+                        total - 1
+                    ),
+                };
+                socket.write_all(head.as_bytes()).await.unwrap();
+                if !busy.contains(&request_number) {
+                    let at = offset.unwrap_or(0);
+                    let end = (at + piece).min(total);
+                    socket.write_all(&body[at..end]).await.unwrap();
+                }
+                socket.shutdown().await.ok();
+            }
+        });
+        url.parse().unwrap()
+    }
+
+    async fn download(body: &[u8], url: reqwest::Url) -> Result<Vec<u8>, String> {
+        let folder = tempfile::tempdir().unwrap();
+        let hash = format!("{:x}", Sha256::digest(body));
+        let destination = folder.path().join("m.gguf");
+        let flag = || Arc::new(AtomicBool::new(false));
+        let dl = Download {
+            repo_id: "owner/repo",
+            filename: "m.gguf",
+            expected_size: Some(body.len() as u64),
+            expected_hash: Some(&hash),
+            cancel: &flag(),
+            pause: &flag(),
+            on_progress: &|_| {},
+            url,
+        };
+        dl.run(&destination, folder.path(), true).await?;
+        fs::read(&destination).map_err(|e| e.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_keeps_dropping_does_not_end_a_download_that_advances() {
+        let body: Vec<u8> = (0..100_000u32).map(|n| n as u8).collect();
+        // Ten pieces, with a busy server for a while in the middle.
+        let url = flaky_server(body.clone(), 10_000, &[4, 5, 6]).await;
+        assert_eq!(download(&body, url).await.unwrap(), body);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_sends_nothing_more_ends_the_download() {
+        let body = vec![7u8; 1000];
+        let url = flaky_server(body.clone(), 500, &[1, 2, 3, 4, 5, 6, 7, 8, 9]).await;
+        let error = download(&body, url).await.unwrap_err();
+        assert!(error.contains("503"), "{error}");
     }
 }

@@ -12,24 +12,26 @@ pub(in super::super) async fn rpc_group_1(
                 .map_err(|e| format!("Hardware probe failed: {e}"))?;
             Ok(json!(profile))
         }
-        "get_runtime_status" => Ok(json!(get_runtime_status())),
+        "get_runtime_status" => {
+            let status = tokio::task::spawn_blocking(get_runtime_status)
+                .await
+                .map_err(|e| format!("get_runtime_status worker failed: {e}"))?;
+            Ok(json!(status))
+        }
         "check_runtime_updates" => Ok(json!(
             check_runtime_updates(get_str(args, &["locale"]) == "es").await?
         )),
         "install_runtime" => {
-            let backend = parse_backend(args);
-            let st = state.clone();
-            let _transcriptions = inference::transcription::hold_transcriptions().await;
-            let info = install_runtime(backend, get_str(args, &["locale"]) == "es", move |p| {
-                st.emit_event("loors://runtime-download", p);
-            })
-            .await?;
+            let emit = |name: &str, payload: Value| state.emit_event(name, payload);
+            let spanish = get_str(args, &["locale"]) == "es";
+            let info =
+                install_runtime(&state.engine.llama, parse_backend(args), spanish, &emit).await?;
             Ok(json!(info))
         }
         "uninstall_runtime" => {
-            let backend = parse_backend(args);
-            let _transcriptions = inference::transcription::hold_transcriptions().await;
-            uninstall_runtime(backend, get_str(args, &["locale"]) == "es")?;
+            let emit = |name: &str, payload: Value| state.emit_event(name, payload);
+            let spanish = get_str(args, &["locale"]) == "es";
+            remove_runtime(&state.engine.llama, parse_backend(args), spanish, &emit).await?;
             Ok(json!(null))
         }
         "set_custom_runtime_binary" => {
@@ -37,7 +39,12 @@ pub(in super::super) async fn rpc_group_1(
             save_custom_runtime_path(&path, get_str(args, &["locale"]) == "es")?;
             Ok(json!(null))
         }
-        "scan_local_models" => Ok(json!(crate::scan_local_models_sync())),
+        "scan_local_models" => {
+            let models = tokio::task::spawn_blocking(crate::scan_local_models_sync)
+                .await
+                .map_err(|e| format!("Model scan failed: {e}"))?;
+            Ok(json!(models))
+        }
         "speech_status" => {
             let status = tokio::task::spawn_blocking(inference::transcription::speech_status)
                 .await

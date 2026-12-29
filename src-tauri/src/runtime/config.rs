@@ -51,7 +51,7 @@ pub fn load_custom_runtime_path() -> Option<String> {
 
 pub fn save_custom_runtime_path(path: &str, spanish: bool) -> Result<(), String> {
     let trimmed = path.trim();
-    if !trimmed.is_empty() && !Path::new(trimmed).exists() {
+    if !trimmed.is_empty() && !Path::new(trimmed).is_file() {
         return Err(if spanish {
             format!("El binario especificado no existe: {trimmed}")
         } else {
@@ -98,6 +98,12 @@ pub(super) struct GithubAsset {
     #[serde(default)]
     pub(super) digest: Option<String>,
 }
+
+pub(super) const SERVER_BINARY: &str = if cfg!(target_os = "windows") {
+    "llama-server.exe"
+} else {
+    "llama-server"
+};
 
 pub fn runtimes_base_dir() -> PathBuf {
     dirs::data_local_dir()
@@ -162,7 +168,7 @@ pub fn get_runtime_status() -> RuntimeStatusSnapshot {
 
 pub fn find_installed_binary(requested: RuntimeBackendKind) -> Option<RuntimeInstallInfo> {
     if let Some(custom_path) = load_custom_runtime_path() {
-        if Path::new(&custom_path).exists() {
+        if Path::new(&custom_path).is_file() {
             let asset_name = Path::new(&custom_path)
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -230,9 +236,11 @@ pub(super) fn read_manifest(dir: &Path) -> Option<RuntimeInstallInfo> {
 }
 
 /// Moves the installed version of `backend` into the archive (or deletes it when it has no
-/// readable version), then keeps only the newest `KEPT_VERSIONS` archived ones.
+/// readable version), then keeps `KEPT_VERSIONS` archived ones: that one, which is the way back
+/// from the change, and the newest of the others.
 pub(super) fn archive_installed(base: &Path, backend: &RuntimeBackendKind) -> Result<(), String> {
     let active = base.join(backend_key(backend));
+    let mut just_archived = None;
     if active.exists() {
         match read_manifest(&active)
             .map(|m| m.version)
@@ -245,6 +253,7 @@ pub(super) fn archive_installed(base: &Path, backend: &RuntimeBackendKind) -> Re
                 }
                 fs::create_dir_all(archive_dir(base, backend)).map_err(|e| e.to_string())?;
                 fs::rename(&active, &destination).map_err(|e| e.to_string())?;
+                just_archived = Some(destination);
             }
             None => fs::remove_dir_all(&active).map_err(|e| e.to_string())?,
         }
@@ -261,7 +270,9 @@ pub(super) fn archive_installed(base: &Path, backend: &RuntimeBackendKind) -> Re
             )
         })
         .collect();
-    kept.sort_by_key(|item| std::cmp::Reverse(item.0));
+    kept.sort_by_key(|(build, path)| {
+        std::cmp::Reverse((just_archived.as_ref() == Some(path), *build))
+    });
     for (_, path) in kept.into_iter().skip(KEPT_VERSIONS) {
         let _ = fs::remove_dir_all(path);
     }
@@ -281,6 +292,7 @@ pub(super) fn drop_archived_copy_of_active(base: &Path, backend: &RuntimeBackend
 
 /// Every installed version: the active one of each backend and the archived ones.
 pub fn list_runtime_versions() -> Vec<RuntimeVersion> {
+    let base = runtimes_base_dir();
     for kind in [
         RuntimeBackendKind::Cuda,
         RuntimeBackendKind::Vulkan,
@@ -288,7 +300,7 @@ pub fn list_runtime_versions() -> Vec<RuntimeVersion> {
         RuntimeBackendKind::Metal,
         RuntimeBackendKind::Cpu,
     ] {
-        drop_archived_copy_of_active(&runtimes_base_dir(), &kind);
+        drop_archived_copy_of_active(&base, &kind);
     }
     let mut versions: Vec<RuntimeVersion> = get_runtime_status()
         .installed
@@ -307,28 +319,32 @@ pub fn list_runtime_versions() -> Vec<RuntimeVersion> {
         RuntimeBackendKind::Metal,
         RuntimeBackendKind::Cpu,
     ] {
-        let mut archived: Vec<RuntimeVersion> =
-            fs::read_dir(archive_dir(&runtimes_base_dir(), &kind))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|entry| {
-                    let info = read_manifest(&entry.path())?;
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    (info.version == name && Path::new(&info.binary_path).exists()).then(|| {
-                        RuntimeVersion {
-                            backend: kind.clone(),
-                            version: name,
-                            binary_path: info.binary_path,
-                            active: false,
-                        }
-                    })
-                })
-                .collect();
-        archived.sort_by_key(|item| std::cmp::Reverse(build_number(&item.version)));
-        versions.extend(archived);
+        versions.extend(archived_versions(&base, &kind));
     }
     versions
+}
+
+/// The archived versions of a backend, newest first. Their manifest still says where they ran
+/// from when they were the active one, so the binary is looked for where it is now.
+pub(super) fn archived_versions(base: &Path, backend: &RuntimeBackendKind) -> Vec<RuntimeVersion> {
+    let mut archived: Vec<RuntimeVersion> = fs::read_dir(archive_dir(base, backend))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let info = read_manifest(&entry.path())?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            let binary = find_file_recursive(&entry.path(), SERVER_BINARY)?;
+            (info.version == name).then(|| RuntimeVersion {
+                backend: backend.clone(),
+                version: name,
+                binary_path: binary.to_string_lossy().to_string(),
+                active: false,
+            })
+        })
+        .collect();
+    archived.sort_by_key(|item| std::cmp::Reverse(build_number(&item.version)));
+    archived
 }
 
 /// Makes an archived version the active one; the current one takes its place in the archive.
@@ -361,57 +377,35 @@ pub(super) fn activate_in(
     }
     let backend = resolve_backend(backend);
     let source = archive_dir(base, &backend).join(version);
-    if read_manifest(&source).is_none() {
+    let Some(mut info) = read_manifest(&source) else {
         return Err(message(
             "That version is no longer saved.",
             "That version is no longer stored.",
         ));
-    }
+    };
+    let binary = find_file_recursive(&source, SERVER_BINARY).ok_or_else(|| {
+        message(
+            "The saved version does not contain llama-server.",
+            "The stored version has no llama-server.",
+        )
+    })?;
+    let relative = binary.strip_prefix(&source).map_err(|e| e.to_string())?;
+    let active = base.join(backend_key(&backend));
+    info.binary_path = active.join(relative).to_string_lossy().to_string();
+    let raw = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
+    crate::safe_write::replace_file(&source.join("manifest.json"), raw.as_bytes())
+        .map_err(|e| e.to_string())?;
     // Take the chosen version out of the archive first: setting the current one aside prunes the
     // archive to its newest entries, and an older version would be deleted before it is used.
     let staged = base.join("_activating").join(backend_key(&backend));
     let _ = fs::remove_dir_all(&staged);
     fs::create_dir_all(staged.parent().unwrap_or(base)).map_err(|e| e.to_string())?;
     fs::rename(&source, &staged).map_err(|e| e.to_string())?;
-    let archived = archive_installed(base, &backend);
-    if let Err(e) = archived {
+    if let Err(error) = put_in_place(base, &backend, &staged) {
         fs::rename(&staged, &source)
-            .log_failure("restoring the runtime folder after a failed archive");
-        return Err(format!(
-            "{}: {e}",
-            message(
-                "Could not set the current runtime aside (is another process using it?)",
-                "Could not set the current runtime aside (is another process using it?)"
-            )
-        ));
+            .log_failure("restoring the runtime folder after a failed change");
+        return Err(error);
     }
-    let active = base.join(backend_key(&backend));
-    fs::rename(&staged, &active).map_err(|e| {
-        format!(
-            "{}: {e}",
-            message(
-                "Could not activate that version",
-                "Could not activate that version"
-            )
-        )
-    })?;
-    let binary_name = if cfg!(target_os = "windows") {
-        "llama-server.exe"
-    } else {
-        "llama-server"
-    };
-    let binary_path = find_file_recursive(&active, binary_name).ok_or_else(|| {
-        message(
-            "The saved version does not contain llama-server.",
-            "The stored version has no llama-server.",
-        )
-    })?;
-    let mut info = read_manifest(&active)
-        .ok_or_else(|| message("Manifest ilegible.", "Unreadable manifest."))?;
-    info.binary_path = binary_path.to_string_lossy().to_string();
-    let raw = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
-    crate::safe_write::replace_file(&active.join("manifest.json"), raw.as_bytes())
-        .map_err(|e| e.to_string())?;
     Ok(info)
 }
 
@@ -440,6 +434,9 @@ pub fn delete_runtime_version(
 pub(super) fn release_client(spanish: bool) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
+        // A server that stops answering would leave the installation waiting for ever.
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| {
             if spanish {

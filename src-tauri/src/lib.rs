@@ -414,12 +414,12 @@ fn library_workflow_path_rejects_traversal_outside_library() {
 }
 
 fn local_model_roots() -> Vec<PathBuf> {
-    let mut candidate_roots: Vec<PathBuf> = Vec::new();
+    // Loors' own first: a big library of another program must not push out what was downloaded here.
+    let mut candidate_roots: Vec<PathBuf> = vec![models::models_dir()];
     if let Some(home) = dirs::home_dir() {
         candidate_roots.push(home.join(".lmstudio").join("models"));
         candidate_roots.push(home.join(".cache").join("lm-studio").join("models"));
     }
-    candidate_roots.push(models::models_dir());
     candidate_roots.push(PathBuf::from("models"));
 
     candidate_roots
@@ -465,20 +465,22 @@ fn normalize_path_key(p: &Path) -> String {
     }
 }
 
+const MAX_LISTED_MODELS: usize = 1000;
+
 fn collect_gguf(
     dir: &Path,
     out: &mut Vec<LocalModelFile>,
     seen_files: &mut std::collections::HashSet<String>,
     depth: usize,
 ) {
-    if depth > 5 || out.len() >= 100 {
+    if depth > 5 || out.len() >= MAX_LISTED_MODELS {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        if out.len() >= 100 {
+        if out.len() >= MAX_LISTED_MODELS {
             break;
         }
         let Ok(kind) = entry.file_type() else {

@@ -104,7 +104,15 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
     }
   }, []);
 
+  // Only the answer to the last question counts: an earlier one may arrive after it.
+  const repoFilesSeq = useRef(0);
+  const searchSeq = useRef(0);
+  // The tab searches by itself once; after that, only when asked to.
+  const autoSearched = useRef(false);
+
   const openRepoFiles = useCallback(async (repoId: string) => {
+    const seq = ++repoFilesSeq.current;
+    setGgufFiles([]);
     setSelectedRepo(repoId);
     setLoadingFiles(true);
     setError(null);
@@ -113,17 +121,21 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
       const files = await invoke<HfGgufFile[]>("list_hf_gguf_files", {
         repoId,
       });
-      setGgufFiles(files);
+      if (seq === repoFilesSeq.current) setGgufFiles(files);
     } catch (err) {
-      setError(typeof err === "string" ? err : tr(locale, "Could not list the GGUF files."));
+      if (seq === repoFilesSeq.current) setError(typeof err === "string" ? err : tr(locale, "Could not list the GGUF files."));
     } finally {
-      setLoadingFiles(false);
+      if (seq === repoFilesSeq.current) setLoadingFiles(false);
     }
   }, [locale]);
 
   const runSearch = useCallback(
     async (searchText: string, sortMode?: HfSortMode) => {
       const effectiveSort = sortMode ?? sortBy;
+      const seq = ++searchSeq.current;
+      autoSearched.current = true;
+      repoFilesSeq.current++;
+      setLoadingFiles(false);
       setSearching(true);
       setError(null);
       setSelectedRepo(null);
@@ -133,18 +145,20 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
           query: searchText,
           sort: effectiveSort,
         });
+        if (seq !== searchSeq.current) return;
         setRepos(results);
         if (results.length > 0) {
           void openRepoFiles(results[0].id);
         }
       } catch (err) {
+        if (seq !== searchSeq.current) return;
         setError(
           typeof err === "string"
             ? err
             : tr(locale, "Run Loors in desktop mode (Tauri) to browse and download models from Hugging Face.")
         );
       } finally {
-        setSearching(false);
+        if (seq === searchSeq.current) setSearching(false);
       }
     },
     [openRepoFiles, sortBy, locale]
@@ -186,10 +200,12 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
   }, [open, initialTab, refreshLocal, refreshCloudProviders]);
 
   useEffect(() => {
-    if (open && hubTab === "discover" && repos.length === 0 && !searching) {
+    if (!open) {
+      autoSearched.current = false;
+    } else if (hubTab === "discover" && repos.length === 0 && !autoSearched.current) {
       void runSearch(query);
     }
-  }, [open, hubTab, repos.length, searching, query, runSearch]);
+  }, [open, hubTab, repos.length, query, runSearch]);
 
   const memoryBudget = useMemo(() => {
     if (!hardware) return { host: 0, gpu: 0, gpuMeasured: false, sharedLikely: false, metalWorkingSet: null };

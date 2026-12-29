@@ -139,7 +139,7 @@ async fn published(body: Vec<u8>, length: usize, digest: Option<String>) -> Gith
 }
 
 async fn update(base: &Path, asset: GithubAsset) -> Result<RuntimeInstallInfo, String> {
-    install_release(
+    prepare_release(
         base,
         &reqwest::Client::new(),
         "b200",
@@ -148,7 +148,8 @@ async fn update(base: &Path, asset: GithubAsset) -> Result<RuntimeInstallInfo, S
         false,
         &|_| {},
     )
-    .await
+    .await?
+    .activate()
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -195,4 +196,62 @@ async fn an_update_replaces_the_active_version_and_archives_the_old_one() {
     assert!(archive_dir(base.path(), &RuntimeBackendKind::Vulkan)
         .join("b100")
         .is_dir());
+}
+
+#[test]
+fn archived_versions_are_listed_where_they_are_now() {
+    let base = tempfile::tempdir().unwrap();
+    let kind = RuntimeBackendKind::Vulkan;
+    install(base.path(), "b100");
+    // The Linux and macOS packages carry a folder named after the version, so nothing of the
+    // new one is where the manifest of the old one says.
+    let active = base.path().join("vulkan");
+    let mut info = read_manifest(&active).unwrap();
+    let inner = active.join("llama-b100");
+    fs::create_dir(&inner).unwrap();
+    fs::rename(&info.binary_path, inner.join(SERVER_BINARY)).unwrap();
+    info.binary_path = inner.join(SERVER_BINARY).to_string_lossy().into();
+    fs::write(
+        active.join("manifest.json"),
+        serde_json::to_string(&info).unwrap(),
+    )
+    .unwrap();
+    archive_installed(base.path(), &kind).unwrap();
+    install(base.path(), "b200");
+
+    let listed = archived_versions(base.path(), &kind);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].version, "b100");
+    assert!(Path::new(&listed[0].binary_path).is_file());
+    let back = activate_in(base.path(), kind, "b100", false).unwrap();
+    assert_eq!(fs::read_to_string(&back.binary_path).unwrap(), "b100");
+}
+
+#[test]
+fn the_version_just_replaced_is_kept_even_if_it_is_the_oldest() {
+    let base = tempfile::tempdir().unwrap();
+    let kind = RuntimeBackendKind::Vulkan;
+    for version in ["b2", "b3"] {
+        install(base.path(), version);
+        archive_installed(base.path(), &kind).unwrap();
+    }
+    // Someone went back to b1 because the newer ones were worse for them, and now updates.
+    install(base.path(), "b1");
+    archive_installed(base.path(), &kind).unwrap();
+    let left: Vec<String> = archived_versions(base.path(), &kind)
+        .into_iter()
+        .map(|item| item.version)
+        .collect();
+    assert_eq!(left, ["b3", "b1"]);
+}
+
+#[test]
+fn a_version_that_cannot_take_its_place_leaves_the_current_one() {
+    let base = tempfile::tempdir().unwrap();
+    let kind = RuntimeBackendKind::Vulkan;
+    install(base.path(), "b100");
+    assert!(put_in_place(base.path(), &kind, &base.path().join("missing")).is_err());
+    let active = read_manifest(&base.path().join("vulkan")).unwrap();
+    assert_eq!(active.version, "b100");
+    assert!(Path::new(&active.binary_path).is_file());
 }

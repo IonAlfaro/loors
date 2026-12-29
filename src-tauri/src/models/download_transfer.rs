@@ -104,6 +104,22 @@ pub(super) fn valid_resume_range(header: &str, offset: u64, total: u64) -> bool 
         && size.parse::<u64>().ok() == Some(total)
 }
 
+/// Why the rest of a file could not be requested.
+pub(super) struct ResumeError {
+    pub(super) message: String,
+    /// The connection or the server failed for a moment: worth asking again.
+    pub(super) transient: bool,
+}
+
+impl ResumeError {
+    fn permanent(message: &str) -> Self {
+        Self {
+            message: message.into(),
+            transient: false,
+        }
+    }
+}
+
 pub(super) async fn resume_gguf_response(
     client: &reqwest::Client,
     url: &reqwest::Url,
@@ -111,14 +127,25 @@ pub(super) async fn resume_gguf_response(
     total: u64,
     cancel: &AtomicBool,
     allow_full_restart: bool,
-) -> Result<(reqwest::Response, bool), String> {
+) -> Result<(reqwest::Response, bool), ResumeError> {
     let response = tokio::select! {
         response = client.get(url.clone())
             .header(reqwest::header::RANGE, format!("bytes={offset}-"))
             .header(reqwest::header::ACCEPT_ENCODING, "identity")
-            .send() => response.map_err(|e| format!("Error resuming GGUF: {e}"))?,
-        _ = wait_for_download_cancel(cancel) => return Err("Download cancelled by the user.".into()),
+            .send() => response.map_err(|e| ResumeError {
+                message: format!("Error resuming GGUF: {e}"),
+                transient: true,
+            })?,
+        _ = wait_for_download_cancel(cancel) => {
+            return Err(ResumeError::permanent("Download cancelled by the user."));
+        }
     };
+    if retryable_download_status(response.status()) {
+        return Err(ResumeError {
+            message: format!("Hugging Face returned HTTP {}", response.status()),
+            transient: true,
+        });
+    }
     let identity_encoding = response
         .headers()
         .get(reqwest::header::CONTENT_ENCODING)
@@ -147,7 +174,9 @@ pub(super) async fn resume_gguf_response(
             .is_some_and(|len| len != total - offset)
         || !identity_encoding
     {
-        return Err("Hugging Face returned an invalid GGUF continuation".into());
+        return Err(ResumeError::permanent(
+            "Hugging Face returned an invalid GGUF continuation",
+        ));
     }
     Ok((response, false))
 }

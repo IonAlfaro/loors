@@ -465,6 +465,34 @@ pub async fn list_hf_gguf_files(repo_id: &str) -> Result<Vec<HfGgufFile>, String
     Ok(files)
 }
 
+/// Before the first byte, not after filling the disk with the first files of a model that does
+/// not fit whole. What is already here does not count.
+fn check_group_space(first_shard: &std::path::Path, group: &[HfGgufFile]) -> Result<(), String> {
+    let folder = first_shard.parent().ok_or("Invalid GGUF destination")?;
+    let size_of = |path: &std::path::Path| fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    let required: u64 = group
+        .iter()
+        .map(|part| {
+            let name = part.filename.rsplit('/').next().unwrap_or(&part.filename);
+            let destination = folder.join(name);
+            let here = if size_of(&destination) == part.size_bytes {
+                part.size_bytes
+            } else {
+                part.sha256.as_deref().map_or(0, |hash| {
+                    size_of(&persistent_partial_path(&destination, hash))
+                })
+            };
+            part.size_bytes.saturating_sub(here)
+        })
+        .sum();
+    match super::gguf_download::available_space(folder)? {
+        Some(available) if available < required => Err(format!(
+            "Insufficient disk space for this model: need {required} bytes, available {available} bytes"
+        )),
+        _ => Ok(()),
+    }
+}
+
 pub async fn download_hf_model_at_revision<F>(
     repo_id: &str,
     filename: &str,
@@ -539,6 +567,7 @@ where
         // between shards and left half-downloaded. Other models stay unaffected.
         let first_shard = prepare_model_destination(repo_id, &revision, &group[0].filename)?;
         let _group_model_use = lock_model_use(&first_shard, true)?;
+        check_group_space(&first_shard, &group)?;
         // Download the first shard last so local scanners cannot discover it prematurely.
         for part in group.iter().skip(1).chain(group.iter().take(1)) {
             if cancel.load(Ordering::SeqCst) {

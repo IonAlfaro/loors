@@ -118,6 +118,8 @@ pub(super) struct StartupDiagnostics {
     pub(super) explicit_gpu_oom: bool,
     pub(super) host_memory_failure: bool,
     pub(super) allocation_failure: bool,
+    /// When llama-server last said something: it prints a dot for every bit it loads.
+    pub(super) last_output: Option<tokio::time::Instant>,
 }
 
 impl StartupDiagnostics {

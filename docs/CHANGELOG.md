@@ -70,6 +70,15 @@ All notable changes to **Loors** are documented in this file.
 - Word documents no longer open in compatibility mode, and a task list in a PDF keeps each box on the line of its text.
 - Reading a workbook with a chart gives the name of each series without its cell reference, and numbers the points that have no category.
 - A document with a password is reported as such instead of as an invalid ZIP.
+- A model download gets over cut connections and a busy server as many times as needed while it keeps advancing. It used to give up at the third cut, or at the first failed attempt to resume.
+- Updating the llama.cpp runtime no longer unloads the model during the whole download: it stops only while the files are replaced, and not at all if the download fails. The same now happens from the web panel, where the update failed on Windows with a model loaded.
+- If a runtime version cannot be put in place, the one there was comes back. After going back to an old version, the one you leave is always kept, and on Linux and macOS the previous versions are listed again.
+- Installing the runtime no longer waits for ever when the connection stalls.
+- Very large models on slow disks have time to load: Loors waits while llama-server keeps advancing, up to 30 minutes, instead of closing it after three.
+- Discover models searches Hugging Face once when it opens. With no results or no connection it repeated the search without end. The files listed are always those of the repository selected.
+- A model split in several files checks that all of them fit on the disk before starting.
+- The list of local models shows up to 1,000 files, those downloaded in Loors first. It stopped at 100 without saying so.
+- A folder is no longer accepted as the path of your own llama-server.
 
 ## [0.3.2] - 2026-12-24 — Faster long turns with local models
 

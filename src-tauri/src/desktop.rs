@@ -24,8 +24,7 @@ use crate::models::{
 use crate::notifications;
 use crate::runtime::{
     self, check_runtime_updates as do_check_runtime_updates,
-    get_runtime_status as runtime_status_snapshot, install_runtime as do_install_runtime,
-    uninstall_runtime as do_uninstall_runtime, RuntimeInstallInfo, RuntimeStatusSnapshot,
+    get_runtime_status as runtime_status_snapshot, RuntimeInstallInfo, RuntimeStatusSnapshot,
 };
 use crate::tools;
 use crate::triggers::{self, TriggerManager, TriggerStatus};

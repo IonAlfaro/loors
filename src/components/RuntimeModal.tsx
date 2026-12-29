@@ -198,8 +198,10 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     try {
       await invoke("install_runtime", { backend, locale });
       refreshStatus();
+      return true;
     } catch (err) {
       setError(typeof err === "string" ? err : (tr(locale, "Error installing llama.cpp")));
+      return false;
     } finally {
       setInstalling(null);
     }
@@ -261,7 +263,8 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   // Updates every runtime that has one; the loaded model is reloaded by the backend after each.
   const handleUpdateAll = async () => {
     for (const runtime of installed) {
-      if (updates[runtime.backend]) await handleInstall(runtime.backend);
+      // Stops at the first failure: the next one would take its message off the screen.
+      if (updates[runtime.backend] && !(await handleInstall(runtime.backend))) return;
     }
   };
   const innerBody = (

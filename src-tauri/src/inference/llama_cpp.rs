@@ -37,7 +37,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::sync::{
-    Mutex, OwnedSemaphorePermit, RwLock, RwLockReadGuard, RwLockWriteGuard, Semaphore,
+    Mutex, OwnedMutexGuard, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, RwLockReadGuard,
+    RwLockWriteGuard, Semaphore,
 };
 
 struct ActiveRuntime {
@@ -67,6 +68,14 @@ pub struct RuntimeLease<'a> {
     _guard: RwLockReadGuard<'a, ()>,
     /// Lists the model as in use (by this lease's owner) while the lease lives.
     _use: crate::inference::model_uses::UseGuard,
+}
+
+/// While it lives no model is loaded, so the files of a runtime can be replaced.
+pub(crate) struct RuntimeHold {
+    _admission: OwnedMutexGuard<()>,
+    _exclusive: Option<OwnedRwLockWriteGuard<()>>,
+    /// The model that was running on those files, stopped for the change.
+    pub(crate) stopped: Option<ModelLoadConfig>,
 }
 
 #[derive(Clone, Default)]
@@ -227,6 +236,34 @@ impl LlamaCppManager {
 
     pub async fn shutdown(&self) {
         let _exclusive = self.leases.write().await;
+        let _ = self.stop_active().await;
+    }
+
+    /// Holds back new loads and, once its requests end, stops the model if it runs on the files
+    /// about to change. A model on other files goes on.
+    pub(crate) async fn hold_for_file_change(
+        &self,
+        uses_files: impl Fn(&ModelLoadConfig) -> bool,
+    ) -> Result<RuntimeHold, String> {
+        let admission = self.admission.clone().lock_owned().await;
+        let stopped = self.active_config().await.filter(uses_files);
+        let exclusive = match stopped {
+            Some(_) => {
+                let exclusive = self.leases.clone().write_owned().await;
+                self.stop_active().await?;
+                Some(exclusive)
+            }
+            None => None,
+        };
+        Ok(RuntimeHold {
+            _admission: admission,
+            _exclusive: exclusive,
+            stopped,
+        })
+    }
+
+    /// The caller holds the exclusive lease.
+    async fn stop_active(&self) -> Result<(), String> {
         let mut guard = self.active.lock().await;
         if let Some(ref mut current) = *guard {
             let prev_name = short_model_name(&current.config.model_path);
@@ -244,7 +281,7 @@ impl LlamaCppManager {
                         None,
                         format!("Could not stop runtime: {error}"),
                     );
-                    return;
+                    return Err(format!("Could not stop runtime: {error}"));
                 }
             }
             if let Err(error) = current.child.wait().await {
@@ -254,11 +291,12 @@ impl LlamaCppManager {
                     None,
                     format!("Could not reap runtime: {error}"),
                 );
-                return;
+                return Err(format!("Could not reap runtime: {error}"));
             }
             emit_load_progress("unloaded", &prev_name, None, "Runtime stopped");
         }
         *guard = None;
+        Ok(())
     }
 }
 

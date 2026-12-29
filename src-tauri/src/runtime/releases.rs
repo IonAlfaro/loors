@@ -37,11 +37,37 @@ pub(super) fn available_runtime_updates(
         .collect()
 }
 
-pub async fn install_runtime<F>(
+/// A release downloaded and unpacked in a folder of its own, ready to take its place.
+pub(super) struct PreparedRuntime {
+    base: PathBuf,
+    /// Removed with this value; empty by then if the installation went well.
+    work: tempfile::TempDir,
+    info: RuntimeInstallInfo,
+}
+
+impl PreparedRuntime {
+    pub(super) fn backend(&self) -> &RuntimeBackendKind {
+        &self.info.backend
+    }
+
+    /// Makes it the active runtime. Nothing may be running on the one it replaces.
+    pub(super) fn activate(self) -> Result<RuntimeInstallInfo, String> {
+        let backend = &self.info.backend;
+        put_in_place(&self.base, backend, &self.work.path().join(UNPACKED))?;
+        drop_archived_copy_of_active(&self.base, backend);
+        Ok(self.info)
+    }
+}
+
+/// The folder a release is unpacked in, inside its working folder.
+const UNPACKED: &str = "runtime";
+
+/// Downloads the latest official release for a backend, without touching the installed one.
+pub(super) async fn prepare_latest_release<F>(
     requested: RuntimeBackendKind,
     spanish: bool,
     on_progress: F,
-) -> Result<RuntimeInstallInfo, String>
+) -> Result<PreparedRuntime, String>
 where
     F: Fn(RuntimeDownloadEvent) + Send + Sync,
 {
@@ -86,7 +112,7 @@ where
             }
         })?;
 
-    install_release(
+    prepare_release(
         &runtimes_base_dir(),
         &client,
         &release.tag_name,
@@ -98,9 +124,9 @@ where
     .await
 }
 
-/// Downloads and unpacks a release in a folder of its own and only then puts it in place, so
-/// whatever fails on the way (the network, a full disk) leaves the installed version as it was.
-pub(super) async fn install_release<F>(
+/// Downloads and unpacks a release in a folder of its own, so whatever fails on the way (the
+/// network, a full disk) leaves the installed version as it was, and running.
+pub(super) async fn prepare_release<F>(
     base: &Path,
     client: &reqwest::Client,
     version: &str,
@@ -108,18 +134,17 @@ pub(super) async fn install_release<F>(
     backend: RuntimeBackendKind,
     spanish: bool,
     on_progress: &F,
-) -> Result<RuntimeInstallInfo, String>
+) -> Result<PreparedRuntime, String>
 where
     F: Fn(RuntimeDownloadEvent) + Send + Sync,
 {
     fs::create_dir_all(base).map_err(|e| format!("Could not create the runtime directory: {e}"))?;
     remove_abandoned_installs(base);
-    // Removed when this function returns; empty by then if the installation went well.
     let work = tempfile::Builder::new()
         .prefix("_installing-")
         .tempdir_in(base)
         .map_err(|e| format!("Could not create the runtime directory: {e}"))?;
-    let target_dir = work.path().join("runtime");
+    let target_dir = work.path().join(UNPACKED);
     fs::create_dir_all(&target_dir)
         .map_err(|e| format!("Could not create the runtime directory: {e}"))?;
 
@@ -142,18 +167,18 @@ where
             },
         });
 
-        extract_archive(&archive_path, &target_dir, spanish)?;
-        let _ = fs::remove_file(&archive_path);
+        let destination = target_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            extract_archive(&archive_path, &destination, spanish)?;
+            let _ = fs::remove_file(&archive_path);
+            Ok::<_, String>(())
+        })
+        .await
+        .map_err(|e| format!("Runtime extraction failed: {e}"))??;
     }
 
-    let binary_name = if cfg!(target_os = "windows") {
-        "llama-server.exe"
-    } else {
-        "llama-server"
-    };
-
-    let binary_path = find_file_recursive(&target_dir, binary_name).ok_or_else(|| {
-        if spanish { format!("Se extrajo el paquete pero no se encontró '{binary_name}' dentro de {target_dir:?}.") } else { format!("The package was extracted, but '{binary_name}' was not found inside {target_dir:?}.") }
+    let binary_path = find_file_recursive(&target_dir, SERVER_BINARY).ok_or_else(|| {
+        if spanish { format!("Se extrajo el paquete pero no se encontró '{SERVER_BINARY}' dentro de {target_dir:?}.") } else { format!("The package was extracted, but '{SERVER_BINARY}' was not found inside {target_dir:?}.") }
     })?;
 
     #[cfg(unix)]
@@ -184,23 +209,11 @@ where
             format!("Error saving manifest.json: {e}")
         }
     })?;
-    put_in_place(base, &backend, &target_dir)?;
-    drop_archived_copy_of_active(base, &backend);
-
-    on_progress(RuntimeDownloadEvent {
-        backend,
-        stage: "done".into(),
-        downloaded_bytes: 0,
-        total_bytes: None,
-        percent: Some(100.0),
-        message: if spanish {
-            format!("llama.cpp {} instalado correctamente.", info.version)
-        } else {
-            format!("llama.cpp {} installed successfully.", info.version)
-        },
-    });
-
-    Ok(info)
+    Ok(PreparedRuntime {
+        base: base.to_path_buf(),
+        work,
+        info,
+    })
 }
 
 /// Folders of installations that were cut short (the app was closed). One younger than a day may
@@ -348,6 +361,9 @@ pub(super) fn select_release_assets_for(
     }
 }
 
+/// How often a download reports how far it got.
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+
 pub(super) async fn download_asset<F>(
     client: &reqwest::Client,
     asset: &GithubAsset,
@@ -385,7 +401,7 @@ where
     let mut stream = resp.bytes_stream();
     let mut downloaded: u64 = 0;
     let mut hasher = Sha256::new();
-    let mut last_reported: u64 = 0;
+    let mut last_reported = std::time::Instant::now();
 
     while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|e| {
@@ -400,8 +416,8 @@ where
         hasher.update(&bytes);
         downloaded += bytes.len() as u64;
 
-        if downloaded - last_reported >= 512 * 1024 || total == Some(downloaded) {
-            last_reported = downloaded;
+        if last_reported.elapsed() >= PROGRESS_EVERY || total == Some(downloaded) {
+            last_reported = std::time::Instant::now();
             let pct = total.map(|t| {
                 if t > 0 {
                     (downloaded as f32 / t as f32) * 100.0

@@ -366,6 +366,9 @@ pub(super) fn spawn_stderr_reader(
                 break;
             }
             let chunk = &buf[..n];
+            if let Ok(mut diagnostics) = tail_clone.lock() {
+                diagnostics.last_output = Some(tokio::time::Instant::now());
+            }
             // llama.cpp prints progress dots '.' during tensor loading
             let dots_in_chunk = chunk.iter().filter(|&&byte| byte == b'.').count() as u32;
             if dots_in_chunk > 0 && last_pct < 82 {
@@ -444,6 +447,29 @@ pub(super) fn spawn_stderr_reader(
     })
 }
 
+/// How long llama-server may stay silent while it starts: compiling the shaders of a graphics
+/// card for the first time takes a while and says nothing.
+const STARTUP_SILENCE: Duration = Duration::from_secs(180);
+/// How long it may take in all. Tens of gigabytes on a slow disk need many minutes.
+const STARTUP_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+fn startup_deadline(
+    started: tokio::time::Instant,
+    last_output: Option<tokio::time::Instant>,
+) -> tokio::time::Instant {
+    (last_output.unwrap_or(started).max(started) + STARTUP_SILENCE).min(started + STARTUP_LIMIT)
+}
+
+#[cfg(test)]
+#[test]
+fn a_model_that_keeps_loading_is_given_more_time() {
+    let started = tokio::time::Instant::now();
+    let after = |secs| started + Duration::from_secs(secs);
+    assert_eq!(startup_deadline(started, None), after(180));
+    assert_eq!(startup_deadline(started, Some(after(170))), after(350));
+    assert_eq!(startup_deadline(started, Some(after(1790))), after(1800));
+}
+
 /// What is needed to watch a freshly spawned llama-server until it serves the model.
 #[derive(Clone, Copy)]
 pub(super) struct StartupWatch<'a> {
@@ -479,10 +505,14 @@ impl StartupWatch<'_> {
         } = self;
         let health_url = format!("http://127.0.0.1:{port}/health");
         let mut ready = false;
-        // Allow up to 180 seconds for large GGUF models and first-time Vulkan/CUDA shader compilation,
-        // polling every 100ms so user cancellation stops loading immediately.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-        while tokio::time::Instant::now() < deadline {
+        let started = tokio::time::Instant::now();
+        // Polling every 100ms so user cancellation stops loading immediately.
+        loop {
+            let last_output = stderr_tail.lock().ok().and_then(|tail| tail.last_output);
+            let deadline = startup_deadline(started, last_output);
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
             if check_load_cancel(cancel).is_err() {
                 break;
             }
@@ -619,7 +649,7 @@ impl StartupWatch<'_> {
                 },
             );
             return Err(format!(
-                "Timeout (180s) waiting for llama-server to load the GGUF model.\n{tail}"
+                "Timeout waiting for llama-server to load the GGUF model.\n{tail}"
             ));
         }
 
