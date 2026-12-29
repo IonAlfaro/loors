@@ -87,6 +87,8 @@ export type EngineEvent =
       stage: "reminder" | "escalated";
       message: string;
     }
+  /** The gate got its answer, through any channel, or stopped waiting. */
+  | { type: "human_gate_resolved"; request_id: string; run_id: string }
   | {
       type: "swarm_agent_status";
       run_id: string;

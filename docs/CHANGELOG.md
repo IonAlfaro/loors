@@ -19,6 +19,10 @@ All notable changes to **Loors** are documented in this file.
 
 ### Fixed
 
+- An approval answered through Telegram, email or a link closes in the Studio too. It used to stay open and give an error when answered there. Reminders of an approval inside a parallel branch or a sub-workflow arrive as well.
+- An agent that runs out of steps shortens a conversation that no longer fits before asking for its final summary, instead of failing with the work done.
+- An MCP server whose environment variables or headers are not valid JSON is not connected, and the log says why. It used to connect without them.
+- Stopping a run while the LLM Judge or the LLM Router load their model ends it as cancelled, not as failed.
 - The run history no longer loses steps, or leaves a finished run as running, when another process writes to it at the same moment.
 - Two identical trigger events that arrive at the same time run the workflow once.
 - Updating llama.cpp keeps the installed version working until the new one is downloaded, checked and unpacked; a download that fails or arrives damaged no longer leaves you without a runtime.

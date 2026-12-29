@@ -1,4 +1,4 @@
-use super::model::{ConnectedModel, MODEL_CANCELLED};
+use super::model::{no_decision, ConnectedModel};
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -52,7 +52,7 @@ pub(in crate::engine::executor) async fn run_llm_judge_node(
     );
     let lease = match model.lease(llama, cancel).await {
         Ok(lease) => lease,
-        Err(err) => return judge_unavailable(&err),
+        Err(err) => return no_decision(&err, "LLM Judge"),
     };
     let request = model.decision_request(
         node,
@@ -79,13 +79,7 @@ pub(in crate::engine::executor) async fn run_llm_judge_node(
             Some(verdict) => verdict,
             None => return judge_unavailable("invalid verdict"),
         },
-        Err(err) if err == MODEL_CANCELLED => {
-            return NodeStepOutcome::Finish(
-                RunOutcomeKind::Cancelled,
-                "Run stopped during LLM Judge.".to_string(),
-            )
-        }
-        Err(err) => return judge_unavailable(&err),
+        Err(err) => return no_decision(&err, "LLM Judge"),
     };
 
     ctx.last_judge_reason = reason.clone();

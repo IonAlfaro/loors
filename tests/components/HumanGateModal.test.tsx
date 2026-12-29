@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
@@ -96,6 +96,21 @@ describe("HumanGateModal", () => {
       decision: { request_id: "req-1", approved: true, feedback: null, data: { reason: "ship it" } },
     });
     expect(useGraphStore.getState().pendingGate).toBeNull();
+  });
+
+  it("closes when the gate is answered through another channel", () => {
+    setStore({ pendingGate: gate() });
+    render(<HumanGateModal />);
+    act(() => useGraphStore.getState().applyEngineEvent({ type: "human_gate_resolved", request_id: "req-1", run_id: "run-1" }));
+    expect(screen.queryByText("Please review")).toBeNull();
+  });
+
+  it("leaves open a gate that arrived while the previous one was being answered", async () => {
+    invoke.mockImplementationOnce(async () => setStore({ pendingGate: gate({ requestId: "req-2" }) }));
+    setStore({ pendingGate: gate() });
+    render(<HumanGateModal />);
+    await userEvent.click(screen.getByRole("button", { name: /Approve and continue/ }));
+    expect(useGraphStore.getState().pendingGate?.requestId).toBe("req-2");
   });
 
   it("rejects with trimmed feedback and sends no form data", async () => {

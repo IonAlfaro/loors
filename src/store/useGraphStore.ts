@@ -282,7 +282,8 @@ export interface GraphStoreState {
   setSelectedBackend: (backend: RuntimeBackendKind) => void;
   setConsoleOpen: (open: boolean) => void;
   clearLogs: () => void;
-  clearPendingGate: () => void;
+  /** Closes that approval; another one that opened meanwhile stays. */
+  clearPendingGate: (requestId: string) => void;
   newWorkflow: () => void;
   loadTemplate: (templateId: string, useDemo?: boolean) => void;
   prepareRun: () => void;
