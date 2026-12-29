@@ -28,7 +28,10 @@ All notable changes to **Loors** are documented in this file.
 - If the file with your MCP servers, your model providers or the names of your secrets is damaged, saving keeps a copy of it (`.damaged-…`) next to the new one. It used to be replaced as if it had been empty. The names of secrets are no longer cut short if the app closes halfway.
 - Adding an MCP server or saving a provider when the list had failed to load no longer deletes the ones that were stored.
 - A message to the agent that could not be sent goes back to the composer together with what you typed meanwhile. It used to be lost if you had already started another one.
-- When the web panel loses its connection for a moment, a permission or a question the agent asked for meanwhile still appears. The agent used to wait for an answer nobody could give.
+- When the web panel loses its connection for a moment, what the agent wrote or asked for meanwhile still appears. The agent used to wait for an answer nobody could give.
+- Closing or reloading the web panel no longer stops the agent. It keeps working on the server, and on coming back the conversation shows what it has done so far and goes on live. A cut connection, or a proxy that closes long requests, does not end the turn either.
+- The Telegram trigger reads the text that goes with a photo, a video or a file. Those messages were ignored.
+- The email trigger looks only at the headers of the messages it does not accept or has already read. It downloaded them whole on every check.
 - The notice of a finished background task no longer ends up in the composer when it cannot be delivered: it waits in the queue. Pressing Enter twice while the conversation is being saved sends the message once.
 - Emails in ISO-8859-1, Windows-1252 and other character sets keep their accents, long subjects no longer get spaces in the middle, and attachments keep their name when it is written in the newer form.
 - An email in the mailbox that cannot be read, such as a very large one, no longer stops the ones after it from arriving.

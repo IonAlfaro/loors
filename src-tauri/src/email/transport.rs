@@ -359,6 +359,19 @@ pub(super) async fn imap_login<S: AsyncRead + AsyncWrite + Unpin>(
     Err("IMAP XOAUTH2 did not complete".into())
 }
 
+/// One part of a message (`HEADER`, or all of it when empty), without marking it as read.
+async fn fetch_imap_part<S: AsyncRead + AsyncWrite + Unpin>(
+    reader: &mut BufReader<S>,
+    tag: &str,
+    uid: u32,
+    part: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let command = format!("UID FETCH {uid} (BODY.PEEK[{part}])");
+    send_imap_command(reader.get_mut(), tag, &command).await?;
+    let (_, literals) = read_imap_tagged_response(reader, tag).await?;
+    Ok(literals.into_iter().next())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn fetch_imap_messages(
     cfg: &ImapConfig,
@@ -460,15 +473,26 @@ pub async fn fetch_imap_messages(
     let mut results = Vec::new();
     for uid in uids {
         // Read without marking: only what is accepted is marked as read, further down.
-        let tag = next_tag();
+        let (header_tag, tag) = (next_tag(), next_tag());
         let fetched = async {
-            let command = format!("UID FETCH {uid} (BODY.PEEK[])");
-            send_imap_command(reader.get_mut(), &tag, &command).await?;
-            read_imap_tagged_response(&mut reader, &tag).await
+            // A poll finds the same refused messages every time: their headers are enough to
+            // leave them out. Without a Message-ID the whole message is needed to recognise it.
+            if poll_cursor.is_some() {
+                let head = fetch_imap_part(&mut reader, &header_tag, uid, "HEADER").await?;
+                let headers = parse_headers(split_headers_and_body(&head.unwrap_or_default()).0);
+                let from = headers.get("from").map(|s| decode_rfc2047(s));
+                let id = headers.get("message-id").map(|s| s.trim());
+                if let Some(id) = id.filter(|id| !id.is_empty()) {
+                    if !accept(&from.unwrap_or_default(), id) {
+                        return Ok(None);
+                    }
+                }
+            }
+            fetch_imap_part(&mut reader, &tag, uid, "").await
         }
         .await;
-        let literals = match fetched {
-            Ok((_, literals)) => literals,
+        let message = match fetched {
+            Ok(message) => message,
             Err(reason) => {
                 // One message that cannot be read (too large, for example) must not hold back
                 // the others: the next poll goes on after it. The connection is no longer usable.
@@ -483,7 +507,7 @@ pub async fn fetch_imap_messages(
                 return Ok(results);
             }
         };
-        if let Some(raw_bytes) = literals.into_iter().next() {
+        if let Some(raw_bytes) = message {
             let msg_dir = attachment_dir.join(format!("uid_{uid}"));
             let headers = parse_headers(split_headers_and_body(&raw_bytes).0);
             let from = headers

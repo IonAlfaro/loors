@@ -107,7 +107,7 @@ export interface PendingAgentQuestion {
   allowMultiple: boolean;
 }
 
-export type AgentChatEvent = { turn_id?: string | null } & (
+export type AgentChatEvent = { turn_id?: string | null; seq?: number } & (
   | {
       type: "token";
       session_id: string;

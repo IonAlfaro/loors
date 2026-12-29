@@ -2,8 +2,9 @@
 const started = new Map<string, number>();
 const lasted = new Map<string, number>();
 
-export function startTurnClock(sessionId: string) {
-  started.set(sessionId, Date.now());
+/** `elapsedMs`: how long it has been running already, for a turn found running. */
+export function startTurnClock(sessionId: string, elapsedMs = 0) {
+  started.set(sessionId, Date.now() - elapsedMs);
   lasted.delete(sessionId);
 }
 

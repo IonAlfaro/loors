@@ -120,8 +120,10 @@ pub(super) async fn run_telegram_loop(
                 .and_then(Value::as_i64)
                 .map(|i| i.to_string())
                 .unwrap_or_default();
+            // A photo, a video or a file carries its text as a caption.
             let text = msg
                 .get("text")
+                .or_else(|| msg.get("caption"))
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim()

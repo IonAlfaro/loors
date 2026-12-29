@@ -108,11 +108,74 @@ describe("agent turns", () => {
     act(() => { void result.current.sendTurn("delete it"); });
     await waitFor(() => expect(turns()).toHaveLength(1));
     const id = result.current.session.id;
-    answers.pending_agent_request = () => ({
-      type: "permission_requested", session_id: id, message_id: "a", call_id: "c", request_id: "r",
-      tool_name: "delete_file", summary: "Delete", preview: "{}",
+    const turnId = (turns()[0][1] as { turnId: string }).turnId;
+    answers.list_agent_turns = () => [{ sessionId: id, turnId }];
+    answers.attach_agent_turn = () => ({
+      turnId, session: result.current.session, events: [], seq: 3, elapsedMs: 10,
+      request: {
+        type: "permission_requested", session_id: id, message_id: "a", call_id: "c", request_id: "r",
+        tool_name: "delete_file", summary: "Delete", preview: "{}",
+      },
     });
     await act(async () => { listeners.get("loors://events-missed")?.({ payload: null }); });
     await waitFor(() => expect(result.current.permissionReq?.requestId).toBe("r"));
+  });
+
+  it("goes on with a turn whose connection was cut", async () => {
+    const { result } = await start();
+    act(() => { void result.current.sendTurn("work"); });
+    await waitFor(() => expect(turns()).toHaveLength(1));
+    let finish: (answer: unknown) => void = () => {};
+    answers.wait_agent_turn = () => new Promise((resolve) => { finish = resolve; });
+    const user = { id: "u", role: "user", content: "work", toolCalls: [], timestamp: 1 };
+    await act(async () => { failTurn(new TypeError("Failed to fetch")); });
+    expect(result.current.isCurrentRunning).toBe(true);
+    expect(result.current.error).toBeNull();
+    const done = { ...user, id: "a", role: "assistant", content: "done" };
+    await act(async () => { finish({ session: { ...result.current.session, messages: [user, done] } }); });
+    await waitFor(() => expect(result.current.isCurrentRunning).toBe(false));
+    expect(result.current.session.messages.map((m) => m.content)).toEqual(["work", "done"]);
+    expect(result.current.input).toBe("");
+  });
+
+  it("finds a running turn also when the connection was already open", async () => {
+    const session = { id: "s9", title: "Old chat", workspace: "", modelPath: "cloud::p::m", permissionMode: "ask", messages: [], updatedAt: 1 };
+    answers.list_agent_turns = () => [{ sessionId: "s9", turnId: "t9" }];
+    answers.attach_agent_turn = () => ({ turnId: "t9", session, events: [], seq: 0, request: null, elapsedMs: 1 });
+    answers.wait_agent_turn = () => new Promise(() => {});
+    const { result } = renderHook(() => useAgentWorkspaceState());
+    await waitFor(() => expect(result.current.session.id).toBe("s9"));
+    expect(result.current.isCurrentRunning).toBe(true);
+  });
+
+  it("shows a turn that was running before the page was opened and follows it to the end", async () => {
+    const { result } = await start();
+    const token = (seq: number, text: string) => ({
+      type: "token", session_id: "s9", turn_id: "t9", message_id: "a", is_thinking: false, token: text, seq,
+    });
+    const user = { id: "u", role: "user", content: "work", toolCalls: [], timestamp: 1 };
+    const session = { ...result.current.session, id: "s9", title: "Old chat", messages: [user] };
+    let attach: (answer: unknown) => void = () => {};
+    let finish: (answer: unknown) => void = () => {};
+    answers.list_agent_turns = () => [{ sessionId: "s9", turnId: "t9" }];
+    answers.attach_agent_turn = () => new Promise((resolve) => { attach = resolve; });
+    answers.wait_agent_turn = () => new Promise((resolve) => { finish = resolve; });
+    const live = (event: unknown) => listeners.get("loors://agent-chat-event")?.({ payload: event });
+
+    await act(async () => { listeners.get("loors://events-connected")?.({ payload: null }); });
+    // These arrive while the beginning is asked for: the first one is already in the answer.
+    act(() => { live(token(2, "two ")); live(token(3, "three ")); });
+    await act(async () => {
+      attach({ turnId: "t9", session, events: [token(2, "one two ")], seq: 2, request: null, elapsedMs: 5000 });
+    });
+    act(() => live(token(4, "four")));
+    await waitFor(() => expect(result.current.session.messages.at(-1)?.content).toBe("one two three four"));
+    expect(result.current.session.id).toBe("s9");
+    expect(result.current.isCurrentRunning).toBe(true);
+
+    const done = { ...user, id: "a", role: "assistant", content: "one two three four five" };
+    await act(async () => { finish({ session: { ...session, messages: [user, done] } }); });
+    await waitFor(() => expect(result.current.isCurrentRunning).toBe(false));
+    expect(result.current.session.messages.at(-1)?.content).toBe("one two three four five");
   });
 });

@@ -339,10 +339,13 @@ async fn small_mailbox() -> (ImapConfig, std::sync::Arc<std::sync::Mutex<Vec<Str
                     let mail = format!("From: {from}\r\nMessage-ID: <{uid}@t>\r\n\r\nhi");
                     format!("* 1 FETCH (BODY[] {{{}}}\r\n{mail})\r\n", mail.len())
                 };
+                let head = command.contains("[HEADER]");
                 let answer = if command.contains("SEARCH") {
                     "* SEARCH 1 2 3\r\n".to_string()
                 } else if command.contains("FETCH 1 ") {
                     body(1, "stranger@x.test")
+                } else if command.contains("FETCH 2 ") && head {
+                    body(2, "ana@test.local")
                 } else if command.contains("FETCH 2 ") {
                     "* 1 FETCH (BODY[] {99999999}\r\n".to_string()
                 } else if command.contains("FETCH 3 ") {
@@ -395,5 +398,9 @@ async fn a_message_that_cannot_be_read_does_not_hold_back_the_next_and_strangers
     let marked: Vec<_> = seen.iter().filter(|c| c.contains("STORE")).collect();
     assert_eq!(marked.len(), 1, "{seen:?}");
     assert!(marked[0].ends_with("UID STORE 3 +FLAGS.SILENT (\\Seen)"));
-    assert!(!seen.iter().any(|c| c.contains("(BODY[])")));
+    // Of the stranger's message only the headers were downloaded.
+    assert!(seen
+        .iter()
+        .any(|c| c.contains("FETCH 1 (BODY.PEEK[HEADER])")));
+    assert!(!seen.iter().any(|c| c.contains("FETCH 1 (BODY.PEEK[])")));
 }

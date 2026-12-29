@@ -267,7 +267,7 @@ async fn a_telegram_message_that_could_not_be_run_is_asked_for_again() {
     save_checkpoint("telegram-held", &cp);
     let (url, requests) = serve(
         "200 OK",
-        r#"{"ok":true,"result":[{"update_id":41,"message":{"chat":{"id":5},"text":"hi"}}]}"#,
+        r#"{"ok":true,"result":[{"update_id":41,"message":{"chat":{"id":5},"photo":[],"caption":"hi"}}]}"#,
     )
     .await;
     // A queue service with no queue, and no history: the message cannot be handed over.
