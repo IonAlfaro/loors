@@ -1,5 +1,6 @@
 import type { LoorsFlowEdge, LoorsFlowNode } from "../types/graph.ts";
 import { novelist } from "./novelist.ts";
+import { priceTracker } from "./priceTracker.ts";
 import { softwareBuilder } from "./softwareBuilder.ts";
 
 type TemplateCopy = { title: string; input: string; output: string };
@@ -11,4 +12,4 @@ export interface HarnessTemplate {
   edges: LoorsFlowEdge[];
 }
 
-export const HARNESS_TEMPLATES: HarnessTemplate[] = [softwareBuilder, novelist];
+export const HARNESS_TEMPLATES: HarnessTemplate[] = [softwareBuilder, novelist, priceTracker];

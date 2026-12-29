@@ -7,6 +7,9 @@ All notable changes to **Loors** are documented in this file.
 ### Added
 
 - Two new workflow templates. **Autonomous software builder** plans a whole product, builds it task by task, checks each one with its tests and with a reviewer who uses it, repairs it, uses the result like a real user and keeps going until nothing is missing, without asking anything. **Professional novelist** plans, writes scene by scene, criticises and revises a complete novel, remembers what happened in the whole book and delivers it in Word; a run that stops goes on from the last chapter.
+- A third template, **Price tracker on Telegram**: a bot you talk to that finds what a product costs, watches the ones you choose and writes only when a price goes down.
+- A Telegram trigger can also run on its own every so many minutes, so one workflow both answers messages and does something regularly.
+- When an agent reads a shop page, it gets first the price that the shop publishes in the data of the page.
 - An Agent step can have its own message, so it gets only the context it needs, and can start again by itself when the model server drops, is busy or answers nothing. When a ChatGPT plan reaches its limit, that step waits and goes on by itself once the plan renews, instead of failing.
 - An Agent step can let its browser open pages of this computer, such as `localhost:3000`, to try out a program it builds. It is off unless you turn it on; the software builder template has it on.
 - An Agent step can start servers and watchers that keep running (`run_bg_cmd`), look at their output and stop them. They end with the step.

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { parseWorkflowJson } from "../src/types/graph.ts";
 import { HARNESS_TEMPLATES } from "../src/templates/harnesses.ts";
@@ -30,7 +31,7 @@ for (const template of HARNESS_TEMPLATES) {
     assert.deepEqual(nodes.map((node) => node.id).filter((nodeId) => !seen.has(nodeId)), []);
     const required = {
       loop_guard: ["retry", "exhausted"], condition: ["true", "false"], for_each: ["each", "done"],
-      json_validator: ["valid", "invalid"], verifier: ["pass", "fail"], output: [], local_model: ["model_ref"],
+      json_validator: ["valid", "invalid"], database: ["ok", "error"], verifier: ["pass", "fail"], output: [], local_model: ["model_ref"],
     };
     for (const node of nodes) {
       const wired = out(node.id).map((edge) => edge.sourceHandle);
@@ -59,7 +60,7 @@ for (const template of HARNESS_TEMPLATES) {
         if (kind === "index") assert.equal(byId.get(name).data.kind, "for_each", nodeId);
       }
       // A field that a step does not promise would stop the run.
-      for (const [, name, field] of text.matchAll(/\{\{node:([A-Za-z_]+)\.([a-z]+)/g)) {
+      for (const [, name, field] of text.matchAll(/\{\{node:([A-Za-z_]+)\.([a-z_]+)/g)) {
         const source = byId.get(name).data;
         if (source.kind === "json_validator") {
           assert.ok(source.config.requiredKeys.split(", ").includes(field), `${nodeId}: ${name}.${field}`);
@@ -150,4 +151,66 @@ test("novelist: a chapter's file is the last thing written, so an interrupted ch
   const chapterFile = nodes.find((node) => node.id === "publish").data.config.filePath;
   assert.equal(nodes.find((node) => node.id === "savedChapter").data.config.filePath, chapterFile);
   assert.deepEqual(edges.filter((edge) => edge.source === "publish").map((edge) => edge.target), ["chapters"]);
+});
+
+// The SQL of the price tracker, run as the workflow runs it, on a list with one product at 300.
+const priceList = (add = {}) => {
+  const config = (id) => find("price-tracker").nodes.find((n) => n.id === id).data.config;
+  const db = new DatabaseSync(":memory:");
+  db.exec(config("open").schemaSql);
+  db.exec(config("open").query);
+  const change = (asked) => {
+    for (const id of ["remove", "targets", "add"]) {
+      db.prepare(config(id).query).run(JSON.stringify({ add: [], remove: [], targets: [], ...asked }));
+    }
+  };
+  const product = { name: "XM5", shop: "A", url: "https://a.example/xm5", price: 300, currency: "eur", target: null, drop_text: "¡Baja!", trouble_text: "No lo leo", ...add };
+  change({ add: [product] });
+  return {
+    change, product,
+    rows: () => db.prepare(config("list").query).all().map((row) => ({ ...row })),
+    visit: (price, more = {}) => db.prepare(config("saved").query).get(JSON.stringify({ seen: "", price, currency: "EUR", state: "on_sale", ...more }), 1),
+  };
+};
+
+test("price tracker: writes once for each fall, and measures it from the last price it told", () => {
+  const { visit, rows } = priceList();
+  const alerts = [300, 299, 280, 280, 279.5, 320, 305, 305].map((price) => visit(price).alert);
+  // 299 is not worth a message; after going up to 320, 305 is a fall again.
+  assert.deepEqual(alerts, ["", "", "drop", "", "", "", "drop", ""]);
+  assert.equal(rows()[0].lowest, 279.5);
+  const told = visit(250);
+  assert.deepEqual([told.before, told.price, told.currency, told.drop_text], ["305.00", "250.00", "EUR", "¡Baja!"]);
+});
+
+test("price tracker: with a price wanted, only writes at or below it", () => {
+  const { visit, change, rows } = priceList({ target: 250 });
+  assert.deepEqual([290, 252, 250, 250, 240].map((price) => visit(price).alert), ["", "", "drop", "", "drop"]);
+  change({ targets: [{ id: 1, target: null }] });
+  assert.equal(rows()[0].target, null);
+  assert.equal(visit(200).alert, "drop");
+});
+
+test("price tracker: an answer without a price is a good answer, not one to repair until it has one", () => {
+  const config = (id) => find("price-tracker").nodes.find((n) => n.id === id).data.config;
+  assert.equal(config("read").requiredKeys, "state");
+});
+
+test("price tracker: a price it could not read is never a fall, and it says so once after four visits", () => {
+  const { visit, rows } = priceList();
+  const unread = [[null], [0], [30, { state: "unreadable" }], [30, { currency: "USD" }], [null]].map(([price, more]) => visit(price, more).alert);
+  assert.deepEqual(unread, ["", "", "", "trouble", ""]);
+  assert.deepEqual([rows()[0].price, rows()[0].lowest, rows()[0].failures], [300, 300, 5]);
+  assert.equal(visit(100, { state: "sold_out" }).alert, "");
+  assert.deepEqual([rows()[0].price, rows()[0].failures, rows()[0].sold_out], [300, 0, 1]);
+  assert.equal(visit(100).alert, "drop");
+  assert.equal(rows()[0].sold_out, 0);
+});
+
+test("price tracker: the list changes only as asked", () => {
+  const { change, product, rows } = priceList();
+  change({ add: [{ ...product, target: 200 }, { ...product, url: "https://b.example/1", name: "Otro" }, { ...product, url: "nothing" }] });
+  assert.deepEqual(rows().map(({ name, target, currency }) => [name, target, currency]), [["XM5", 200, "EUR"], ["Otro", null, "EUR"]]);
+  change({ remove: [1, 99] });
+  assert.deepEqual(rows().map(({ name }) => name), ["Otro"]);
 });

@@ -55,6 +55,9 @@ export const workflowNodes = {
     "Intentos a la vez. Un modelo local suele atender uno cada vez, así que más de 2 rara vez ayuda.",
   "Auto (Planner decides worker count & roles from task + hardware)":
     "Auto (El Planner decide cuántos workers y tareas según hardware)",
+  "Also run on its own every (minutes, 0 = never)": "Ejecutar también por su cuenta cada (minutos, 0 = nunca)",
+  "As if the first allowed chat had sent it: a Condition on {{prompt}} can tell them apart, and Notify nodes write to that chat.":
+    "Como si lo hubiera enviado el primer chat permitido: una Condición sobre {{prompt}} los distingue, y los nodos Notify escriben a ese chat.",
   "Automatic (skip for cron/interval, queue for events)": "Automática (skip para cron/interval, queue para eventos)",
   "Automatically deduplicates by <code>message_id</code>/<code>id</code> (compatible with Microsoft Graph, Gmail/IMAP-to-JSON bridges, and custom mailbox APIs).":
     "Deduplica automáticamente por <code>message_id</code>/<code>id</code> (compatible con Microsoft Graph, proxies Gmail/IMAP-a-JSON y APIs corporativas).",
@@ -385,6 +388,7 @@ export const workflowNodes = {
   "Message for human reviewer": "Mensaje para el revisor humano",
   "Message template": "Plantilla del mensaje",
   "Method": "Método",
+  "Message those runs receive": "Mensaje que reciben esas ejecuciones",
   "Metric": "Métrica",
   "Microsoft 365 or Google account (blank = a file in the workspace)":
     "Cuenta de Microsoft 365 o Google (vacío = un fichero de la carpeta de trabajo)",

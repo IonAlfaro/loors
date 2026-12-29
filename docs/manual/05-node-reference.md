@@ -152,7 +152,7 @@ A JSON report for Word/PDF is `{ "title": "…", "sections": [{ "heading": "…"
 | `cron` | `cronExpr` (5 fields or `@hourly`/`@daily`/`@midnight`/`@weekly`/`@monthly`), `cronTimezone` (IANA; default UTC) |
 | `interval` | `intervalMinutes` |
 | `webhook` | `webhookHost`, `webhookPort`, `webhookToken` (`${ENV}`), `webhookSigningSecret` (HMAC and provider signatures); also served at `POST /webhooks/<service id>` on the server |
-| `telegram` | `botToken`, `allowedChatId` (required) |
+| `telegram` | `botToken`, `allowedChatId` (required), `scheduleMinutes` (0 = off: also run on its own every so many minutes) and `scheduleMessage` (`/check`: what those runs receive, as if the first allowed chat had sent it) |
 | `email` | `emailMode` (`webhook`, `poll_api`, `imap`), IMAP settings or `connection`, `allowedSenders` |
 | `slack` | `slackAppToken`, `slackBotToken`, `slackAllowedChannels`, `slackAllowedUsers` (Socket Mode: no public URL) |
 | all | `payloadTemplate`, concurrency (`skip`/`queue`/`parallel`), `maxAttempts` |
