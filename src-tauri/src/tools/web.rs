@@ -286,7 +286,8 @@ pub(super) async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
         (body.as_str(), "")
     };
     let combined = format!(
-        "{notice}{}{}",
+        "{notice}{}{}{}",
+        docs::extract_product_prices(raw),
         docs::extract_html_page_meta(raw),
         docs::html_to_clean_markdown(raw)
     );
