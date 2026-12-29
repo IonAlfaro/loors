@@ -503,8 +503,8 @@ pub(super) async fn export_agent_sessions(
     if window.label() != "main" {
         return Err("Export unavailable".into());
     }
-    let default_name = format!("loors-conversaciones-{}.json", chrono_date_stamp());
-    let Some(path) = pick_json_file(true, &default_name, "Exportar conversaciones").await? else {
+    let default_name = format!("loors-conversations-{}.json", chrono_date_stamp());
+    let Some(path) = pick_json_file(true, &default_name, "Export conversations").await? else {
         return Ok(None);
     };
     let target = path.clone();
@@ -525,7 +525,7 @@ pub(super) async fn import_agent_sessions(
     if window.label() != "main" {
         return Err("Import unavailable".into());
     }
-    let Some(path) = pick_json_file(false, "", "Importar conversaciones").await? else {
+    let Some(path) = pick_json_file(false, "", "Import conversations").await? else {
         return Ok(None);
     };
     tokio::task::spawn_blocking(move || agent_chat::import_sessions_in(&sessions_dir(), &path))
@@ -600,7 +600,7 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
         let output = crate::host_env::host(tokio::process::Command::new("osascript"))
             .args([
                 "-e",
-                "POSIX path of (choose folder with prompt \"Selecciona la carpeta del proyecto (Workspace)\")",
+                "POSIX path of (choose folder with prompt \"Select the project folder (Workspace)\")",
             ])
             .output()
             .await

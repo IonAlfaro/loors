@@ -130,11 +130,11 @@ impl McpSession {
         let stdin = child
             .stdin
             .take()
-            .ok_or_else(|| "MCP stdin no disponible".to_string())?;
+            .ok_or_else(|| "MCP stdin is not available".to_string())?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| "MCP stdout no disponible".to_string())?;
+            .ok_or_else(|| "MCP stdout is not available".to_string())?;
         Ok(StdioTransport {
             #[cfg(unix)]
             process_group,

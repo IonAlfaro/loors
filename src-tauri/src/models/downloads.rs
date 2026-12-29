@@ -75,7 +75,7 @@ impl ModelDownloadManager {
         let mut guard = self
             .active
             .lock()
-            .map_err(|_| "Error interno accediendo al gestor de descargas.".to_string())?;
+            .map_err(|_| "Internal error in the download manager.".to_string())?;
         if guard.contains_key(&key) {
             return Err(format!("'{filename}' is already downloading."));
         }

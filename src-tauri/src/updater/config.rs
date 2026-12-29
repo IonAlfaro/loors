@@ -206,7 +206,7 @@ pub async fn check_for_updates(repo_override: Option<String>) -> Result<UpdateCh
     }
     if !resp.status().is_success() {
         return Err(format!(
-            "Error HTTP {} consultando actualizaciones en {repo}.",
+            "HTTP error {} while checking for updates in {repo}.",
             resp.status()
         ));
     }

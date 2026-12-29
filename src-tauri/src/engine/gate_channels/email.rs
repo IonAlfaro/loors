@@ -117,7 +117,7 @@ pub(super) fn email_body(
         message.trim()
     );
     if let Some(d) = diff.map(str::trim).filter(|d| !d.is_empty()) {
-        out.push_str("\n\n--- Vista previa ---\n");
+        out.push_str("\n\n--- Preview ---\n");
         out.push_str(&truncate_chars(d, EMAIL_DIFF_PREVIEW_CHARS));
     }
     out
@@ -315,7 +315,7 @@ mod tests {
         assert!(msg.contains("approve ABC123"));
         assert!(msg.contains("reject ABC123"));
         let no_diff = build_message("Review", 1, "m", "ABC123", None);
-        assert!(!no_diff.contains("Vista previa"));
+        assert!(!no_diff.contains("Preview"));
     }
 
     #[test]

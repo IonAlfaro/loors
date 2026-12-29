@@ -59,7 +59,7 @@ pub(crate) async fn execute(
             .any(|format| ext.eq_ignore_ascii_case(format))
         });
         if !supported {
-            return Err("Formato no soportado en Leer Documento (usa .pdf, .docx, .doc, .odt, .xlsx, .xls, .pptx, .ppt, .epub, .csv, .txt, .md o imagen).".into());
+            return Err("Unsupported format in Read Document (use .pdf, .docx, .doc, .odt, .xlsx, .xls, .pptx, .ppt, .epub, .csv, .txt, .md or an image).".into());
         }
         if renders_pages(node) {
             let out_dir = ctx.render_template(

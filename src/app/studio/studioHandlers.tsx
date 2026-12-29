@@ -266,7 +266,7 @@ export function useStudioHandlers(prev: StudioCore) {
         run_id: "local",
         outcome: "failed",
         total_iterations: 0,
-        summary: "Backend Tauri no disponible en modo navegador.",
+        summary: tr(locale, "The Tauri backend is not available in browser mode."),
       });
     }
   };

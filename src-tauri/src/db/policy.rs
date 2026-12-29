@@ -22,7 +22,7 @@ impl Engine {
             "oracle" => Ok(Self::Oracle),
             "mssql" | "sqlserver" | "sql_server" => Ok(Self::Mssql),
             other => Err(format!(
-                "Motor '{other}' no soportado (sqlite, postgres, mysql, oracle o mssql)."
+                "Unsupported engine '{other}' (sqlite, postgres, mysql, oracle or mssql)."
             )),
         }
     }

@@ -78,7 +78,7 @@ pub(super) async fn run_database_node(
                             result.rows.len(),
                             result
                                 .affected_rows
-                                .map(|n| format!(", {n} afectada(s)"))
+                                .map(|n| format!(", {n} affected"))
                                 .unwrap_or_default(),
                             if result.truncated { " (truncated)" } else { "" },
                             started.elapsed().as_millis()

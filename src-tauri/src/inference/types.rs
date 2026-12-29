@@ -137,7 +137,7 @@ pub(super) fn read_image_attachment(path: &str) -> Result<(&'static str, Vec<u8>
         "image/gif"
     } else {
         return Err(format!(
-            "Formato de imagen incompatible en {path}. Usa PNG, JPEG, WebP o GIF."
+            "Unsupported image format in {path}. Use PNG, JPEG, WebP or GIF."
         ));
     };
     Ok((mime, bytes))

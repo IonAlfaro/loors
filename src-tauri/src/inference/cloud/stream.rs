@@ -381,7 +381,7 @@ pub async fn embed_texts_cloud(
         return Err("The ChatGPT plan cannot be used for embeddings; choose an embeddings model from another provider.".into());
     }
     if provider.kind == "anthropic" {
-        return Err("Anthropic no expone un endpoint /embeddings; usa OpenAI, Gemini, Mistral, Ollama, LM Studio u otro proveedor compatible.".into());
+        return Err("Anthropic has no /embeddings endpoint; use OpenAI, Gemini, Mistral, Ollama, LM Studio or another compatible provider.".into());
     }
 
     let base_url = provider.base_url.trim().trim_end_matches('/').to_string();

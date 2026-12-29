@@ -210,6 +210,7 @@ export const studio = {
   "Test now": "Probar ahora",
   "The server will run v{version} instead of v{activeVersion}.":
     "El servidor pasará a ejecutar la v{version} en lugar de la v{activeVersion}.",
+  "The Tauri backend is not available in browser mode.": "El backend de Tauri no está disponible en modo navegador.",
   "The trigger of \"{workflowName}\" is not receiving anything: {reason}":
     "El disparador de «{workflowName}» no recibe nada: {reason}",
   "The workflow \"{name}\" is malformed and was not loaded: {reason}":

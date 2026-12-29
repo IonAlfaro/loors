@@ -270,7 +270,7 @@ pub(super) fn ocr_pdf_page(
 /// (Windows.Media.Ocr WinRT on Windows, Vision framework on macOS).
 pub fn ocr_image_file(image_path: &Path) -> Result<String, String> {
     if crate::tools::commands::isolated_tools_required() {
-        return Err("OCR externo deshabilitado en modo aislado.".into());
+        return Err("External OCR is disabled in isolated mode.".into());
     }
     let canon = image_path
         .canonicalize()

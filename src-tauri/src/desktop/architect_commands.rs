@@ -76,7 +76,7 @@ pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String
                 "--file-selection",
                 "--multiple",
                 "--separator=\n",
-                "--title=Adjuntar archivos",
+                "--title=Attach files",
             ])
             .output()
             .await
