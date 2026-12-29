@@ -352,22 +352,9 @@ impl TriggerManager {
             let slot = runtime.endpoint.lock().ok()?;
             slot.clone()?
         };
-        // Both services accept their classic path; the router always uses the first.
-        let path = if self.trigger_type_of(service_id).as_deref() == Some("email_webhook") {
-            "/email"
-        } else {
-            "/trigger"
-        };
-        let (status, body) = endpoint(TriggerHttpRequest::from_parsed(req, path)).await;
+        // The path every webhook-style service accepts.
+        let (status, body) = endpoint(TriggerHttpRequest::from_parsed(req, "/trigger")).await;
         Some(crate::gateway::Reply::json(status, &body))
-    }
-
-    pub(super) fn trigger_type_of(&self, service_id: &str) -> Option<String> {
-        self.services
-            .lock()
-            .ok()?
-            .get(service_id)
-            .map(|s| s.trigger_type.clone())
     }
 
     pub fn stop_service(&self, service_id: &str) -> bool {

@@ -86,11 +86,12 @@ impl RunStore {
         Ok(())
     }
 
-    /// The service was busy and its policy drops events: keep the record, but do not retry it.
+    /// The service was busy and its policy drops events: keep the record, but do not retry it. Its
+    /// key is let go, so the sender, who was told it did not run, may send it again.
     pub fn trigger_event_skipped(&self, id: &str, reason: &str) -> Result<(), String> {
         let conn = open_rw(&self.path)?;
         conn.execute(
-            "UPDATE trigger_events SET status = 'skipped', owner_pid = 0, last_error = ?2, finished_ms = ?3 WHERE id = ?1 AND status = 'dispatching'",
+            "UPDATE trigger_events SET status = 'skipped', owner_pid = 0, idempotency_key = NULL, last_error = ?2, finished_ms = ?3 WHERE id = ?1 AND status = 'dispatching'",
             params![id, clip(reason), now_ms() as i64],
         )
         .map_err(db_err)?;

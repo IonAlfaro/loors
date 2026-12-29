@@ -456,18 +456,33 @@ pub async fn fetch_imap_messages(
         uids = uids[uids.len() - limit..].to_vec();
     }
 
-    let fetch_item = if mark_seen { "BODY[]" } else { "BODY.PEEK[]" };
     let last_uid = uids.last().copied();
     let mut results = Vec::new();
     for uid in uids {
+        // Read without marking: only what is accepted is marked as read, further down.
         let tag = next_tag();
-        send_imap_command(
-            reader.get_mut(),
-            &tag,
-            &format!("UID FETCH {uid} ({fetch_item})"),
-        )
-        .await?;
-        let (_, literals) = read_imap_tagged_response(&mut reader, &tag).await?;
+        let fetched = async {
+            let command = format!("UID FETCH {uid} (BODY.PEEK[])");
+            send_imap_command(reader.get_mut(), &tag, &command).await?;
+            read_imap_tagged_response(&mut reader, &tag).await
+        }
+        .await;
+        let literals = match fetched {
+            Ok((_, literals)) => literals,
+            Err(reason) => {
+                // One message that cannot be read (too large, for example) must not hold back
+                // the others: the next poll goes on after it. The connection is no longer usable.
+                let Some(cursor) = poll_cursor else {
+                    return Err(reason);
+                };
+                *cursor = uid;
+                if results.is_empty() {
+                    return Err(format!("message {uid} could not be read: {reason}"));
+                }
+                eprintln!("[email] message {uid} could not be read: {reason}");
+                return Ok(results);
+            }
+        };
         if let Some(raw_bytes) = literals.into_iter().next() {
             let msg_dir = attachment_dir.join(format!("uid_{uid}"));
             let headers = parse_headers(split_headers_and_body(&raw_bytes).0);
@@ -481,6 +496,18 @@ pub async fn fetch_imap_messages(
             let mut parsed = parse_rfc5322_email(&raw_bytes, &msg_dir, workspace_root)?;
             parsed.uid = Some(uid);
             results.push(parsed);
+            if mark_seen {
+                let tag = next_tag();
+                let command = format!("UID STORE {uid} +FLAGS.SILENT (\\Seen)");
+                let marked = async {
+                    send_imap_command(reader.get_mut(), &tag, &command).await?;
+                    read_imap_tagged_response(&mut reader, &tag).await
+                }
+                .await;
+                if let Err(reason) = marked {
+                    eprintln!("[email] message {uid} could not be marked as read: {reason}");
+                }
+            }
         }
     }
 

@@ -270,3 +270,130 @@ async fn loopback_smtp_send_roundtrip() {
     assert!(res.contains("250"));
     server.await.unwrap();
 }
+
+#[test]
+fn text_is_read_in_the_character_set_it_was_written_in() {
+    let ws = tempfile::tempdir().unwrap();
+    let read = |raw: &[u8]| parse_rfc5322_email(raw, &ws.path().join("in"), ws.path()).unwrap();
+
+    let latin = read(
+        b"Subject: =?ISO-8859-1?Q?Reclamaci=F3n_a=F1o?=\r\nContent-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nEl env=EDo no lleg=F3",
+    );
+    assert_eq!(latin.subject, "Reclamación año");
+    assert_eq!(latin.body, "El envío no llegó");
+    // No character set announced.
+    assert_eq!(read(b"Subject: x\r\n\r\nma\xf1ana").body, "mañana");
+    assert_eq!(read("Subject: x\r\n\r\nmañana".as_bytes()).body, "mañana");
+    // A long subject comes in pieces.
+    assert_eq!(
+        decode_rfc2047("Re: =?UTF-8?Q?pre?=\r\n =?UTF-8?Q?supuesto?= final"),
+        "Re: presupuesto final"
+    );
+
+    let attached = read(
+        b"Content-Type: application/pdf\r\nContent-Disposition: attachment; filename*=UTF-8''informe%20final.pdf\r\n\r\n%PDF",
+    );
+    assert_eq!(attached.attachments, vec!["in/informe_final.pdf"]);
+}
+
+#[test]
+fn an_outgoing_email_has_a_date_and_encodes_the_names() {
+    let raw = build_rfc5322_email(&OutboundEmail {
+        from: "José Núñez <jose@empresa.local>".into(),
+        to: vec!["Ana <ana@test.local>".into()],
+        cc: vec![],
+        subject: "x".into(),
+        body: "y".into(),
+        html: false,
+        in_reply_to: None,
+        attachment_paths: vec![],
+    })
+    .unwrap();
+    let raw = String::from_utf8(raw).unwrap();
+    assert!(raw.is_ascii() && raw.starts_with("Date: "), "{raw}");
+    let from = raw.lines().find(|l| l.starts_with("From: ")).unwrap();
+    assert_eq!(
+        decode_rfc2047(from),
+        "From: José Núñez <jose@empresa.local>"
+    );
+    assert!(raw.contains("To: Ana <ana@test.local>\r\n"));
+}
+
+/// A mailbox with three messages: 1 from a stranger, 2 too large to read, 3 from Ana.
+async fn small_mailbox() -> (ImapConfig, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let _ = sock.write_all(b"* OK ready\r\n").await;
+            let mut reader = BufReader::new(sock);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.is_ok_and(|n| n > 0) {
+                let command = line.trim_end().to_string();
+                line.clear();
+                log.lock().unwrap().push(command.clone());
+                let tag = command.split_whitespace().next().unwrap().to_string();
+                let body = |uid: u8, from: &str| {
+                    let mail = format!("From: {from}\r\nMessage-ID: <{uid}@t>\r\n\r\nhi");
+                    format!("* 1 FETCH (BODY[] {{{}}}\r\n{mail})\r\n", mail.len())
+                };
+                let answer = if command.contains("SEARCH") {
+                    "* SEARCH 1 2 3\r\n".to_string()
+                } else if command.contains("FETCH 1 ") {
+                    body(1, "stranger@x.test")
+                } else if command.contains("FETCH 2 ") {
+                    "* 1 FETCH (BODY[] {99999999}\r\n".to_string()
+                } else if command.contains("FETCH 3 ") {
+                    body(3, "ana@test.local")
+                } else {
+                    String::new()
+                };
+                let _ = reader
+                    .get_mut()
+                    .write_all(format!("{answer}{tag} OK done\r\n").as_bytes())
+                    .await;
+            }
+        }
+    });
+    let cfg = ImapConfig {
+        host: "127.0.0.1".into(),
+        port,
+        tls: false,
+        username: "me".into(),
+        password: "secret".into(),
+        connection: String::new(),
+    };
+    (cfg, seen)
+}
+
+#[tokio::test]
+async fn a_message_that_cannot_be_read_does_not_hold_back_the_next_and_strangers_stay_unread() {
+    let (cfg, seen) = small_mailbox().await;
+    let ws = tempfile::tempdir().unwrap();
+    let mut cursor = 0;
+    let mut poll = async || {
+        fetch_imap_messages(
+            &cfg,
+            "INBOX",
+            "UNSEEN",
+            25,
+            true,
+            &ws.path().join("in"),
+            ws.path(),
+            Some(&mut cursor),
+            |from, _| from.contains("ana@"),
+        )
+        .await
+    };
+    assert!(poll().await.unwrap_err().contains("message 2"));
+    let found = poll().await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].from, "ana@test.local");
+    let seen = seen.lock().unwrap();
+    let marked: Vec<_> = seen.iter().filter(|c| c.contains("STORE")).collect();
+    assert_eq!(marked.len(), 1, "{seen:?}");
+    assert!(marked[0].ends_with("UID STORE 3 +FLAGS.SILENT (\\Seen)"));
+    assert!(!seen.iter().any(|c| c.contains("(BODY[])")));
+}

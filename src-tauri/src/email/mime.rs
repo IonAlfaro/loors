@@ -215,6 +215,23 @@ pub(super) fn encode_rfc2047_if_needed(text: &str) -> String {
     }
 }
 
+/// An address as it goes in a header: the name in it is encoded when it is not plain ASCII.
+fn encode_address(raw: &str) -> String {
+    let raw = raw.trim();
+    match raw.rfind('<') {
+        Some(at) if !raw.is_ascii() => {
+            let name = raw[..at].trim().trim_matches('"');
+            format!("{} {}", encode_rfc2047_if_needed(name), &raw[at..])
+        }
+        _ => raw.to_string(),
+    }
+}
+
+fn encode_address_list(addresses: &[String]) -> String {
+    let encoded: Vec<String> = addresses.iter().map(|a| encode_address(a)).collect();
+    encoded.join(", ")
+}
+
 pub fn build_rfc5322_email(email: &OutboundEmail) -> Result<Vec<u8>, String> {
     validate_no_crlf(&email.from, "From")?;
     validate_no_crlf(&email.subject, "Subject")?;
@@ -233,10 +250,15 @@ pub fn build_rfc5322_email(email: &OutboundEmail) -> Result<Vec<u8>, String> {
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let msg_id = format!("<loors.{now}.{}@loors.local>", hex::encode(random));
     let mut out = String::new();
-    out.push_str(&format!("From: {}\r\n", email.from.trim()));
-    out.push_str(&format!("To: {}\r\n", email.to.join(", ")));
+    if let Ok(date) =
+        jiff::fmt::rfc2822::DateTimePrinter::new().timestamp_to_string(&jiff::Timestamp::now())
+    {
+        out.push_str(&format!("Date: {date}\r\n"));
+    }
+    out.push_str(&format!("From: {}\r\n", encode_address(&email.from)));
+    out.push_str(&format!("To: {}\r\n", encode_address_list(&email.to)));
     if !email.cc.is_empty() {
-        out.push_str(&format!("Cc: {}\r\n", email.cc.join(", ")));
+        out.push_str(&format!("Cc: {}\r\n", encode_address_list(&email.cc)));
     }
     out.push_str(&format!(
         "Subject: {}\r\n",
@@ -382,11 +404,27 @@ pub(super) fn decode_quoted_printable(input: &[u8], underscore_as_space: bool) -
     out
 }
 
+/// Text in the character set it says it is in. Without a known one it is read as UTF-8 or, when it
+/// is not valid UTF-8, as Windows-1252, which is what older mail programs send unannounced.
+fn decode_charset(bytes: &[u8], charset: Option<&str>) -> String {
+    let named = charset.and_then(|name| encoding_rs::Encoding::for_label(name.trim().as_bytes()));
+    let encoding = named.unwrap_or_else(|| match std::str::from_utf8(bytes) {
+        Ok(_) => encoding_rs::UTF_8,
+        Err(_) => encoding_rs::WINDOWS_1252,
+    });
+    encoding.decode(bytes).0.into_owned()
+}
+
 pub fn decode_rfc2047(input: &str) -> String {
     let mut out = String::new();
     let mut rest = input;
+    let mut after_encoded = false;
     while let Some(start) = rest.find("=?") {
-        out.push_str(&rest[..start]);
+        // Space between two encoded words is only there to split a long text.
+        if !(after_encoded && rest[..start].trim().is_empty()) {
+            out.push_str(&rest[..start]);
+        }
+        after_encoded = false;
         let after_prefix = &rest[start + 2..];
         let Some(q1) = after_prefix.find('?') else {
             out.push_str("=?");
@@ -399,6 +437,8 @@ pub fn decode_rfc2047(input: &str) -> String {
             rest = after_prefix;
             continue;
         };
+        // The charset may carry a language: `utf-8*es`.
+        let charset = after_prefix[..q1].split('*').next();
         let encoding = &after_charset[..q2];
         let after_enc = &after_charset[q2 + 1..];
         let Some(end) = after_enc.find("?=") else {
@@ -409,20 +449,40 @@ pub fn decode_rfc2047(input: &str) -> String {
         let payload = &after_enc[..end];
         if encoding.eq_ignore_ascii_case("B") {
             if let Ok(bytes) = BASE64.decode(payload.as_bytes()) {
-                out.push_str(&String::from_utf8_lossy(&bytes));
+                out.push_str(&decode_charset(&bytes, charset));
             } else {
                 out.push_str(payload);
             }
         } else if encoding.eq_ignore_ascii_case("Q") {
             let bytes = decode_quoted_printable(payload.as_bytes(), true);
-            out.push_str(&String::from_utf8_lossy(&bytes));
+            out.push_str(&decode_charset(&bytes, charset));
         } else {
             out.push_str(payload);
         }
         rest = &after_enc[end + 2..];
+        after_encoded = true;
     }
     out.push_str(rest);
     out
+}
+
+/// A file name written as `filename*=UTF-8''informe%20a%C3%B1o.pdf` (RFC 2231).
+fn extended_param(header_val: &str, param_name: &str) -> Option<String> {
+    let value = extract_header_param(header_val, &format!("{param_name}*"))?;
+    let mut parts = value.splitn(3, '\'');
+    let (charset, _language, text) = (parts.next()?, parts.next()?, parts.next()?);
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        let escaped = (first == b'%')
+            .then(|| tail.get(..2))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        bytes.push(escaped.unwrap_or(first));
+        rest = if escaped.is_some() { &tail[2..] } else { tail };
+    }
+    Some(decode_charset(&bytes, Some(charset)))
 }
 
 pub(super) fn extract_header_param(header_val: &str, param_name: &str) -> Option<String> {
@@ -529,9 +589,11 @@ pub(super) fn walk_mime_part(
         }
     }
 
-    let filename = extract_header_param(cd, "filename")
-        .or_else(|| extract_header_param(ct, "name"))
-        .map(|f| decode_rfc2047(&f));
+    let filename = extended_param(cd, "filename").or_else(|| {
+        extract_header_param(cd, "filename")
+            .or_else(|| extract_header_param(ct, "name"))
+            .map(|f| decode_rfc2047(&f))
+    });
     let is_attachment = cd.trim().to_ascii_lowercase().starts_with("attachment")
         || (filename.is_some() && !matches!(ct_main.as_str(), "text/plain" | "text/html"));
 
@@ -548,13 +610,17 @@ pub(super) fn walk_mime_part(
         return Ok(());
     }
 
+    let charset = extract_header_param(ct, "charset");
     if ct_main == "text/html" {
-        let html = String::from_utf8_lossy(&decoded);
+        let html = decode_charset(&decoded, charset.as_deref());
         acc.html_parts
             .push(crate::tools::docs::html_to_clean_markdown(&html));
     } else if ct_main.starts_with("text/") {
-        acc.plain_parts
-            .push(String::from_utf8_lossy(&decoded).trim().to_string());
+        acc.plain_parts.push(
+            decode_charset(&decoded, charset.as_deref())
+                .trim()
+                .to_string(),
+        );
     }
     Ok(())
 }

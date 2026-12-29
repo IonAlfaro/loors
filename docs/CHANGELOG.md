@@ -30,6 +30,14 @@ All notable changes to **Loors** are documented in this file.
 - A message to the agent that could not be sent goes back to the composer together with what you typed meanwhile. It used to be lost if you had already started another one.
 - When the web panel loses its connection for a moment, a permission or a question the agent asked for meanwhile still appears. The agent used to wait for an answer nobody could give.
 - The notice of a finished background task no longer ends up in the composer when it cannot be delivered: it waits in the queue. Pressing Enter twice while the conversation is being saved sends the message once.
+- Emails in ISO-8859-1, Windows-1252 and other character sets keep their accents, long subjects no longer get spaces in the middle, and attachments keep their name when it is written in the newer form.
+- An email in the mailbox that cannot be read, such as a very large one, no longer stops the ones after it from arriving.
+- With **Mark fetched emails as read**, the email trigger marks only the messages it accepts. It also marked those of senders outside the allowed list.
+- Emails that are sent carry their date, and accents in the names of the sender and recipients are written so that every mail server understands them.
+- The Slack trigger reconnects after the computer sleeps or changes network. It could stay connected to nothing, without receiving messages or saying so.
+- A webhook refused because the workflow was busy can be sent again with the same `Idempotency-Key`. It was taken for a duplicate and never ran.
+- A scheduled workflow runs on time after the computer has been suspended or its clock has changed.
+- A Telegram message that could not be handed to the workflow is asked for again instead of being lost.
 - An argument of an MCP server can have spaces in it, such as a folder: write it in double quotes.
 - The notices after loading the models of a provider or saving the providers follow the language chosen.
 - Two identical trigger events that arrive at the same time run the workflow once.
