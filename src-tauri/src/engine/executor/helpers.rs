@@ -1,5 +1,17 @@
 use super::*;
 
+/// What a run inside another one (a branch, a sub-workflow) passes on to it: its log and the
+/// whole life of its human gates, but not its own steps or its end.
+pub(super) fn concerns_the_parent(event: &EngineEvent) -> bool {
+    matches!(
+        event,
+        EngineEvent::NodeLog { .. }
+            | EngineEvent::HumanGateWaiting { .. }
+            | EngineEvent::HumanGateSla { .. }
+            | EngineEvent::HumanGateResolved { .. }
+    )
+}
+
 pub(super) fn judge_unavailable(reason: &str) -> NodeStepOutcome {
     NodeStepOutcome::Finish(
         RunOutcomeKind::Failed,

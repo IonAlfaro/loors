@@ -417,9 +417,10 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
             "user",
             "You have reached the tool-step limit. Do NOT emit <tool_call> tags or try to call functions; answer directly in clean Markdown summarising your concrete findings.",
         ));
+        let fitted = self.fit_to_context(&mut messages, &[], port.is_some());
         let request = ChatRequest {
             max_tokens: self.model.max_tokens(),
-            ..self.model.request(self.node, messages)
+            ..self.model.request(self.node, fitted)
         };
         final_synthesis(
             request,

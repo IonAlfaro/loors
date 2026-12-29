@@ -11,6 +11,18 @@ const CLOUD_CONTEXT_SIZE: u32 = 128_000;
 /// How a cancelled model call reports itself.
 pub(super) const MODEL_CANCELLED: &str = "__CANCELLED__";
 
+/// How a step that needs a decision ends when its model gave none: cancelled if the run was
+/// stopped, also while the model was loading.
+pub(super) fn no_decision(err: &str, step: &str) -> NodeStepOutcome {
+    if err == MODEL_CANCELLED {
+        return NodeStepOutcome::Finish(
+            RunOutcomeKind::Cancelled,
+            format!("Run stopped during {step}."),
+        );
+    }
+    judge_unavailable(err)
+}
+
 pub(super) enum MissingModel {
     NotConnected,
     NoRuntime,
@@ -191,5 +203,24 @@ impl<'a> ConnectedModel<'a> {
             }
             None => chat_stream_cloud(&self.path, request, Some(cancel), on_token).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decision_stopped_while_the_model_loads_is_cancelled_not_failed() {
+        let ends = |err: &str| match no_decision(err, "LLM Judge") {
+            NodeStepOutcome::Finish(outcome, summary) => (outcome, summary),
+            _ => panic!("it must end the run"),
+        };
+        let (outcome, summary) = ends(MODEL_CANCELLED);
+        assert!(matches!(outcome, RunOutcomeKind::Cancelled));
+        assert_eq!(summary, "Run stopped during LLM Judge.");
+        let (outcome, summary) = ends("no memory left");
+        assert!(matches!(outcome, RunOutcomeKind::Failed));
+        assert!(summary.contains("no memory left"));
     }
 }

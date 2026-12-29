@@ -77,11 +77,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     );
     let sub_emit = emit.clone();
     let sub_emitter: EventEmitter = Arc::new(move |ev| {
-        // Forward logs and human gates from sub-workflow, keep parent run lifecycle clean
-        if matches!(
-            ev,
-            EngineEvent::NodeLog { .. } | EngineEvent::HumanGateWaiting { .. }
-        ) {
+        if concerns_the_parent(&ev) {
             sub_emit(ev);
         }
     });

@@ -3,9 +3,13 @@
 use super::git_changes::{graph, node, run};
 use super::*;
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MODEL: &str = "cloud::made-up::m";
+
+/// The providers file is one for the whole process: one made-up model at a time.
+static ONE_MODEL: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Default::default);
 
 fn says(text: &str, finish: &str) -> Value {
     json!({"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}]})
@@ -20,6 +24,7 @@ fn reads(path: &str) -> Value {
 
 /// Sets up a provider that gives these answers in order. Returns the requests it received.
 async fn made_up_model(answers: Vec<Value>) -> tokio::task::JoinHandle<Vec<Value>> {
+    let turn = ONE_MODEL.clone().lock_owned().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = json!([{
         "id": "made-up", "name": "Made up", "kind": "openai_compat", "apiKey": "",
@@ -30,6 +35,7 @@ async fn made_up_model(answers: Vec<Value>) -> tokio::task::JoinHandle<Vec<Value
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("providers.json"), provider.to_string()).unwrap();
     tokio::spawn(async move {
+        let _turn = turn;
         let mut requests = Vec::new();
         for answer in answers {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -69,8 +75,13 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Value {
 
 /// Runs one step wired to the model, and returns what it left for the next ones.
 async fn run_step(kind: &str, port: &str, config: Value) -> String {
+    let model = json!({"modelPath": MODEL});
+    run_step_with(model, "the secret is 42\n", kind, port, config).await
+}
+
+async fn run_step_with(model: Value, notes: &str, kind: &str, port: &str, config: Value) -> String {
     let ws = tempfile::tempdir().unwrap();
-    std::fs::write(ws.path().join("notes.txt"), "the secret is 42\n").unwrap();
+    std::fs::write(ws.path().join("notes.txt"), notes).unwrap();
     let mut graph = graph(
         vec![
             node(
@@ -78,7 +89,7 @@ async fn run_step(kind: &str, port: &str, config: Value) -> String {
                 "task_input",
                 json!({"workspace": ws.path(), "prompt": "go"}),
             ),
-            node("model", "local_model", json!({"modelPath": MODEL})),
+            node("model", "local_model", model),
             node("step", kind, config),
             node(
                 "keep",
@@ -184,4 +195,20 @@ async fn a_judge_sends_the_run_through_its_verdict() {
     let requests = model.await.unwrap();
     let system = requests[0]["messages"][0]["content"].as_str().unwrap();
     assert!(system.starts_with("Has tests"), "{system}");
+}
+
+#[tokio::test]
+async fn an_agent_out_of_steps_shortens_what_does_not_fit_before_summing_up() {
+    let model = made_up_model(vec![reads("notes.txt"), says("Summary.", "stop")]).await;
+    let wired = json!({"modelPath": MODEL, "contextSize": 2000});
+    let config = json!({"tools": ["read_file"], "maxSteps": 1});
+    let notes = "a long line of notes\n".repeat(600);
+    let output = run_step_with(wired, &notes, "agent", "exec", config).await;
+    assert_eq!(output.trim(), "Summary.");
+    let requests = model.await.unwrap();
+    let messages = requests[1]["messages"].as_array().unwrap();
+    let result = messages.iter().find(|m| m["role"] == "tool").unwrap();
+    let text = result["content"].as_str().unwrap();
+    assert!(text.contains("[tool output compacted]"), "{}", text.len());
+    assert!(last_message(&requests[1]).1.contains("tool-step limit"));
 }
