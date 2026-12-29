@@ -68,7 +68,7 @@ pub(super) async fn run_git(workspace: &str, args: &[&str]) -> String {
                 stdout
             }
         }
-        Err(e) => format!("git no disponible: {e}"),
+        Err(e) => format!("git is not available: {e}"),
     }
 }
 

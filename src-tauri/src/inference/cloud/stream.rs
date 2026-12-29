@@ -258,7 +258,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     let is_local_url = validate_provider_url(base_url)?;
     if api_key.is_empty() && !is_local_url {
         return Err(format!(
-            "Introduce tu API Key para '{}' antes de conectar.",
+            "Enter your API key for '{}' before connecting.",
             provider.name
         ));
     }
@@ -297,7 +297,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
     if !resp.status().is_success() {
         let status = resp.status();
         return Err(format!(
-            "Error {status} al consultar modelos de '{}'",
+            "Error {status} while listing the models of '{}'",
             provider.name
         ));
     }
@@ -381,7 +381,7 @@ pub async fn embed_texts_cloud(
         return Err("The ChatGPT plan cannot be used for embeddings; choose an embeddings model from another provider.".into());
     }
     if provider.kind == "anthropic" {
-        return Err("Anthropic no expone un endpoint /embeddings; usa OpenAI, Gemini, Mistral, Ollama, LM Studio u otro proveedor compatible.".into());
+        return Err("Anthropic has no /embeddings endpoint; use OpenAI, Gemini, Mistral, Ollama, LM Studio or another compatible provider.".into());
     }
 
     let base_url = provider.base_url.trim().trim_end_matches('/').to_string();

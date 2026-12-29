@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { VarInserter, TOOL_GROUPS, WorkspaceField } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
 import { NodeEffortField } from "../NodeEffortField";
+import { tr } from "../../../translations/translate.ts";
 
 /** Collapsible group: the prompt stays in view, the long lists fold away. */
 function Group({ title, hint, defaultOpen = false, children }: { title: string; hint?: string; defaultOpen?: boolean; children: ReactNode }) {
@@ -47,14 +48,14 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
               onChange={(next) => updateNodeConfig(node.id, { reasoningEffort: next })}
               L={L}
             />
-            <Group title={L("Tools", "Herramientas")} hint={Array.isArray(cfg.tools) ? String(cfg.tools.length) : "0"}>
+            <Group title={L("Tools")} hint={Array.isArray(cfg.tools) ? String(cfg.tools.length) : "0"}>
             <div className="field">
-              <span>{locale === "es" ? "Herramientas habilitadas" : "Enabled tools"}</span>
+              <span>{tr(locale, "Enabled tools")}</span>
               <div className="tool-groups">
                 {TOOL_GROUPS.map((group) => (
-                  <div key={group.titleEn} className="tool-group">
+                  <div key={group.title} className="tool-group">
                     <div className="tool-group-title">
-                      {locale === "es" ? group.titleEs : group.titleEn}
+                      {L(group.title)}
                     </div>
                     <div className="tool-chips">
                       {group.tools.map((tool) => {
@@ -78,9 +79,9 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             </div>
             </Group>
-            <Group title={L("Resources", "Recursos")}>
+            <Group title={L("Resources")}>
             <div className="field">
-              <span>{L("Add resources", "Añadir recursos")}</span>
+              <span>{L("Add resources")}</span>
               <div className="tool-chips">
                 <button
                   type="button"
@@ -106,16 +107,14 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             </div>
             </Group>
-            <Group title={L("Advanced", "Avanzado")}>
+            <Group title={L("Advanced")}>
             <label className="field">
               <span>
-                {locale === "es"
-                  ? "Imagen a inspeccionar (opcional, VLM)"
-                  : "Image to inspect (optional, VLM)"}
+                {tr(locale, "Image to inspect (optional, VLM)")}
               </span>
               <input
                 type="text"
-                placeholder={locale === "es" ? "Ej: .loors/screenshot.png" : "e.g. .loors/screenshot.png"}
+                placeholder={tr(locale, "e.g. .loors/screenshot.png")}
                 value={String(cfg.imagePath ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { imagePath: e.target.value })
@@ -123,7 +122,7 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>{L("Max tool steps per iteration (0 = Auto)", "Max tool steps por iteración (0 = Auto, el LLM decide)")}</span>
+              <span>{L("Max tool steps per iteration (0 = Auto)")}</span>
               <div className="u-row-6 u-items-center">
                 <input
                   type="number"
@@ -161,9 +160,9 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             </label>
             <WorkspaceField
-              label={L("Workspace override (optional, multi-project)", "Workspace override (opcional, multi-proyecto)")}
+              label={L("Workspace override (optional, multi-project)")}
               value={String(cfg.workspace ?? "")}
-              placeholder={L("Empty = inherit from Task Input", "Vacío = heredar de Task Input")}
+              placeholder={L("Empty = inherit from Task Input")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
             </Group>

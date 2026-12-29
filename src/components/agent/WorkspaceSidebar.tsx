@@ -22,11 +22,11 @@ import { type AgentSessionSummary } from "../../types/graph";
 import { normWs, displaySessionTitle, formatRelativeAge } from "./agentHelpers";
 import { useSidebarMinWidth } from "./useAgentWorkspaceLayout";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+import { tr } from "../../translations/translate.ts";
 
 export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const { locale, t, sidebarWidth, setSidebarWidth, projects, collapsedProjects, setCollapsedProjects, confirmRemoveProj, setConfirmRemoveProj, session, runningSessionIds, chatMenuId, setChatMenuId, renamingId, setRenamingId, renamingDraft, setRenamingDraft, sidebarOpen, handleNewSession, handleSelectSession, handleRecoverSession, handleDeleteSession, handleTogglePinSession, handleStartRenameSession, handleCommitRenameSession, handleAddProject, handleRemoveProject, projectLabels, sidebarSessions, orphanSessions } = ctx;
   const contextMenu = useContextMenu();
-  const es = locale === "es";
   // Same actions as the row's "…" menu, reachable with a right click.
   const chatMenuItems = (s: AgentSessionSummary): ContextMenuItem[] => {
     const isLive = runningSessionIds.includes(s.id);
@@ -34,32 +34,32 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
     if (s.recoveryAvailable) {
       items.push({
         id: "recover", icon: <RefreshCw size={14} />, onSelect: () => void handleRecoverSession(s.id),
-        label: es ? "Recuperar copia como conversación nueva" : "Recover backup as new conversation",
+        label: tr(locale, "Recover backup as new conversation"),
       });
     }
     items.push(
       {
         id: "pin", disabled: isLive, icon: s.pinned ? <PinOff size={14} /> : <Pin size={14} />,
-        label: s.pinned ? (es ? "Desfijar" : "Unpin") : (es ? "Fijar" : "Pin"),
+        label: s.pinned ? (tr(locale, "Unpin")) : (tr(locale, "Pin")),
         onSelect: () => void handleTogglePinSession(s.id),
       },
-      { id: "rename", disabled: isLive, icon: <Pencil size={14} />, label: es ? "Renombrar" : "Rename", onSelect: () => handleStartRenameSession(s) },
+      { id: "rename", disabled: isLive, icon: <Pencil size={14} />, label: tr(locale, "Rename"), onSelect: () => handleStartRenameSession(s) },
       {
         id: "delete", disabled: isLive, danger: true, separatorBefore: true, icon: <Trash2 size={14} />,
-        label: es ? "Eliminar" : "Delete",
+        label: tr(locale, "Delete"),
         onSelect: () => void handleDeleteSession({ stopPropagation() {} } as React.MouseEvent, s.id),
       },
     );
     return items;
   };
   const projectMenuItems = (projPath: string, projName: string): ContextMenuItem[] => [
-    { id: "new", icon: <Plus size={14} />, label: es ? `Nueva conversación en ${projName}` : `New conversation in ${projName}`, onSelect: () => handleNewSession(projPath) },
+    { id: "new", icon: <Plus size={14} />, label: tr(locale, "New conversation in {projName}", { projName }), onSelect: () => handleNewSession(projPath) },
     {
-      id: "copy", icon: <Copy size={14} />, label: es ? "Copiar ruta" : "Copy path",
+      id: "copy", icon: <Copy size={14} />, label: tr(locale, "Copy path"),
       onSelect: () => void navigator.clipboard?.writeText(projPath).catch(() => undefined),
     },
     // Removing a project also deletes its conversations: this only arms the inline confirmation.
-    { id: "remove", danger: true, separatorBefore: true, icon: <Trash2 size={14} />, label: es ? "Quitar proyecto…" : "Remove project…", onSelect: () => setConfirmRemoveProj(projPath) },
+    { id: "remove", danger: true, separatorBefore: true, icon: <Trash2 size={14} />, label: tr(locale, "Remove project…"), onSelect: () => setConfirmRemoveProj(projPath) },
   ];
   const { labelRef, minWidth } = useSidebarMinWidth(sidebarOpen);
   const width = Math.max(sidebarWidth, minWidth);
@@ -137,7 +137,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                         <button
                           type="button"
                           className="chat-more-btn icon-btn"
-                          title={locale === "es" ? "Opciones" : "Options"}
+                          title={tr(locale, "Options")}
                           onClick={(e) => {
                             e.stopPropagation();
                             setChatMenuId(isMenuOpen ? null : s.id);
@@ -154,7 +154,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                           {s.recoveryAvailable && (
                               <button type="button" className="chat-row-menu-item" onClick={() => void handleRecoverSession(s.id)}>
                                 <RefreshCw size={12} />
-                                <span>{locale === "es" ? "Recuperar copia como conversación nueva" : "Recover backup as new conversation"}</span>
+                                <span>{tr(locale, "Recover backup as new conversation")}</span>
                               </button>
                             )}
                           <button
@@ -165,8 +165,8 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                             {s.pinned ? <PinOff size={12} /> : <Pin size={12} />}
                             <span>
                               {s.pinned
-                                ? locale === "es" ? "Desfijar" : "Unpin"
-                                : locale === "es" ? "Fijar" : "Pin"}
+                                ? tr(locale, "Unpin")
+                                : tr(locale, "Pin")}
                             </span>
                           </button>
                           <button
@@ -175,7 +175,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                             disabled={isLive} onClick={() => handleStartRenameSession(s)}
                           >
                             <Pencil size={12} />
-                            <span>{locale === "es" ? "Renombrar" : "Rename"}</span>
+                            <span>{tr(locale, "Rename")}</span>
                           </button>
                           <button
                             type="button"
@@ -187,7 +187,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                             }}
                           >
                             <Trash2 size={12} />
-                            <span>{locale === "es" ? "Eliminar" : "Delete"}</span>
+                            <span>{tr(locale, "Delete")}</span>
                           </button>
                         </div>
                       )}
@@ -199,13 +199,13 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
 
             <div className="projects-section-bar">
               <span className="projects-title">
-                {locale === "es" ? "Proyectos" : "Projects"}
+                {tr(locale, "Projects")}
               </span>
               <button
                 type="button"
                 className="icon-btn"
-                title={locale === "es" ? "Añadir carpeta de proyecto" : "Add project folder"}
-                aria-label={locale === "es" ? "Añadir carpeta de proyecto" : "Add project folder"}
+                title={tr(locale, "Add project folder")}
+                aria-label={tr(locale, "Add project folder")}
                 onClick={() => void handleAddProject()}
               >
                 <FolderPlus size={14} />
@@ -243,7 +243,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                           id: session.id,
                           title:
                             session.title ||
-                            (locale === "es" ? "Nueva sesión" : "New session"),
+                            (tr(locale, "New session")),
                           workspace: projPath,
                           updatedAt: session.updatedAt,
                           messageCount: session.messages.length,
@@ -280,8 +280,8 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                         <button
                           type="button"
                           className="icon-btn"
-                          title={locale === "es" ? `Nueva conversación en ${projName}` : `New conversation in ${projName}`}
-                          aria-label={locale === "es" ? `Nueva conversación en ${projName}` : `New conversation in ${projName}`}
+                          title={tr(locale, "New conversation in {projName}", { projName })}
+                          aria-label={tr(locale, "New conversation in {projName}", { projName })}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleNewSession(projPath);
@@ -295,9 +295,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                               type="button"
                               className="icon-btn danger-hover u-danger"
                               title={
-                                locale === "es"
-                                  ? "Confirmar: quitar proyecto y borrar sus conversaciones (no borra archivos en disco)"
-                                  : "Confirm: remove project and delete its conversations (disk files are kept)"
+                                tr(locale, "Confirm: remove project and delete its conversations (disk files are kept)")
                               }
                               onClick={(e) => handleRemoveProject(e, projPath)}
                             >
@@ -306,7 +304,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                             <button
                               type="button"
                               className="icon-btn"
-                              title={locale === "es" ? "Cancelar" : "Cancel"}
+                              title={tr(locale, "Cancel")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setConfirmRemoveProj(null);
@@ -320,9 +318,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                             type="button"
                             className="icon-btn danger-hover"
                             title={
-                              locale === "es"
-                                ? "Quitar proyecto y sus conversaciones"
-                                : "Remove project and its conversations"
+                              tr(locale, "Remove project and its conversations")
                             }
                             onClick={(e) => {
                               e.stopPropagation();
@@ -343,9 +339,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                             className="project-empty-chats"
                             onClick={() => handleNewSession(projPath)}
                           >
-                            {locale === "es"
-                              ? "Sin conversaciones aún"
-                              : "No conversations yet"}
+                            {tr(locale, "No conversations yet")}
                           </button>
                         ) : (
                           chatList.map((s) => {
@@ -401,7 +395,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                                   <button
                                     type="button"
                                     className="chat-more-btn icon-btn"
-                                    title={locale === "es" ? "Opciones" : "Options"}
+                                    title={tr(locale, "Options")}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       setChatMenuId(isMenuOpen ? null : s.id);
@@ -418,7 +412,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                                     {s.recoveryAvailable && (
                                         <button type="button" className="chat-row-menu-item" onClick={() => void handleRecoverSession(s.id)}>
                                           <RefreshCw size={12} />
-                                          <span>{locale === "es" ? "Recuperar copia como conversación nueva" : "Recover backup as new conversation"}</span>
+                                          <span>{tr(locale, "Recover backup as new conversation")}</span>
                                         </button>
                                       )}
                                     <button
@@ -429,8 +423,8 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                                       {s.pinned ? <PinOff size={12} /> : <Pin size={12} />}
                                       <span>
                                         {s.pinned
-                                          ? locale === "es" ? "Desfijar" : "Unpin"
-                                          : locale === "es" ? "Fijar" : "Pin"}
+                                          ? tr(locale, "Unpin")
+                                          : tr(locale, "Pin")}
                                       </span>
                                     </button>
                                     <button
@@ -439,7 +433,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                                       disabled={isLive} onClick={() => handleStartRenameSession(s)}
                                     >
                                       <Pencil size={12} />
-                                      <span>{locale === "es" ? "Renombrar" : "Rename"}</span>
+                                      <span>{tr(locale, "Rename")}</span>
                                     </button>
                                     {isSaved && (
                                       <button
@@ -452,7 +446,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                                         }}
                                       >
                                         <Trash2 size={12} />
-                                        <span>{locale === "es" ? "Eliminar" : "Delete"}</span>
+                                        <span>{tr(locale, "Delete")}</span>
                                       </button>
                                     )}
                                   </div>
@@ -470,7 +464,7 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
           </div>
           </aside>
           <PanelResizer
-            label={locale === "es" ? "Ajustar panel izquierdo" : "Resize left panel"}
+            label={tr(locale, "Resize left panel")}
             side="left"
             width={width}
             min={minWidth}

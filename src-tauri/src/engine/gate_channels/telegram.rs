@@ -86,7 +86,7 @@ pub fn build_message(
         message.trim()
     );
     if let Some(d) = diff.map(str::trim).filter(|d| !d.is_empty()) {
-        out.push_str("\n\n--- Vista previa ---\n");
+        out.push_str("\n\n--- Preview ---\n");
         out.push_str(&truncate_chars(d, DIFF_PREVIEW_CHARS));
     }
     truncate_chars(&out, TELEGRAM_MAX_CHARS)
@@ -367,9 +367,9 @@ pub(super) async fn poll_loop(token: String) {
             if resolve_slot(&slot, &request_id, &reply, "telegram", &who) {
                 forget(&token, &reply.code);
                 let ack = if reply.approved {
-                    format!("✅ Aprobado ({})", reply.code)
+                    format!("✅ Approved ({})", reply.code)
                 } else {
-                    format!("❌ Rechazado ({})", reply.code)
+                    format!("❌ Rejected ({})", reply.code)
                 };
                 let _ = telegram_send(&client, &token, &chat_id, &ack).await;
             }

@@ -8,6 +8,7 @@ export * from "./graph/validation.ts";
 export * from "./graph/modelMeta.ts";
 
 import type { NodeRunStatus } from "./graph/events.ts";
+import { tr, type Locale } from "../translations/translate.ts";
 export * from "./graph/events.ts";
 export * from "./graph/models.ts";
 export * from "./graph/agent.ts";
@@ -137,60 +138,56 @@ export function workflowRevision({ name, nodes, edges }: LoorsWorkflowFile): str
 }
 
 /** UI language saved by the app, for messages produced outside React components. */
-function uiSpanish(): boolean {
-  return typeof window !== "undefined" && window.localStorage?.getItem("loors_locale") === "es";
+function uiLocale(): Locale {
+  return typeof window !== "undefined" && window.localStorage?.getItem("loors_locale") === "es" ? "es" : "en";
 }
 
 export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
   const parsed: unknown = JSON.parse(raw);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(uiSpanish() ? "El workflow debe ser un objeto JSON." : "The workflow must be a JSON object.");
+    throw new Error(tr(uiLocale(), "The workflow must be a JSON object."));
   }
   const input = parsed as Record<string, unknown>;
   if (!Array.isArray(input.nodes) || !Array.isArray(input.edges)) {
-    throw new Error(uiSpanish()
-      ? "El JSON no contiene arrays válidos de 'nodes' y 'edges'."
-      : "The JSON has no valid 'nodes' and 'edges' arrays.");
+    throw new Error(tr(uiLocale(), "The JSON has no valid 'nodes' and 'edges' arrays."));
   }
   if (input.name !== undefined && typeof input.name !== "string") {
-    throw new Error(uiSpanish() ? "El nombre del workflow debe ser texto." : "Workflow name must be a string.");
+    throw new Error(tr(uiLocale(), "Workflow name must be a string."));
   }
   if (input.nodes.length > 512 || input.edges.length > 4096) {
-    throw new Error(uiSpanish() ? "El workflow supera el límite de nodos o conexiones." : "Workflow exceeds the node or connection limit.");
+    throw new Error(tr(uiLocale(), "Workflow exceeds the node or connection limit."));
   }
   const currentVersion = workflowContract.schemaVersion as 1;
   const version = input.schemaVersion === undefined ? currentVersion : input.schemaVersion;
-  const unsupportedVersion = uiSpanish()
-    ? `Versión de workflow no compatible: ${String(version)}. Esta versión de Loors admite la 1.`
-    : `Unsupported workflow version: ${String(version)}. This Loors version supports 1.`;
+  const unsupportedVersion = tr(uiLocale(), "Unsupported workflow version: {version}. This Loors version supports 1.", { version: String(version) });
   if (!Number.isInteger(version) || version !== currentVersion) throw new Error(unsupportedVersion);
 
   const knownNodes = workflowContract.nodes as Record<string, { inputs: string[]; outputs: string[]; dynamicOutputs?: string }>;
   const ids = new Set<string>();
   for (const [index, rawNode] of input.nodes.entries()) {
     if (!rawNode || typeof rawNode !== "object" || Array.isArray(rawNode)) {
-      throw new Error(uiSpanish() ? `Nodo inválido en posición ${index}.` : `Invalid node at position ${index}.`);
+      throw new Error(tr(uiLocale(), "Invalid node at position {position}.", { position: index }));
     }
     const node = rawNode as Record<string, unknown>;
     const data = node.data && typeof node.data === "object" && !Array.isArray(node.data)
       ? node.data as Record<string, unknown>
       : null;
     if (!data || typeof data.kind !== "string" || typeof data.title !== "string") {
-      throw new Error(uiSpanish() ? `El nodo #${index + 1} debe incluir tipo y título.` : `Node #${index + 1} must include a kind and title.`);
+      throw new Error(tr(uiLocale(), "Node #{position} must include a kind and title.", { position: index + 1 }));
     }
     const id = typeof node.id === "string" ? node.id : "";
     const kind = data.kind;
     const title = data.title.trim() ? data.title : id || `#${index + 1}`;
     // eslint-disable-next-line no-control-regex -- control characters are exactly what is rejected
     if (!id || id.length > 256 || /[\u0000-\u001f\u007f-\u009f]/.test(id) || ids.has(id)) {
-      throw new Error(uiSpanish() ? `Identificador inválido o duplicado en el nodo '${title}'.` : `Invalid or duplicate ID on node '${title}'.`);
+      throw new Error(tr(uiLocale(), "Invalid or duplicate ID on node '{title}'.", { title }));
     }
     ids.add(id);
     if (!knownNodes[kind]) {
-      throw new Error(uiSpanish() ? `El nodo '${title}' tiene un tipo desconocido: '${kind}'.` : `Node '${title}' has unknown type '${kind}'.`);
+      throw new Error(tr(uiLocale(), "Node '{title}' has unknown type '{kind}'.", { title, kind }));
     }
     if (data.config !== undefined && (!data.config || typeof data.config !== "object" || Array.isArray(data.config))) {
-      throw new Error(uiSpanish() ? `La configuración del nodo '${title}' debe ser un objeto.` : `Configuration for node '${title}' must be an object.`);
+      throw new Error(tr(uiLocale(), "Configuration for node '{title}' must be an object.", { title }));
     }
   }
   const configBytes = input.nodes.reduce((total, node) => {
@@ -198,7 +195,7 @@ export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
     return total + new TextEncoder().encode(JSON.stringify(data.config ?? {})).byteLength;
   }, 0);
   if (configBytes > 4 * 1024 * 1024) {
-    throw new Error(uiSpanish() ? "La configuración del workflow supera el límite de tamaño." : "Workflow configuration exceeds the size limit.");
+    throw new Error(tr(uiLocale(), "Workflow configuration exceeds the size limit."));
   }
 
   const edgeIds = new Set<string>();
@@ -206,7 +203,7 @@ export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
   const nodesById = new Map((input.nodes as Array<Record<string, unknown>>).map((node) => [String(node.id), node]));
   for (const [index, rawEdge] of input.edges.entries()) {
     if (!rawEdge || typeof rawEdge !== "object" || Array.isArray(rawEdge)) {
-      throw new Error(uiSpanish() ? `Conexión inválida en posición ${index}.` : `Invalid connection at position ${index}.`);
+      throw new Error(tr(uiLocale(), "Invalid connection at position {position}.", { position: index }));
     }
     const edge = rawEdge as Record<string, unknown>;
     const source = typeof edge.source === "string" ? edge.source : "";
@@ -214,11 +211,11 @@ export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
     const sourceNode = nodesById.get(source);
     const targetNode = nodesById.get(target);
     if (!sourceNode || !targetNode) {
-      throw new Error(uiSpanish() ? `La conexión '${String(edge.id ?? index)}' apunta a un nodo inexistente.` : `Connection '${String(edge.id ?? index)}' references a missing node.`);
+      throw new Error(tr(uiLocale(), "Connection '{id}' references a missing node.", { id: String(edge.id ?? index) }));
     }
     const edgeId = typeof edge.id === "string" ? edge.id : "";
     if (!edgeId || edgeIds.has(edgeId)) {
-      throw new Error(uiSpanish() ? `Identificador de conexión inválido o duplicado: '${edgeId}'.` : `Invalid or duplicate connection ID: '${edgeId}'.`);
+      throw new Error(tr(uiLocale(), "Invalid or duplicate connection ID: '{edgeId}'.", { edgeId }));
     }
     edgeIds.add(edgeId);
     const sourceData = sourceNode.data as Record<string, unknown>;
@@ -228,7 +225,7 @@ export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
     const sourceContract = knownNodes[sourceKind];
     const targetContract = knownNodes[targetKind];
     if (edge.sourceHandle != null && typeof edge.sourceHandle !== "string" || edge.targetHandle != null && typeof edge.targetHandle !== "string") {
-      throw new Error(uiSpanish() ? `La conexión '${edgeId}' tiene un puerto inválido.` : `Connection '${edgeId}' has an invalid port.`);
+      throw new Error(tr(uiLocale(), "Connection '{edgeId}' has an invalid port.", { edgeId }));
     }
     const sourcePort = typeof edge.sourceHandle === "string" ? edge.sourceHandle : "exec";
     const targetPort = typeof edge.targetHandle === "string" ? edge.targetHandle : "exec";
@@ -241,19 +238,19 @@ export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
     const hasFlowPort = sourceContract.inputs.includes("exec") || sourceContract.outputs.includes("exec");
     const implicitError = workflowContract.implicitErrorOutputForFlowNodes && hasFlowPort ? ["error"] : [];
     if (![...sourceContract.outputs, ...dynamicSourcePorts, ...implicitError].includes(sourcePort)) {
-      throw new Error(uiSpanish() ? `La conexión usa el puerto '${sourcePort}', que no existe en '${String(sourceData.title ?? source)}'.` : `Connection uses port '${sourcePort}', which does not exist on '${String(sourceData.title ?? source)}'.`);
+      throw new Error(tr(uiLocale(), "Connection uses port '{sourcePort}', which does not exist on '{title}'.", { sourcePort, title: String(sourceData.title ?? source) }));
     }
     if (!targetContract.inputs.includes(targetPort)) {
-      throw new Error(uiSpanish() ? `La conexión usa el puerto '${targetPort}', que no existe en '${String(targetData.title ?? target)}'.` : `Connection uses port '${targetPort}', which does not exist on '${String(targetData.title ?? target)}'.`);
+      throw new Error(tr(uiLocale(), "Connection uses port '{targetPort}', which does not exist on '{title}'.", { targetPort, title: String(targetData.title ?? target) }));
     }
     const isResource = sourcePort.endsWith("_ref") || targetPort.endsWith("_ref");
     if (isResource && sourcePort !== targetPort) {
-      throw new Error(uiSpanish() ? `Puertos de recurso incompatibles: '${sourcePort}' → '${targetPort}'.` : `Incompatible resource ports: '${sourcePort}' → '${targetPort}'.`);
+      throw new Error(tr(uiLocale(), "Incompatible resource ports: '{sourcePort}' → '{targetPort}'.", { sourcePort, targetPort }));
     }
     if (!isResource) {
       const key = `${source}:${sourcePort}`;
       if (usedFlowOutputs.has(key)) {
-        throw new Error(uiSpanish() ? `El puerto '${sourcePort}' de '${String(sourceData.title ?? source)}' tiene varias salidas.` : `Port '${sourcePort}' on '${String(sourceData.title ?? source)}' has multiple connections.`);
+        throw new Error(tr(uiLocale(), "Port '{sourcePort}' on '{title}' has multiple connections.", { sourcePort, title: String(sourceData.title ?? source) }));
       }
       usedFlowOutputs.add(key);
     }
@@ -502,12 +499,12 @@ export function summarizeGraphPatch(patch: LoorsGraphPatch, locale: "es" | "en")
   const addedE = patch.addEdges?.length ?? 0;
   const removedE = patch.removeEdges?.length ?? 0;
 
-  if (addedN > 0) parts.push(locale === "es" ? `+${addedN} nodo${addedN > 1 ? "s" : ""}` : `+${addedN} node${addedN > 1 ? "s" : ""}`);
-  if (updatedN > 0) parts.push(locale === "es" ? `~${updatedN} editado${updatedN > 1 ? "s" : ""}` : `~${updatedN} updated`);
-  if (removedN > 0) parts.push(locale === "es" ? `-${removedN} eliminado${removedN > 1 ? "s" : ""}` : `-${removedN} removed`);
-  if (addedE > 0) parts.push(locale === "es" ? `+${addedE} conexión${addedE > 1 ? "es" : ""}` : `+${addedE} edge${addedE > 1 ? "s" : ""}`);
-  if (removedE > 0) parts.push(locale === "es" ? `-${removedE} conexión${removedE > 1 ? "es" : ""}` : `-${removedE} edge${removedE > 1 ? "s" : ""}`);
-  if (patch.rename) parts.push(locale === "es" ? "renombrar" : "rename");
+  if (addedN > 0) parts.push(tr(locale, addedN === 1 ? "+1 node" : "+{count} nodes", { count: addedN }));
+  if (updatedN > 0) parts.push(tr(locale, updatedN === 1 ? "~1 updated" : "~{count} updated", { count: updatedN }));
+  if (removedN > 0) parts.push(tr(locale, removedN === 1 ? "-1 removed" : "-{count} removed", { count: removedN }));
+  if (addedE > 0) parts.push(tr(locale, addedE === 1 ? "+1 edge" : "+{count} edges", { count: addedE }));
+  if (removedE > 0) parts.push(tr(locale, removedE === 1 ? "-1 edge" : "-{count} edges", { count: removedE }));
+  if (patch.rename) parts.push(tr(locale, "rename"));
 
-  return parts.join(", ") || (locale === "es" ? "parche" : "patch");
+  return parts.join(", ") || (tr(locale, "patch"));
 }

@@ -4,11 +4,12 @@ import { lastOutputs, type LastOutput } from "../../lib/lastOutputs";
 import { useI18n } from "../../i18n";
 import { useGraphStore } from "../../store/useGraphStore";
 import { isResourceKind } from "../../types/graph";
+import { translator } from "../../translations/translate.ts";
 
 /** What each earlier step produced in the latest run; picking a value names it for this step. */
 export function DataPicker({ onPick }: { onPick: (name: string) => void }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const nodes = useGraphStore((s) => s.nodes);
   const edges = useGraphStore((s) => s.edges);
   const selected = useGraphStore((s) => s.selectedNodeId);
@@ -25,8 +26,8 @@ export function DataPicker({ onPick }: { onPick: (name: string) => void }) {
       setOutputs(found);
       setNote(
         found.size
-          ? L("Values from the latest runs.", "Valores de las últimas ejecuciones.")
-          : L("Run the workflow once to see its data here.", "Ejecuta el flujo una vez para ver aquí sus datos."),
+          ? L("Values from the latest runs.")
+          : L("Run the workflow once to see its data here."),
       );
     } catch (err) {
       setNote(String(err));
@@ -37,7 +38,7 @@ export function DataPicker({ onPick }: { onPick: (name: string) => void }) {
   if (steps.length === 0) return null;
   return (
     <details className="var-details data-picker" onToggle={(e) => { if (e.currentTarget.open) void load(); }}>
-      <summary>{L("Data from earlier steps", "Datos de pasos anteriores")}</summary>
+      <summary>{L("Data from earlier steps")}</summary>
       {note && <small>{note}</small>}
       {steps.map((node) => {
         const found = outputs?.get(node.id);
@@ -56,7 +57,7 @@ export function DataPicker({ onPick }: { onPick: (name: string) => void }) {
             {output && fieldsOf(output).length === 0 && <small className="data-picker-text">{output.slice(0, 80)}</small>}
             {found?.truncated && (
               <small className="data-picker-text">
-                {L("Only the start of this output is kept, so not every field may be listed.", "Solo se guarda el principio de esta salida: puede que no aparezcan todos sus campos.")}
+                {L("Only the start of this output is kept, so not every field may be listed.")}
               </small>
             )}
           </div>

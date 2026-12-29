@@ -8,6 +8,7 @@ import { ServerChanges } from "./ServerChanges";
 import { ServerRuns } from "./ServerRuns";
 import { ServerSecrets } from "./ServerSecrets";
 import { serverCall } from "./serverCall";
+import { translator } from "../translations/translate.ts";
 
 export interface PublishedWorkflow {
   id: string;
@@ -22,7 +23,7 @@ export interface PublishedWorkflow {
 /** What a server keeps running, with pause, resume, go back to a version and delete. */
 export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; refresh?: number }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [list, setList] = useState<PublishedWorkflow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -81,8 +82,8 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
           resolve={(decision) => serverCall(serverId, "resolve_human_gate", { decision })}
         />
       ))}
-      {list === null && <p className="mcp-settings-note" role="status">{L("Loading…", "Cargando…")}</p>}
-      {list?.length === 0 && !error && <p className="mcp-settings-note">{L("Nothing published on this server yet.", "Este servidor todavía no tiene flujos publicados.")}</p>}
+      {list === null && <p className="mcp-settings-note" role="status">{L("Loading…")}</p>}
+      {list?.length === 0 && !error && <p className="mcp-settings-note">{L("Nothing published on this server yet.")}</p>}
       <ul className="mcp-server-list">
         {list?.map((item) => {
           const current = item.versions.find((v) => v.version === item.activeVersion);
@@ -90,25 +91,25 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
             <li key={item.id}>
               <div className="mcp-server-row">
                 <div className="mcp-server-meta">
-                  <strong className="truncate-text">{item.name} · {item.state === "active" ? L("running", "activo") : L("paused", "en pausa")}</strong>
+                  <strong className="truncate-text">{item.name} · {item.state === "active" ? L("running##service") : L("paused")}</strong>
                   <code className="truncate-text">
                     v{item.activeVersion}{current && ` · ${when(current.publishedAt)} · ${current.publishedBy}`}{current?.note && ` · ${current.note}`}
                   </code>
                 </div>
                 <div className="mcp-server-actions">
                   <button type="button" className="btn-secondary" aria-expanded={showing === item.id} onClick={() => { setShowing(showing === item.id ? null : item.id); setComparing(null); }}>
-                    {L("Runs", "Ejecuciones")}
+                    {L("Runs")}
                   </button>
                   {item.versions.length > 1 && (
                     <button type="button" className="btn-secondary" aria-expanded={comparing === item.id} onClick={() => { setComparing(comparing === item.id ? null : item.id); setShowing(null); }}>
-                      {L("Changes", "Cambios")}
+                      {L("Changes")}
                     </button>
                   )}
                   {item.versions.length > 1 && (
                     <label className="server-active-version">
-                    {L("Active", "Activa")}
+                    {L("Active##feminine")}
                     <select
-                      aria-label={L("Active version", "Versión activa")}
+                      aria-label={L("Active version")}
                       disabled={busy}
                       value={switching?.id === item.id ? switching.version : item.activeVersion}
                       onChange={(e) => {
@@ -126,18 +127,18 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
                     type="button"
                     className="icon-btn"
                     disabled={busy}
-                    aria-label={item.state === "active" ? L("Pause", "Pausar") : L("Resume", "Reanudar")}
-                    title={item.state === "active" ? L("Pause", "Pausar") : L("Resume", "Reanudar")}
+                    aria-label={item.state === "active" ? L("Pause") : L("Resume")}
+                    title={item.state === "active" ? L("Pause") : L("Resume")}
                     onClick={() => void act(item.state === "active" ? "pause_deployment" : "activate_deployment", { id: item.id })}
                   >
                     {item.state === "active" ? <Pause size={14} /> : <Play size={14} />}
                   </button>
                   {deleting === item.id ? (
                     <button type="button" className="btn-danger" disabled={busy} onClick={() => void act("delete_deployment", { id: item.id })}>
-                      {L("Delete from server", "Borrar del servidor")}
+                      {L("Delete from server")}
                     </button>
                   ) : (
-                    <button type="button" className="icon-btn danger" disabled={busy} aria-label={L("Delete", "Eliminar")} title={L("Delete", "Eliminar")} onClick={() => setDeleting(item.id)}>
+                    <button type="button" className="icon-btn danger" disabled={busy} aria-label={L("Delete")} title={L("Delete")} onClick={() => setDeleting(item.id)}>
                       <Trash2 size={14} />
                     </button>
                   )}
@@ -145,10 +146,10 @@ export function ServerWorkflows({ serverId, refresh = 0 }: { serverId: string; r
               </div>
               {switching?.id === item.id && (
                 <div className="server-switch">
-                  <span>{L(`The server will run v${switching.version} instead of v${item.activeVersion}.`, `El servidor pasará a ejecutar la v${switching.version} en lugar de la v${item.activeVersion}.`)}</span>
-                  <button type="button" className="btn-secondary" onClick={() => setSwitching(null)}>{L("Cancel", "Cancelar")}</button>
+                  <span>{L("The server will run v{version} instead of v{activeVersion}.", { version: switching.version, activeVersion: item.activeVersion })}</span>
+                  <button type="button" className="btn-secondary" onClick={() => setSwitching(null)}>{L("Cancel")}</button>
                   <button type="button" className="btn-primary" disabled={busy} onClick={() => void act("activate_deployment", { id: item.id, version: switching.version })}>
-                    {L(`Run v${switching.version}`, `Activar v${switching.version}`)}
+                    {L("Run v{version}", { version: switching.version })}
                   </button>
                 </div>
               )}

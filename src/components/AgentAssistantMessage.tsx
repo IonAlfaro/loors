@@ -6,6 +6,7 @@ import { invoke } from "../lib/bridge";
 import { Reveal } from "../lib/motion";
 import { hasTextSelection, useContextMenu } from "./ContextMenu";
 import type { AgentChatMessage } from "../types/graph";
+import { tr, type Locale } from "../translations/translate.ts";
 
 interface Props {
   msg: AgentChatMessage;
@@ -20,7 +21,7 @@ interface Props {
   ownThinkingMs?: number;
   awaitingCallId?: string;
   deferred: boolean;
-  locale: string;
+  locale: Locale;
   modelPath: string;
   thinkingOpen: boolean;
   copied: boolean;
@@ -49,11 +50,10 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                 const tailThinking = isThinkingLive && callsBefore.length > 0;
                 const headThinking = tailThinking ? msg.thinking.slice(0, msg.thinking.length - stepThinking.length).trimEnd() : msg.thinking;
                 const thinkOpen = thinkingOpen;
-                const es = locale === "es";
                 // Cloud URIs are "cloud::provider::model"; local models are file paths.
                 const modelLabel = modelPath.startsWith("cloud::")
                   ? modelPath.split("::").slice(2).join("::")
-                  : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "").replace(/-\d{5}-of-\d{5}$/i, "") || (es ? "Agente Loors" : "Loors Agent");
+                  : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "").replace(/-\d{5}-of-\d{5}$/i, "") || (tr(locale, "Loors Agent"));
                 const seconds = (ms: number) => (ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`);
 
                 const tools = (calls: typeof msg.toolCalls, live: boolean) => calls.length > 0 ? (
@@ -100,7 +100,7 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                           onClick={() => onCopy(msg.id, msg.content)}
                         >
                           {copied ? <Check size={12} /> : <Copy size={12} />}
-                          <span>{copied ? (locale === "es" ? "Copiado" : "Copied") : (locale === "es" ? "Copiar" : "Copy")}</span>
+                          <span>{copied ? (tr(locale, "Copied")) : (tr(locale, "Copy"))}</span>
                         </button>
                       );
 
@@ -109,7 +109,7 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                     onContextMenu={(event) => {
                       if (hasTextSelection()) return;
                       contextMenu.open(event, [{
-                        id: "copy", icon: <Copy size={14} />, label: es ? "Copiar mensaje" : "Copy message",
+                        id: "copy", icon: <Copy size={14} />, label: tr(locale, "Copy message"),
                         disabled: !msg.content, onSelect: () => onCopy(msg.id, msg.content),
                       }]);
                     }}>
@@ -122,13 +122,13 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                         </span>
                       )}
                       {hasMetrics && <details className="message-metrics">
-                        <summary>{es ? "Métricas" : "Metrics"}</summary>
+                        <summary>{tr(locale, "Metrics")}</summary>
                         <div className="message-metrics-values">
                       {msg.tokensPerSecond != null && <span className="agent-model-tag">{msg.tokensPerSecond.toFixed(1)} tok/s</span>}
                       <AgentContextMeter tokens={msg.promptTokens} capacity={msg.contextCapacity} locale={locale} />
-                      {msg.prefillMs != null && <span className="agent-model-tag" title={es ? "Procesado del prompt" : "Prompt processing"}>Prefill {seconds(msg.prefillMs)}</span>}
-                      {msg.generationMs != null && <span className="agent-model-tag" title={es ? "Generación" : "Generation"}>Gen {seconds(msg.generationMs)}</span>}
-                      {msg.inferenceMs != null && <span className="agent-model-tag" title={es ? "Duración de inferencia / primer fragmento" : "Inference duration / first chunk"}>{seconds(msg.inferenceMs)}{msg.firstTokenMs != null ? ` · TTFT ${seconds(msg.firstTokenMs)}` : ""}</span>}
+                      {msg.prefillMs != null && <span className="agent-model-tag" title={tr(locale, "Prompt processing")}>Prefill {seconds(msg.prefillMs)}</span>}
+                      {msg.generationMs != null && <span className="agent-model-tag" title={tr(locale, "Generation")}>Gen {seconds(msg.generationMs)}</span>}
+                      {msg.inferenceMs != null && <span className="agent-model-tag" title={tr(locale, "Inference duration / first chunk")}>{seconds(msg.inferenceMs)}{msg.firstTokenMs != null ? ` · TTFT ${seconds(msg.firstTokenMs)}` : ""}</span>}
                         </div>
                       </details>}
                       {!continuation && copyButton}

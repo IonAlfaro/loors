@@ -4,6 +4,7 @@ import { useI18n } from "../i18n";
 import { formatDuration } from "../lib/formatDuration";
 import { buildRunSteps, type RunStep, type StoredRunEvent } from "../lib/runSteps";
 import { serverCall } from "./serverCall";
+import { translator } from "../translations/translate.ts";
 
 interface RunRow {
   runId: string;
@@ -16,7 +17,7 @@ interface RunRow {
 
 function ServerRun({ serverId, run, titles }: { serverId: string; run: RunRow; titles: Record<string, string> }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [steps, setSteps] = useState<RunStep[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,7 +42,7 @@ function ServerRun({ serverId, run, titles }: { serverId: string; run: RunRow; t
       {steps?.map((step) => (
         <div key={`${step.nodeId}-${step.step}`}>
           <h5>{step.step}. {titles[step.nodeId] ?? step.nodeId} · {step.status}</h5>
-          <pre>{step.output || L("(none recorded)", "(sin registro)")}</pre>
+          <pre>{step.output || L("(none recorded)")}</pre>
         </div>
       ))}
     </details>
@@ -51,7 +52,7 @@ function ServerRun({ serverId, run, titles }: { serverId: string; run: RunRow; t
 /** The latest runs of a published workflow, read from the server that ran them. */
 export function ServerRuns({ serverId, workflowName, titles }: { serverId: string; workflowName: string; titles: Record<string, string> }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [runs, setRuns] = useState<RunRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -67,10 +68,10 @@ export function ServerRuns({ serverId, workflowName, titles }: { serverId: strin
   return (
     <div className="server-runs">
       <button type="button" className="btn-secondary" onClick={() => void refresh()}>
-        <RefreshCw size={12} /> {L("Refresh", "Actualizar")}
+        <RefreshCw size={12} /> {L("Refresh")}
       </button>
       {error && <p className="mcp-settings-error">{error}</p>}
-      {runs?.length === 0 && <p className="mcp-settings-note">{L("No runs yet.", "Todavía no se ha ejecutado.")}</p>}
+      {runs?.length === 0 && <p className="mcp-settings-note">{L("No runs yet.")}</p>}
       {runs?.map((run) => <ServerRun key={run.runId} serverId={serverId} run={run} titles={titles} />)}
     </div>
   );

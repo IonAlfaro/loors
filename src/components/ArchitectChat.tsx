@@ -6,6 +6,7 @@ import { ArchitectPending } from "./architectChat/ArchitectPending";
 import { ArchitectComposer } from "./architectChat/ArchitectComposer";
 import { MessageQueueTray } from "./ChatActivity";
 import { useArchitectChatState, type ArchitectChatProps } from "./architectChat/useArchitectChatState";
+import { tr } from "../translations/translate.ts";
 
 export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
   const state = useArchitectChatState({ open, onApplyGraph });
@@ -56,14 +57,14 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
             <p className="architect-skill-line truncate-text" title={`${skillInfo.name} · ${skillInfo.source}\n${skillInfo.path}`}>
               <span>{skillInfo.name}</span>
               <span aria-hidden="true"> · </span>
-              <span>{locale === "es" ? "6 herramientas de solo lectura" : "6 read-only tools"}</span>
+              <span>{tr(locale, "6 read-only tools")}</span>
             </p>
           )}
           {messages.length > 0 && (
             <button
               type="button"
               className="icon-btn"
-              title={locale === "es" ? "Limpiar conversación" : "Clear conversation"}
+              title={tr(locale, "Clear conversation")}
               onClick={() => setMessages((prev) => prev.filter((m) => m.tabId !== activeTabId))}
             >
               <Trash2 size={14} />

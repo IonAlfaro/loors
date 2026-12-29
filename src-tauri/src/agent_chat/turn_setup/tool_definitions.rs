@@ -139,7 +139,7 @@ pub(super) fn knowledge_tools() -> Vec<Value> {
                         "parameters": {
                             "type": "object",
                             "properties": {
-                                "path": { "type": "string", "description": "Subcarpeta opcional" }
+                                "path": { "type": "string", "description": "Optional subfolder" }
                             }
                         }
                     }

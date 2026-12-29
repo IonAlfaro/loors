@@ -1,11 +1,12 @@
 import { Pin, RefreshCw, X } from "lucide-react";
 import { getAttachmentBadge } from "./AgentUserMessage";
+import { tr, type Locale } from "../translations/translate.ts";
 
 export function AgentComposerAttachments({ pendingAttachments, pinnedFiles, stagingFiles, locale, onRemove, onUnpin }: {
   pendingAttachments: string[];
   pinnedFiles: string[];
   stagingFiles: boolean;
-  locale: string;
+  locale: Locale;
   onRemove: (path: string) => void;
   onUnpin: (path: string) => void;
 }) {
@@ -24,7 +25,7 @@ export function AgentComposerAttachments({ pendingAttachments, pinnedFiles, stag
                         </span>
                         <button
                           type="button"
-                          title={locale === "es" ? "Quitar adjunto" : "Remove attachment"}
+                          title={tr(locale, "Remove attachment")}
                           onClick={() =>
                             onRemove(att)
                           }
@@ -35,14 +36,14 @@ export function AgentComposerAttachments({ pendingAttachments, pinnedFiles, stag
                     );
                   })}
                   {pinnedFiles.map((rel) => (
-                    <span key={`pin-${rel}`} className="pinned-chip" title={`${locale === "es" ? "Fijado del proyecto" : "Pinned project file"}: ${rel}`}>
+                    <span key={`pin-${rel}`} className="pinned-chip" title={`${tr(locale, "Pinned project file")}: ${rel}`}>
                       <Pin size={12} />
                       <span className="truncate-text" style={{ maxWidth: 150 }}>
                         {rel.split("/").pop()}
                       </span>
                       <button
                         type="button"
-                        title={locale === "es" ? "Desfijar archivo del proyecto" : "Unpin project file"}
+                        title={tr(locale, "Unpin project file")}
                         onClick={() => onUnpin(rel)}
                       >
                         <X size={12} />
@@ -52,7 +53,7 @@ export function AgentComposerAttachments({ pendingAttachments, pinnedFiles, stag
                   {stagingFiles && (
                     <span className="attachment-chip">
                       <RefreshCw size={12} className="spin" />
-                      <span>{locale === "es" ? "Procesando archivo…" : "Processing file…"}</span>
+                      <span>{tr(locale, "Processing file…")}</span>
                     </span>
                   )}
                 </div>

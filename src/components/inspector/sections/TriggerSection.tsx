@@ -1,9 +1,10 @@
 
 
 import type { InspectorCtx } from "../nodeView";
+import { RichText } from "../../RichText";
 
 export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
-  const { locale, L, updateNodeConfig, cfg, fieldWarning, node } = ctx;
+  const { L, updateNodeConfig, cfg, fieldWarning, node } = ctx;
           const tType = String(cfg.triggerType ?? "webhook");
           const port = Number(cfg.webhookPort ?? 14290);
           const mins = Number(cfg.intervalMinutes ?? 30);
@@ -16,26 +17,26 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
           return (
             <>
               <label className="field">
-                <span>{L("Trigger type", "Tipo de disparador")}</span>
+                <span>{L("Trigger type")}</span>
                 <select
                   value={tType}
                   onChange={(e) =>
                     updateNodeConfig(node.id, { triggerType: e.target.value })
                   }
                 >
-                  <option value="webhook">{L("Local HTTP Webhook (POST /trigger)", "Webhook HTTP local (POST /trigger)")}</option>
-                  <option value="cron">{L("Cron Schedule (e.g. 0 * * * * UTC)", "Cron embebido (ej. 0 * * * * UTC)")}</option>
-                  <option value="interval">{L("Periodic Interval (every N minutes)", "Intervalo periódico (cada N minutos)")}</option>
-                  <option value="telegram">{L("Telegram Bot (receive messages)", "Telegram Bot (recibir mensajes)")}</option>
-                  <option value="slack">{L("Slack (Socket Mode: mentions, DMs, slash commands)", "Slack (Socket Mode: menciones, mensajes directos, comandos)")}</option>
-                  <option value="email">{L("Email Inbound (IMAP, webhook or mailbox API)", "Email entrante (IMAP, webhook o API de buzón)")}</option>
+                  <option value="webhook">{L("Local HTTP Webhook (POST /trigger)")}</option>
+                  <option value="cron">{L("Cron Schedule (e.g. 0 * * * * UTC)")}</option>
+                  <option value="interval">{L("Periodic Interval (every N minutes)")}</option>
+                  <option value="telegram">{L("Telegram Bot (receive messages)")}</option>
+                  <option value="slack">{L("Slack (Socket Mode: mentions, DMs, slash commands)")}</option>
+                  <option value="email">{L("Email Inbound (IMAP, webhook or mailbox API)")}</option>
                 </select>
               </label>
 
               {tType === "webhook" ? (
                 <>
                   <label className="field">
-                    <span>{L("Local HTTP port (127.0.0.1)", "Puerto HTTP local (127.0.0.1)")}</span>
+                    <span>{L("Local HTTP port (127.0.0.1)")}</span>
                     <input
                       type="number"
                       min={1024}
@@ -49,7 +50,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     />
                   </label>
                   <label className="field">
-                    <span>{L("Bearer Auth Token (min 32 chars)", "Token Bearer (mín. 32 caracteres)")}</span>
+                    <span>{L("Bearer Auth Token (min 32 chars)")}</span>
                     <input
                       type="password"
                       placeholder="${LOORS_WEBHOOK_TOKEN}"
@@ -63,17 +64,13 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                   <div className="hw-note">
                     Endpoint: <code>POST http://127.0.0.1:{port}/trigger</code>
                     <br />
-                    {locale === "es" ? (
-                      <>Requiere cabecera <code>Authorization: Bearer &lt;token&gt;</code>. Se levanta con <strong>Ejecutar</strong> o con <code>loors up</code>.</>
-                    ) : (
-                      <>Requires <code>Authorization: Bearer &lt;token&gt;</code> header. Starts with <strong>Run</strong> or <code>loors up</code>.</>
-                    )}
+                    {<RichText text={L("Requires <code>Authorization: Bearer <token></code> header. Starts with <strong>Run</strong> or <code>loors up</code>.")} />}
                   </div>
                 </>
               ) : tType === "cron" ? (
                 <>
                   <label className="field">
-                    <span>{L("Cron expression (UTC)", "Expresión Cron (UTC)")}</span>
+                    <span>{L("Cron expression (UTC)")}</span>
                     <input
                       type="text"
                       placeholder="0 * * * *"
@@ -92,26 +89,16 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         updateNodeConfig(node.id, { runOnStart: e.target.checked })
                       }
                     />
-                    <span>{L("Also run immediately when service starts", "Ejecutar también una vez al arrancar el servicio")}</span>
+                    <span>{L("Also run immediately when service starts")}</span>
                   </label>
                   <div className="hw-note">
-                    {locale === "es" ? (
-                      <>
-                        Formato 5 campos UTC (<code>min hora día mes día_semana</code>) o atajos <code>@hourly</code>, <code>@daily</code>, <code>@weekly</code>, <code>@monthly</code>.
-                        Ejemplo cada 4 h: <code>0 */4 * * *</code>.
-                      </>
-                    ) : (
-                      <>
-                        Standard 5-field UTC format (<code>min hour dom month dow</code>) or <code>@hourly</code>, <code>@daily</code>, <code>@weekly</code>, <code>@monthly</code>.
-                        Every 4 hours: <code>0 */4 * * *</code>.
-                      </>
-                    )}
+                    {<RichText text={L("Standard 5-field UTC format (<code>min hour dom month dow</code>) or <code>@hourly</code>, <code>@daily</code>, <code>@weekly</code>, <code>@monthly</code>. Every 4 hours: <code>0 */4 * * *</code>.")} />}
                   </div>
                 </>
               ) : tType === "interval" ? (
                 <>
                   <label className="field">
-                    <span>{L("Run interval (minutes)", "Intervalo de ejecución (minutos)")}</span>
+                    <span>{L("Run interval (minutes)")}</span>
                     <input
                       type="number"
                       min={1}
@@ -132,20 +119,16 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         updateNodeConfig(node.id, { runOnStart: e.target.checked })
                       }
                     />
-                    <span>{L("Also run immediately when service starts", "Ejecutar también una vez al arrancar el servicio")}</span>
+                    <span>{L("Also run immediately when service starts")}</span>
                   </label>
                   <div className="hw-note">
-                    {locale === "es" ? (
-                      <>Se ejecutará automáticamente cada {mins} min con <strong>Ejecutar</strong> o <code>loors up</code>.</>
-                    ) : (
-                      <>Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors up</code>.</>
-                    )}
+                    {<RichText text={L("Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors up</code>.", { mins })} />}
                   </div>
                 </>
               ) : tType === "slack" ? (
                 <>
                   <label className="field">
-                    <span>{L("App-level token (xapp-…, scope connections:write)", "Token de aplicación (xapp-…, scope connections:write)")}</span>
+                    <span>{L("App-level token (xapp-…, scope connections:write)")}</span>
                     <input
                       type="password"
                       placeholder="${SLACK_APP_TOKEN}"
@@ -155,7 +138,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     {fieldWarning("slackAppToken", "Enter a Slack app-level token (xapp-…) or reference a variable.")}
                   </label>
                   <label className="field">
-                    <span>{L("Bot token (xoxb-…, lets Slack notify nodes answer)", "Token del bot (xoxb-…, permite responder con nodos Notify de Slack)")}</span>
+                    <span>{L("Bot token (xoxb-…, lets Slack notify nodes answer)")}</span>
                     <input
                       type="password"
                       placeholder="${SLACK_BOT_TOKEN}"
@@ -164,7 +147,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     />
                   </label>
                   <label className="field">
-                    <span>{L("Allowed channel ID(s)", "ID(s) de canal permitidos")}</span>
+                    <span>{L("Allowed channel ID(s)")}</span>
                     <input
                       type="text"
                       placeholder="C0123456789, D0123456789"
@@ -173,7 +156,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     />
                   </label>
                   <label className="field">
-                    <span>{L("Allowed user ID(s)", "ID(s) de usuario permitidos")}</span>
+                    <span>{L("Allowed user ID(s)")}</span>
                     <input
                       type="text"
                       placeholder="U0123456789"
@@ -183,10 +166,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     {fieldWarning("slackAllowedChannels", "Enter at least one allowed channel or user.")}
                   </label>
                   <div className="hw-note">
-                    {L(
-                      "The app connects out to Slack (Socket Mode): no public URL or open port. At least one allowed channel or user is required; when both are set, both must match.",
-                      "La aplicación se conecta hacia Slack (Socket Mode): no necesita URL pública ni puertos abiertos. Hace falta al menos un canal o usuario permitido; si das ambos, deben coincidir los dos.",
-                    )}
+                    {L("The app connects out to Slack (Socket Mode): no public URL or open port. At least one allowed channel or user is required; when both are set, both must match.")}
                   </div>
                 </>
               ) : tType === "telegram" ? (
@@ -195,7 +175,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     <span>Bot Token (@BotFather)</span>
                     <input
                       type="password"
-                      placeholder={L("123456:ABC... or ${TELEGRAM_BOT_TOKEN}", "123456:ABC... o ${TELEGRAM_BOT_TOKEN}")}
+                      placeholder={L("123456:ABC... or ${TELEGRAM_BOT_TOKEN}")}
                       value={String(cfg.botToken ?? "")}
                       onChange={(e) =>
                         updateNodeConfig(node.id, { botToken: e.target.value })
@@ -204,10 +184,10 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     {fieldWarning("botToken", "Enter a Telegram bot token or reference a token variable.")}
                   </label>
                   <label className="field">
-                    <span>{L("Allowed Chat ID(s) (required)", "Chat ID(s) permitidos (obligatorio)")}</span>
+                    <span>{L("Allowed Chat ID(s) (required)")}</span>
                     <input
                       type="text"
-                      placeholder={L("e.g. 123456789 or ${TELEGRAM_CHAT_ID}", "Ej: 123456789 o ${TELEGRAM_CHAT_ID}")}
+                      placeholder={L("e.g. 123456789 or ${TELEGRAM_CHAT_ID}")}
                       value={String(cfg.allowedChatId ?? "")}
                       onChange={(e) =>
                         updateNodeConfig(node.id, {
@@ -218,32 +198,22 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     {fieldWarning("allowedChatId", "Enter at least one allowed Telegram Chat ID.")}
                   </label>
                   <div className="hw-note">
-                    {locale === "es" ? (
-                      <>
-                        Usa long polling (<code>getUpdates</code>) con offset persistido en disco: no necesita IP pública ni puertos abiertos.
-                        Acepta varios IDs separados por comas y variables <code>${"{ENV}"}</code>.
-                      </>
-                    ) : (
-                      <>
-                        Uses long polling (<code>getUpdates</code>) with persisted offset checkpoint: no public IP or open ports needed.
-                        Supports comma-separated IDs and <code>${"{ENV}"}</code> variables.
-                      </>
-                    )}
+                    {<RichText text={L("Uses long polling (<code>getUpdates</code>) with persisted offset checkpoint: no public IP or open ports needed. Supports comma-separated IDs and <code>${ENV}</code> variables.")} />}
                   </div>
                 </>
               ) : (
                 <>
                   <label className="field">
-                    <span>{L("Email ingestion mode", "Modo de recepción de email")}</span>
+                    <span>{L("Email ingestion mode")}</span>
                     <select
                       value={emailMode}
                       onChange={(e) =>
                         updateNodeConfig(node.id, { emailMode: e.target.value })
                       }
                     >
-                      <option value="webhook">{L("Inbound Webhook (POST /email)", "Webhook entrante (POST /email)")}</option>
-                      <option value="poll_api">{L("Poll Mailbox HTTPS JSON API", "Polling a API JSON HTTPS de buzón")}</option>
-                      <option value="imap">{L("IMAP Mailbox (native + attachments)", "Buzón IMAP (nativo + adjuntos)")}</option>
+                      <option value="webhook">{L("Inbound Webhook (POST /email)")}</option>
+                      <option value="poll_api">{L("Poll Mailbox HTTPS JSON API")}</option>
+                      <option value="imap">{L("IMAP Mailbox (native + attachments)")}</option>
                     </select>
                   </label>
 
@@ -251,7 +221,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     <>
                       <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
                         <label className="field">
-                          <span>{L("IMAP Host", "Servidor IMAP")}</span>
+                          <span>{L("IMAP Host")}</span>
                           <input
                             type="text"
                             placeholder="imap.gmail.com"
@@ -261,7 +231,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                           {fieldWarning("imapHost", "Enter the IMAP server host.")}
                         </label>
                         <label className="field">
-                          <span>{L("Port", "Puerto")}</span>
+                          <span>{L("Port")}</span>
                           <input
                             type="number"
                             min={1}
@@ -277,10 +247,10 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                           checked={cfg.imapTls !== false}
                           onChange={(e) => updateNodeConfig(node.id, { imapTls: e.target.checked })}
                         />
-                        <span>{L("Use TLS (recommended, port 993)", "Usar TLS (recomendado, puerto 993)")}</span>
+                        <span>{L("Use TLS (recommended, port 993)")}</span>
                       </label>
                       <label className="field">
-                        <span>{L("IMAP Username / Email", "Usuario / Email IMAP")}</span>
+                        <span>{L("IMAP Username / Email")}</span>
                         <input
                           type="text"
                           placeholder="quejas@empresa.com"
@@ -290,7 +260,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         {fieldWarning("imapUser", "Enter the IMAP username.")}
                       </label>
                       <label className="field">
-                        <span>{L("IMAP Password / App Password", "Contraseña IMAP / App Password")}</span>
+                        <span>{L("IMAP Password / App Password")}</span>
                         <input
                           type="password"
                           placeholder="${IMAP_PASSWORD}"
@@ -300,7 +270,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         {fieldWarning("imapPassword", "Enter the IMAP password or ${ENV_VAR}.")}
                       </label>
                       <label className="field">
-                        <span>{L("OAuth connection (replaces the password)", "Conexión OAuth (sustituye a la contraseña)")}</span>
+                        <span>{L("OAuth connection (replaces the password)")}</span>
                         <input
                           type="text"
                           placeholder="ms365-mail"
@@ -311,7 +281,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                       </label>
                       <div className="u-grid-2">
                         <label className="field">
-                          <span>{L("Mailbox", "Carpeta")}</span>
+                          <span>{L("Mailbox")}</span>
                           <input
                             type="text"
                             placeholder="INBOX"
@@ -320,7 +290,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                           />
                         </label>
                         <label className="field">
-                          <span>{L("Poll (sec)", "Consulta (seg)")}</span>
+                          <span>{L("Poll (sec)")}</span>
                           <input
                             type="number"
                             min={15}
@@ -336,13 +306,13 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                           checked={cfg.imapMarkSeen === true}
                           onChange={(e) => updateNodeConfig(node.id, { imapMarkSeen: e.target.checked })}
                         />
-                        <span>{L("Mark fetched emails as read (Seen)", "Marcar correos leídos como vistos (Seen)")}</span>
+                        <span>{L("Mark fetched emails as read (Seen)")}</span>
                       </label>
                     </>
                   ) : emailMode === "poll_api" ? (
                     <>
                       <label className="field">
-                        <span>{L("Mailbox JSON API URL (HTTPS)", "URL API JSON de buzón (HTTPS)")}</span>
+                        <span>{L("Mailbox JSON API URL (HTTPS)")}</span>
                         <input
                           type="text"
                           placeholder="https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$filter=isRead eq false"
@@ -354,7 +324,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         {fieldWarning("emailPollUrl", "Enter the HTTPS mailbox JSON API URL.")}
                       </label>
                       <label className="field">
-                        <span>{L("Bearer Token (optional)", "Token Bearer (opcional)")}</span>
+                        <span>{L("Bearer Token (optional)")}</span>
                         <input
                           type="password"
                           placeholder="${EMAIL_API_TOKEN}"
@@ -365,7 +335,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         />
                       </label>
                       <label className="field">
-                        <span>{L("Poll interval (seconds)", "Intervalo de consulta (segundos)")}</span>
+                        <span>{L("Poll interval (seconds)")}</span>
                         <input
                           type="number"
                           min={15}
@@ -382,7 +352,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                   ) : (
                     <>
                       <label className="field">
-                        <span>{L("Local HTTP port (127.0.0.1)", "Puerto HTTP local (127.0.0.1)")}</span>
+                        <span>{L("Local HTTP port (127.0.0.1)")}</span>
                         <input
                           type="number"
                           min={1024}
@@ -396,7 +366,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         />
                       </label>
                       <label className="field">
-                        <span>{L("Bearer Auth Token (min 32 chars)", "Token Bearer (mín. 32 caracteres)")}</span>
+                        <span>{L("Bearer Auth Token (min 32 chars)")}</span>
                         <input
                           type="password"
                           placeholder="${LOORS_EMAIL_TOKEN}"
@@ -411,7 +381,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                   )}
 
                   <label className="field">
-                    <span>{L("Allowed senders / domains (optional)", "Remitentes o dominios permitidos (opcional)")}</span>
+                    <span>{L("Allowed senders / domains (optional)")}</span>
                     <input
                       type="text"
                       placeholder="@company.com, ops@partner.org"
@@ -422,12 +392,8 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     />
                   </label>
                   <div className="hw-note">
-                    {emailMode === "imap" ? L("Checks the configured IMAP mailbox.", "Consulta la carpeta IMAP configurada.") : emailMode === "poll_api" ? (
-                      locale === "es" ? (
-                        <>Deduplica automáticamente por <code>message_id</code>/<code>id</code> (compatible con Microsoft Graph, proxies Gmail/IMAP-a-JSON y APIs corporativas).</>
-                      ) : (
-                        <>Automatically deduplicates by <code>message_id</code>/<code>id</code> (compatible with Microsoft Graph, Gmail/IMAP-to-JSON bridges, and custom mailbox APIs).</>
-                      )
+                    {emailMode === "imap" ? L("Checks the configured IMAP mailbox.") : emailMode === "poll_api" ? (
+                      <RichText text={L("Automatically deduplicates by <code>message_id</code>/<code>id</code> (compatible with Microsoft Graph, Gmail/IMAP-to-JSON bridges, and custom mailbox APIs).")} />
                     ) : (
                       <>
                         Endpoint: <code>POST http://127.0.0.1:{emailPort}/email</code> (JSON <code>from</code>, <code>subject</code>, <code>text</code>/<code>body</code>)
@@ -438,10 +404,10 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
               )}
 
               <label className="field">
-                <span>{L("Default Payload / Prompt Template", "Plantilla de Prompt / Payload")}</span>
+                <span>{L("Default Payload / Prompt Template")}</span>
                 <textarea
                   rows={3}
-                  placeholder={L("Use {{payload}} to place incoming webhook, Telegram, or email content", "Usa {{payload}} para insertar el contenido recibido del webhook, Telegram o email")}
+                  placeholder={L("Use {{payload}} to place incoming webhook, Telegram, or email content")}
                   value={String(cfg.payloadTemplate ?? "")}
                   onChange={(e) =>
                     updateNodeConfig(node.id, {
@@ -452,24 +418,24 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
               </label>
 
               <details className="inspector-disclosure">
-                <summary>{L("Service concurrency & CLI", "Concurrencia del servicio y CLI")}</summary>
+                <summary>{L("Service concurrency & CLI")}</summary>
                 <label className="field">
-                  <span>{L("Concurrency policy", "Política de concurrencia")}</span>
+                  <span>{L("Concurrency policy")}</span>
                   <select
                     value={concurrencyPolicy}
                     onChange={(e) =>
                       updateNodeConfig(node.id, { concurrencyPolicy: e.target.value })
                     }
                   >
-                    <option value="">{L("Automatic (skip for cron/interval, queue for events)", "Automática (skip para cron/interval, queue para eventos)")}</option>
-                    <option value="skip">{L("Skip if already running", "Omitir (skip) si ya está corriendo")}</option>
-                    <option value="queue">{L("Queue incoming events (FIFO)", "Encolar eventos (queue FIFO)")}</option>
-                    <option value="parallel">{L("Parallel (up to N concurrent runs)", "Paralelo (hasta N ejecuciones simultáneas)")}</option>
+                    <option value="">{L("Automatic (skip for cron/interval, queue for events)")}</option>
+                    <option value="skip">{L("Skip if already running")}</option>
+                    <option value="queue">{L("Queue incoming events (FIFO)")}</option>
+                    <option value="parallel">{L("Parallel (up to N concurrent runs)")}</option>
                   </select>
                 </label>
                 {concurrencyPolicy === "parallel" && (
                   <label className="field">
-                    <span>{L("Max concurrent runs", "Máx. ejecuciones simultáneas")}</span>
+                    <span>{L("Max concurrent runs")}</span>
                     <input
                       type="number"
                       min={1}
@@ -484,11 +450,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                   </label>
                 )}
                 <div className="hw-note">
-                  {locale === "es" ? (
-                    <>Lanza este flujo de trabajo como servicio independiente con <code>loors up mi-flujo.loors.json</code> o varios juntos con <code>loors daemon --dir ./flujos de trabajo</code>.</>
-                  ) : (
-                    <>Run this workflow as a standalone service with <code>loors up my-workflow.loors.json</code> or multiple together via <code>loors daemon --dir ./harnesses</code>.</>
-                  )}
+                  {<RichText text={L("Run this workflow as a standalone service with <code>loors up my-workflow.loors.json</code> or multiple together via <code>loors daemon --dir ./workflows</code>.")} />}
                 </div>
               </details>
             </>

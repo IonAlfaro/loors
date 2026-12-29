@@ -13,6 +13,7 @@ import { invoke, listen } from "../lib/bridge";
 import { useI18n } from "../i18n";
 import { useGraphStore } from "../store/useGraphStore";
 import { Notice } from "./Notice";
+import { translator } from "../translations/translate.ts";
 
 export interface UpdateCheckResult {
   currentVersion: string;
@@ -71,7 +72,7 @@ export function UpdateModal({
   onUpdateChecked,
 }: UpdateModalProps) {
   const { locale, t } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [result, setResult] = useState<UpdateCheckResult | null>(initialResult);
   const [checking, setChecking] = useState(false);
@@ -144,7 +145,7 @@ export function UpdateModal({
       downloadedBytes: 0,
       totalBytes: result.assetSize,
       percent: 0,
-      message: L("Connecting to release server…", "Conectando con el servidor…"),
+      message: L("Connecting to release server…"),
     });
     let unlisten: (() => void) | undefined;
     let restarting = false;
@@ -157,19 +158,13 @@ export function UpdateModal({
       });
       const assetName = result.assetName.toLowerCase();
       if (restarting) {
-        setStatusMsg(L("Loors will restart to apply the update.", "Loors se reiniciará para aplicar la actualización."));
+        setStatusMsg(L("Loors will restart to apply the update."));
       } else if (assetName.endsWith(".app.tar.gz")) {
-        setStatusMsg(L(
-          "The download folder is open. Run the install script again, or unpack it over your current Loors.app.",
-          "Se ha abierto la carpeta de descarga. Vuelve a ejecutar el script de instalación o descomprímelo sobre tu Loors.app actual.",
-        ));
+        setStatusMsg(L("The download folder is open. Run the install script again, or unpack it over your current Loors.app."));
       } else if (assetName.endsWith(".appimage")) {
-        setStatusMsg(L(
-          "Close Loors and replace your current AppImage with the downloaded one.",
-          "Cierra Loors y sustituye tu AppImage actual por el que acabas de descargar.",
-        ));
+        setStatusMsg(L("Close Loors and replace your current AppImage with the downloaded one."));
       } else {
-        setStatusMsg(L("Complete the update using the downloaded package.", "Completa la actualización con el paquete descargado."));
+        setStatusMsg(L("Complete the update using the downloaded package."));
       }
     } catch (err) {
       setError(typeof err === "string" ? err : String(err));
@@ -182,10 +177,10 @@ export function UpdateModal({
   const pct = progress?.percent != null ? Math.min(100, Math.max(0, progress.percent)) : null;
   const stageLabel =
     progress?.stage === "installing"
-      ? L("Preparing installer…", "Preparando el instalador…")
+      ? L("Preparing installer…")
       : progress?.stage === "starting" || progress?.stage === "connecting"
-        ? L("Connecting…", "Conectando…")
-        : L("Downloading update…", "Descargando actualización…");
+        ? L("Connecting…")
+        : L("Downloading update…");
 
   const innerBody = (
     <div
@@ -233,14 +228,8 @@ export function UpdateModal({
               )}
               <span>
                 {result.updateAvailable
-                  ? L(
-                      `Loors v${result.latestVersion} is ready`,
-                      `Loors v${result.latestVersion} disponible`
-                    )
-                  : L(
-                      `You're on the latest version (v${result.currentVersion})`,
-                      `Ya tienes la última versión (v${result.currentVersion})`
-                    )}
+                  ? L("Loors v{latestVersion} is ready", { latestVersion: result.latestVersion })
+                  : L("You're on the latest version (v{currentVersion})", { currentVersion: result.currentVersion })}
               </span>
             </div>
 
@@ -251,7 +240,7 @@ export function UpdateModal({
                 rel="noreferrer"
                 className="update-release-link"
               >
-                <span>{L("Release notes", "Notas")}</span>
+                <span>{L("Release notes")}</span>
                 <ExternalLink size={12} />
               </a>
             )}
@@ -261,8 +250,8 @@ export function UpdateModal({
             <div className="update-notes">
               <div className="update-notes-title">
                 {result.updateAvailable
-                  ? L(`What's new in v${result.latestVersion}`, `Novedades de v${result.latestVersion}`)
-                  : L(`What's in v${result.currentVersion}`, `Novedades de v${result.currentVersion}`)}
+                  ? L("What's new in v{latestVersion}", { latestVersion: result.latestVersion })
+                  : L("What's in v{currentVersion}", { currentVersion: result.currentVersion })}
               </div>
               <ReleaseNotes text={result.releaseNotes} />
             </div>
@@ -301,24 +290,26 @@ export function UpdateModal({
             ) : (
               <div className="update-action-row">
                 {confirmingBusy && busy && (
-                  <div className="update-busy-warning" role="alertdialog" aria-label={L("Work in progress", "Trabajo en curso")}>
-                    <strong>{L("Updating will cancel what is running", "Actualizar cancelará lo que está en marcha")}</strong>
+                  <div className="update-busy-warning" role="alertdialog" aria-label={L("Work in progress")}>
+                    <strong>{L("Updating will cancel what is running")}</strong>
                     <p>
                       {[
                         runningHarnesses > 0
-                          ? L(`${runningHarnesses} workflow run${runningHarnesses === 1 ? "" : "s"} in progress`, `${runningHarnesses} ejecución${runningHarnesses === 1 ? "" : "es"} de flujo de trabajo en curso`)
+                          ? (runningHarnesses === 1
+                            ? L("1 workflow run in progress")
+                            : L("{runningHarnesses} workflow runs in progress", { runningHarnesses }))
                           : null,
-                        agentRunning ? L("an agent is working", "un agente está trabajando") : null,
+                        agentRunning ? L("an agent is working") : null,
                       ].filter(Boolean).join(" · ")}
                       {". "}
-                      {L("Loors restarts to install the update and that work is lost.", "Loors se reinicia para instalar la actualización y ese trabajo se pierde.")}
+                      {L("Loors restarts to install the update and that work is lost.")}
                     </p>
                     <div className="update-busy-actions">
                       <button type="button" className="btn-secondary" onClick={() => setConfirmingBusy(false)}>
-                        {L("Wait", "Esperar")}
+                        {L("Wait")}
                       </button>
                       <button type="button" className="btn-primary" onClick={() => void handleInstall(true)}>
-                        {L("Update anyway", "Actualizar igualmente")}
+                        {L("Update anyway")}
                       </button>
                     </div>
                   </div>
@@ -331,10 +322,7 @@ export function UpdateModal({
                 >
                   <ArrowDownToLine size={14} />
                   <span>
-                    {L(
-                      `Update to v${result.latestVersion}`,
-                      `Actualizar a v${result.latestVersion}`
-                    )}
+                    {L("Update to v{latestVersion}", { latestVersion: result.latestVersion })}
                   </span>
                   {result.assetSize && (
                     <span className="update-size-chip tabular-nums">
@@ -346,7 +334,7 @@ export function UpdateModal({
             )
           )}
           {result.updateAvailable && (!result.assetUrl || !result.assetName) && (
-            <p>{L("This release has no installer for your platform. Check the release notes for details.", "Esta versión no incluye un instalador para tu plataforma. Consulta las notas de la versión.")}</p>
+            <p>{L("This release has no installer for your platform. Check the release notes for details.")}</p>
           )}
         </div>
       )}

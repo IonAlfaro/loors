@@ -10,7 +10,7 @@ export function DataTransformSection({ ctx }: { ctx: InspectorCtx }) {
           return (
             <>
               <label className="field">
-                <span>{L("JSON source", "Fuente JSON")}</span>
+                <span>{L("JSON source")}</span>
                 <textarea
                   rows={2}
                   value={String(cfg.sourceTemplate ?? "{{agent_output}}")}
@@ -19,18 +19,18 @@ export function DataTransformSection({ ctx }: { ctx: InspectorCtx }) {
               </label>
               <VarInserter onInsert={(token) => updateNodeConfig(node.id, { sourceTemplate: token })} />
               <label className="field">
-                <span>{L("Root path (JSON Pointer)", "Ruta raíz (JSON Pointer)")}</span>
+                <span>{L("Root path (JSON Pointer)")}</span>
                 <input
                   placeholder="/results"
                   value={String(cfg.rootPointer ?? "")}
                   onChange={(e) => updateNodeConfig(node.id, { rootPointer: e.target.value })}
                 />
               </label>
-              <p>{L("Leave the root path blank to use the entire input. Field rules apply to each item when the selected value is a list.", "Deja la ruta raíz vacía para usar toda la entrada. Si el valor seleccionado es una lista, los campos se aplican a cada elemento.")}</p>
+              <p>{L("Leave the root path blank to use the entire input. Field rules apply to each item when the selected value is a list.")}</p>
               {fields.map((field, index) => (
                 <div key={index} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr) auto", alignItems: "end", gap: 8 }}>
                   <label className="field">
-                    <span>{L("Field path", "Ruta del campo")}</span>
+                    <span>{L("Field path")}</span>
                     <input
                       placeholder="/title"
                       value={String(field?.pointer ?? "")}
@@ -39,7 +39,7 @@ export function DataTransformSection({ ctx }: { ctx: InspectorCtx }) {
                     />
                   </label>
                   <label className="field">
-                    <span>{L("Output name", "Nombre de salida")}</span>
+                    <span>{L("Output name")}</span>
                     <input
                       placeholder="title"
                       value={String(field?.name ?? "")}
@@ -50,13 +50,13 @@ export function DataTransformSection({ ctx }: { ctx: InspectorCtx }) {
                   <button
                     type="button"
                     className="var-chip"
-                    aria-label={L(`Remove field ${index + 1}`, `Eliminar campo ${index + 1}`)}
+                    aria-label={L("Remove field {value}", { value: index + 1 })}
                     onClick={() => updateFields(fields.filter((_, i) => i !== index))}
                   >×</button>
                 </div>
               ))}
               <button type="button" className="var-chip" onClick={() => updateFields([...fields, { pointer: "", name: "" }])}>
-                {L("Add field", "Añadir campo")}
+                {L("Add field")}
               </button>
             </>
           );

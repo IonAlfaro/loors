@@ -35,14 +35,14 @@ export function ModelTuningModal() {
   if (isCloudModelPath(modelPath)) {
     const defaultContext = profile.autoContextSize ? profile.autoContextSize.toLocaleString(locale) : null;
     return (
-      <ModalBackdrop label={L("Agent context", "Contexto del agente")} onClose={() => openTuningModal(null)}>
+      <ModalBackdrop label={L("Agent context")} onClose={() => openTuningModal(null)}>
         <div className="sheet-modal">
           <div className="sheet-header">
             <div className="sheet-title-col">
-              <h3>{L("Agent context", "Contexto del agente")}</h3>
+              <h3>{L("Agent context")}</h3>
               <span className="sheet-subtitle truncate-text">{modelPath}</span>
             </div>
-            <button type="button" className="icon-btn" aria-label={L("Close", "Cerrar")} onClick={() => openTuningModal(null)}>
+            <button type="button" className="icon-btn" aria-label={L("Close")} onClick={() => openTuningModal(null)}>
               <X size={16} />
             </button>
           </div>
@@ -52,7 +52,7 @@ export function ModelTuningModal() {
           }}>
             <div className="sheet-body">
               <div className="sheet-row-stack">
-                <label className="sheet-label" htmlFor="local-api-context">{L("Context budget (tokens)", "Presupuesto de contexto (tokens)")}</label>
+                <label className="sheet-label" htmlFor="local-api-context">{L("Context budget (tokens)")}</label>
                 <input
                   className="sheet-control"
                   id="local-api-context"
@@ -65,19 +65,16 @@ export function ModelTuningModal() {
                   onChange={(event) => patch({ contextSize: Number(event.target.value) })}
                 />
                 {profileReady && defaultContext && <p className="context-hint">
-                  {L(
-                    `Use 0 for the default of ${defaultContext} tokens. Match this budget to the active server context. This setting controls requests from the agent.`,
-                    `Usa 0 para aplicar el valor predeterminado de ${defaultContext} tokens. Ajusta el presupuesto a la ventana activa del servidor. Este ajuste controla las peticiones del agente.`,
-                  )}
+                  {L("Use 0 for the default of {defaultContext} tokens. Match this budget to the active server context. This setting controls requests from the agent.", { defaultContext })}
                 </p>}
               </div>
-              {profileReady && !defaultContext && <p className="context-hint">{L("Use 0 if the model context window is unknown.", "Usa 0 si desconoces la ventana del modelo.")}</p>}
+              {profileReady && !defaultContext && <p className="context-hint">{L("Use 0 if the model context window is unknown.")}</p>}
               {statusMsg && <div className="sheet-status" role="status">{statusMsg}</div>}
             </div>
             <div className="sheet-footer">
               <div className="sheet-footer-actions">
                 <button type="submit" className="btn-primary" disabled={saving || !profileReady}>
-                  {L("Save profile", "Guardar")}
+                  {L("Save profile")}
                 </button>
               </div>
             </div>
@@ -88,11 +85,11 @@ export function ModelTuningModal() {
   }
 
   return (
-    <ModalBackdrop label={L("Model options", "Opciones del modelo")} onClose={() => openTuningModal(null)}>
+    <ModalBackdrop label={L("Model options")} onClose={() => openTuningModal(null)}>
       <div className="sheet-modal" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-header">
           <div className="sheet-title-col">
-            <h3>{L("Model options", "Opciones del modelo")}</h3>
+            <h3>{L("Model options")}</h3>
             <span className="sheet-subtitle truncate-text">
               {modelMeta
                 ? `${modelMeta.baseName} · ${modelMeta.quant}${
@@ -104,7 +101,7 @@ export function ModelTuningModal() {
           <button
             type="button"
             className="icon-btn"
-            aria-label={L("Close", "Cerrar")}
+            aria-label={L("Close")}
             onClick={() => openTuningModal(null)}
           >
             <X size={16} />
@@ -116,7 +113,7 @@ export function ModelTuningModal() {
           {/* Model Switcher if multiple */}
           {mainModels.length > 1 && (
             <div className="sheet-row">
-              <label className="sheet-label" htmlFor="tuning-model">{L("Model", "Modelo")}</label>
+              <label className="sheet-label" htmlFor="tuning-model">{L("Model")}</label>
               <select
                 id="tuning-model"
                 className="sheet-control"
@@ -136,24 +133,24 @@ export function ModelTuningModal() {
             </div>
           )}
 
-          <section className="tune-section" aria-label={L("Memory", "Memoria")}>
-            <h4 className="tune-section-title">{L("Memory", "Memoria")}</h4>
+          <section className="tune-section" aria-label={L("Memory")}>
+            <h4 className="tune-section-title">{L("Memory")}</h4>
             <ContextMemoryMeter s={state} />
             <MemoryEstimate s={state} />
           </section>
 
-          <section className="tune-section" aria-label={L("Context", "Contexto")}>
-            <h4 className="tune-section-title">{L("Context", "Contexto")}</h4>
+          <section className="tune-section" aria-label={L("Context")}>
+            <h4 className="tune-section-title">{L("Context")}</h4>
             <ContextCard s={state} />
           </section>
 
-          <section className="tune-section" aria-label={L("KV cache", "Caché KV")}>
-            <h4 className="tune-section-title">{L("KV cache", "Caché KV")}</h4>
+          <section className="tune-section" aria-label={L("KV cache")}>
+            <h4 className="tune-section-title">{L("KV cache")}</h4>
             <CacheSection s={state} />
           </section>
 
-          <section className="tune-section" aria-label={L("Performance", "Rendimiento")}>
-            <h4 className="tune-section-title">{L("Performance", "Rendimiento")}</h4>
+          <section className="tune-section" aria-label={L("Performance")}>
+            <h4 className="tune-section-title">{L("Performance")}</h4>
             <PerformanceSection s={state} />
           </section>
 
@@ -172,7 +169,7 @@ export function ModelTuningModal() {
             onClick={() => void handleDeleteModel()}
           >
             <Trash2 size={14} />
-            <span>{L("Delete model", "Eliminar modelo")}</span>
+            <span>{L("Delete model")}</span>
           </button>
 
           <div className="sheet-footer-actions">
@@ -182,7 +179,7 @@ export function ModelTuningModal() {
               disabled={saving || !profileReady}
               onClick={() => void handleSave(false)}
             >
-              {L("Save", "Guardar")}
+              {L("Save")}
             </button>
             <button
               type="button"
@@ -190,7 +187,7 @@ export function ModelTuningModal() {
               disabled={saving || !profileReady}
               onClick={() => void handleSave(true)}
             >
-              {L("Save and reload model", "Aplicar y recargar")}
+              {L("Save and reload model")}
             </button>
           </div>
         </div>

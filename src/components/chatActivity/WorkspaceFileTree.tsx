@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
 import { useContextMenu } from "../ContextMenu";
 import { ChevronDown, ChevronRight, Copy, FileCode2, FileText, Folder, FolderOpen, Pin } from "lucide-react";
+import { tr } from "../../translations/translate.ts";
 
 export interface TreeNode {
   name: string;
@@ -119,16 +120,15 @@ export function WorkspaceFileTree({
         style={{ paddingLeft: 22 + depth * 14 }}
         onClick={() => onOpenFile(node.path)}
         onContextMenu={(event) => {
-          const es = locale === "es";
           contextMenu.open(event, [
-            { id: "open", icon: <FileText size={14} />, label: es ? "Abrir" : "Open", onSelect: () => onOpenFile(node.path) },
+            { id: "open", icon: <FileText size={14} />, label: tr(locale, "Open"), onSelect: () => onOpenFile(node.path) },
             {
               id: "pin", icon: <Pin size={14} />,
-              label: isPinned ? (es ? "Desfijar del chat" : "Unpin from chat") : (es ? "Fijar al contexto del chat" : "Pin to chat context"),
+              label: isPinned ? (tr(locale, "Unpin from chat")) : (tr(locale, "Pin to chat context")),
               onSelect: () => onTogglePin(node.path),
             },
             {
-              id: "copy", icon: <Copy size={14} />, label: es ? "Copiar ruta" : "Copy path",
+              id: "copy", icon: <Copy size={14} />, label: tr(locale, "Copy path"),
               separatorBefore: true, onSelect: () => void navigator.clipboard?.writeText(node.path).catch(() => undefined),
             },
           ]);
@@ -143,11 +143,11 @@ export function WorkspaceFileTree({
           type="button"
           className={`vsc-tree-pin icon-btn ${isPinned ? "active" : ""}`}
           title={isPinned
-            ? (locale === "es" ? "Desfijar del chat" : "Unpin from chat")
-            : (locale === "es" ? "Fijar al contexto del chat" : "Pin to chat context")}
+            ? (tr(locale, "Unpin from chat"))
+            : (tr(locale, "Pin to chat context"))}
           aria-label={isPinned
-            ? (locale === "es" ? "Desfijar del chat" : "Unpin from chat")
-            : (locale === "es" ? "Fijar al contexto del chat" : "Pin to chat context")}
+            ? (tr(locale, "Unpin from chat"))
+            : (tr(locale, "Pin to chat context"))}
           onClick={(e) => {
             e.stopPropagation();
             onTogglePin(node.path);

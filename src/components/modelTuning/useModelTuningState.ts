@@ -4,6 +4,7 @@ import { invoke } from "../../lib/bridge";
 import { useGraphStore } from "../../store/useGraphStore";
 import { explainLoadFailure, type LoadFailure } from "./loadFailure";
 import { isAuxiliaryModel, isCloudModelPath, isLocalProjector, isSpeechModel, parseGgufMetadata, type HardwareProfile, type LocalModelFile, type ModelTuningProfile } from "../../types/graph";
+import { translator } from "../../translations/translate.ts";
 
 
 export const DEFAULT_PROFILE: ModelTuningProfile = {
@@ -92,7 +93,7 @@ export interface ModelMemoryEstimate {
 
 export function useModelTuningState() {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => locale === "es" ? es : en;
+  const L = translator(locale);
   const modelPath = useGraphStore((s) => s.tuningModalModelPath);
   const openTuningModal = useGraphStore((s) => s.openTuningModal);
   const selectedBackend = useGraphStore((s) => s.selectedBackend);
@@ -305,7 +306,7 @@ export function useModelTuningState() {
           detail: { modelPath: activePath, profile: updated },
         })
       );
-      if (!reload) setStatusMsg(L("Profile saved.", "Perfil guardado."));
+      if (!reload) setStatusMsg(L("Profile saved."));
     } catch (err) {
       if (reload) {
         const failure = explainLoadFailure(err);
@@ -328,7 +329,7 @@ export function useModelTuningState() {
   const handleDeleteModel = async () => {
     if (!activePath) return;
     const shortName = activePath.split(/[\\/]/).pop() ?? activePath;
-    if (!window.confirm(L(`Permanently delete "${shortName}" from disk?`, `¿Eliminar permanentemente "${shortName}" del disco?`))) {
+    if (!window.confirm(L("Permanently delete \"{shortName}\" from disk?", { shortName }))) {
       return;
     }
     setSaving(true);

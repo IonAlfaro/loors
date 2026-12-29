@@ -13,6 +13,7 @@ import { useGraphStore } from "../store/useGraphStore";
 import { useI18n } from "../i18n";
 import { usePopover } from "../lib/usePopover";
 import { isDownloadInFlight, isSpeechModel, parseGgufMetadata, type ModelDownloadItem } from "../types/graph";
+import { tr } from "../translations/translate.ts";
 
 interface DownloadsButtonProps {
   onNotice?: (msg: string) => void;
@@ -109,13 +110,13 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
   const unseen = !open && items.some((d) => !isDownloadInFlight(d.stage) && d.stage !== "cancelled" && d.updatedAt > seenAt);
   const unseenError = unseen && items.some((d) => d.stage === "error" && d.updatedAt > seenAt);
 
-  const name = locale === "es" ? "Descargas" : "Downloads";
+  const name = tr(locale, "Downloads");
   const title = activeItems.length === 0
     ? name
     : [
         name,
         `${aggregatePct}%`,
-        allPaused ? (locale === "es" ? "en pausa" : "paused") : speedLabel,
+        allPaused ? (tr(locale, "paused")) : speedLabel,
       ].filter(Boolean).join(" · ");
 
   return (
@@ -140,20 +141,16 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
         {unseen && <span className={`app-rail-dot${unseenError ? " is-error" : ""}`} />}
       </button>
       {open && (
-        <div className="downloads-drawer" role="dialog" aria-label={locale === "es" ? "Descargas de modelos" : "Model downloads"}>
+        <div className="downloads-drawer" role="dialog" aria-label={tr(locale, "Model downloads")}>
           <div className="downloads-drawer-head">
             <div className="downloads-drawer-title">
               <span>
-                {locale === "es" ? "Descargas de modelos" : "Model downloads"}
+                {tr(locale, "Model downloads")}
               </span>
               {activeItems.length > 0 && (
                 <span className="downloads-count-pill">
                   {activeItems.length}{" "}
-                  {locale === "es"
-                    ? activeItems.length === 1
-                      ? "activa"
-                      : "activas"
-                    : "active"}
+                  {tr(locale, activeItems.length === 1 ? "active##one" : "active##several")}
                 </span>
               )}
             </div>
@@ -162,11 +159,11 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
                 <button
                   type="button"
                   className="downloads-head-btn"
-                  title={locale === "es" ? "Limpiar completadas" : "Clear finished"}
+                  title={tr(locale, "Clear finished##downloads")}
                   onClick={clearFinishedDownloads}
                 >
                   <Trash2 size={12} />
-                  <span>{locale === "es" ? "Limpiar" : "Clear"}</span>
+                  <span>{tr(locale, "Clear")}</span>
                 </button>
               )}
             </div>
@@ -174,9 +171,7 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
 
           {items.length === 0 && (
             <p className="downloads-empty">
-              {locale === "es"
-                ? "Nada por aquí. Los modelos que descargues en Configuración → Modelos locales aparecerán en esta lista."
-                : "Nothing here yet. Models you download in Settings → Local models show up in this list."}
+              {tr(locale, "Nothing here yet. Models you download in Settings → Local models show up in this list.")}
             </p>
           )}
           <div className="downloads-list">
@@ -219,8 +214,8 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
                           className="icon-btn"
                           title={
                             isPaused
-                              ? locale === "es" ? "Reanudar descarga" : "Resume download"
-                              : locale === "es" ? "Pausar descarga" : "Pause download"
+                              ? tr(locale, "Resume download")
+                              : tr(locale, "Pause download")
                           }
                           onClick={() =>
                             void (isPaused ? resumeModelDownload : pauseModelDownload)(
@@ -236,7 +231,7 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
                         <button
                           type="button"
                           className="icon-btn danger"
-                          title={locale === "es" ? "Cancelar descarga" : "Cancel download"}
+                          title={tr(locale, "Cancel download")}
                           onClick={() =>
                             void cancelModelDownload(item.repo_id, item.filename)
                           }
@@ -253,21 +248,15 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
                           onClick={() => {
                             setActiveModelPath(item.saved_path!);
                             onNotice?.(
-                              locale === "es"
-                                ? `Modelo seleccionado: ${meta.baseName || item.filename}`
-                                : `Selected model: ${meta.baseName || item.filename}`
+                              tr(locale, "Selected model: {value}", { value: meta.baseName || item.filename })
                             );
                           }}
                         >
                           <Check size={12} />
                           <span>
                             {isActiveModel
-                              ? locale === "es"
-                                ? "Activo"
-                                : "Active"
-                              : locale === "es"
-                                ? "Usar"
-                                : "Use"}
+                              ? tr(locale, "Active")
+                              : tr(locale, "Use")}
                           </span>
                         </button>
                       )}
@@ -275,7 +264,7 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
                         <button
                           type="button"
                           className="icon-btn"
-                          title={locale === "es" ? "Reintentar descarga" : "Retry download"}
+                          title={tr(locale, "Retry download")}
                           onClick={() =>
                             void startModelDownload(
                               item.repo_id,
@@ -291,7 +280,7 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
                         <button
                           type="button"
                           className="icon-btn"
-                          title={locale === "es" ? "Ocultar" : "Dismiss"}
+                          title={tr(locale, "Dismiss")}
                           onClick={() => dismissModelDownload(item.key)}
                         >
                           <X size={12} />
@@ -316,9 +305,9 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
                         <span>
                           {[
                             `${pct.toFixed(1)}%`,
-                            isPaused ? (locale === "es" ? "En pausa" : "Paused")
+                            isPaused ? (tr(locale, "Paused"))
                               : item.stage === "starting" && item.downloaded_bytes > 0
-                                ? (locale === "es" ? "Comprobando lo descargado…" : "Checking what is already here…")
+                                ? (tr(locale, "Checking what is already here…"))
                                 : speed,
                             isPaused ? null : eta,
                           ]
@@ -333,7 +322,7 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
                     <div className="dl-item-status-ok">
                       <Check size={12} />
                       <span>
-                        {locale === "es" ? "Descargado" : "Downloaded"}
+                        {tr(locale, "Downloaded")}
                         {item.total_bytes ? ` · ${formatBytes(item.total_bytes)}` : ""}
                       </span>
                     </div>
@@ -344,9 +333,7 @@ export function DownloadsButton({ onNotice }: DownloadsButtonProps) {
                       <AlertCircle size={12} />
                       <span className="truncate-text" title={item.message}>
                         {item.stage === "cancelled"
-                          ? locale === "es"
-                            ? "Descarga cancelada"
-                            : "Download cancelled"
+                          ? tr(locale, "Download cancelled")
                           : item.message}
                       </span>
                     </div>

@@ -1,16 +1,17 @@
 import { EFFORT_ORDER, nearestEffort, useReasoningCaps, type EffortLevel } from "../chatActivity/ReasoningEffortSelect";
+import { type Text, type Translate } from "../../translations/translate.ts";
 
 // Without a readable model we offer the common levels; with one, every level it declares (incl. xhigh/max).
 const DEFAULT_LEVELS = ["low", "medium", "high"];
 const LEVELS = EFFORT_ORDER.filter((id) => id !== "off");
-const LABELS: Record<string, [string, string]> = {
-  off: ["Off (no thinking, fast)", "Off (sin thinking, rápido)"],
-  minimal: ["Minimal", "Mínimo (Minimal)"],
-  low: ["Low", "Bajo (Low)"],
-  medium: ["Medium", "Medio (Medium)"],
-  high: ["High", "Alto (High)"],
-  xhigh: ["Extra high", "Muy alto (Extra high)"],
-  max: ["Max", "Máximo (Max)"],
+const LABELS: Record<string, Text> = {
+  off: "Off (no thinking, fast)##effort",
+  minimal: "Minimal##effort",
+  low: "Low##effort",
+  medium: "Medium##effort",
+  high: "High##effort",
+  xhigh: "Extra high##effort",
+  max: "Max##effort",
 };
 
 /**
@@ -26,7 +27,7 @@ export function NodeEffortField({
   value: string;
   modelPath: string;
   onChange: (next: string) => void;
-  L: (en: string, es: string) => string;
+  L: Translate;
 }) {
   const caps = useReasoningCaps(modelPath);
   // Unset means Medium (the engine sends it), the same default as the agent chat.
@@ -44,10 +45,10 @@ export function NodeEffortField({
     : current;
   const snapped = shown !== current;
   const options = !offered.includes(shown) ? [...offered, shown] : offered;
-  const label = (id: string) => (LABELS[id] ? L(...LABELS[id]) : id);
+  const label = (id: string) => (LABELS[id] ? L(LABELS[id]) : id);
   return (
     <label className="field">
-      <span>{L("Thinking / Reasoning Effort", "Thinking / Esfuerzo")}</span>
+      <span>{L("Thinking / Reasoning Effort")}</span>
       <select value={shown} disabled={noReasoning} onChange={(e) => onChange(e.target.value)}>
         {options.map((id) => (
           <option key={id} value={id}>{label(id)}</option>
@@ -55,17 +56,14 @@ export function NodeEffortField({
       </select>
       <small className="field-hint">
         {noReasoning
-          ? L("This model has no thinking mode.", "Este modelo no tiene modo de razonamiento.")
+          ? L("This model has no thinking mode.")
           : snapped
-            ? L(
-                `This model has no ${label(current)} level; it runs on ${label(shown)}, the closest one it offers.`,
-                `Este modelo no tiene el nivel ${label(current)}; usa ${label(shown)}, el más cercano que ofrece.`,
-              )
+            ? L("This model has no {current} level; it runs on {shown}, the closest one it offers.", { current: label(current), shown: label(shown) })
           : fromModel
-            ? L("Levels the connected model offers.", "Niveles que ofrece el modelo conectado.")
+            ? L("Levels the connected model offers.")
             : modelPath
               ? ""
-              : L("Connect a model to see the levels it offers.", "Conecta un modelo para ver los niveles que ofrece.")}
+              : L("Connect a model to see the levels it offers.")}
       </small>
     </label>
   );

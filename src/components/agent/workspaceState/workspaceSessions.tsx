@@ -6,6 +6,7 @@ import { isAuxiliaryModel, isCloudModelPath, parseGgufMetadata, type AgentSessio
 import { saveAgentAuxMap, makeSessionId, normWs, displaySessionTitle, saveStoredProjects } from "../agentHelpers";
 import { useAgentEventStream } from "../useAgentEventStream";
 import type { AgentWorkspaceCore } from "./workspaceCore";
+import { tr } from "../../../translations/translate.ts";
 
 /** Loors's own folders inside a project: .work holds a workflow's scratch runs, .loors its state. */
 const LOORS_PROJECT_FOLDERS = new Set([".work", ".loors"]);
@@ -180,7 +181,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
       setError(
         typeof err === "string"
           ? err
-           : (locale === "es" ? "No se pudo instalar llama.cpp automáticamente." : "Could not install llama.cpp automatically.")
+           : (tr(locale, "Could not install llama.cpp automatically."))
       );
     } finally {
       if (unlisten) unlisten();
@@ -400,7 +401,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
   const persistSession = useCallback(async (next: AgentSession): Promise<boolean> => {
     const id = next.id;
     if (runningTurns.current.has(id) || deletedSessions.current.has(id)) {
-      if (activeSessionIdRef.current === id) setError(locale === "es" ? "Espera a que termine la respuesta para guardar los cambios." : "Wait for the response to finish before saving changes.");
+      if (activeSessionIdRef.current === id) setError(tr(locale, "Wait for the response to finish before saving changes."));
       return false;
     }
     // A chat with no messages is only a draft: keep it in memory so changing
@@ -460,12 +461,8 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     showSession({
       id: makeSessionId(),
       title: ws
-        ? locale === "es"
-          ? "Nueva sesión"
-          : "New session"
-        : locale === "es"
-          ? "Nuevo chat"
-          : "New chat",
+        ? tr(locale, "New session")
+        : tr(locale, "New chat"),
       workspace: ws,
       modelPath: session.modelPath || localModels[0]?.path || "",
       permissionMode: session.permissionMode,
@@ -501,7 +498,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
       if (request === sessionSelection.current) {
         const recoverable = sessions.some(s => s.id === id && s.recoveryAvailable);
         setError(recoverable
-          ? (locale === "es" ? "Historial dañado. Abre el menú de la conversación para recuperar su copia." : "Damaged history. Open the conversation menu to recover its backup.")
+          ? (tr(locale, "Damaged history. Open the conversation menu to recover its backup."))
           : String(err));
       }
     }

@@ -8,6 +8,7 @@ import { type AgentArtifactPreview, type AgentChatEvent, type AgentSession, type
 import { loadAgentAuxMap, makeSessionId, normWs, loadStoredProjects, saveStoredProjects } from "../agentHelpers";
 import { type PermissionRequest } from "../useAgentEventStream";
 import { useModelShortlist, usePanelWidths } from "../useAgentWorkspaceLayout";
+import { tr } from "../../../translations/translate.ts";
 
 export function useAgentWorkspaceCore() {
   const { locale, t } = useI18n();
@@ -84,7 +85,7 @@ export function useAgentWorkspaceCore() {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [session, setSession] = useState<AgentSession>(() => ({
     id: makeSessionId(),
-    title: locale === "es" ? "Nueva sesión" : "New session",
+    title: tr(locale, "New session"),
     workspace:
       defaultHarnessWorkspace && defaultHarnessWorkspace !== "."
         ? defaultHarnessWorkspace
@@ -108,17 +109,17 @@ export function useAgentWorkspaceCore() {
   const [workModeMenuOpen, setWorkModeMenuOpen] = useState(false);
   const workModeMenuRef = useRef<HTMLDivElement>(null);
   const workModeButtonRef = useRef<HTMLButtonElement>(null);
-  const workModeLabel = locale === "es" ? "Modo de trabajo" : "Work mode";
+  const workModeLabel = tr(locale, "Work mode");
   const workModes = [
-    { id: "chat", label: "Chat", icon: MessageSquare, description: locale === "es" ? "Conversar sin herramientas" : "Chat without tools" },
-    { id: "plan", label: "Plan", icon: ListChecks, description: locale === "es" ? "Consultar información y preparar un plan" : "Inspect and prepare a plan" },
-    { id: "agent", label: locale === "es" ? "Agente" : "Agent", icon: Bot, description: locale === "es" ? "Ejecutar tareas según los permisos" : "Carry out tasks within the current permissions" },
+    { id: "chat", label: "Chat", icon: MessageSquare, description: tr(locale, "Chat without tools") },
+    { id: "plan", label: "Plan", icon: ListChecks, description: tr(locale, "Inspect and prepare a plan") },
+    { id: "agent", label: tr(locale, "Agent"), icon: Bot, description: tr(locale, "Carry out tasks within the current permissions") },
   ] as const;
   const activeWorkMode = workModes.find((mode) => mode.id === workMode) ?? workModes[2];
   const WorkModeIcon = activeWorkMode.icon;
   const composerPlaceholder = workMode === "chat" ? t("agent.composerPlaceholder")
-    : workMode === "plan" ? (locale === "es" ? "¿Qué quieres planificar?" : "What would you like to plan?")
-      : (locale === "es" ? "Describe la tarea…" : "Describe the task…");
+    : workMode === "plan" ? (tr(locale, "What would you like to plan?"))
+      : (tr(locale, "Describe the task…"));
   const composerPrompt = () => {
     const body = input.trim();
     if (/^\/(chat|plan|agent|resume|approve)(\s|$)/.test(body)) return body;

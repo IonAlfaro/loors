@@ -564,7 +564,7 @@ fn notes_map(archive: &mut Archive, part: &str, tag: &str) -> HashMap<String, El
 pub(crate) fn docx_to_markdown(path: &Path) -> Result<String, String> {
     let mut archive = open_archive(path, "DOCX")?;
     let xml = read_entry(&mut archive, "word/document.xml")
-        .ok_or_else(|| "El DOCX no contiene word/document.xml".to_string())?;
+        .ok_or_else(|| "The DOCX does not contain word/document.xml".to_string())?;
     let document = parse_xml(&xml)?;
     drop(xml);
 

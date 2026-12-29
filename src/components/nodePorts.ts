@@ -1,3 +1,4 @@
+import type { Locale } from "../translations/translate.ts";
 import { getDispatcherRoutes, NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode, type LoorsNodeKind, type PortKind, type PortSpec } from "../types/graph";
 
 export const PORT_COLORS: Record<PortKind, string> = {
@@ -70,7 +71,7 @@ export function arePortsCompatible(source: string | null | undefined, target: st
   return source === target || (!source?.endsWith("_ref") && !target?.endsWith("_ref"));
 }
 
-export function getPortLabel(port: PortSpec, locale: "en" | "es", nodeKind?: LoorsNodeKind) {
+export function getPortLabel(port: PortSpec, locale: Locale, nodeKind?: LoorsNodeKind) {
   const labels: Record<string, [string, string]> = {
     exec: ["Flow", "Flujo"],
     model_ref: ["Model", "Modelo"],

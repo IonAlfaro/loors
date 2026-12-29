@@ -96,7 +96,7 @@ impl AgentToolbox {
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "name": { "type": "string", "description": "Nombre exacto de la skill" }
+                            "name": { "type": "string", "description": "Exact name of the skill" }
                         },
                         "required": ["name"]
                     }
@@ -180,7 +180,7 @@ impl AgentToolbox {
             log(
                 iter,
                 LogStreamKind::System,
-                format!("Conectando servidor MCP '{}'...", mcp_cfg.name),
+                format!("Connecting to the MCP server '{}'...", mcp_cfg.name),
             );
             match McpSession::connect(&mcp_cfg, node_ws).await {
                 Ok(mut session) => match session.list_tools(&mcp_cfg.allowed_tools).await {
@@ -210,7 +210,7 @@ impl AgentToolbox {
                             iter,
                             LogStreamKind::System,
                             format!(
-                                "MCP '{}' conectado ({count} tools disponibles).",
+                                "MCP '{}' connected ({count} tools available).",
                                 session.server_name
                             ),
                         );

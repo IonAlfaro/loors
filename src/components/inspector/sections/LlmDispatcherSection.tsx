@@ -18,7 +18,7 @@ export function LlmDispatcherSection({ ctx }: { ctx: InspectorCtx }) {
           return (
             <>
               <label className="field">
-                <span>{L("Classification instructions", "Instrucciones de clasificación")}</span>
+                <span>{L("Classification instructions")}</span>
                 <textarea
                   rows={3}
                   value={String(cfg.instructions ?? "")}
@@ -27,7 +27,7 @@ export function LlmDispatcherSection({ ctx }: { ctx: InspectorCtx }) {
               </label>
 
               <div className="swarm-worker-section-head">
-                <h3>{L("Output routes", "Rutas de salida")} <span>{routes.length}</span></h3>
+                <h3>{L("Output routes")} <span>{routes.length}</span></h3>
                 <button
                   type="button"
                   className="btn-secondary"
@@ -40,7 +40,7 @@ export function LlmDispatcherSection({ ctx }: { ctx: InspectorCtx }) {
                     ]);
                   }}
                 >
-                  <Plus size={14} /> {L("Add route", "Añadir ruta")}
+                  <Plus size={14} /> {L("Add route")}
                 </button>
               </div>
 
@@ -48,7 +48,7 @@ export function LlmDispatcherSection({ ctx }: { ctx: InspectorCtx }) {
                 <div key={`${route.id}-${index}`} className="swarm-worker-card" style={{ padding: 10 }}>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 6, alignItems: "end" }}>
                     <label className="field">
-                      <span>{L("Port ID", "ID Puerto")}</span>
+                      <span>{L("Port ID")}</span>
                       <input
                         type="text"
                         defaultValue={route.id}
@@ -63,7 +63,7 @@ export function LlmDispatcherSection({ ctx }: { ctx: InspectorCtx }) {
                       />
                     </label>
                     <label className="field">
-                      <span>{L("Label", "Etiqueta")}</span>
+                      <span>{L("Label")}</span>
                       <input
                         type="text"
                         value={route.label}
@@ -77,7 +77,7 @@ export function LlmDispatcherSection({ ctx }: { ctx: InspectorCtx }) {
                         type="button"
                         className="btn-secondary"
                         style={{ padding: "6px 8px" }}
-                        title={L("Remove route", "Eliminar ruta")}
+                        title={L("Remove route")}
                         onClick={() => updateRoutes(routes.filter((_, i) => i !== index))}
                       >
                         <Trash2 size={14} />
@@ -85,10 +85,10 @@ export function LlmDispatcherSection({ ctx }: { ctx: InspectorCtx }) {
                     )}
                   </div>
                   <label className="field" style={{ marginTop: 6 }}>
-                    <span>{L("When to pick this route", "Criterio para elegir esta ruta")}</span>
+                    <span>{L("When to pick this route")}</span>
                     <textarea
                       rows={2}
-                      placeholder={L("e.g. Billing complaints, refunds, invoices", "Ej: Quejas de facturación, cobros o reembolsos")}
+                      placeholder={L("e.g. Billing complaints, refunds, invoices")}
                       value={route.description}
                       onChange={(e) =>
                         updateRoutes(routes.map((r, i) => (i === index ? { ...r, description: e.target.value } : r)))
@@ -101,7 +101,7 @@ export function LlmDispatcherSection({ ctx }: { ctx: InspectorCtx }) {
               {branches}
 
               <details key={node.id} className="inspector-disclosure">
-                <summary>{L("Advanced settings", "Ajustes avanzados")}</summary>
+                <summary>{L("Advanced settings")}</summary>
                 <div className="inspector-advanced-fields">
                   <NodeEffortField
                     value={String(cfg.reasoningEffort ?? "low")}
@@ -110,7 +110,7 @@ export function LlmDispatcherSection({ ctx }: { ctx: InspectorCtx }) {
                     L={L}
                   />
                   <label className="field">
-                    <span>{L("Input context template", "Contexto enviado al Router")}</span>
+                    <span>{L("Input context template")}</span>
                     <textarea
                       rows={3}
                       value={String(cfg.inputTemplate ?? "{{current_prompt}}")}

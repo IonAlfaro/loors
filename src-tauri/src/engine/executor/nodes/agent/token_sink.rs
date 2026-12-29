@@ -76,7 +76,7 @@ impl<'a, L: Fn(u32, LogStreamKind, String)> TokenSink<'a, L> {
         if is_thinking {
             if !self.notified_thinking {
                 self.notified_thinking = true;
-                self.announce("razonando");
+                self.announce("reasoning");
             }
             self.thinking_line.push_str(tok);
             forward_lines(
@@ -88,7 +88,7 @@ impl<'a, L: Fn(u32, LogStreamKind, String)> TokenSink<'a, L> {
         } else {
             if !self.notified_writing {
                 self.notified_writing = true;
-                self.announce("escribiendo");
+                self.announce("writing");
             }
             self.token_line.push_str(tok);
             forward_lines(

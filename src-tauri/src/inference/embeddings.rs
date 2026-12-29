@@ -144,7 +144,7 @@ async fn embed_texts_local_gguf(
         .no_proxy()
         .timeout(Duration::from_secs(30))
         .build()
-        .map_err(|e| format!("Error cliente HTTP local: {e}"))?;
+        .map_err(|e| format!("Local HTTP client error: {e}"))?;
 
     let health_url = format!("http://127.0.0.1:{port}/health");
     let mut ready = false;
@@ -164,7 +164,7 @@ async fn embed_texts_local_gguf(
     }
     if !ready {
         let _ = child.kill().await;
-        return Err("Timeout esperando a llama-server --embeddings.".into());
+        return Err("Timed out waiting for llama-server --embeddings.".into());
     }
 
     let emb_url = format!("http://127.0.0.1:{port}/v1/embeddings");

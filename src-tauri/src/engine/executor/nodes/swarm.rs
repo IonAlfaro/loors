@@ -105,7 +105,7 @@ pub(in crate::engine::executor) async fn run_swarm_node(
         }
     }
     if !ctx.last_rag_context.trim().is_empty() {
-        extra_parts.push(format!("### Contexto RAG\n{}", ctx.last_rag_context));
+        extra_parts.push(format!("### RAG context\n{}", ctx.last_rag_context));
     }
     if !ctx.last_memory.trim().is_empty() {
         extra_parts.push(format!("### Memory\n{}", ctx.last_memory));
@@ -150,7 +150,7 @@ pub(in crate::engine::executor) async fn run_swarm_node(
                         iter,
                         LogStreamKind::System,
                         format!(
-                            "Swarm finished (converged={}). Result available in {{{{swarm_output}}}} y {{{{agent_output}}}}.",
+                            "Swarm finished (converged={}). Result available in {{{{swarm_output}}}} and {{{{agent_output}}}}.",
                             res.converged
                         ),
                     );

@@ -7,6 +7,7 @@ import { ModalBackdrop } from "./ModalBackdrop";
 import { Notice } from "./Notice";
 import { PublishedWorkflow, ServerWorkflows } from "./ServerWorkflows";
 import { explainServerError, serverCall } from "./serverCall";
+import { translator } from "../translations/translate.ts";
 
 interface SavedServer {
   id: string;
@@ -16,7 +17,7 @@ interface SavedServer {
 
 export function PublishModal({ onClose }: { onClose: () => void }) {
   const { locale } = useI18n();
-  const L = (en: string, es: string) => (locale === "es" ? es : en);
+  const L = translator(locale);
   const exportWorkflow = useGraphStore((s) => s.exportWorkflow);
   const [servers, setServers] = useState<SavedServer[] | null>(null);
   const [serverId, setServerId] = useState("");
@@ -46,7 +47,7 @@ export function PublishModal({ onClose }: { onClose: () => void }) {
     setDone(null);
     try {
       const result = await serverCall<PublishedWorkflow>(server.id, "publish_deployment", { graph: exportWorkflow(), note });
-      setDone(L(`Version ${result.activeVersion} is running on ${server.name}.`, `La versión ${result.activeVersion} está activa en ${server.name}.`));
+      setDone(L("Version {activeVersion} is running on {name}.", { activeVersion: result.activeVersion, name: server.name }));
       setNote("");
       setPublished((n) => n + 1);
     } catch (err) {
@@ -56,7 +57,7 @@ export function PublishModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const title = L("Publish to a server", "Publicar en servidor");
+  const title = L("Publish to a server");
   return (
     <ModalBackdrop label={title} onClose={onClose}>
       <div className="modal-card" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
@@ -65,33 +66,33 @@ export function PublishModal({ onClose }: { onClose: () => void }) {
             <CloudUpload size={16} className="u-info" />
             <span>{title}</span>
           </div>
-          <button type="button" className="icon-btn" aria-label={L("Close", "Cerrar")} onClick={onClose}><X size={16} /></button>
+          <button type="button" className="icon-btn" aria-label={L("Close")} onClick={onClose}><X size={16} /></button>
         </div>
         <div className="modal-body">
           {servers?.length === 0 ? (
-            <p className="mcp-settings-note">{L("Add a server first in Settings → Servers.", "Añade primero un servidor en Ajustes → Servidores.")}</p>
+            <p className="mcp-settings-note">{L("Add a server first in Settings → Servers.")}</p>
           ) : (
             <form className="publish-form" onSubmit={(e) => { e.preventDefault(); void publish(); }}>
               <div className="mcp-form-grid">
                 <label className="field">
-                  <span>{L("Server", "Servidor")}</span>
+                  <span>{L("Server")}</span>
                   <select value={serverId} onChange={(e) => { setServerId(e.target.value); setConfirming(false); setDone(null); setError(null); }}>
                     {servers?.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name} · {s.environment === "production" ? L("production", "producción") : L("test", "pruebas")}</option>
+                      <option key={s.id} value={s.id}>{s.name} · {s.environment === "production" ? L("production") : L("test")}</option>
                     ))}
                   </select>
                 </label>
                 <label className="field">
-                  <span>{L("What changed (optional)", "Qué ha cambiado (opcional)")}</span>
+                  <span>{L("What changed (optional)")}</span>
                   <input value={note} onChange={(e) => setNote(e.target.value)} />
                 </label>
               </div>
-              {confirming && <Notice>{L("This server is production. Publish again to confirm.", "Este servidor es de producción. Pulsa otra vez para confirmar.")}</Notice>}
+              {confirming && <Notice>{L("This server is production. Publish again to confirm.")}</Notice>}
               {error && <Notice className="mcp-settings-error">{error}</Notice>}
               {done && <p className="mcp-test-result" data-error={false} role="status">{done}</p>}
               <div className="mcp-form-footer">
                 <button type="submit" className="btn-primary" disabled={busy || !server}>
-                  {busy ? L("Publishing…", "Publicando…") : confirming ? L("Publish to production", "Publicar en producción") : L("Publish", "Publicar")}
+                  {busy ? L("Publishing…") : confirming ? L("Publish to production") : L("Publish")}
                 </button>
               </div>
             </form>

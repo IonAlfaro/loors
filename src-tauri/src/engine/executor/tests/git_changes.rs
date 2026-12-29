@@ -48,7 +48,7 @@ async fn the_diff_a_person_reviews_names_the_new_files() {
     );
 }
 
-fn graph(nodes: Vec<GraphNode>, edges: &[(&str, &str, &str)]) -> WorkflowGraph {
+pub(super) fn graph(nodes: Vec<GraphNode>, edges: &[(&str, &str, &str)]) -> WorkflowGraph {
     WorkflowGraph {
         name: "t".into(),
         nodes,
@@ -65,7 +65,7 @@ fn graph(nodes: Vec<GraphNode>, edges: &[(&str, &str, &str)]) -> WorkflowGraph {
     }
 }
 
-fn node(id: &str, kind: &str, config: serde_json::Value) -> GraphNode {
+pub(super) fn node(id: &str, kind: &str, config: serde_json::Value) -> GraphNode {
     GraphNode {
         id: id.into(),
         data: GraphNodeData {
@@ -76,7 +76,7 @@ fn node(id: &str, kind: &str, config: serde_json::Value) -> GraphNode {
     }
 }
 
-async fn run(graph: WorkflowGraph) -> (RunOutcomeKind, String) {
+pub(super) async fn run(graph: WorkflowGraph) -> (RunOutcomeKind, String) {
     let summary = Arc::new(Mutex::new(String::new()));
     let sink = summary.clone();
     let outcome = execute_graph(

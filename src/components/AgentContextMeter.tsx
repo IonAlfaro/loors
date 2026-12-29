@@ -1,12 +1,13 @@
 import { memo } from "react";
+import { tr, type Locale } from "../translations/translate.ts";
 
 export const AgentContextMeter = memo(function AgentContextMeter({ tokens, capacity, locale }: {
   tokens?: number | null;
   capacity?: number | null;
-  locale: string;
+  locale: Locale;
 }) {
   if (tokens == null || !Number.isFinite(tokens) || tokens < 0) return null;
-  const label = locale === "es" ? "Tokens del prompt" : "Prompt tokens";
+  const label = tr(locale, "Prompt tokens");
   const format = (n: number) => n.toLocaleString(locale === "es" ? "es-ES" : "en-US");
   if (capacity == null || !Number.isFinite(capacity) || capacity <= 0) {
     return <span className="agent-model-tag" title={label}>{format(tokens)} ctx tokens</span>;

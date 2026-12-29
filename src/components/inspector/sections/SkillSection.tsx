@@ -9,7 +9,7 @@ export function SkillSection({ ctx }: { ctx: InspectorCtx }) {
     <>
           <>
             <label className="field">
-              <span>{L("Load mode", "Modo de carga")}</span>
+              <span>{L("Load mode")}</span>
               <select
                 value={String(cfg.mode ?? "inject")}
                 onChange={(e) =>
@@ -25,7 +25,7 @@ export function SkillSection({ ctx }: { ctx: InspectorCtx }) {
               </select>
             </label>
             <label className="field">
-              <span>{L("Path to SKILL.md (optional if using inline)", "Ruta a SKILL.md (opcional si usas inline)")}</span>
+              <span>{L("Path to SKILL.md (optional if using inline)")}</span>
               <input
                 type="text"
                 placeholder="Ej: .loors/skills/android-tdd/SKILL.md"
@@ -74,10 +74,10 @@ export function SkillSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             )}
             <label className="field">
-              <span>{L("Inline instructions (if not using a SKILL.md file)", "Instrucciones inline (si no usas archivo SKILL.md)")}</span>
+              <span>{L("Inline instructions (if not using a SKILL.md file)")}</span>
               <textarea
                 rows={5}
-                placeholder={L("Write rules, conventions, or step-by-step instructions...", "Escribe reglas, convenciones o pasos paso a paso...")}
+                placeholder={L("Write rules, conventions, or step-by-step instructions...")}
                 value={String(cfg.inlineInstructions ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, {

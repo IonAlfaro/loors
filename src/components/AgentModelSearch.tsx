@@ -1,5 +1,6 @@
 import { Eye, EyeOff, Search, X } from "lucide-react";
 import { useRef } from "react";
+import { tr, type Locale } from "../translations/translate.ts";
 
 export function AgentModelSearch({ query, onQuery, hiddenCount, showHidden, onToggleHidden, onClose, label, locale }: {
   query: string;
@@ -9,11 +10,11 @@ export function AgentModelSearch({ query, onQuery, hiddenCount, showHidden, onTo
   onToggleHidden: () => void;
   onClose: () => void;
   label: string;
-  locale: string;
+  locale: Locale;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const clear = locale === "es" ? "Limpiar búsqueda" : "Clear search";
-  const toggle = showHidden ? (locale === "es" ? "Ocultar modelos escondidos" : "Hide hidden models") : (locale === "es" ? `Mostrar ${hiddenCount} ocultos` : `Show ${hiddenCount} hidden`);
+  const clear = tr(locale, "Clear search");
+  const toggle = showHidden ? (tr(locale, "Hide hidden models")) : (tr(locale, "Show {hiddenCount} hidden", { hiddenCount }));
   return <div className="model-pop-search">
     <Search size={14} aria-hidden="true" />
     <input ref={input} type="text" autoFocus aria-label={label} placeholder={label} value={query} onChange={e => onQuery(e.target.value)} onKeyDown={e => {

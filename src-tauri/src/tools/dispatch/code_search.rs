@@ -70,13 +70,13 @@ pub(super) fn code_symbols(workspace: &str, args: &Value) -> ToolResult {
                 "DEFINITIONS ({}):\n{}\n\nREFERENCES / CALLERS ({}):\n{}",
                 defs_found.len(),
                 if defs_found.is_empty() {
-                    "(ninguna)".to_string()
+                    "(none)".to_string()
                 } else {
                     defs_found.join("\n")
                 },
                 refs_found.len(),
                 if refs_found.is_empty() {
-                    "(ninguna)".to_string()
+                    "(none)".to_string()
                 } else {
                     refs_found.join("\n")
                 }

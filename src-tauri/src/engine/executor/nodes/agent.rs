@@ -1,4 +1,7 @@
+use super::model::{ConnectedModel, MODEL_CANCELLED};
 use super::*;
+use crate::inference::llama_cpp::RuntimeLease;
+use crate::inference::{ChatResponse, INVALID_TOOL_ARGUMENTS};
 
 mod synthesis;
 mod token_sink;
@@ -10,6 +13,12 @@ use self::toolbox::AgentToolbox;
 
 /// How many times one agent node hands a schema-breaking tool call back to the model before failing.
 const MAX_INVALID_TOOL_ARGS_RETRIES: u32 = 3;
+/// Steps of an agent whose node leaves the limit on automatic.
+const AUTO_MAX_STEPS: usize = 10_000;
+/// Identical steps in a row, or replies cut short, that make the engine step in.
+const MAX_REPEATS: u32 = 3;
+
+const RUN_STOPPED: &str = "Run stopped immediately by the user.";
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_agent_node(
@@ -24,642 +33,601 @@ pub(in crate::engine::executor) async fn run_agent_node(
     emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let connected_model = find_connected_model_node(graph, node_map, &node.id);
-    let installed_runtime = find_installed_binary(backend.clone());
-    let iter = ctx.iteration;
     let node_ws = effective_workspace(graph, node_map, node, ctx);
+    let model = match ConnectedModel::find(node, graph, node_map, backend) {
+        Ok(model) => model,
+        // A made-up answer would pass for the agent's work in the next steps.
+        Err(missing) => {
+            log(ctx.iteration, LogStreamKind::Stderr, missing.explain());
+            return NodeStepOutcome::Finish(RunOutcomeKind::Failed, missing.explain());
+        }
+    };
+    let step = AgentStep {
+        run_id,
+        node,
+        node_ws: &node_ws,
+        backend,
+        llama,
+        cancel,
+        emit,
+        log,
+        iter: ctx.iteration,
+        model: &model,
+        isolated: crate::tools::commands::isolated_tools_required(),
+    };
+    match step.run(graph, node_map, ctx).await {
+        Ok(answer) => {
+            ctx.last_agent_output = answer;
+            NodeStepOutcome::Continue("exec".to_string())
+        }
+        Err(outcome) => outcome,
+    }
+}
 
-    if let Some(model_node) = connected_model {
-        let model_path = config_str(model_node, "modelPath", "");
-        let is_cloud = crate::inference::cloud::is_cloud_model(&model_path);
-        if is_cloud || (installed_runtime.is_some() && Path::new(&model_path).exists()) {
-            let raw_ctx = config_u64(model_node, "contextSize", 0) as u32;
-            let (load_cfg_opt, model_profile, context_size, has_mmproj, rt_version) = if is_cloud {
-                let prof = crate::inference::ModelTuningProfile::default();
-                (
-                    None,
-                    prof,
-                    if raw_ctx > 0 { raw_ctx } else { 128_000 },
-                    true,
-                    "Cloud API".to_string(),
-                )
-            } else {
-                let rt = installed_runtime
-                    .expect("installed runtime is resolved before local inference");
-                let (cfg, prof) = resolve_load_config_with_profile(
-                    rt.binary_path,
-                    &model_path,
-                    if raw_ctx > 0 { Some(raw_ctx) } else { None },
-                    opt_config_str(model_node, "mmprojPath"),
-                );
-                let ctx_sz = cfg.context_size;
-                let mm = cfg.mmproj_path.is_some();
-                (Some(cfg), prof, ctx_sz, mm, rt.version)
-            };
-            let temperature = config_f32(model_node, "temperature", model_profile.temperature);
-            let top_p = Some(config_f32(model_node, "topP", model_profile.top_p));
-            let max_tokens_raw = config_u64(model_node, "maxTokens", 0) as u32;
-            let max_tokens = if max_tokens_raw > 0 {
-                Some(max_tokens_raw)
-            } else if !is_cloud && model_profile.max_tokens > 0 {
-                Some(model_profile.max_tokens)
-            } else {
-                None
-            };
-            let min_p = Some(model_profile.min_p);
-            let repeat_penalty = Some(model_profile.repeat_penalty);
-            let seed = Some(model_profile.seed);
-            let mut system_prompt = ctx.render_template(&config_str(
-                node,
-                "systemPrompt",
-                "Eres un ingeniero de software experto.",
-            ));
-            let raw_max_steps = config_u64(node, "maxSteps", 0) as usize;
-            let auto_steps = raw_max_steps == 0;
-            let max_steps = if auto_steps { 10_000 } else { raw_max_steps };
-            let mut enabled_tools = config_str_list(node, "tools");
-            let isolated_mode = crate::tools::commands::isolated_tools_required();
-            if isolated_mode {
-                let allowed_dir = std::env::var_os("LOORS_ISOLATED_WORKSPACE")
-                    .filter(|v| !v.is_empty())
-                    .map(std::path::PathBuf::from)
-                    .ok_or_else(|| {
-                        "LOORS_ISOLATED_WORKSPACE is required in isolated workflow mode".to_string()
-                    });
-                let checked = allowed_dir.and_then(|allowed_path| {
-                    let ws_canon = std::fs::canonicalize(&node_ws)
-                        .map_err(|_| "Agent workspace directory is unavailable".to_string())?;
-                    let allowed_canon = std::fs::canonicalize(&allowed_path)
-                        .map_err(|_| "LOORS_ISOLATED_WORKSPACE is unavailable".to_string())?;
-                    isolated_workflow_workspace(&ws_canon, &allowed_canon)
-                });
-                if let Err(err) = checked {
-                    return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err);
-                }
-                enabled_tools.retain(|tool| isolated_agent_tool_allowed(tool));
-            }
+/// One visit of the run to an agent node.
+struct AgentStep<'a, L: Fn(u32, LogStreamKind, String)> {
+    run_id: &'a str,
+    node: &'a GraphNode,
+    node_ws: &'a str,
+    backend: &'a RuntimeBackendKind,
+    llama: &'a LlamaCppManager,
+    cancel: &'a Arc<AtomicBool>,
+    emit: &'a EventEmitter,
+    log: &'a L,
+    iter: u32,
+    model: &'a ConnectedModel<'a>,
+    isolated: bool,
+}
 
-            let mut toolbox = AgentToolbox::connect(
-                node,
-                graph,
-                node_map,
-                ctx,
-                &node_ws,
-                &enabled_tools,
-                isolated_mode,
-                &mut system_prompt,
-                log,
-            )
-            .await;
+/// A model call that gave no answer.
+enum AskFailure {
+    /// The node ends here.
+    Stop(NodeStepOutcome),
+    Error(String),
+}
 
-            let model_short = if is_cloud {
-                crate::inference::cloud::parse_cloud_model(&model_path)
-                    .map(|(p, m)| format!("{p}/{m}"))
-                    .unwrap_or_else(|| model_path.clone())
-            } else {
-                Path::new(&model_path)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(&model_path)
-                    .to_string()
-            };
+/// Shortens a conversation that does not fit in the budget; says whether it changed anything.
+type Compact = fn(&mut [ChatMessage], usize, u32) -> bool;
 
-            let runtime_lease = if let Some(load_cfg) = load_cfg_opt {
-                emit(EngineEvent::NodeStatus {
-                    run_id: run_id.to_string(),
-                    node_id: node.id.clone(),
-                    status: NodeStatusKind::Running,
-                    iteration: iter,
-                    message: Some(format!("Loading {model_short}...")),
-                });
-                log(
-                    iter,
-                    LogStreamKind::System,
-                    format!(
-                        "Loading GGUF model '{}' in llama.cpp ({})...",
-                        model_short, rt_version
-                    ),
-                );
+/// What the agent has done several times in a row.
+#[derive(Default)]
+struct Repeats {
+    last_calls: String,
+    count: u32,
+}
 
-                match llama.lease_for_request(load_cfg, Some(cancel)).await {
-                    Ok(lease) => {
-                        emit(EngineEvent::ModelState {
-                            loaded: true,
-                            model_name: Some(model_short.clone()),
-                            context_size: Some(context_size),
-                            cloud: false,
-                        });
-                        Some(lease)
-                    }
-                    Err(err) if err == "__CANCELLED__" => {
-                        return NodeStepOutcome::Finish(
-                            RunOutcomeKind::Cancelled,
-                            "Run stopped immediately by the user.".to_string(),
-                        );
-                    }
-                    Err(err) => {
-                        log(iter, LogStreamKind::Stderr, err.clone());
-                        return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err);
-                    }
-                }
-            } else {
-                emit(EngineEvent::ModelState {
-                    loaded: true,
-                    model_name: Some(model_short.clone()),
-                    context_size: Some(context_size),
-                    cloud: true,
-                });
-                log(
-                    iter,
-                    LogStreamKind::System,
-                    format!("Using cloud/API provider '{model_short}'..."),
-                );
-                None
-            };
-
-            let port = runtime_lease.as_ref().map(|lease| lease.port);
-            let image_paths: Vec<String> = opt_config_str(node, "imagePath")
-                .map(|raw| ctx.render_template(&raw))
-                .and_then(|p| {
-                    if isolated_mode {
-                        crate::tools::resolve_safe_path(&node_ws, &p)
-                            .ok()
-                            .filter(|path| path.is_file())
-                            .map(|path| path.to_string_lossy().into_owned())
-                    } else {
-                        resolve_image_path(&node_ws, &p)
-                    }
-                })
-                .into_iter()
-                .collect();
-            if !image_paths.is_empty() {
-                log(
-                    iter,
-                    LogStreamKind::System,
-                    format!("Adjuntando imagen multimodal: {}", image_paths[0]),
-                );
-            }
-
-            let mut messages = vec![
-                ChatMessage {
-                    role: "system".into(),
-                    content: Some(system_prompt),
-                    tool_calls: None,
-                    tool_call_id: None,
-                    image_paths: Vec::new(),
-                },
-                ChatMessage {
-                    role: "user".into(),
-                    content: Some(ctx.current_prompt.clone()),
-                    tool_calls: None,
-                    tool_call_id: None,
-                    image_paths,
-                },
-            ];
-
-            let mut final_output = String::new();
-            let mut last_call_sig = String::new();
-            let mut repeat_call_count: u32 = 0;
-            let mut invalid_tool_args_retries: u32 = 0;
-
-            let compact_budget = if port.is_some() {
-                local_compaction_threshold(
-                    context_size,
-                    model_profile.compact_at_tokens,
-                    max_tokens,
-                )
-            } else {
-                compaction_threshold(context_size, model_profile.compact_at_tokens)
-            };
-            let tool_bytes = chat_tool_bytes(&toolbox.tool_defs);
-
-            for step in 1..=max_steps {
-                if cancel.load(Ordering::SeqCst) {
-                    return NodeStepOutcome::Finish(
-                        RunOutcomeKind::Cancelled,
-                        "Cancelled during the Agent Node.".to_string(),
-                    );
-                }
-
-                let step_tag = if auto_steps {
-                    format!("step {step} (auto)")
-                } else {
-                    format!("step {step}/{max_steps}")
-                };
-
-                // Inject any live instructions sent by the user from the chat drawer
-                for inst in drain_live_instructions(run_id) {
-                    log(
-                        iter,
-                        LogStreamKind::System,
-                        format!("💬 Live instruction from the user: {inst}"),
-                    );
-                    ctx.current_prompt =
-                        format!("{}\n\n[User instruction]: {}", ctx.current_prompt, inst);
-                    messages.push(ChatMessage {
-                        role: "user".into(),
-                        content: Some(format!("[LIVE USER INSTRUCTION — HIGH PRIORITY]: {inst}")),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        image_paths: Vec::new(),
-                    });
-                }
-
-                log(iter, LogStreamKind::System, format!("Agent {step_tag}..."));
-
-                let mut req_messages = messages.clone();
-                crate::agent_chat::context::deduplicate_file_reads(&mut req_messages);
-                let compacted = if port.is_some() {
-                    compact_local_agent_messages(&mut req_messages, tool_bytes, compact_budget)
-                } else {
-                    compact_agent_messages(&mut req_messages, tool_bytes, compact_budget)
-                };
-                if compacted {
-                    if port.is_some() {
-                        compact_local_agent_messages(&mut messages, tool_bytes, compact_budget);
-                    } else {
-                        compact_agent_messages(&mut messages, tool_bytes, compact_budget);
-                    }
-                    log(
-                        iter,
-                        LogStreamKind::System,
-                        "Automatic context compaction applied to avoid exceeding ctx_size."
-                            .to_string(),
-                    );
-                }
-
-                let mut sink = TokenSink::new(run_id, &node.id, iter, &step_tag, emit, log);
-
-                emit(EngineEvent::NodeStatus {
-                    run_id: run_id.to_string(),
-                    node_id: node.id.clone(),
-                    status: NodeStatusKind::Running,
-                    iteration: iter,
-                    message: Some(format!("{step_tag}: pensando...")),
-                });
-
-                if let Err(outcome) = reserve_llm_call(ctx) {
-                    return outcome;
-                }
-
-                let agent_req = ChatRequest {
-                    messages: req_messages,
-                    tools: toolbox.tool_defs.clone(),
-                    temperature,
-                    top_p,
-                    max_tokens,
-                    min_p,
-                    repeat_penalty,
-                    seed,
-                    reasoning_effort: node_reasoning_effort(node),
-                };
-                let mut handle_tok = |is_thinking: bool, tok: &str| sink.push(is_thinking, tok);
-                let chat_res = if let Some(p) = port {
-                    let retry_req = agent_req.clone();
-                    let first = llama
-                        .chat_stream(p, agent_req, Some(cancel), &mut handle_tok)
-                        .await;
-                    match first {
-                        Err(ref err)
-                            if err.contains("Failed to parse tool call arguments as JSON") =>
-                        {
-                            let bumped_rp =
-                                (retry_req.repeat_penalty.unwrap_or(1.0) + 0.10).clamp(1.08, 1.18);
-                            let bumped_temp = retry_req.temperature.max(0.55);
-                            log(
-                                        iter,
-                                        LogStreamKind::System,
-                                        format!(
-                                            "Tool call JSON truncated by a repetition loop; retrying automatically with repeat_penalty={bumped_rp:.2}, temperature={bumped_temp:.2}..."
-                                        ),
-                                    );
-                            let mut adjusted = retry_req;
-                            adjusted.repeat_penalty = Some(bumped_rp);
-                            adjusted.temperature = bumped_temp;
-                            if let Err(outcome) = reserve_llm_call(ctx) {
-                                return outcome;
-                            }
-                            llama
-                                .chat_stream(p, adjusted, Some(cancel), &mut handle_tok)
-                                .await
-                        }
-                        other => other,
-                    }
-                } else {
-                    crate::inference::cloud::chat_stream_cloud(
-                        &model_path,
-                        agent_req,
-                        Some(cancel),
-                        &mut handle_tok,
-                    )
-                    .await
-                };
-                let resp = match chat_res {
-                    Ok(r) => r,
-                    Err(err) if err == "__CANCELLED__" => {
-                        return NodeStepOutcome::Finish(
-                            RunOutcomeKind::Cancelled,
-                            "Run stopped immediately by the user.".to_string(),
-                        );
-                    }
-                    Err(err)
-                        if err.starts_with(crate::inference::INVALID_TOOL_ARGUMENTS)
-                            && step < max_steps
-                            && invalid_tool_args_retries < MAX_INVALID_TOOL_ARGS_RETRIES =>
-                    {
-                        // A call that breaks its own schema is the model's to correct, like any
-                        // failed tool call; nothing from that response ran. Failing the whole run
-                        // here would throw away every step already spent.
-                        invalid_tool_args_retries += 1;
-                        sink.finish();
-                        log(
-                            iter,
-                            LogStreamKind::System,
-                            format!("{err}. Asking the model to resend the call ({invalid_tool_args_retries}/{MAX_INVALID_TOOL_ARGS_RETRIES})."),
-                        );
-                        messages.push(ChatMessage {
-                            role: "user".into(),
-                            content: Some(format!(
-                                "{err}. No tool from that response was executed. Send the call again with arguments that follow the tool's schema."
-                            )),
-                            tool_calls: None,
-                            tool_call_id: None,
-                            image_paths: Vec::new(),
-                        });
-                        continue;
-                    }
-                    Err(err) => {
-                        log(iter, LogStreamKind::Stderr, err.clone());
-                        return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err);
-                    }
-                };
-
-                sink.finish();
-
-                let truncated = resp.finish_reason.as_deref() == Some("length");
-                let mut effective_tool_calls = if truncated {
-                    Vec::new()
-                } else {
-                    resp.tool_calls.clone()
-                };
-                if !truncated
-                    && effective_tool_calls.is_empty()
-                    && resp.content.contains("<tool_call>")
-                {
-                    let rescued = parse_inline_tool_calls(&resp.content);
-                    if !rescued.is_empty() {
-                        log(
-                            iter,
-                            LogStreamKind::System,
-                            format!(
-                                "Auto-repair: recovered {} <tool_call> calls from text.",
-                                rescued.len()
-                            ),
-                        );
-                        effective_tool_calls = rescued;
-                    }
-                }
-
-                if effective_tool_calls.is_empty() {
-                    let truncated = truncated
-                        || resp.content.trim().is_empty()
-                        || matches!(
-                            resp.finish_reason.as_deref(),
-                            Some("tool_calls" | "function_call")
-                        );
-                    if truncated && step < max_steps && repeat_call_count < 3 {
-                        repeat_call_count += 1;
-                        log(
-                                    iter,
-                                    LogStreamKind::System,
-                                    "The turn ended during the reasoning block (or at the output token limit); auto-continuing to complete the action or report...".to_string(),
-                                );
-                        if !resp.content.trim().is_empty() {
-                            messages.push(ChatMessage {
-                                role: "assistant".into(),
-                                content: Some(resp.content.clone()),
-                                tool_calls: None,
-                                tool_call_id: None,
-                                image_paths: Vec::new(),
-                            });
-                        }
-                        messages.push(ChatMessage {
-                                    role: "user".into(),
-                                    content: Some(
-                                        "Your previous reply was cut off before emitting the tool call or the final report. Run the necessary tool now (e.g. read_file / write_file) or write the conclusion directly."
-                                            .into(),
-                                    ),
-                                    tool_calls: None,
-                                    tool_call_id: None,
-                                    image_paths: Vec::new(),
-                                });
-                        continue;
-                    }
-                    if truncated {
-                        return NodeStepOutcome::Finish(
-                            RunOutcomeKind::Exhausted,
-                            "The agent exhausted its retries without a complete response.".into(),
-                        );
-                    }
-                    final_output = resp.content;
-                    break;
-                }
-
-                messages.push(ChatMessage {
-                    role: "assistant".into(),
-                    content: if resp.content.is_empty() {
-                        None
-                    } else {
-                        Some(resp.content.clone())
-                    },
-                    tool_calls: Some(effective_tool_calls.clone()),
-                    tool_call_id: None,
-                    image_paths: Vec::new(),
-                });
-
-                let step_sig: String = effective_tool_calls
-                    .iter()
-                    .map(|c| format!("{}:{}", c.function.name, c.function.arguments))
-                    .collect::<Vec<_>>()
-                    .join("|");
-
-                let mut screenshot_to_attach: Option<String> = None;
-
-                for tc in effective_tool_calls {
-                    if !toolbox.tool_defs.iter().any(|tool| {
-                        tool["function"]["name"].as_str() == Some(tc.function.name.as_str())
-                    }) {
-                        log(
-                            iter,
-                            LogStreamKind::Stderr,
-                            format!("Tool disabled: {}", tc.function.name),
-                        );
-                        messages.push(ChatMessage {
-                            role: "tool".into(),
-                            content: Some(format!(
-                                "The tool '{}' is not enabled for this node.",
-                                tc.function.name
-                            )),
-                            tool_calls: None,
-                            tool_call_id: Some(tc.id),
-                            image_paths: Vec::new(),
-                        });
-                        continue;
-                    }
-
-                    emit(EngineEvent::NodeStatus {
-                        run_id: run_id.to_string(),
-                        node_id: node.id.clone(),
-                        status: NodeStatusKind::Running,
-                        iteration: iter,
-                        message: Some(format!("Tool: {}", tc.function.name)),
-                    });
-                    log(
-                        iter,
-                        LogStreamKind::System,
-                        format!("Tool call -> {}", tc.function.name),
-                    );
-
-                    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                        break;
-                    }
-                    let parsed_res = if tc.function.arguments.trim().is_empty() {
-                        Ok(serde_json::json!({}))
-                    } else {
-                        serde_json::from_str::<serde_json::Value>(&tc.function.arguments)
-                    };
-
-                    let result = match parsed_res {
-                                Err(parse_err) => ToolResult::failed(format!(
-                                    "JSON syntax error in arguments for '{}': {parse_err}. Received: {}. Fix the JSON and retry.",
-                                    tc.function.name,
-                                    truncate(&tc.function.arguments, 240)
-                                )),
-                                Ok(parsed_args) if !parsed_args.is_object() => ToolResult::failed("Tool arguments must be a JSON object"),
-                                Ok(parsed_args) => {
-                                    toolbox
-                                        .call(
-                                            &tc.function.name,
-                                            parsed_args,
-                                            &node_ws,
-                                            backend,
-                                            has_mmproj,
-                                            cancel,
-                                            &mut screenshot_to_attach,
-                                        )
-                                        .await
-                                }
-                            };
-                    log(
-                        iter,
-                        LogStreamKind::Stdout,
-                        format!(
-                            "Tool {}: {} ({} bytes)",
-                            tc.function.name,
-                            result.status.record_status(),
-                            result.output.len()
-                        ),
-                    );
-                    let result = result.into_model_message();
-                    messages.push(ChatMessage {
-                        role: "tool".into(),
-                        content: Some(truncate(&result, 8000)),
-                        tool_calls: None,
-                        tool_call_id: Some(tc.id),
-                        image_paths: Vec::new(),
-                    });
-                }
-
-                if let Some(shot_path) = screenshot_to_attach {
-                    messages.push(ChatMessage {
-                        role: "user".into(),
-                        content: Some(
-                            "[Current browser screenshot attached for VLM visual inspection]"
-                                .into(),
-                        ),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        image_paths: vec![shot_path],
-                    });
-                }
-
-                // Stall / repetitive tool-call detector (especially useful in Auto mode)
-                if step_sig == last_call_sig {
-                    repeat_call_count += 1;
-                } else {
-                    last_call_sig = step_sig;
-                    repeat_call_count = 1;
-                }
-                if repeat_call_count >= 3 {
-                    log(
-                                iter,
-                                LogStreamKind::System,
-                                "Detector de atasco: llamada repetida 3 veces seguidas; indicando al agente cambiar de enfoque o concluir.".to_string(),
-                            );
-                    messages.push(ChatMessage {
-                                role: "user".into(),
-                                content: Some(
-                                    "Engine notice: you have repeated exactly the same tool call 3 times in a row with no new results. Change file/approach or conclude your final report now without calling more tools."
-                                        .into(),
-                                ),
-                                tool_calls: None,
-                                tool_call_id: None,
-                                image_paths: Vec::new(),
-                            });
-                    repeat_call_count = 0;
-                }
-            }
-
-            // If the agent spent all max_steps calling tools without producing a final text answer,
-            // give it 1 final synthesis turn (without tools) so downstream nodes (e.g. LLM Judge) get a real summary.
-            if final_output.trim().is_empty() && !cancel.load(Ordering::SeqCst) {
-                log(
-                    iter,
-                    LogStreamKind::System,
-                    "Tool step limit reached — generating final synthesis...".to_string(),
-                );
-                messages.push(ChatMessage {
-                    role: "user".into(),
-                    content: Some("You have reached the tool-step limit. Do NOT emit <tool_call> tags or try to call functions; answer directly in clean Markdown summarising your concrete findings.".into()),
-                    tool_calls: None,
-                    tool_call_id: None,
-                    image_paths: Vec::new(),
-                });
-                let synth_req = ChatRequest {
-                    messages,
-                    tools: Vec::new(),
-                    temperature,
-                    top_p,
-                    max_tokens,
-                    min_p,
-                    repeat_penalty,
-                    seed,
-                    reasoning_effort: node_reasoning_effort(node),
-                };
-                match final_synthesis(synth_req, port, &model_path, llama, cancel, ctx, log).await {
-                    Ok(text) => final_output = text,
-                    Err(outcome) => return outcome,
-                }
-            }
-
-            ctx.last_agent_output = final_output;
-            return NodeStepOutcome::Continue("exec".to_string());
+impl Repeats {
+    /// Whether these calls have now been made `MAX_REPEATS` times in a row.
+    fn is_stuck(&mut self, calls: String) -> bool {
+        if calls == self.last_calls {
+            self.count += 1;
         } else {
-            let msg = if Path::new(&model_path).exists() {
-                "The llama.cpp runtime is not installed: open 'Runtime' to download it.".to_string()
+            self.last_calls = calls;
+            self.count = 1;
+        }
+        let stuck = self.count >= MAX_REPEATS;
+        if stuck {
+            self.count = 0;
+        }
+        stuck
+    }
+}
+
+impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
+    fn say(&self, stream: LogStreamKind, text: impl Into<String>) {
+        (self.log)(self.iter, stream, text.into());
+    }
+
+    fn show_status(&self, message: String) {
+        (self.emit)(EngineEvent::NodeStatus {
+            run_id: self.run_id.to_string(),
+            node_id: self.node.id.clone(),
+            status: NodeStatusKind::Running,
+            iteration: self.iter,
+            message: Some(message),
+        });
+    }
+
+    fn stop_if_cancelled(&self) -> Result<(), NodeStepOutcome> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(NodeStepOutcome::Finish(
+                RunOutcomeKind::Cancelled,
+                "Cancelled during the Agent Node.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Works until the model gives its final answer, and returns it.
+    async fn run(
+        &self,
+        graph: &WorkflowGraph,
+        node_map: &HashMap<String, &GraphNode>,
+        ctx: &mut ExecutionContext,
+    ) -> Result<String, NodeStepOutcome> {
+        let mut system_prompt = ctx.render_template(&config_str(
+            self.node,
+            "systemPrompt",
+            "You are an expert software engineer.",
+        ));
+        let enabled_tools = self.enabled_tools()?;
+        let mut toolbox = AgentToolbox::connect(
+            self.node,
+            graph,
+            node_map,
+            ctx,
+            self.node_ws,
+            &enabled_tools,
+            self.isolated,
+            &mut system_prompt,
+            self.log,
+        )
+        .await;
+        let lease = self.load_model().await?;
+        let port = lease.as_ref().map(|lease| lease.port);
+        let mut messages = vec![
+            ChatMessage::text("system", system_prompt),
+            ChatMessage {
+                image_paths: self.input_images(ctx),
+                ..ChatMessage::text("user", ctx.current_prompt.clone())
+            },
+        ];
+
+        let step_limit = config_u64(self.node, "maxSteps", 0) as usize;
+        let max_steps = if step_limit == 0 {
+            AUTO_MAX_STEPS
+        } else {
+            step_limit
+        };
+        let mut repeats = Repeats::default();
+        let mut invalid_args_retries: u32 = 0;
+
+        for step in 1..=max_steps {
+            self.stop_if_cancelled()?;
+            let step_tag = if step_limit == 0 {
+                format!("step {step} (auto)")
             } else {
-                format!(
-                    "GGUF model not found at '{model_path}'. Select a valid GGUF model in the Model node (or scan your local models)."
-                )
+                format!("step {step}/{max_steps}")
             };
-            log(iter, LogStreamKind::Stderr, msg.clone());
-            return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
+            self.take_live_instructions(ctx, &mut messages);
+            self.say(LogStreamKind::System, format!("Agent {step_tag}..."));
+
+            let asked = self
+                .ask(port, &mut messages, &toolbox.tool_defs, &step_tag, ctx)
+                .await;
+            let answer = match asked {
+                Ok(answer) => answer,
+                Err(AskFailure::Stop(outcome)) => return Err(outcome),
+                // A call that breaks its own schema is the model's to correct, like any failed
+                // tool call; nothing from that response ran. Failing the whole run here would
+                // throw away every step already spent.
+                Err(AskFailure::Error(err))
+                    if err.starts_with(INVALID_TOOL_ARGUMENTS)
+                        && step < max_steps
+                        && invalid_args_retries < MAX_INVALID_TOOL_ARGS_RETRIES =>
+                {
+                    invalid_args_retries += 1;
+                    self.say(
+                        LogStreamKind::System,
+                        format!("{err}. Asking the model to resend the call ({invalid_args_retries}/{MAX_INVALID_TOOL_ARGS_RETRIES})."),
+                    );
+                    messages.push(ChatMessage::text(
+                        "user",
+                        format!("{err}. No tool from that response was executed. Send the call again with arguments that follow the tool's schema."),
+                    ));
+                    continue;
+                }
+                Err(AskFailure::Error(err)) => {
+                    self.say(LogStreamKind::Stderr, err.clone());
+                    return Err(NodeStepOutcome::Finish(RunOutcomeKind::Failed, err));
+                }
+            };
+
+            let calls = self.tool_calls_in(&answer);
+            if calls.is_empty() {
+                if !was_cut_short(&answer) {
+                    return Ok(answer.content);
+                }
+                if step == max_steps || repeats.count >= MAX_REPEATS {
+                    return Err(NodeStepOutcome::Finish(
+                        RunOutcomeKind::Exhausted,
+                        "The agent exhausted its retries without a complete response.".into(),
+                    ));
+                }
+                repeats.count += 1;
+                self.ask_to_go_on(answer, &mut messages);
+                continue;
+            }
+
+            messages.push(ChatMessage {
+                content: (!answer.content.is_empty()).then_some(answer.content),
+                tool_calls: Some(calls.clone()),
+                ..ChatMessage::text("assistant", "")
+            });
+            let signature = calls
+                .iter()
+                .map(|call| format!("{}:{}", call.function.name, call.function.arguments))
+                .collect::<Vec<_>>()
+                .join("|");
+            self.run_tools(calls, &mut toolbox, &mut messages).await;
+            if repeats.is_stuck(signature) {
+                self.say(
+                    LogStreamKind::System,
+                    "Stall detector: the same call 3 times in a row; telling the agent to change approach or conclude.",
+                );
+                messages.push(ChatMessage::text(
+                    "user",
+                    "Engine notice: you have repeated exactly the same tool call 3 times in a row with no new results. Change file/approach or conclude your final report now without calling more tools.",
+                ));
+            }
+        }
+
+        if self.cancel.load(Ordering::SeqCst) {
+            return Ok(String::new());
+        }
+        // Every step went into tools: one last turn without them, so the next nodes (an LLM
+        // Judge, for example) get a real summary.
+        self.say(
+            LogStreamKind::System,
+            "Tool step limit reached — generating final synthesis...",
+        );
+        messages.push(ChatMessage::text(
+            "user",
+            "You have reached the tool-step limit. Do NOT emit <tool_call> tags or try to call functions; answer directly in clean Markdown summarising your concrete findings.",
+        ));
+        let request = ChatRequest {
+            max_tokens: self.model.max_tokens(),
+            ..self.model.request(self.node, messages)
+        };
+        final_synthesis(
+            request,
+            port,
+            self.model,
+            self.llama,
+            self.cancel,
+            ctx,
+            self.log,
+        )
+        .await
+    }
+
+    /// The tools the node turns on; in isolated mode, only the ones allowed there, and only when
+    /// the node works in the isolated workspace.
+    fn enabled_tools(&self) -> Result<Vec<String>, NodeStepOutcome> {
+        let mut tools = config_str_list(self.node, "tools");
+        if self.isolated {
+            self.check_isolated_workspace()
+                .map_err(|err| NodeStepOutcome::Finish(RunOutcomeKind::Failed, err))?;
+            tools.retain(|tool| isolated_agent_tool_allowed(tool));
+        }
+        Ok(tools)
+    }
+
+    fn check_isolated_workspace(&self) -> Result<(), String> {
+        let allowed = std::env::var_os("LOORS_ISOLATED_WORKSPACE")
+            .filter(|value| !value.is_empty())
+            .ok_or("LOORS_ISOLATED_WORKSPACE is required in isolated workflow mode")?;
+        let workspace = std::fs::canonicalize(self.node_ws)
+            .map_err(|_| "Agent workspace directory is unavailable")?;
+        let allowed = std::fs::canonicalize(allowed)
+            .map_err(|_| "LOORS_ISOLATED_WORKSPACE is unavailable")?;
+        isolated_workflow_workspace(&workspace, &allowed).map(|_| ())
+    }
+
+    async fn load_model(&self) -> Result<Option<RuntimeLease<'_>>, NodeStepOutcome> {
+        let name = self.model.short_name();
+        if self.model.is_cloud() {
+            self.show_model_ready(&name);
+            self.say(
+                LogStreamKind::System,
+                format!("Using cloud/API provider '{name}'..."),
+            );
+            return Ok(None);
+        }
+        self.show_status(format!("Loading {name}..."));
+        self.say(
+            LogStreamKind::System,
+            format!(
+                "Loading GGUF model '{name}' in llama.cpp ({})...",
+                self.model.runtime_version
+            ),
+        );
+        match self.model.lease(self.llama, self.cancel).await {
+            Ok(lease) => {
+                self.show_model_ready(&name);
+                Ok(lease)
+            }
+            Err(err) if err == MODEL_CANCELLED => Err(NodeStepOutcome::Finish(
+                RunOutcomeKind::Cancelled,
+                RUN_STOPPED.to_string(),
+            )),
+            Err(err) => {
+                self.say(LogStreamKind::Stderr, err.clone());
+                Err(NodeStepOutcome::Finish(RunOutcomeKind::Failed, err))
+            }
         }
     }
 
-    // Nothing to ask: a made-up answer would pass for the agent's work in the next steps.
-    let msg =
-        "No model is connected to the agent: connect a Model node to its 'model' port.".to_string();
-    log(iter, LogStreamKind::Stderr, msg.clone());
-    NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg)
+    fn show_model_ready(&self, name: &str) {
+        (self.emit)(EngineEvent::ModelState {
+            loaded: true,
+            model_name: Some(name.to_string()),
+            context_size: Some(self.model.context_size),
+            cloud: self.model.is_cloud(),
+        });
+    }
+
+    fn input_images(&self, ctx: &ExecutionContext) -> Vec<String> {
+        let image = opt_config_str(self.node, "imagePath")
+            .map(|raw| ctx.render_template(&raw))
+            .and_then(|path| {
+                if self.isolated {
+                    crate::tools::resolve_safe_path(self.node_ws, &path)
+                        .ok()
+                        .filter(|path| path.is_file())
+                        .map(|path| path.to_string_lossy().into_owned())
+                } else {
+                    resolve_image_path(self.node_ws, &path)
+                }
+            });
+        if let Some(path) = &image {
+            self.say(LogStreamKind::System, format!("Attaching image: {path}"));
+        }
+        image.into_iter().collect()
+    }
+
+    /// Adds what the user has written in the chat drawer since the last step.
+    fn take_live_instructions(&self, ctx: &mut ExecutionContext, messages: &mut Vec<ChatMessage>) {
+        for instruction in drain_live_instructions(self.run_id) {
+            self.say(
+                LogStreamKind::System,
+                format!("💬 Live instruction from the user: {instruction}"),
+            );
+            ctx.current_prompt = format!(
+                "{}\n\n[User instruction]: {instruction}",
+                ctx.current_prompt
+            );
+            messages.push(ChatMessage::text(
+                "user",
+                format!("[LIVE USER INSTRUCTION — HIGH PRIORITY]: {instruction}"),
+            ));
+        }
+    }
+
+    /// The conversation as it is sent: repeated file reads once, and old tool output shortened
+    /// (in `messages` too) when it no longer fits.
+    fn fit_to_context(
+        &self,
+        messages: &mut [ChatMessage],
+        tools: &[Value],
+        local: bool,
+    ) -> Vec<ChatMessage> {
+        let compact_at = self.model.profile.compact_at_tokens;
+        let (compact, budget): (Compact, u32) = if local {
+            (
+                compact_local_agent_messages,
+                local_compaction_threshold(
+                    self.model.context_size,
+                    compact_at,
+                    self.model.max_tokens(),
+                ),
+            )
+        } else {
+            (
+                compact_agent_messages,
+                compaction_threshold(self.model.context_size, compact_at),
+            )
+        };
+        let tool_bytes = chat_tool_bytes(tools);
+        let mut fitted = messages.to_vec();
+        crate::agent_chat::context::deduplicate_file_reads(&mut fitted);
+        if compact(&mut fitted, tool_bytes, budget) {
+            compact(messages, tool_bytes, budget);
+            self.say(
+                LogStreamKind::System,
+                "Automatic context compaction applied to avoid exceeding ctx_size.",
+            );
+        }
+        fitted
+    }
+
+    async fn ask(
+        &self,
+        port: Option<u16>,
+        messages: &mut [ChatMessage],
+        tools: &[Value],
+        step_tag: &str,
+        ctx: &mut ExecutionContext,
+    ) -> Result<ChatResponse, AskFailure> {
+        let request = ChatRequest {
+            tools: tools.to_vec(),
+            max_tokens: self.model.max_tokens(),
+            ..self.model.request(
+                self.node,
+                self.fit_to_context(messages, tools, port.is_some()),
+            )
+        };
+        let mut sink = TokenSink::new(
+            self.run_id,
+            &self.node.id,
+            self.iter,
+            step_tag,
+            self.emit,
+            self.log,
+        );
+        self.show_status(format!("{step_tag}: thinking..."));
+
+        reserve_llm_call(ctx).map_err(AskFailure::Stop)?;
+        let mut answer = self
+            .model
+            .ask(
+                self.llama,
+                port,
+                request.clone(),
+                self.cancel,
+                |thinking, token| sink.push(thinking, token),
+            )
+            .await;
+        let looped = |err: &String| err.contains("Failed to parse tool call arguments as JSON");
+        if port.is_some() && answer.as_ref().is_err_and(looped) {
+            let repeat_penalty = (request.repeat_penalty.unwrap_or(1.0) + 0.10).clamp(1.08, 1.18);
+            let temperature = request.temperature.max(0.55);
+            self.say(
+                LogStreamKind::System,
+                format!("Tool call JSON truncated by a repetition loop; retrying automatically with repeat_penalty={repeat_penalty:.2}, temperature={temperature:.2}..."),
+            );
+            reserve_llm_call(ctx).map_err(AskFailure::Stop)?;
+            let calmer = ChatRequest {
+                repeat_penalty: Some(repeat_penalty),
+                temperature,
+                ..request
+            };
+            answer = self
+                .model
+                .ask(self.llama, port, calmer, self.cancel, |thinking, token| {
+                    sink.push(thinking, token)
+                })
+                .await;
+        }
+        match answer {
+            Err(err) if err == MODEL_CANCELLED => Err(AskFailure::Stop(NodeStepOutcome::Finish(
+                RunOutcomeKind::Cancelled,
+                RUN_STOPPED.to_string(),
+            ))),
+            answer => {
+                sink.finish();
+                answer.map_err(AskFailure::Error)
+            }
+        }
+    }
+
+    /// The calls of a complete answer, also when the model wrote them as text.
+    fn tool_calls_in(&self, answer: &ChatResponse) -> Vec<ToolCall> {
+        if answer.finish_reason.as_deref() == Some("length") {
+            return Vec::new();
+        }
+        if !answer.tool_calls.is_empty() || !answer.content.contains("<tool_call>") {
+            return answer.tool_calls.clone();
+        }
+        let rescued = parse_inline_tool_calls(&answer.content);
+        if !rescued.is_empty() {
+            self.say(
+                LogStreamKind::System,
+                format!(
+                    "Auto-repair: recovered {} <tool_call> calls from text.",
+                    rescued.len()
+                ),
+            );
+        }
+        rescued
+    }
+
+    fn ask_to_go_on(&self, answer: ChatResponse, messages: &mut Vec<ChatMessage>) {
+        self.say(
+            LogStreamKind::System,
+            "The turn ended during the reasoning block (or at the output token limit); auto-continuing to complete the action or report...",
+        );
+        if !answer.content.trim().is_empty() {
+            messages.push(ChatMessage::text("assistant", answer.content));
+        }
+        messages.push(ChatMessage::text(
+            "user",
+            "Your previous reply was cut off before emitting the tool call or the final report. Run the necessary tool now (e.g. read_file / write_file) or write the conclusion directly.",
+        ));
+    }
+
+    /// Runs the calls of one answer and adds their results to the conversation.
+    async fn run_tools(
+        &self,
+        calls: Vec<ToolCall>,
+        toolbox: &mut AgentToolbox,
+        messages: &mut Vec<ChatMessage>,
+    ) {
+        let mut screenshot: Option<String> = None;
+        for call in calls {
+            let name = call.function.name.as_str();
+            let enabled = toolbox
+                .tool_defs
+                .iter()
+                .any(|tool| tool["function"]["name"].as_str() == Some(name));
+            let content = if enabled {
+                self.show_status(format!("Tool: {name}"));
+                self.say(LogStreamKind::System, format!("Tool call -> {name}"));
+                if self.cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                self.run_tool(&call, toolbox, &mut screenshot).await
+            } else {
+                self.say(LogStreamKind::Stderr, format!("Tool disabled: {name}"));
+                format!("The tool '{name}' is not enabled for this node.")
+            };
+            messages.push(ChatMessage {
+                tool_call_id: Some(call.id),
+                ..ChatMessage::text("tool", content)
+            });
+        }
+        if let Some(path) = screenshot {
+            messages.push(ChatMessage {
+                image_paths: vec![path],
+                ..ChatMessage::text(
+                    "user",
+                    "[Current browser screenshot attached for VLM visual inspection]",
+                )
+            });
+        }
+    }
+
+    async fn run_tool(
+        &self,
+        call: &ToolCall,
+        toolbox: &mut AgentToolbox,
+        screenshot: &mut Option<String>,
+    ) -> String {
+        let ToolCallFunction { name, arguments } = &call.function;
+        let args = if arguments.trim().is_empty() {
+            Ok(serde_json::json!({}))
+        } else {
+            serde_json::from_str::<Value>(arguments)
+        };
+        let result = match args {
+            Err(err) => ToolResult::failed(format!(
+                "JSON syntax error in arguments for '{name}': {err}. Received: {}. Fix the JSON and retry.",
+                truncate(arguments, 240)
+            )),
+            Ok(args) if !args.is_object() => {
+                ToolResult::failed("Tool arguments must be a JSON object")
+            }
+            Ok(args) => {
+                toolbox
+                    .call(
+                        name,
+                        args,
+                        self.node_ws,
+                        self.backend,
+                        self.model.sees_images,
+                        self.cancel,
+                        screenshot,
+                    )
+                    .await
+            }
+        };
+        self.say(
+            LogStreamKind::Stdout,
+            format!(
+                "Tool {name}: {} ({} bytes)",
+                result.status.record_status(),
+                result.output.len()
+            ),
+        );
+        truncate(&result.into_model_message(), 8000)
+    }
+}
+
+/// Whether an answer without tool calls stopped before saying anything final.
+fn was_cut_short(answer: &ChatResponse) -> bool {
+    answer.content.trim().is_empty()
+        || matches!(
+            answer.finish_reason.as_deref(),
+            Some("length" | "tool_calls" | "function_call")
+        )
 }

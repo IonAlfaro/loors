@@ -22,7 +22,7 @@ impl Engine {
             "oracle" => Ok(Self::Oracle),
             "mssql" | "sqlserver" | "sql_server" => Ok(Self::Mssql),
             other => Err(format!(
-                "Motor '{other}' no soportado (sqlite, postgres, mysql, oracle o mssql)."
+                "Unsupported engine '{other}' (sqlite, postgres, mysql, oracle or mssql)."
             )),
         }
     }
@@ -56,7 +56,7 @@ pub fn parse_url(engine: Engine, raw: &str) -> Result<Url, String> {
     };
     if !ok {
         return Err(format!(
-            "El esquema de la URL ('{}') no corresponde al motor {}.",
+            "The URL scheme ('{}') does not match the {} engine.",
             url.scheme(),
             engine.label()
         ));

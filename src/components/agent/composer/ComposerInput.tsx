@@ -17,6 +17,7 @@ import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
 import type { PermissionMode } from "../../../types/graph";
 import { ProviderUsageSection } from "./ProviderUsageSection";
 import { cloudProviderOf, useProviderUsage } from "./providerUsage";
+import { tr } from "../../../translations/translate.ts";
 
 
 /** Short name of a runtime backend for the chips. */
@@ -168,8 +169,8 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   <button
                     type="button"
                     className={`composer-plus-btn ${attachMenuOpen ? "active" : ""}`}
-                    aria-label={locale === "es" ? "Adjuntar archivos" : "Attach files"}
-                    title={locale === "es" ? "Adjuntar archivos" : "Attach files"}
+                    aria-label={tr(locale, "Attach files")}
+                    title={tr(locale, "Attach files")}
                     aria-expanded={attachMenuOpen}
                     onClick={() => setAttachMenuOpen((v) => !v)}
                   >
@@ -188,15 +189,11 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       >
                         <Paperclip size={14} />
                         <span>
-                          {locale === "es"
-                            ? "Elegir archivos…"
-                            : "Choose files…"}
+                          {tr(locale, "Choose files…")}
                         </span>
                       </button>
                       <p className="attachment-help">
-                        {locale === "es"
-                          ? "Arrastra archivos al chat o pega una captura con Ctrl+V."
-                          : "Drop files into the chat or paste a screenshot with Ctrl+V."}
+                        {tr(locale, "Drop files into the chat or paste a screenshot with Ctrl+V.")}
                       </p>
                       <div className="model-pop-search">
                         <Search size={14} />
@@ -204,9 +201,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                           type="text"
                           autoFocus
                           placeholder={
-                            locale === "es"
-                              ? "Fijar archivo del proyecto…"
-                              : "Pin a project file…"
+                            tr(locale, "Pin a project file…")
                           }
                           value={pinQuery}
                           onChange={(e) => void handleSearchPin(e.target.value)}
@@ -216,12 +211,8 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                         {pinResults.length === 0 ? (
                           <div className="muted-empty" style={{ padding: 10 }}>
                             {!session.workspace || session.workspace === "."
-                              ? (locale === "es"
-                                ? "Esta conversación no tiene proyecto. Elige uno en la barra lateral para fijar sus archivos."
-                                : "This conversation has no project. Pick one in the sidebar to pin its files.")
-                              : locale === "es"
-                                ? "Sin archivos que coincidan en el proyecto."
-                                : "No matching files in this project."}
+                              ? (tr(locale, "This conversation has no project. Pick one in the sidebar to pin its files."))
+                              : tr(locale, "No matching files in this project.")}
                           </div>
                         ) : (
                           pinResults.map((rel) => {
@@ -287,7 +278,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                             }}
                           >
                             <Settings size={14} />
-                            {locale === "es" ? "Ajustes de inferencia" : "Inference settings"}
+                            {tr(locale, "Inference settings")}
                           </button>
                         )}
                         <div className="model-pop-footer u-row-6">
@@ -325,7 +316,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 </div>
 
                 <div className="composer-right">
-                <div className="composer-tune-group" role="group" aria-label={locale === "es" ? "Esfuerzo, modo y permisos" : "Effort, mode and permissions"}>
+                <div className="composer-tune-group" role="group" aria-label={tr(locale, "Effort, mode and permissions")}>
                 <ReasoningEffortSelect
                   value={session.reasoningEffort ?? "medium"}
                   modelPath={session.modelPath}
@@ -389,7 +380,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     type="button"
                     className={`ctx-trigger-btn tabular-nums ${compactPopoverOpen ? "active" : ""} ${limitReached ? "has-limit" : ""}`}
                     aria-expanded={compactPopoverOpen}
-                    aria-label={locale === "es" ? "Ajustes de la conversación" : "Conversation settings"}
+                    aria-label={tr(locale, "Conversation settings")}
                     title={usage ? `${contextLabel} · ≈ ${formatTokens(usage.used_tokens)} / ${formatTokens(effectiveMaxTokens)} tokens` : contextLabel}
                     onClick={() => setCompactPopoverOpen((v) => !v)}
                   >
@@ -398,8 +389,8 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   </button>
 
                   {compactPopoverOpen && (
-                    <div className="compact-popover cs-popover" role="dialog" aria-label={locale === "es" ? "Ajustes de la conversación" : "Conversation settings"}>
-                      <div className="cs-title">{locale === "es" ? "Ajustes de la conversación" : "Conversation settings"}</div>
+                    <div className="compact-popover cs-popover" role="dialog" aria-label={tr(locale, "Conversation settings")}>
+                      <div className="cs-title">{tr(locale, "Conversation settings")}</div>
 
                       <section className="cs-section" data-level={contextLevel} title={contextHint}>
                         <div className="cs-section-label">{contextLabel}</div>
@@ -436,7 +427,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                               onBlur={(event) => commitCompactThreshold(event.currentTarget.valueAsNumber)}
                             />
                             <div className="cs-row">
-                              <span className="cs-desc">{locale === "es" ? "Al llegar aquí se resume el historial." : "History is summarized when it reaches this point."}</span>
+                              <span className="cs-desc">{tr(locale, "History is summarized when it reaches this point.")}</span>
                               <button
                                 type="button"
                                 className={`sheet-pill-toggle ${inheritedCompact ? "active" : ""}`}
@@ -447,7 +438,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                                   void persistSession({ ...sessionRef.current, compactAtTokens: 0 });
                                 }}
                               >
-                                {modelDefaultCompact ? (locale === "es" ? "Del modelo" : "Model default") : "Auto · 75%"}
+                                {modelDefaultCompact ? (tr(locale, "Model default")) : "Auto · 75%"}
                               </button>
                             </div>
                           </div>
@@ -461,10 +452,8 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       <section className="cs-section">
                         <label className="cs-row cs-switch-row">
                           <span className="cs-row-text">
-                            <span className="cs-row-title">{locale === "es" ? "Búsqueda en el proyecto (RAG)" : "Project search (RAG)"}</span>
-                            <span className="cs-desc">{locale === "es"
-                              ? "Añade un mapa del proyecto y permite buscar fragmentos relevantes en sus archivos."
-                              : "Adds a project map and lets the agent search for relevant snippets in its files."}</span>
+                            <span className="cs-row-title">{tr(locale, "Project search (RAG)")}</span>
+                            <span className="cs-desc">{tr(locale, "Adds a project map and lets the agent search for relevant snippets in its files.")}</span>
                           </span>
                           <input
                             type="checkbox"
@@ -488,14 +477,14 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
 
                       {skills.length > 0 && (
                         <section className="cs-section">
-                          <div className="cs-section-label">{locale === "es" ? "Skills de la conversación" : "Conversation skills"}</div>
+                          <div className="cs-section-label">{tr(locale, "Conversation skills")}</div>
                           <div className="cs-skills">
                             {skills.map((sk) => {
                               const checked = session.enabledSkills.includes(sk.path);
                               return (
                                 <label key={sk.path} className="cs-row cs-switch-row" title={sk.description}>
                                   <span className="cs-row-title truncate-text">{sk.name === "architect-loopy"
-                                    ? locale === "es" ? "Guía antigua de flujos de trabajo" : "Legacy workflow guide"
+                                    ? tr(locale, "Legacy workflow guide")
                                     : sk.name}</span>
                                   <input
                                     type="checkbox"

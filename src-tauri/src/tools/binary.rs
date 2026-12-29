@@ -391,7 +391,7 @@ pub(super) async fn run_binary_inspect(
                                 .collect();
                             if !filtered.is_empty() {
                                 return ToolResult::success(format!(
-                                    "DESENSAMBLADO ({bin}, filtro '{sym}'):\n{}",
+                                    "DISASSEMBLY ({bin}, filter '{sym}'):\n{}",
                                     filtered.join("\n")
                                 ));
                             }

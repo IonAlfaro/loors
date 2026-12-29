@@ -1,5 +1,6 @@
 import { Boxes, Check, Cloud, Download, X } from "lucide-react";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+import { tr } from "../../translations/translate.ts";
 
 export function WorkspaceOnboarding({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const { locale, t, localModels, cloudProviders, autoInstallingRt, rtInstallProgress, installedBackends, setupChecked, onboardingDismissed, handleAutoInstallRuntime, dismissOnboarding } = ctx;
@@ -29,7 +30,7 @@ export function WorkspaceOnboarding({ ctx }: { ctx: AgentWorkspaceCtx }) {
               >
                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                   <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em" }}>
-                    {locale === "es" ? "Bienvenido a Loors" : "Welcome to Loors"}
+                    {tr(locale, "Welcome to Loors")}
                   </h3>
                   <span style={{ fontSize: 12.5, color: "var(--muted)", lineHeight: 1.4 }}>
                     {t("onboarding.title")}
@@ -40,7 +41,7 @@ export function WorkspaceOnboarding({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   className="icon-btn"
                   style={{ flexShrink: 0, marginTop: -2, marginRight: -4 }}
                   onClick={dismissOnboarding}
-                  title={locale === "es" ? "Cerrar" : "Close"}
+                  title={tr(locale, "Close")}
                 >
                   <X size={16} />
                 </button>
@@ -158,7 +159,7 @@ export function WorkspaceOnboarding({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   style={{ fontSize: 12, padding: "5px 12px" }}
                   onClick={dismissOnboarding}
                 >
-                  {locale === "es" ? "Configurar más tarde" : "Skip for now"}
+                  {tr(locale, "Skip for now")}
                 </button>
               </div>
             </div>

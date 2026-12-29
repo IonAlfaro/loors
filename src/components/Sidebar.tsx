@@ -19,6 +19,7 @@ import { getNodeDescription, getNodeLabel, useI18n, type TranslationKey } from "
 import { NodeIcon } from "./nodes/LoorsNode";
 import { CustomNodeModal } from "./CustomNodeModal";
 import { useContextMenu } from "./ContextMenu";
+import { tr } from "../translations/translate.ts";
 
 const NODE_SECTIONS: { id: string; titleKey: TranslationKey; kinds: LoorsNodeKind[] }[] = [
   {
@@ -191,7 +192,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                       }}
                       className="palette-tile"
                       style={{ "--tile-accent": bp.accent } as React.CSSProperties}
-                      title={`${getNodeDescription(kind, locale)}\n(${locale === "es" ? "Clic: se añade tras el paso seleccionado · arrástralo al lienzo o al Arquitecto IA para que te lo explique" : "Click: added after the selected step · drag it onto the canvas, or onto the AI Architect to have it explained"})`}
+                      title={`${getNodeDescription(kind, locale)}\n(${tr(locale, "Click: added after the selected step · drag it onto the canvas, or onto the AI Architect to have it explained")})`}
                       onClick={() => {
                         addNodeConnected(kind);
                         setRightPanelTab("inspector");
@@ -212,7 +213,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
 
       {noResults && (
         <p className="palette-empty" role="status">
-          {locale === "es" ? `Ningún nodo coincide con “${filter.trim()}”.` : `No nodes match “${filter.trim()}”.`}
+          {tr(locale, "No nodes match “{filter}”.", { filter: filter.trim() })}
         </p>
       )}
 
@@ -248,7 +249,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
 
         {!q && !collapsedSections["custom"] && customNodes.length === 0 && (
           <p className="palette-empty">
-            {locale === "es" ? "Aún no hay nodos personalizados." : "No custom nodes yet."}
+            {tr(locale, "No custom nodes yet.")}
           </p>
         )}
 
@@ -262,14 +263,14 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                 className="palette-item compact-row"
                 title={def.description || `${def.runner} custom`}
                 onContextMenu={(event) => contextMenu.open(event, [
-                  { id: "add", icon: <Plus size={14} />, label: locale === "es" ? "Añadir al flujo" : "Add to workflow", onSelect: () => addCustomNodeToCanvas(def) },
+                  { id: "add", icon: <Plus size={14} />, label: tr(locale, "Add to workflow"), onSelect: () => addCustomNodeToCanvas(def) },
                   {
-                    id: "edit", icon: <Pencil size={14} />, label: locale === "es" ? "Editar nodo" : "Edit node",
+                    id: "edit", icon: <Pencil size={14} />, label: tr(locale, "Edit node"),
                     onSelect: () => { setEditingCustomNode(def); setCreateOpen(true); },
                   },
                   {
                     id: "delete", icon: <Trash2 size={14} />, danger: true, separatorBefore: true,
-                    label: locale === "es" ? "Eliminar nodo" : "Delete node",
+                    label: tr(locale, "Delete node"),
                     onSelect: () => void handleDeleteCustom({ stopPropagation() {} } as React.MouseEvent, def.id),
                   },
                 ])}
@@ -288,8 +289,8 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                 <button
                   type="button"
                   className="icon-btn"
-                  title={locale === "es" ? "Editar nodo personalizado" : "Edit custom node"}
-                  aria-label={locale === "es" ? "Editar nodo personalizado" : "Edit custom node"}
+                  title={tr(locale, "Edit custom node")}
+                  aria-label={tr(locale, "Edit custom node")}
                   onClick={(e) => {
                     e.stopPropagation();
                     setEditingCustomNode(def);
@@ -301,8 +302,8 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                 <button
                   type="button"
                   className="icon-btn danger"
-                  title={locale === "es" ? "Eliminar nodo personalizado" : "Delete custom node"}
-                  aria-label={locale === "es" ? "Eliminar nodo personalizado" : "Delete custom node"}
+                  title={tr(locale, "Delete custom node")}
+                  aria-label={tr(locale, "Delete custom node")}
                   onClick={(e) => handleDeleteCustom(e, def.id)}
                 >
                   <Trash2 size={12} />

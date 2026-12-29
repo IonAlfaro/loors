@@ -114,7 +114,7 @@ pub(super) async fn run_email_node(
                             ctx.last_email_output = out.clone();
                             ctx.node_outputs.insert(node.id.clone(), out.clone());
                             ctx.node_outputs.insert(node.data.title.clone(), out);
-                            log(iter, LogStreamKind::System, format!("Email enviado a {}", to.join(", ")));
+                            log(iter, LogStreamKind::System, format!("Email sent to {}", to.join(", ")));
                             Ok(NodeStepOutcome::Continue("ok".to_string()))
                         } else {
                             let imap_host = expand_env_vars(&config_str(node, "imapHost", "")).trim().to_string();

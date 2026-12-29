@@ -22,6 +22,7 @@ import {
 } from "./modelsHelpers";
 import type { ModelsModalState } from "./useModelsModalState";
 import { ChatGptAccount } from "./ChatGptAccount";
+import { tr } from "../../translations/translate.ts";
 
 export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
   const {
@@ -52,7 +53,6 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
               .filter((p) => p.enabled)
               .reduce((acc, p) => acc + p.models.length, 0);
             const isDirty = JSON.stringify(cloudProviders) !== JSON.stringify(savedCloudProviders);
-            const es = locale === "es";
 
             const renderProviderRow = (prov: CloudProviderConfig) => {
               const idx = cloudProviders.findIndex((p) => p.id === prov.id);
@@ -67,16 +67,16 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
               const brand = brandFor(prov);
               const statusKind = isConnected ? "connected" : !prov.enabled && (hasKey || prov.models.length) ? "disabled" : hasKey ? "key" : "idle";
               const statusLabel = isConnected
-                ? (es ? `${prov.models.length} ${prov.models.length === 1 ? "modelo" : "modelos"}` : `${prov.models.length} ${prov.models.length === 1 ? "model" : "models"}`)
+                ? (prov.models.length === 1 ? tr(locale, "1 model") : tr(locale, "{count} models", { count: prov.models.length }))
                 : statusKind === "disabled"
-                  ? (es ? "Desactivado" : "Disabled")
+                  ? (tr(locale, "Disabled"))
                   : statusKind === "key"
-                    ? (es ? "Clave guardada" : "Key saved")
-                    : (es ? "Sin configurar" : "Not set up");
+                    ? (tr(locale, "Key saved"))
+                    : (tr(locale, "Not set up"));
               const searchFilter = (providerModelSearch[prov.id] ?? "").trim().toLowerCase();
               const matchingModels = prov.models.filter((m) => !searchFilter || m.toLowerCase().includes(searchFilter));
               const visibleModels = matchingModels.slice(0, 60);
-              const displayName = prov.name.trim() || (es ? "Sin nombre" : "Untitled");
+              const displayName = prov.name.trim() || (tr(locale, "Untitled"));
 
               return (
                 <div
@@ -95,7 +95,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                       {renderAvatar(prov, brand)}
                       <span className="cloud-row-text">
                         <span className="cloud-row-name">{displayName}</span>
-                        <span className="cloud-row-sub">{es ? brand.descEs : brand.descEn}</span>
+                        <span className="cloud-row-sub">{brand.address || tr(locale, brand.desc)}</span>
                       </span>
                       <span className={`cloud-provider-status is-${statusKind}`}>
                         <span className="cloud-provider-status-dot" aria-hidden="true" />
@@ -111,7 +111,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                       <div className="cloud-drawer-grid">
                         {isCustom && (
                           <label className="cloud-field-label">
-                            <span>{es ? "Nombre" : "Provider name"}</span>
+                            <span>{tr(locale, "Provider name")}</span>
                             <input
                               type="text"
                               value={prov.name}
@@ -122,7 +122,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                         )}
                         {(isCustom || isLocalApi) && (
                           <label className="cloud-field-label">
-                            <span>{es ? "URL base" : "Base URL"}</span>
+                            <span>{tr(locale, "Base URL")}</span>
                             <input
                               type="text"
                               value={prov.baseUrl}
@@ -140,7 +140,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                         )}
                         {(isCustom || isLocalApi) && (
                           <label className="cloud-field-label">
-                            <span>{es ? "Compatibilidad API" : "API compatibility"}</span>
+                            <span>{tr(locale, "API compatibility")}</span>
                             <select
                               value={prov.kind}
                               onChange={(e) => updateProvider(idx, { kind: e.target.value })}
@@ -153,18 +153,18 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                         )}
 
                         {isPlan ? (
-                          <ChatGptAccount es={es} onSignedIn={() => void handleFetchProviderModels(idx)} />
+                          <ChatGptAccount locale={locale} onSignedIn={() => void handleFetchProviderModels(idx)} />
                         ) : (
                         <label className="cloud-field-label">
                           <div className="cloud-label-head">
                             <span>
                               {isLocalApi
-                                ? es ? "Token / Secret del servidor (opcional)" : "Server token / secret (optional)"
+                                ? tr(locale, "Server token / secret (optional)")
                                 : t("models.apiKey")}
                             </span>
                             {brand.keyUrl && (
                               <a href={brand.keyUrl} target="_blank" rel="noreferrer" className="cloud-key-link">
-                                <span>{es ? "Obtener clave" : "Get API key"}</span>
+                                <span>{tr(locale, "Get API key")}</span>
                                 <ExternalLink size={12} />
                               </a>
                             )}
@@ -179,9 +179,9 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                               onChange={(e) => updateProvider(idx, { apiKey: e.target.value })}
                               placeholder={
                                 prov.apiKey === STORED_API_KEY
-                                  ? es ? "Clave guardada — escribe para sustituirla" : "Saved key — type to replace"
+                                  ? tr(locale, "Saved key — type to replace")
                                   : isLocalApi
-                                    ? es ? "Opcional — Bearer token o ${ENV_VAR}" : "Optional — Bearer token or ${ENV_VAR}"
+                                    ? tr(locale, "Optional — Bearer token or ${ENV_VAR}")
                                     : "sk-... or ${API_KEY}"
                               }
                               className="cloud-field-input"
@@ -189,7 +189,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                             <button
                               type="button"
                               className="cloud-eye-btn"
-                              title={showKeyIds[prov.id] ? (es ? "Ocultar" : "Hide") : (es ? "Mostrar" : "Show")}
+                              title={showKeyIds[prov.id] ? (tr(locale, "Hide")) : (tr(locale, "Show"))}
                               onClick={() => setShowKeyIds((prev) => ({ ...prev, [prov.id]: !prev[prov.id] }))}
                             >
                               {showKeyIds[prov.id] ? <EyeOff size={14} /> : <Eye size={14} />}
@@ -202,7 +202,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                               disabled={savingCloud || fetchingProviderId !== null}
                               onClick={() => updateProvider(idx, { apiKey: "" })}
                             >
-                              {es ? "Quitar clave guardada (al guardar)" : "Remove saved key (on save)"}
+                              {tr(locale, "Remove saved key (on save)")}
                             </button>
                           )}
                         </label>
@@ -234,7 +234,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                               checked={prov.enabled}
                               onChange={() => updateProvider(idx, { enabled: !prov.enabled })}
                             />
-                            <span>{es ? "Activado" : "Enabled"}</span>
+                            <span>{tr(locale, "Enabled")}</span>
                           </label>
                           )}
                         </div>
@@ -246,7 +246,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                             onClick={() => void removeProvider(prov)}
                           >
                             <Trash2 size={12} />
-                            <span>{es ? "Eliminar proveedor" : "Remove provider"}</span>
+                            <span>{tr(locale, "Remove provider")}</span>
                           </button>
                         )}
                       </div>
@@ -259,12 +259,12 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                         <div className="cloud-models-block">
                           <div className="cloud-models-head">
                             <span>
-                              {es ? "Modelos" : "Models"}
+                              {tr(locale, "Models")}
                               <span className="cloud-models-count">
                                 {searchFilter ? `${matchingModels.length} / ${prov.models.length}` : prov.models.length}
                               </span>
                               <span className="cloud-models-hint">
-                                {es ? "Pulsa uno para usarlo por defecto" : "Click one to make it the default"}
+                                {tr(locale, "Click one to make it the default")}
                               </span>
                             </span>
                             {prov.models.length > 8 && (
@@ -276,12 +276,12 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                                   onChange={(e) =>
                                     setProviderModelSearch((prev) => ({ ...prev, [prov.id]: e.target.value }))
                                   }
-                                  placeholder={es ? "Filtrar modelos…" : "Filter models…"}
+                                  placeholder={tr(locale, "Filter models…")}
                                 />
                               </div>
                             )}
                           </div>
-                          <div className="cloud-models-tray" aria-label={es ? "Modelos del proveedor" : "Provider models"}>
+                          <div className="cloud-models-tray" aria-label={tr(locale, "Provider models")}>
                             {visibleModels.map((mid) => {
                               const uri = `cloud::${prov.id}::${mid}`;
                               const isActive = effectiveActivePath === uri;
@@ -301,13 +301,11 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                             })}
                             {matchingModels.length > visibleModels.length && (
                               <span className="cloud-models-more">
-                                {es
-                                  ? `+${matchingModels.length - visibleModels.length} más — filtra para verlos`
-                                  : `+${matchingModels.length - visibleModels.length} more — filter to find them`}
+                                {tr(locale, "+{value} more — filter to find them", { value: matchingModels.length - visibleModels.length })}
                               </span>
                             )}
                             {matchingModels.length === 0 && (
-                              <span className="cloud-models-more">{es ? "Sin coincidencias" : "No matches"}</span>
+                              <span className="cloud-models-more">{tr(locale, "No matches")}</span>
                             )}
                           </div>
                         </div>
@@ -344,7 +342,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                   {renderAvatar(prov, brand)}
                   <span className="cloud-tile-text">
                     <span className="cloud-tile-name">{prov.name}</span>
-                    <span className="cloud-tile-sub">{es ? brand.descEs : brand.descEn}</span>
+                    <span className="cloud-tile-sub">{brand.address || tr(locale, brand.desc)}</span>
                   </span>
                 </button>
               );
@@ -355,31 +353,30 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
               <p className="cloud-summary-line">
                 <span className={`cloud-status-dot ${connectedCount > 0 ? "online" : ""}`} />
                 {connectedCount > 0
-                  ? es
-                    ? `${connectedCount} ${connectedCount === 1 ? "proveedor conectado" : "proveedores conectados"} · ${totalCloudModels} ${totalCloudModels === 1 ? "modelo disponible" : "modelos disponibles"}`
-                    : `${connectedCount} ${connectedCount === 1 ? "provider" : "providers"} connected · ${totalCloudModels} ${totalCloudModels === 1 ? "model" : "models"} available`
-                  : es
-                    ? "Ningún proveedor conectado todavía. Elige uno abajo."
-                    : "No provider connected yet. Pick one below."}
+                  ? [
+                      connectedCount === 1 ? tr(locale, "1 provider connected") : tr(locale, "{connectedCount} providers connected", { connectedCount }),
+                      totalCloudModels === 1 ? tr(locale, "1 model available") : tr(locale, "{totalCloudModels} models available", { totalCloudModels }),
+                    ].join(" · ")
+                  : tr(locale, "No provider connected yet. Pick one below.")}
               </p>
 
               <div className="cloud-scroll">
                 {yourList.length > 0 && (
                   <section className="cloud-section">
-                    <h4 className="cloud-section-title">{es ? "Tus proveedores" : "Your providers"}</h4>
+                    <h4 className="cloud-section-title">{tr(locale, "Your providers")}</h4>
                     <div className="cloud-provider-list">{yourList.map(renderProviderRow)}</div>
                   </section>
                 )}
 
                 <section className="cloud-section">
-                  <h4 className="cloud-section-title">{es ? "Añadir un proveedor" : "Add a provider"}</h4>
+                  <h4 className="cloud-section-title">{tr(locale, "Add a provider")}</h4>
                   <div className="cloud-tile-grid">
                     {cloudTiles.map(renderTile)}
                     <button type="button" className="cloud-tile is-custom" onClick={addCustomProvider}>
                       <span className="cloud-brand-avatar cloud-tile-plus" aria-hidden="true"><Plus size={16} /></span>
                       <span className="cloud-tile-text">
-                        <span className="cloud-tile-name">{es ? "Endpoint personalizado" : "Custom endpoint"}</span>
-                        <span className="cloud-tile-sub">{es ? "Cualquier API compatible con OpenAI o Anthropic" : "Any OpenAI- or Anthropic-compatible API"}</span>
+                        <span className="cloud-tile-name">{tr(locale, "Custom endpoint")}</span>
+                        <span className="cloud-tile-sub">{tr(locale, "Any OpenAI- or Anthropic-compatible API")}</span>
                       </span>
                     </button>
                   </div>
@@ -387,7 +384,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
 
                 {localTiles.length > 0 && (
                   <section className="cloud-section">
-                    <h4 className="cloud-section-title">{es ? "En este equipo" : "On this computer"}</h4>
+                    <h4 className="cloud-section-title">{tr(locale, "On this computer")}</h4>
                     <div className="cloud-tile-grid">{localTiles.map(renderTile)}</div>
                   </section>
                 )}
@@ -395,14 +392,14 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
 
               {isDirty && (
                 <div className="cloud-save-bar" role="status">
-                  <span>{es ? "Tienes cambios sin guardar" : "You have unsaved changes"}</span>
+                  <span>{tr(locale, "You have unsaved changes")}</span>
                   <button
                     type="button"
                     className="btn-secondary"
                     disabled={savingCloud}
                     onClick={() => setCloudProviders(savedCloudProviders)}
                   >
-                    {es ? "Descartar" : "Discard"}
+                    {tr(locale, "Discard")}
                   </button>
                   <button
                     type="button"
@@ -427,8 +424,8 @@ function brandFor(prov: CloudProviderConfig): Brand {
       badge: (prov.name.trim().slice(0, 2) || "API").toUpperCase(),
       color: "var(--pink)",
       bg: "color-mix(in srgb, var(--pink) 14%, transparent)",
-      descEn: prov.baseUrl || "Custom OpenAI-compatible or Anthropic API",
-      descEs: prov.baseUrl || "API personalizada compatible con OpenAI o Anthropic",
+      desc: "Custom OpenAI-compatible or Anthropic API",
+      address: prov.baseUrl,
     }
   );
 }

@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 import { TerminalsPane } from "./TerminalsPane";
 import { MIN_PANEL_WIDTH } from "./useAgentWorkspaceLayout";
+import { tr } from "../../translations/translate.ts";
 
 const BROWSER_LINGER_MS = 6000;
 
@@ -48,7 +49,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
               {!(browserPanel && browserExpanded) && (
               <PanelResizer
                 key={rightPanelTab}
-                label={locale === "es" ? "Ajustar panel derecho" : "Resize right panel"}
+                label={tr(locale, "Resize right panel")}
                 side="right"
                 width={activePanelWidth}
                 min={browserPanel ? 420 : MIN_PANEL_WIDTH}
@@ -66,7 +67,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 }}
               >
               <div className="workbench-panel-heading">
-                <div className="workbench-tab-group" role="tablist" aria-label={locale === "es" ? "Panel del proyecto" : "Project panel"}>
+                <div className="workbench-tab-group" role="tablist" aria-label={tr(locale, "Project panel")}>
                   {([
                     ["files", Folder, t("agent.files")],
                     ["diff", GitBranch, t("agent.diff")],
@@ -103,7 +104,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   {rightPanelTab === "diff" && (
                     <>
                       <GitBranch size={14} />
-                      <span>{locale === "es" ? "Cambios" : "Changes"} · {activeWsShort}</span>
+                      <span>{tr(locale, "Changes")} · {activeWsShort}</span>
                     </>
                   )}
                 </div>
@@ -112,12 +113,12 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     {fileScanState === "ready" && (
                       <span className="workbench-file-count tabular-nums">
                         {workspaceFiles.length >= 5000 ? "5000+" : workspaceFiles.length.toLocaleString(locale)}{" "}
-                        {locale === "es" ? (workspaceFiles.length === 1 ? "archivo" : "archivos") : (workspaceFiles.length === 1 ? "file" : "files")}
+                        {(workspaceFiles.length === 1 ? tr(locale, "file") : tr(locale, "files"))}
                       </span>
                     )}
                     <button type="button" className="icon-btn"
-                      aria-label={locale === "es" ? "Actualizar archivos" : "Refresh files"}
-                      title={locale === "es" ? "Actualizar archivos" : "Refresh files"}
+                      aria-label={tr(locale, "Refresh files")}
+                      title={tr(locale, "Refresh files")}
                       onClick={() => setFileScanRevision(value => value + 1)}>
                       <RefreshCw size={14} />
                     </button>
@@ -134,11 +135,9 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     <Search size={12} />
                     <input
                       type="text"
-                      aria-label={locale === "es" ? "Filtrar archivos" : "Filter files"}
+                      aria-label={tr(locale, "Filter files")}
                       placeholder={
-                        locale === "es"
-                          ? "Filtrar archivos del proyecto…"
-                          : "Filter project files…"
+                        tr(locale, "Filter project files…")
                       }
                       value={fileFilter}
                       onChange={(e) => {
@@ -155,9 +154,9 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                           type="button"
                           className="btn-mini"
                           onClick={() => setSelectedPreviewFile(null)}
-                          title={locale === "es" ? "Volver al árbol de archivos" : "Back to file tree"}
+                          title={tr(locale, "Back to file tree")}
                         >
-                          ← {locale === "es" ? "Archivos" : "Files"}
+                          ← {tr(locale, "Files")}
                         </button>
                         <span className="truncate-text" title={selectedPreviewFile} style={{ flex: 1, fontSize: 11.5, fontWeight: 600 }}>
                           {selectedPreviewFile}
@@ -166,11 +165,11 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                           type="button"
                           className={`btn-mini ${session.pinnedFiles.includes(selectedPreviewFile) ? "btn-active" : ""}`}
                           onClick={() => togglePinFile(selectedPreviewFile)}
-                          title={locale === "es" ? "Fijar archivo al contexto del chat" : "Pin file to chat context"}
+                          title={tr(locale, "Pin file to chat context")}
                         >
                           <Pin size={12} />
                           <span>
-                            {session.pinnedFiles.includes(selectedPreviewFile) ? (locale === "es" ? "Fijado" : "Pinned") : (locale === "es" ? "Fijar" : "Pin")}
+                            {session.pinnedFiles.includes(selectedPreviewFile) ? (tr(locale, "Pinned")) : (tr(locale, "Pin"))}
                           </span>
                         </button>
                       </div>
@@ -180,27 +179,25 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     <div className="workbench-files-list">
                       {(!session.workspace || session.workspace === ".") ? (
                         <div className="muted-empty" style={{ padding: 14 }}>
-                          {locale === "es"
-                          ? "Elige un proyecto a la izquierda para ver su árbol de archivos."
-                          : "Select a project on the left to browse its file tree."}
+                          {tr(locale, "Select a project on the left to browse its file tree.")}
                         </div>
                       ) : fileScanState !== "ready" || workspaceFiles.length === 0 ? (
                         <div className="workbench-files-state" role="status">
                           {fileScanState === "loading"
-                            ? (locale === "es" ? "Cargando archivos…" : "Loading files…")
+                            ? (tr(locale, "Loading files…"))
                             : fileScanState === "error"
-                              ? (locale === "es" ? "No se pudieron cargar los archivos." : "Could not load files.")
+                              ? (tr(locale, "Could not load files."))
                               : fileFilter.trim()
-                                ? (locale === "es" ? `Sin resultados para «${fileFilter.trim()}».` : `No results for “${fileFilter.trim()}”.`)
-                                : (locale === "es" ? "No hay archivos para mostrar en esta carpeta." : "There are no files to display in this folder.")}
+                                ? (tr(locale, "No results for “{fileFilter}”.", { fileFilter: fileFilter.trim() }))
+                                : (tr(locale, "There are no files to display in this folder."))}
                           {fileScanState === "error" && (
                             <button type="button" className="btn-mini" onClick={() => setFileScanRevision(value => value + 1)}>
-                              {locale === "es" ? "Reintentar" : "Retry"}
+                              {tr(locale, "Retry")}
                             </button>
                           )}
                           {fileScanState === "ready" && fileFilter.trim() && (
                             <button type="button" className="btn-mini" onClick={() => setFileFilter("")}>
-                              {locale === "es" ? "Limpiar filtro" : "Clear filter"}
+                              {tr(locale, "Clear filter")}
                             </button>
                           )}
                         </div>
@@ -222,9 +219,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 <div className="workbench-pane">
                   <div className="workbench-subbar">
                     <span>
-                      {locale === "es"
-                        ? "Cambios sin confirmar en el repositorio"
-                        : "Uncommitted repository changes"}
+                      {tr(locale, "Uncommitted repository changes")}
                     </span>
                     <button
                       type="button"
@@ -234,7 +229,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       }}
                     >
                       <RefreshCw size={12} />
-                      <span>{locale === "es" ? "Actualizar" : "Refresh"}</span>
+                      <span>{tr(locale, "Refresh")}</span>
                     </button>
                   </div>
                   <div className="agent-diff-body">
@@ -242,9 +237,7 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       <AgentDiff diff={gitDiffText} locale={locale} />
                     ) : (
                       <div className="muted-empty" style={{ padding: 14 }}>
-                        {locale === "es"
-                          ? "Sin cambios pendientes en Git. Cuando el agente edite archivos verás el diff aquí automáticamente."
-                          : "No pending Git changes. File diffs will appear here automatically when the agent edits files."}
+                        {tr(locale, "No pending Git changes. File diffs will appear here automatically when the agent edits files.")}
                       </div>
                     )}
                   </div>

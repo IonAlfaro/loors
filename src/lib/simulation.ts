@@ -1,4 +1,5 @@
 import type { LoorsFlowNode } from "../types/graph";
+import { translator, type Locale, type Text } from "../translations/translate.ts";
 
 /** One step held back by a simulation, as the backend journals it. */
 export interface SimulatedStep {
@@ -44,84 +45,84 @@ export function worthSimulating(nodes: Pick<LoorsFlowNode, "data">[]): boolean {
 export const isModelStep = (step: SimulatedStep) => MODEL_STEPS.has(step.kind);
 
 /** What the step would have done, as a sentence. */
-export function describeStep(step: SimulatedStep, spanish: boolean): string {
-  const L = (en: string, es: string) => (spanish ? es : en);
+export function describeStep(step: SimulatedStep, locale: Locale): string {
+  const L = translator(locale);
   const value = (key: string) => {
     const raw = step.summary[key];
     return typeof raw === "string" ? raw.trim() : "";
   };
   const path = value("filePath") || value("path");
-  const file = (en: string, es: string) => (path ? L(`${en}: ${path}`, `${es}: ${path}`) : L(en, es));
+  const file = (text: Text) => (path ? `${L(text)}: ${path}` : L(text));
   switch (step.kind) {
     case "email": {
-      if (value("action") === "fetch") return L("Would read the incoming emails", "Leería los correos recibidos");
+      if (value("action") === "fetch") return L("Would read the incoming emails");
       const draft = value("action") === "draft";
-      const to = value("to") || L("(no recipient yet)", "(sin destinatario todavía)");
+      const to = value("to") || L("(no recipient yet)");
       const subject = value("subject");
       return (draft
-        ? L(`Would save a draft for ${to}`, `Guardaría un borrador para ${to}`)
-        : L(`Would send an email to ${to}`, `Enviaría un correo a ${to}`))
-        + (subject ? L(` with the subject “${subject}”`, ` con el asunto «${subject}»`) : "");
+        ? L("Would save a draft for {to}", { to })
+        : L("Would send an email to {to}", { to }))
+        + (subject ? L(" with the subject “{subject}”", { subject }) : "");
     }
     case "notify": {
       const channel = value("channel");
       return channel
-        ? L(`Would send a notice through ${channel}`, `Enviaría un aviso por ${channel}`)
-        : L("Would send a notice", "Enviaría un aviso");
+        ? L("Would send a notice through {channel}", { channel })
+        : L("Would send a notice");
     }
     case "http_request":
-      return L("Would call", "Llamaría a") + ` ${value("method") || "GET"} ${value("url") || L("(no address yet)", "(sin dirección todavía)")}`;
+      return L("Would call") + ` ${value("method") || "GET"} ${value("url") || L("(no address yet)")}`;
     case "database":
       return value("mode") === "write"
-        ? L("Would run a query that can change the database", "Lanzaría una consulta que puede modificar la base de datos")
-        : L("Would read from the database", "Leería de la base de datos");
+        ? L("Would run a query that can change the database")
+        : L("Would read from the database");
     case "shell":
     case "custom":
-      return L("Would run a command", "Ejecutaría un comando");
+      return L("Would run a command");
     case "kernel":
-      return L("Would run Python code", "Ejecutaría código Python");
+      return L("Would run Python code");
     case "verifier":
-      return L("Would run its checks; here they count as passed", "Pasaría sus comprobaciones; aquí se dan por buenas");
+      return L("Would run its checks; here they count as passed");
     case "human_gate":
-      return L("Would wait for a person to approve; here it counts as approved", "Esperaría a que alguien lo apruebe; aquí se da por aprobado");
+      return L("Would wait for a person to approve; here it counts as approved");
     case "agent":
-      return L("The agent would work here; its answer is left empty", "Aquí trabajaría el agente; su respuesta queda vacía");
+      return L("The agent would work here; its answer is left empty");
     case "llm_judge":
-      return L("A model would judge the result; here it counts as good", "Un modelo valoraría el resultado; aquí se da por bueno");
+      return L("A model would judge the result; here it counts as good");
     case "llm_dispatcher":
-      return L("A model would choose the way; here it takes the default one", "Un modelo elegiría el camino; aquí se toma el de por defecto");
+      return L("A model would choose the way; here it takes the default one");
     case "create_excel":
-      return file("Would create an Excel workbook", "Crearía un Excel");
+      return file("Would create an Excel workbook");
     case "excel_rows":
-      return file("Would add or update rows in a workbook", "Añadiría o actualizaría filas en un Excel");
+      return file("Would add or update rows in a workbook");
     case "create_csv":
-      return file("Would create a CSV file", "Crearía un CSV");
+      return file("Would create a CSV file");
     case "create_word":
-      return file("Would create a Word document", "Crearía un documento de Word");
+      return file("Would create a Word document");
     case "create_pdf":
-      return file("Would create a PDF", "Crearía un PDF");
+      return file("Would create a PDF");
     case "memory_file":
       switch (value("mode")) {
-        case "append": return file("Would add text to the file", "Añadiría texto al archivo");
-        case "write": return file("Would overwrite the file", "Sobrescribiría el archivo");
-        default: return file("Would read the file", "Leería el archivo");
+        case "append": return file("Would add text to the file");
+        case "write": return file("Would overwrite the file");
+        default: return file("Would read the file");
       }
     case "cloud_file":
       return value("operation") === "upload"
-        ? file("Would upload a file to the cloud", "Subiría un archivo a la nube")
-        : file("Would download a file from the cloud", "Descargaría un archivo de la nube");
+        ? file("Would upload a file to the cloud")
+        : file("Would download a file from the cloud");
     case "git_checkpoint":
       switch (value("mode")) {
-        case "snapshot": return L("Would save a snapshot in Git", "Guardaría una instantánea en Git");
-        case "rollback": return L("Would discard the uncommitted changes in Git", "Descartaría los cambios sin confirmar en Git");
-        case "delivery_branch": return L("Would create a delivery branch in Git", "Crearía una rama de entrega en Git");
-        case "delivery_publish": return L("Would commit and push the delivery", "Haría commit y push de la entrega");
-        default: return L("Would read the pending changes in Git", "Leería los cambios pendientes en Git");
+        case "snapshot": return L("Would save a snapshot in Git");
+        case "rollback": return L("Would discard the uncommitted changes in Git");
+        case "delivery_branch": return L("Would create a delivery branch in Git");
+        case "delivery_publish": return L("Would commit and push the delivery");
+        default: return L("Would read the pending changes in Git");
       }
     case "knowledge_ingest":
-      return file("Would add documents to the knowledge index", "Añadiría documentos al índice de conocimiento");
+      return file("Would add documents to the knowledge index");
     default:
-      return L("Would do its work here", "Haría su trabajo aquí");
+      return L("Would do its work here");
   }
 }
 
@@ -134,13 +135,13 @@ export function stepText(step: SimulatedStep): string {
 }
 
 /** How the simulation ended, as a sentence. */
-export function describeOutcome(outcome: string, spanish: boolean): string {
-  const L = (en: string, es: string) => (spanish ? es : en);
+export function describeOutcome(outcome: string, locale: Locale): string {
+  const L = translator(locale);
   switch (outcome) {
-    case "completed": return L("The workflow reaches the end.", "El flujo llega hasta el final.");
-    case "exhausted": return L("It stops at a loop that ran out of attempts.", "Se detiene en un bucle que agotó sus intentos.");
-    case "timeout": return L("It did not finish within two minutes.", "No terminó en dos minutos.");
-    case "cancelled": return L("It was cancelled.", "Se canceló.");
-    default: return L("It stops with an error.", "Se detiene con un error.");
+    case "completed": return L("The workflow reaches the end.");
+    case "exhausted": return L("It stops at a loop that ran out of attempts.");
+    case "timeout": return L("It did not finish within two minutes.");
+    case "cancelled": return L("It was cancelled.");
+    default: return L("It stops with an error.");
   }
 }
