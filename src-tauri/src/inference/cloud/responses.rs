@@ -104,11 +104,14 @@ pub(super) fn responses_body(model_id: &str, request: &ChatRequest) -> Result<Va
     Ok(body)
 }
 
+/// How every message about a spent ChatGPT plan starts. Its limits renew by themselves.
+pub const PLAN_LIMIT_REACHED: &str = "The ChatGPT plan limit for Loors has been reached";
+
 /// A plan error as the user should read it. Usage-limit text avoids "error 429" on purpose:
-/// waiting a few seconds does not help, so it must not be retried.
+/// waiting a few seconds does not help, so it must not be retried like one.
 pub(super) fn plan_error(status: Option<u16>, code: &str, message: &str, param: &str) -> String {
     match code {
-        "subscription_sharing_usage_limit_exceeded" => "The ChatGPT plan limit for Loors has been reached (the app's weekly cap, the five-hour window on Plus, or the plan itself). See https://chatgpt.com/settings/usage.".into(),
+        "subscription_sharing_usage_limit_exceeded" => format!("{PLAN_LIMIT_REACHED} (the app's weekly cap, the five-hour window on Plus, or the plan itself). See https://chatgpt.com/settings/usage."),
         "subscription_sharing_user_not_eligible" => "This ChatGPT account cannot use its plan in other apps (it needs Plus or Pro, and a workspace that allows it).".into(),
         "subscription_sharing_invalid_user" => "ChatGPT did not accept the sign-in. If you disconnected Loors in ChatGPT, sign in again under Models -> APIs / Cloud -> ChatGPT.".into(),
         "subscription_sharing_unsupported_capability" => format!("The ChatGPT plan does not support part of this request ({}).", if param.is_empty() { message } else { param }),

@@ -51,6 +51,9 @@ fn a_long_tool_result_keeps_its_end() {
 
 /// Seconds to wait before each new attempt of an agent step whose model failed.
 const RETRY_WAITS: [u64; 5] = [3, 20, 60, 180, 600];
+/// A spent plan renews in hours, or in a week at most: look again every ten minutes until then.
+const PLAN_LIMIT_WAIT: u64 = 600;
+const PLAN_LIMIT_CHECKS: usize = 8 * 24 * 6;
 
 /// Failures that another attempt cannot fix: the setup is wrong, not the moment.
 fn worth_retrying(outcome: &RunOutcomeKind, message: &str) -> bool {
@@ -70,6 +73,21 @@ fn worth_retrying(outcome: &RunOutcomeKind, message: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// The plan of the user is spent. Only its own message counts, never a model that quotes it.
+fn waits_for_the_plan(message: &str) -> bool {
+    message.starts_with(crate::inference::cloud::PLAN_LIMIT_REACHED)
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_spent_plan_makes_the_run_wait() {
+    assert!(waits_for_the_plan(
+        "The ChatGPT plan limit for Loors has been reached (the five-hour window). See x."
+    ));
+    assert!(!waits_for_the_plan("API error 429 Too Many Requests"));
+    assert!(!waits_for_the_plan("API error 401 Unauthorized"));
 }
 
 #[cfg(test)]
@@ -112,6 +130,7 @@ pub(in crate::engine::executor) async fn run_agent_node_with_retries(
 ) -> NodeStepOutcome {
     let retries = config_u64(node, "retries", 0).min(20) as usize;
     let mut attempt = 0;
+    let mut limit_checks = 0;
     loop {
         let result = run_agent_node(
             run_id, node, graph, node_map, backend, llama, ctx, cancel, emit, log,
@@ -120,16 +139,32 @@ pub(in crate::engine::executor) async fn run_agent_node_with_retries(
         let NodeStepOutcome::Finish(outcome, message) = &result else {
             return result;
         };
-        if attempt >= retries || !worth_retrying(outcome, message) {
+        // Not counted as a failed attempt: going on without a model would spoil the next steps.
+        let wait = if retries > 0 && waits_for_the_plan(message) && limit_checks < PLAN_LIMIT_CHECKS
+        {
+            limit_checks += 1;
+            if limit_checks == 1 {
+                log(
+                    ctx.iteration,
+                    LogStreamKind::System,
+                    format!("{message} The run waits here and goes on by itself when the plan renews. You can also stop it and run it again later."),
+                );
+            }
+            PLAN_LIMIT_WAIT
+        } else if attempt < retries && worth_retrying(outcome, message) {
+            let wait = RETRY_WAITS[attempt.min(RETRY_WAITS.len() - 1)];
+            attempt += 1;
+            log(
+                ctx.iteration,
+                LogStreamKind::System,
+                format!(
+                    "The step failed: {message} Trying again in {wait} s ({attempt}/{retries})."
+                ),
+            );
+            wait
+        } else {
             return result;
-        }
-        let wait = RETRY_WAITS[attempt.min(RETRY_WAITS.len() - 1)];
-        attempt += 1;
-        log(
-            ctx.iteration,
-            LogStreamKind::System,
-            format!("The step failed: {message} Trying again in {wait} s ({attempt}/{retries})."),
-        );
+        };
         let until = tokio::time::Instant::now() + Duration::from_secs(wait);
         while tokio::time::Instant::now() < until {
             if cancel.load(Ordering::SeqCst) {

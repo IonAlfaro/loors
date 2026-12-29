@@ -105,7 +105,7 @@ Scores are written only by [verifiers](#verifier). `research_record` and the nod
 | Kind | Ports | Key settings |
 | :--- | :--- | :--- |
 | `local_model` | → `model_ref` | `modelPath` (a GGUF path or `cloud::<provider>::<model>`), `contextSize` (0 = auto), `gpuLayers` (-1), `temperature`, `topP`, `maxTokens` (0 = unlimited), `flashAttn`, `mmprojPath` |
-| `agent` | `exec`, `model_ref`, `skill_ref`, `mcp_ref`, `knowledge_ref`, `workspace_ref`, `feedback` → `exec`, `response` | `systemPrompt`, `promptTemplate` (default `{{current_prompt}}`), `tools` (list), `maxSteps` (0 = auto), `retries` (0, up to 20), `allowLocalPages` (off: the browser opens pages of this computer, such as `localhost:3000`), `workspace` |
+| `agent` | `exec`, `model_ref`, `skill_ref`, `mcp_ref`, `knowledge_ref`, `workspace_ref`, `feedback` → `exec`, `response` | `systemPrompt`, `promptTemplate` (default `{{current_prompt}}`), `tools` (list), `maxSteps` (0 = auto), `retries` (0, up to 20; with one or more, a spent ChatGPT plan does not count as a failure: the step waits, up to 8 days, and goes on when the plan renews), `allowLocalPages` (off: the browser opens pages of this computer, such as `localhost:3000`), `workspace` |
 | `llm_judge` | `exec`, `model_ref` → `pass`, `fail` | `rubric`, `inputTemplate`; reason in `{{judge_reason}}` |
 | `llm_dispatcher` | `exec`, `model_ref` → one port per route, `fallback` | `instructions`, `inputTemplate`, `routes` (`id`, `label`, `description`) |
 | `skill` | → `skill_ref` | `mode` (`inject`, `on_demand`), `skillPath`, `inlineInstructions` |
