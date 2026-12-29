@@ -6,7 +6,7 @@ All notable changes to **Loors** are documented in this file.
 
 ### Added
 
-- Two new workflow templates. **Autonomous software builder** plans a whole product, builds it task by task, checks and repairs each one, uses the result like a real user and keeps going until nothing is missing, without asking anything. **Professional novelist** plans, writes scene by scene, criticises and revises a complete novel, remembers what happened in the whole book and delivers it in Word; a run that stops goes on from the last chapter.
+- Two new workflow templates. **Autonomous software builder** plans a whole product, builds it task by task, checks each one with its tests and with a reviewer who uses it, repairs it, uses the result like a real user and keeps going until nothing is missing, without asking anything. **Professional novelist** plans, writes scene by scene, criticises and revises a complete novel, remembers what happened in the whole book and delivers it in Word; a run that stops goes on from the last chapter.
 - An Agent step can have its own message, so it gets only the context it needs, and can start again by itself when the model server drops, is busy or answers nothing.
 - An Agent step can let its browser open pages of this computer, such as `localhost:3000`, to try out a program it builds. It is off unless you turn it on; the software builder template has it on.
 - An Agent step can start servers and watchers that keep running (`run_bg_cmd`), look at their output and stop them. They end with the step.

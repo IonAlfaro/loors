@@ -86,9 +86,20 @@ test("software builder: only checked work is delivered, and unfinished work is n
   }
 });
 
+test("software builder: a task is finished when somebody else saw it work", () => {
+  const { nodes, edges } = find("software-builder");
+  const into = (id) => edges.filter((e) => e.target === id).map((e) => `${e.source}:${e.sourceHandle}`);
+  assert.deepEqual(into("log"), ["taskDone:true"]);
+  assert.ok(into("repairs").includes("taskDone:false"));
+  const prompt = (id) => nodes.find((n) => n.id === id).data.config.promptTemplate;
+  assert.ok(prompt("repair").includes("{{agent_output"), "the repair engineer reads what the reviewer saw");
+  const log = nodes.find((n) => n.id === "log").data.config.filePath;
+  for (const id of ["logOpen", "progress"]) assert.equal(nodes.find((n) => n.id === id).data.config.filePath, log);
+});
+
 test("only the software builder's agents that try out the product may open local pages", () => {
   const allowed = (id) => find(id).nodes.filter((n) => n.data.config.allowLocalPages).map((n) => n.id).sort();
-  assert.deepEqual(allowed("software-builder"), ["accept", "build", "critic", "repair"]);
+  assert.deepEqual(allowed("software-builder"), ["accept", "build", "critic", "inspect", "repair"]);
   assert.deepEqual(allowed("novelist"), []);
   for (const { data } of find("software-builder").nodes) {
     if (data.config.allowLocalPages) assert.ok(data.config.tools.includes("run_bg_cmd") && data.config.tools.includes("browser_action"));
