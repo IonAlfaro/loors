@@ -129,11 +129,18 @@ impl TriggerManager {
             return Err("The allowed Chat ID is missing in the Telegram Trigger node.".to_string());
         }
         let (policy, limit) = trigger_concurrency(&graph, ConcurrencyPolicy::Queue)?;
+        let schedule = graph
+            .nodes
+            .iter()
+            .find(|n| n.data.kind == "trigger")
+            .map(|n| telegram_schedule(&n.data.config))
+            .unwrap_or_default();
         self.start_spec(
             DESKTOP_TELEGRAM_ID.to_string(),
             TriggerSpec::Telegram {
                 bot_token: token,
                 allowed_chat_ids: allowed,
+                schedule,
             },
             policy,
             limit,

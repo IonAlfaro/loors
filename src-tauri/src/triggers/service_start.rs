@@ -308,10 +308,12 @@ impl ServiceLaunch {
             TriggerSpec::Telegram {
                 bot_token,
                 allowed_chat_ids,
+                schedule,
             } => spawn_async(run_telegram_loop(
                 format!("https://api.telegram.org/bot{bot_token}/getUpdates"),
                 bot_token,
                 allowed_chat_ids,
+                schedule,
                 self.runtime,
                 self.graph,
                 self.backend,

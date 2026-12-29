@@ -44,11 +44,96 @@ pub(super) async fn telegram_updates(
     })
 }
 
+/// The workflow as one message runs it: with its text, and answering in its chat.
+fn graph_for_message(
+    graph: &WorkflowGraph,
+    text: &str,
+    chat_id: &str,
+    bot_token: &str,
+) -> WorkflowGraph {
+    let mut graph = graph.clone();
+    if let Some(trig) = graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
+        let existing = trig
+            .data
+            .config
+            .get("payloadTemplate")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let merged = if existing.trim().is_empty() || existing.trim() == "Automatic run on event" {
+            text.to_string()
+        } else if existing.contains("{{payload}}") {
+            existing.replace("{{payload}}", text)
+        } else {
+            format!("{}\n\n[Telegram]:\n{text}", existing.trim())
+        };
+        trig.data
+            .config
+            .insert("payloadTemplate".to_string(), Value::String(merged));
+        trig.data
+            .config
+            .insert("lastChatId".to_string(), Value::String(chat_id.to_string()));
+    }
+    for n in graph.nodes.iter_mut() {
+        if n.data.kind == "notify" {
+            let has_chat = n
+                .data
+                .config
+                .get("chatId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_chat {
+                n.data
+                    .config
+                    .insert("chatId".to_string(), Value::String(chat_id.to_string()));
+            }
+            let has_tok = n
+                .data
+                .config
+                .get("botToken")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_tok {
+                n.data
+                    .config
+                    .insert("botToken".to_string(), Value::String(bot_token.to_string()));
+            }
+        }
+    }
+    graph
+}
+
+/// Runs of its own between messages: every few minutes the workflow gets `message` as if the
+/// first allowed chat had sent it.
+#[derive(Debug, Clone, Default)]
+pub struct TelegramSchedule {
+    /// 0 = only when somebody writes.
+    pub minutes: u64,
+    pub message: String,
+}
+
+impl TelegramSchedule {
+    /// Whether it is time to run. The clock is kept in the checkpoint, so a computer that is
+    /// turned off every night still gets its runs; the first one waits a whole period.
+    fn is_due(&self, cp: &mut TriggerCheckpoint, now: u64) -> bool {
+        if self.minutes == 0 {
+            return false;
+        }
+        let last = *cp.last_fired_epoch.get_or_insert(now);
+        if last > now {
+            // The clock was set back.
+            cp.last_fired_epoch = Some(now);
+        }
+        now.saturating_sub(last) >= self.minutes * 60
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_telegram_loop(
     base_url: String,
     bot_token: String,
     allowed_chat_ids: Vec<String>,
+    schedule: TelegramSchedule,
     runtime: Arc<ServiceRuntime>,
     graph: WorkflowGraph,
     backend: RuntimeBackendKind,
@@ -68,6 +153,20 @@ pub(super) async fn run_telegram_loop(
     const FIRST_WAIT: Duration = Duration::from_secs(3);
     let mut wait = FIRST_WAIT;
     while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let known = cp.last_fired_epoch;
+        let now = now_epoch_secs();
+        if schedule.is_due(&mut cp, now) {
+            cp.last_fired_epoch = Some(now);
+            if let Some(chat_id) = allowed_chat_ids.first() {
+                let run_graph = graph_for_message(&graph, &schedule.message, chat_id, &bot_token);
+                let _ =
+                    dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit);
+            }
+        }
+        if cp.last_fired_epoch != known {
+            save_checkpoint(&runtime.id, &cp);
+        }
+
         // -1 answers with the last message only, and Telegram forgets the earlier ones.
         let (from, wait_secs) = if skip_old { (-1, 0) } else { (offset, 20) };
         let answer = tokio::select! {
@@ -132,61 +231,7 @@ pub(super) async fn run_telegram_loop(
                 continue;
             }
 
-            let mut run_graph = graph.clone();
-            if let Some(trig) = run_graph
-                .nodes
-                .iter_mut()
-                .find(|n| n.data.kind == "trigger")
-            {
-                let existing = trig
-                    .data
-                    .config
-                    .get("payloadTemplate")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let merged =
-                    if existing.trim().is_empty() || existing.trim() == "Automatic run on event" {
-                        text.clone()
-                    } else if existing.contains("{{payload}}") {
-                        existing.replace("{{payload}}", &text)
-                    } else {
-                        format!("{}\n\n[Telegram]:\n{text}", existing.trim())
-                    };
-                trig.data
-                    .config
-                    .insert("payloadTemplate".to_string(), Value::String(merged));
-                trig.data
-                    .config
-                    .insert("lastChatId".to_string(), Value::String(chat_id.clone()));
-            }
-            for n in run_graph.nodes.iter_mut() {
-                if n.data.kind == "notify" {
-                    let has_chat = n
-                        .data
-                        .config
-                        .get("chatId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.trim().is_empty());
-                    if !has_chat {
-                        n.data
-                            .config
-                            .insert("chatId".to_string(), Value::String(chat_id.clone()));
-                    }
-                    let has_tok = n
-                        .data
-                        .config
-                        .get("botToken")
-                        .and_then(Value::as_str)
-                        .is_some_and(|s| !s.trim().is_empty());
-                    if !has_tok {
-                        n.data
-                            .config
-                            .insert("botToken".to_string(), Value::String(bot_token.clone()));
-                    }
-                }
-            }
-
+            let run_graph = graph_for_message(&graph, &text, &chat_id, &bot_token);
             let _ = dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit);
         }
 

@@ -28,6 +28,7 @@ fn runtime(id: &str) -> (Arc<ServiceRuntime>, WorkflowGraph) {
     let spec = TriggerSpec::Telegram {
         bot_token: "t".into(),
         allowed_chat_ids: vec![],
+        schedule: TelegramSchedule::default(),
     };
     let runtime = super::super::service_start::new_service_runtime(
         id,
@@ -63,6 +64,7 @@ async fn a_refused_telegram_bot_waits_between_attempts() {
         url,
         "secret-token".into(),
         vec![],
+        TelegramSchedule::default(),
         runtime.clone(),
         graph,
         RuntimeBackendKind::Cpu,
@@ -174,6 +176,7 @@ async fn telegram_messages_from_before_the_first_start_are_not_run() {
         url,
         "secret-token".into(),
         vec!["5".into()],
+        TelegramSchedule::default(),
         runtime.clone(),
         graph,
         RuntimeBackendKind::Cpu,
@@ -191,6 +194,47 @@ async fn telegram_messages_from_before_the_first_start_are_not_run() {
         .await
         .expect("it stops")
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_telegram_trigger_also_runs_on_its_own_when_its_time_comes() {
+    let id = "telegram-schedule";
+    let start = now_epoch_secs();
+    save_checkpoint(
+        id,
+        &TriggerCheckpoint {
+            telegram_offset: 7,
+            last_fired_epoch: Some(start - 3601),
+            ..Default::default()
+        },
+    );
+    let (url, _) = serve("200 OK", r#"{"ok":true,"result":[]}"#).await;
+    let (runtime, graph) = runtime(id);
+    let task = tokio::spawn(run_telegram_loop(
+        url,
+        "secret-token".into(),
+        vec!["5".into()],
+        TelegramSchedule {
+            minutes: 60,
+            message: "/check".into(),
+        },
+        runtime.clone(),
+        graph,
+        RuntimeBackendKind::Cpu,
+        EngineManager::default(),
+        quiet_sink(),
+    ));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while runtime.total_runs.load(Ordering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Once, and the next one an hour later, also if Loors restarts meanwhile.
+    assert_eq!(runtime.total_runs.load(Ordering::SeqCst), 1);
+    assert!(load_checkpoint(id).last_fired_epoch.unwrap() >= start);
+    runtime.stop();
+    let _ = task.await;
 }
 
 #[tokio::test]
