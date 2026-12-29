@@ -78,7 +78,10 @@ impl TriggerManager {
         }
 
         if let Ok(mut guard) = self.services.lock() {
-            guard.insert(service_id.clone(), runtime.clone());
+            // Another start of the same service may have finished while this one waited for its port.
+            if let Some(other) = guard.insert(service_id.clone(), runtime.clone()) {
+                other.stop();
+            }
         }
         if crate::runstore::enabled() {
             spawn_async(run_event_dispatcher(
@@ -410,10 +413,14 @@ impl ServiceLaunch {
                 let Some(next_ts) = schedule.next_after(now) else {
                     break;
                 };
-                let wait_secs = next_ts.saturating_sub(now).max(1);
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(wait_secs)) => {}
-                    _ = rt.stop_notify.notified() => break,
+                while let Some(pause) = cron_pause(next_ts, now_epoch_secs()) {
+                    if rt.stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(pause) => {}
+                        _ = rt.stop_notify.notified() => break,
+                    }
                 }
                 if rt.stop_flag.load(Ordering::SeqCst) {
                     break;
@@ -427,6 +434,21 @@ impl ServiceLaunch {
             }
         });
     }
+}
+
+/// How long to sleep before looking at the clock again, or `None` when it is time. Never long: a
+/// sleep does not count the time the computer is suspended, nor a change of its clock.
+fn cron_pause(next: u64, now: u64) -> Option<Duration> {
+    (now < next).then(|| Duration::from_secs((next - now).min(30)))
+}
+
+#[cfg(test)]
+#[test]
+fn a_schedule_looks_at_the_clock_often_and_fires_when_it_is_past() {
+    assert_eq!(cron_pause(1_000, 990), Some(Duration::from_secs(10)));
+    assert_eq!(cron_pause(100_000, 1_000), Some(Duration::from_secs(30)));
+    assert_eq!(cron_pause(1_000, 1_000), None);
+    assert_eq!(cron_pause(1_000, 9_000), None);
 }
 
 #[cfg(test)]

@@ -21,6 +21,19 @@ export type PermissionRequest = {
   preview: string;
 };
 
+/** What the server needs to say for a panel to show a turn that was already running. */
+export type AttachedTurn = {
+  turnId: string;
+  /** The conversation as it was before the turn wrote in it; `events` write the rest. */
+  session: AgentSession;
+  events: AgentChatEvent[];
+  seq: number;
+  request: AgentChatEvent | null;
+  elapsedMs: number;
+};
+/** Shows a running turn from its beginning and goes on with its live events; `null` if it has ended. */
+export type AttachTurn = (id: string, turnId: string) => Promise<AttachedTurn | null>;
+
 type TurnFinished = Extract<AgentChatEvent, { type: "turn_finished" }>;
 type HarnessProgress = Extract<AgentChatEvent, { type: "harness_progress" }>;
 type ContextUsage = Extract<AgentChatEvent, { type: "context_usage" }>;
@@ -30,6 +43,7 @@ export interface AgentEventStreamDeps {
   runningTurns: MutableRefObject<Map<string, AgentSession>>;
   discardBufferedTokens: MutableRefObject<(id: string) => void>;
   activeTurnIds: MutableRefObject<Map<string, string>>;
+  attachTurn: MutableRefObject<AttachTurn>;
   activeSessionIdRef: MutableRefObject<string>;
   sessionRef: MutableRefObject<AgentSession>;
   todosBySession: MutableRefObject<Map<string, AgentTodoItem[]>>;
@@ -67,6 +81,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       runningTurns,
       discardBufferedTokens,
       activeTurnIds,
+      attachTurn,
       activeSessionIdRef,
       sessionRef,
       todosBySession,
@@ -99,6 +114,10 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
     const pendingTokens = new Map<string, Map<string, { content: string; thinking: string }>>();
     // The backend sends its own measure with the finished turn; this one is for while it runs.
     const thinkingSince = new Map<string, number>();
+    /** Live events of a turn whose beginning is still being asked for. */
+    const holding = new Map<string, AgentChatEvent[]>();
+    /** Showing what already happened: it is not timed, nor worth a look at the files each time. */
+    let replaying = false;
     discardBufferedTokens.current = (id) => { pendingTokens.delete(id); };
     const thoughtFor = (id: string, added: string) => {
       const since = thinkingSince.get(id);
@@ -128,9 +147,36 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       pendingTokens.clear();
     };
 
-    listen<AgentChatEvent>("loors://agent-chat-event", (ev) => {
-      if (cancelled) return;
-      const p = ev.payload;
+    /** Shows a permission or a question the agent is waiting on; `false` for any other event. */
+    const showRequest = (p: AgentChatEvent): boolean => {
+      if (p.type === "permission_requested") {
+        setPermissionReq({
+          callId: p.call_id,
+          requestId: p.request_id,
+          toolName: p.tool_name,
+          summary: p.summary,
+          preview: p.preview,
+        }, p.session_id);
+        return true;
+      }
+      if (p.type === "question_requested") {
+        setPendingQuestion({
+          callId: p.call_id,
+          requestId: p.request_id,
+          question: p.question,
+          options: p.options,
+          allowMultiple: p.allow_multiple,
+        }, p.session_id);
+        if (p.session_id === activeSessionIdRef.current) {
+          setSelectedQuestionOpts([]);
+          setCustomQuestionAnswer("");
+        }
+        return true;
+      }
+      return false;
+    };
+
+    const handleEvent = (p: AgentChatEvent) => {
       if (!runningTurns.current.has(p.session_id) || p.turn_id !== activeTurnIds.current.get(p.session_id)) return;
       if (p.type === "tool_output") {
         setLiveOutput(p.call_id, p.tail);
@@ -152,30 +198,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         return;
       }
       const visible = p.session_id === activeSessionIdRef.current;
-      if (p.type === "permission_requested") {
-        setPermissionReq({
-          callId: p.call_id,
-          requestId: p.request_id,
-          toolName: p.tool_name,
-          summary: p.summary,
-          preview: p.preview,
-        }, p.session_id);
-        return;
-      }
-      if (p.type === "question_requested") {
-        setPendingQuestion({
-          callId: p.call_id,
-          requestId: p.request_id,
-          question: p.question,
-          options: p.options,
-          allowMultiple: p.allow_multiple,
-        }, p.session_id);
-        if (visible) {
-          setSelectedQuestionOpts([]);
-          setCustomQuestionAnswer("");
-        }
-        return;
-      }
+      if (showRequest(p)) return;
       if (p.type === "turn_finished") {
         browserShownThisTurn.delete(p.session_id);
         for (const m of runningTurns.current.get(p.session_id)?.messages ?? []) thinkingSince.delete(m.id);
@@ -236,7 +259,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         let chunk = chunks.get(p.message_id);
         if (!chunk) { chunk = { content: "", thinking: "" }; chunks.set(p.message_id, chunk); }
         if (p.is_thinking) {
-          if (!thinkingSince.has(p.message_id)) thinkingSince.set(p.message_id, Date.now());
+          if (!replaying && !thinkingSince.has(p.message_id)) thinkingSince.set(p.message_id, Date.now());
           chunk.thinking += p.token;
         }
         else chunk.content += p.token;
@@ -286,9 +309,41 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         if (p.call.diffPreview || p.call.addedLines > 0 || p.call.removedLines > 0) {
           const workspace = runningTurns.current.get(p.session_id)?.workspace ?? sessionRef.current.workspace;
           const eventSessionId = p.session_id;
-          if (!cancelled && activeSessionIdRef.current === eventSessionId) void refreshWorkspaceDiff(eventSessionId, workspace);
+          if (!cancelled && !replaying && activeSessionIdRef.current === eventSessionId) void refreshWorkspaceDiff(eventSessionId, workspace);
         }
       }
+    };
+
+    attachTurn.current = async (id, turnId) => {
+      const held: AgentChatEvent[] = [];
+      holding.set(id, held);
+      const current = () => !cancelled && activeTurnIds.current.get(id) === turnId;
+      try {
+        const turn = await invoke<AttachedTurn | null>("attach_agent_turn", { sessionId: id });
+        if (!turn || turn.turnId !== turnId || !current()) return null;
+        pendingTokens.delete(id);
+        runningTurns.current.set(id, turn.session);
+        const visible = id === activeSessionIdRef.current;
+        if (visible) showSession(turn.session);
+        replaying = true;
+        try { turn.events.forEach(handleEvent); } finally { replaying = false; }
+        setPermissionReq(null, id);
+        setPendingQuestion(null, id);
+        if (turn.request) showRequest(turn.request);
+        held.splice(0).filter((event) => (event.seq ?? 0) > turn.seq).forEach(handleEvent);
+        if (visible) void refreshWorkspaceDiff(id, turn.session.workspace);
+        return turn;
+      } finally {
+        if (holding.get(id) === held) holding.delete(id);
+        if (current()) held.forEach(handleEvent);
+      }
+    };
+
+    listen<AgentChatEvent>("loors://agent-chat-event", (ev) => {
+      if (cancelled) return;
+      const held = holding.get(ev.payload.session_id);
+      if (held) held.push(ev.payload);
+      else handleEvent(ev.payload);
     })
       .then((fn) => {
         if (cancelled) fn();
@@ -316,6 +371,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       cancelled = true;
       flushTokens(false);
       discardBufferedTokens.current = () => {};
+      attachTurn.current = async () => null;
       if (unlistenAgent) unlistenAgent();
       if (unlistenBrowser) unlistenBrowser();
     };

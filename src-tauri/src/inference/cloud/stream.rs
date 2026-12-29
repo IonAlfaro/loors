@@ -1,5 +1,6 @@
 use super::*;
 use crate::inference::ToolCall;
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +37,72 @@ pub(super) fn append_cloud_sse(buffer: &mut Vec<u8>, bytes: &[u8]) -> Result<(),
     }
     buffer.extend_from_slice(bytes);
     Ok(())
+}
+
+/// Reads a provider's event stream and hands the content of each `data:` line to `on_data`, until
+/// it answers `true` or the stream ends. Says whether the stream ended in the middle of a line.
+pub(super) async fn read_sse(
+    response: reqwest::Response,
+    cancel: Option<&Arc<AtomicBool>>,
+    source: &str,
+    mut on_data: impl FnMut(&str) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let mut stream = response.bytes_stream();
+    let mut line_buf = Vec::new();
+    let mut received_bytes = 0usize;
+    while let Some(chunk) = cloud_wait(stream.next(), cancel).await? {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("__CANCELLED__".to_string());
+        }
+        let chunk = chunk.map_err(|e| format!("Could not read the {source} stream: {e}"))?;
+        received_bytes = received_bytes
+            .checked_add(chunk.len())
+            .ok_or("Provider stream size overflow")?;
+        if received_bytes > 32 * 1024 * 1024 {
+            return Err("Provider stream exceeds size limit".into());
+        }
+        for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+            append_cloud_sse(&mut line_buf, piece)?;
+            if !piece.ends_with(b"\n") {
+                continue;
+            }
+            let raw = std::mem::take(&mut line_buf);
+            let line = std::str::from_utf8(&raw)
+                .map_err(|_| "Invalid UTF-8 in cloud SSE stream")?
+                .trim();
+            if !line.starts_with("data:") {
+                continue;
+            }
+            let data = line.trim_start_matches("data:").trim();
+            if !data.is_empty() && on_data(data)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(!line_buf.is_empty())
+}
+
+/// Notes the tokens of a finished answer; when the provider does not say how many it wrote, they
+/// are estimated from its length.
+pub(super) fn record_stream_usage(
+    base_url: &str,
+    model_id: &str,
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    generated_bytes: usize,
+) {
+    let is_local_endpoint = reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]"))
+        })
+        .unwrap_or(false);
+    let cost_model = if is_local_endpoint { "local" } else { model_id };
+    let prompt = prompt_tokens.unwrap_or(0);
+    let completion = completion_tokens.unwrap_or_else(|| (generated_bytes as u64).div_ceil(4));
+    super::super::record_inference_usage(cost_model, prompt, completion);
+    super::usage::record_tokens(prompt, completion);
 }
 
 pub(super) fn charge_cloud_output(total: &mut usize, bytes: usize) -> Result<(), String> {

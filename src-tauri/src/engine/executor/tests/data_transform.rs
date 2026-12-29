@@ -91,7 +91,7 @@ pub(super) async fn email_node_draft_writes_eml_into_workspace() {
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -157,7 +157,7 @@ pub(super) async fn data_transform_projects_json_and_feeds_for_each() {
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(move |event| captured.lock().unwrap().push(event)),
     )
@@ -349,7 +349,7 @@ pub(super) async fn cyclic_loop_guard_retries_until_exhausted() {
         graph,
         RuntimeBackendKind::Auto,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         test_emitter,
     )
@@ -507,7 +507,7 @@ pub(super) async fn run_with_store(
             graph,
             RuntimeBackendKind::Cpu,
             LlamaCppManager::new(),
-            Arc::new(Mutex::new(None)),
+            Arc::default(),
             Arc::new(AtomicBool::new(false)),
             emitter,
         ),

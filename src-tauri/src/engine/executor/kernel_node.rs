@@ -227,7 +227,7 @@ mod kernel_node_tests {
             graph,
             RuntimeBackendKind::Cpu,
             LlamaCppManager::new(),
-            Arc::new(Mutex::new(None)),
+            Arc::default(),
             Arc::new(AtomicBool::new(false)),
             Arc::new(move |event| {
                 if let EngineEvent::RunFinished { summary, .. } = event {

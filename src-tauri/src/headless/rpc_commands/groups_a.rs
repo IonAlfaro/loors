@@ -488,80 +488,14 @@ pub(in super::super) async fn rpc_group_3(
                 .with_idle_session(&id, || recover_session_in(&sessions_dir(), &id))?;
             Ok(json!(recovered))
         }
-        "run_agent_turn" => {
-            let session: AgentSession =
-                serde_json::from_value(args.get("session").cloned().unwrap_or(Value::Null))
-                    .map_err(|e| format!("Invalid session: {e}"))?;
-            let user_prompt = get_str(args, &["userPrompt", "user_prompt"]);
-            let backend = parse_backend(args);
-            let override_ctx = args
-                .get("overrideCtx")
-                .or_else(|| args.get("override_ctx"))
-                .and_then(|v| v.as_u64())
-                .map(|n| n as u32);
-            let attachments: Vec<String> = args
-                .get("attachments")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
-            let turn_id = get_opt_str(args, &["turnId", "turn_id"]);
-            let retry_message_id = get_opt_str(args, &["retryMessageId", "retry_message_id"]);
-            let locale_es = get_str(args, &["locale"]) == "es";
-
-            let is_cloud = inference::cloud::is_cloud_model(&session.model_path);
-            let override_ctx = match args.get("slotContext").and_then(Value::as_u64) {
-                Some(tokens) if !is_cloud => {
-                    let profile = inference::load_model_profile(&session.model_path);
-                    Some(
-                        u32::try_from(tokens)
-                            .ok()
-                            .and_then(|tokens| tokens.checked_mul(profile.agent_parallelism.max(1)))
-                            .ok_or("Requested context is too large for the shared agent runtime")?,
-                    )
-                }
-                _ => override_ctx,
-            };
-            let binary_path = if is_cloud {
-                let model_short = inference::cloud::parse_cloud_model(&session.model_path)
-                    .map(|(p, m)| format!("{p}/{m}"))
-                    .unwrap_or_else(|| session.model_path.clone());
-                state.emit_event(
-                    "loors://engine-event",
-                    EngineEvent::ModelState {
-                        loaded: true,
-                        model_name: Some(model_short),
-                        context_size: Some(128_000),
-                        cloud: true,
-                    },
-                );
-                String::new()
-            } else {
-                let rt = crate::runtime::find_installed_binary(backend)
-                    .ok_or_else(|| "No llama.cpp runtime installed.".to_string())?;
-                rt.binary_path
-            };
-
-            let st = state.clone();
-            let updated = run_agent_turn_with_retry(
-                &state.engine.llama,
-                binary_path,
-                &state.agent,
-                session,
-                user_prompt,
-                override_ctx,
-                attachments,
-                retry_message_id,
-                locale_es,
-                move |ev| {
-                    if let Ok(mut payload) = serde_json::to_value(ev) {
-                        if let Some(obj) = payload.as_object_mut() {
-                            obj.insert("turn_id".into(), json!(turn_id));
-                        }
-                        st.emit_event("loors://agent-chat-event", payload);
-                    }
-                },
-            )
-            .await?;
-            Ok(json!(updated))
+        "run_agent_turn" => live_turns::run(state, args).await,
+        "list_agent_turns" => live_turns::list(state),
+        "attach_agent_turn" => {
+            live_turns::attach(state, &get_str(args, &["sessionId", "session_id"]))
+        }
+        "wait_agent_turn" => {
+            let id = get_str(args, &["sessionId", "session_id"]);
+            live_turns::wait(state, &id, &get_str(args, &["turnId", "turn_id"])).await
         }
         "stop_agent_turn" => {
             let id = get_str(args, &["sessionId", "session_id"]);

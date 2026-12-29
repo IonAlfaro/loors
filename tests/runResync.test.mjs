@@ -3,7 +3,7 @@ import test from "node:test";
 import { resyncRuns } from "../src/store/runResync.ts";
 
 const tab = (id, extra = {}) => ({
-  id, runStatus: "running", activeRunId: `run-${id}`, pendingGate: null,
+  id, runStatus: "running", activeRunId: `run-${id}`, pendingGates: [],
   nodes: [{ id: "n1", data: { status: "running" } }, { id: "n2", data: { status: "success" } }],
   ...extra,
 });
@@ -14,7 +14,7 @@ async function resync(tabs, answers) {
   const asked = [];
   await resyncRuns(() => tabs, async (cmd, args) => {
     asked.push(args?.runId ?? cmd);
-    return cmd === "get_run" ? answers[args.runId] ?? null : answers.gates;
+    return cmd === "get_run" ? answers[args.runId] ?? null : answers.gates ?? [];
   }, (event) => events.push(event));
   return { events, asked };
 }
@@ -40,7 +40,7 @@ test("runs still going, unknown or already ended are left alone", async () => {
     { "run-a": row("running") },
   );
   assert.deepEqual(events, []);
-  assert.deepEqual(asked, ["run-a", "run-b"]);
+  assert.deepEqual(asked, ["run-a", "list_pending_gates", "run-b"]);
 });
 
 test("an approval requested while disconnected appears", async () => {
@@ -50,7 +50,7 @@ test("an approval requested while disconnected appears", async () => {
 });
 
 test("an approval answered elsewhere while disconnected closes, one still open in a branch stays", async () => {
-  const waiting = tab("a", { pendingGate: { requestId: "r1" } });
+  const waiting = tab("a", { pendingGates: [{ requestId: "r1" }] });
   const answered = await resync([waiting], { "run-a": row("running"), gates: [] });
   assert.deepEqual(answered.events, [{ type: "human_gate_resolved", tabId: "a", run_id: "run-a", request_id: "r1" }]);
 
@@ -60,6 +60,17 @@ test("an approval answered elsewhere while disconnected closes, one still open i
   const next = [{ run_id: "run-a", request_id: "r2" }];
   const { events } = await resync([waiting], { "run-a": row("waiting_human"), gates: next });
   assert.deepEqual(events.map((e) => [e.type, e.request_id]), [["human_gate_resolved", "r1"], ["human_gate_waiting", "r2"]]);
+});
+
+test("approvals that several branches asked for while disconnected all appear, once each", async () => {
+  const gates = [
+    { run_id: "run-a-m1", request_id: "r1" },
+    { run_id: "run-a-m2", request_id: "r2" },
+    { run_id: "run-ab", request_id: "another run" },
+  ];
+  const shown = tab("a", { pendingGates: [{ requestId: "r1" }] });
+  const { events } = await resync([shown], { "run-a": row("running"), gates });
+  assert.deepEqual(events.map((e) => [e.type, e.request_id]), [["human_gate_waiting", "r2"]]);
 });
 
 test("an old answer does not end the run that started in the meantime", async () => {

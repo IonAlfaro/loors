@@ -119,7 +119,7 @@ impl EngineManager {
         let seeded = seed.is_some();
         let resume_slot = Arc::new(Mutex::new(seed));
         let cancel_flag = Arc::new(AtomicBool::new(false));
-        let gate_slot: GateSlot = Arc::new(Mutex::new(None));
+        let open_gates: OpenGates = OpenGates::default();
 
         {
             let mut guard = self
@@ -130,8 +130,8 @@ impl EngineManager {
             let had_active_run = guard.contains_key(&tab_key);
             if let Some(prev) = guard.remove(&tab_key) {
                 prev.cancel.store(true, Ordering::SeqCst);
-                if let Ok(mut g) = prev.pending_gate.lock() {
-                    g.take();
+                if let Ok(mut open) = prev.open_gates.lock() {
+                    open.clear();
                 }
             }
             {
@@ -173,7 +173,7 @@ impl EngineManager {
                 tab_key.clone(),
                 ActiveRun {
                     cancel: cancel_flag.clone(),
-                    pending_gate: gate_slot.clone(),
+                    open_gates: open_gates.clone(),
                 },
             );
         }
@@ -236,7 +236,7 @@ impl EngineManager {
                 graph,
                 backend,
                 llama,
-                gate_slot,
+                open_gates,
                 cancel_flag,
                 emitter,
                 0,
@@ -292,15 +292,15 @@ impl EngineManager {
         if let Some(tid) = tab_id.map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(run) = guard.remove(tid) {
                 run.cancel.store(true, Ordering::SeqCst);
-                if let Ok(mut gate) = run.pending_gate.lock() {
-                    gate.take();
+                if let Ok(mut open) = run.open_gates.lock() {
+                    open.clear();
                 }
             }
         } else {
             for (_, run) in guard.drain() {
                 run.cancel.store(true, Ordering::SeqCst);
-                if let Ok(mut gate) = run.pending_gate.lock() {
-                    gate.take();
+                if let Ok(mut open) = run.open_gates.lock() {
+                    open.clear();
                 }
             }
         }
@@ -328,15 +328,12 @@ impl EngineManager {
             let Some(run) = guard.get(tid) else {
                 return Err("No Human Gate is waiting for a response in this tab.".to_string());
             };
-            let mut gate = run
-                .pending_gate
+            let mut open = run
+                .open_gates
                 .lock()
                 .map_err(|_| "Gate lock poisoned".to_string())?;
-            if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) {
+            let Some(tx) = open.remove(&decision.request_id) else {
                 return Err("Human Gate request mismatch".into());
-            }
-            let Some((_, tx)) = gate.take() else {
-                return Err("No Human Gate is waiting for a response.".to_string());
             };
             return tx
                 .send(decision)
@@ -348,11 +345,8 @@ impl EngineManager {
             );
         }
         for run in guard.values() {
-            if let Ok(mut gate) = run.pending_gate.lock() {
-                if gate.as_ref().map(|(id, _)| id.as_str()) != Some(decision.request_id.as_str()) {
-                    continue;
-                }
-                if let Some((_, tx)) = gate.take() {
+            if let Ok(mut open) = run.open_gates.lock() {
+                if let Some(tx) = open.remove(&decision.request_id) {
                     return tx
                         .send(decision)
                         .map_err(|_| "Human Gate is no longer active".into());

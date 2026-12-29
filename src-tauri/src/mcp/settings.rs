@@ -374,6 +374,8 @@ pub(super) fn save_mcp_servers_to(
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
         _ => {}
     }
+    crate::safe_write::keep_if_damaged::<Vec<SavedMcpServer>>(path, MAX_MCP_CONFIG_BYTES as u64)
+        .map_err(|e| format!("The damaged MCP configuration could not be kept: {e}"))?;
     let old_refs = mcp_native_references(&load_mcp_servers_from(path));
     let mut transaction = NativeCredentialTransaction::default();
     let mut sanitized = servers.to_vec();

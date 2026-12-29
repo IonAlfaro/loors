@@ -1,26 +1,9 @@
 //! File-backed workflow node handlers. The executor owns graph traversal/checkpoints;
 //! this module owns document reads, rendering and generated-file output.
+use super::control_flow_nodes::{config_str, config_u64};
 use super::types::{ExecutionContext, GraphNode};
 use serde_json::Value;
 use std::path::Path;
-
-fn config_str(node: &GraphNode, key: &str, default: &str) -> String {
-    node.data
-        .config
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or(default)
-        .trim()
-        .to_string()
-}
-
-fn config_u64(node: &GraphNode, key: &str, default: u64) -> u64 {
-    node.data
-        .config
-        .get(key)
-        .and_then(Value::as_u64)
-        .unwrap_or(default)
-}
 
 pub(super) fn renders_pages(node: &GraphNode) -> bool {
     node.data.kind == "read_document"

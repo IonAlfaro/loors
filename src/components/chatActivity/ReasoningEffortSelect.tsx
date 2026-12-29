@@ -57,8 +57,8 @@ export function useReasoningCaps(modelPath: string): ReasoningCapsInfo | null {
         if (!cancelled) setCaps(info);
       })
       .catch(() => {
-        // Cloud models and plain browser previews have no local template.
-        reasoningCapsCache.set(modelPath, null);
+        // Cloud models and plain browser previews have no local template. Not remembered: a local
+        // model that failed once is asked about again.
       });
     return () => {
       cancelled = true;

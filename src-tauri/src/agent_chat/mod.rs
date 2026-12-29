@@ -1,4 +1,5 @@
 pub(crate) mod context;
+mod loop_inference;
 mod loop_steps;
 mod no_tools;
 #[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
@@ -418,7 +419,10 @@ struct TurnGuard<'a>(&'a AgentChatState, String);
 impl Drop for TurnGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut turns) = self.0.turns.lock() {
-            turns.remove(&self.1);
+            if let Some(turn) = turns.remove(&self.1) {
+                // A turn dropped halfway stops what it had started.
+                turn.cancel.store(true, Ordering::SeqCst);
+            }
         }
     }
 }

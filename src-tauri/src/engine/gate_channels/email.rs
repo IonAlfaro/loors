@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::executor::GateSlot;
+use crate::engine::executor::OpenGates;
 use std::time::Duration;
 
 pub(super) const EMAIL_DIFF_PREVIEW_CHARS: usize = 20_000;
@@ -168,7 +168,7 @@ pub fn reply_from_email(body: &str, code: &str) -> Option<GateReply> {
 #[allow(clippy::too_many_arguments)]
 pub async fn notify_email(
     cfg: &EmailGateConfig,
-    slot: GateSlot,
+    open_gates: OpenGates,
     request_id: &str,
     title: &str,
     iteration: u32,
@@ -229,7 +229,7 @@ pub async fn notify_email(
         let mut cursor = cursor;
         loop {
             tokio::time::sleep(Duration::from_secs(EMAIL_POLL_SECS)).await;
-            if !gate_is_waiting(&slot, &req) {
+            if !gate_is_waiting(&open_gates, &req) {
                 return;
             }
             let allowed = cfg.to.clone();
@@ -252,7 +252,7 @@ pub async fn notify_email(
                         "email:{}",
                         crate::email::extract_bare_email(&m.from).to_lowercase()
                     );
-                    if resolve_slot(&slot, &req, &reply, "email", &who) {
+                    if resolve_slot(&open_gates, &req, &reply, "email", &who) {
                         return;
                     }
                 }
@@ -329,30 +329,30 @@ mod tests {
     #[test]
     fn first_reply_wins_and_stale_requests_are_ignored() {
         let (tx, mut rx) = oneshot::channel::<HumanDecision>();
-        let slot: GateSlot = Arc::new(Mutex::new(Some(("req-1".to_string(), tx))));
+        let open_gates: OpenGates = Arc::new(Mutex::new([("req-1".to_string(), tx)].into()));
         let reply = parse_reply("aprobar REQ-1").unwrap_or(GateReply {
             code: "REQ1".into(),
             approved: true,
             feedback: None,
         });
         assert!(!resolve_slot(
-            &slot,
+            &open_gates,
             "other-request",
             &reply,
             "telegram",
             "t"
         ));
-        assert!(gate_is_waiting(&slot, "req-1"));
+        assert!(gate_is_waiting(&open_gates, "req-1"));
         assert!(resolve_slot(
-            &slot,
+            &open_gates,
             "req-1",
             &reply,
             "telegram",
             "telegram:@ana (id 1, chat 2)"
         ));
-        assert!(!gate_is_waiting(&slot, "req-1"));
+        assert!(!gate_is_waiting(&open_gates, "req-1"));
         assert!(!resolve_slot(
-            &slot,
+            &open_gates,
             "req-1",
             &reply,
             "email",

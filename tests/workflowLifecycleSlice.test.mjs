@@ -22,7 +22,7 @@ function makeStore() {
     runSummary: "old summary",
     activeActivity: "working",
     logs: [],
-    pendingGate: { id: "gate" },
+    pendingGates: [{ id: "gate" }],
   };
   let state = {
     ...active,
@@ -50,7 +50,7 @@ test("new workflow preserves the workspace and selected model while clearing run
   assert.equal(get().nodes.find((node) => node.data.kind === "local_model").data.config.modelPath, "C:/models/coder.gguf");
   assert.equal(get().runStatus, "idle");
   assert.equal(get().runSummary, null);
-  assert.equal(get().pendingGate, null);
+  assert.deepEqual(get().pendingGates, []);
   assert.equal(get().harnessTabs[0].workflowName, "nuevo-flujo");
 });
 

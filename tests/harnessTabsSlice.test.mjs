@@ -18,7 +18,7 @@ const makeTab = (id, runId = null) => ({
   runSummary: null,
   activeActivity: null,
   logs: [],
-  pendingGate: null,
+  pendingGates: [],
 });
 
 function makeSliceState() {

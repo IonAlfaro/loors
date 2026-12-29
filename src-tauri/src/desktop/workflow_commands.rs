@@ -488,8 +488,7 @@ pub(super) async fn export_harness_file(
         Ok(None) => return Ok(HarnessExport::Cancelled),
         Err(_) => return Ok(HarnessExport::PickerUnavailable),
     };
-    tokio::fs::write(&path, content)
-        .await
+    crate::safe_write::replace_file(&path, content.as_bytes())
         .map_err(|error| error.to_string())?;
     Ok(HarnessExport::Saved {
         path: path.to_string_lossy().into_owned(),

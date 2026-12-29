@@ -34,7 +34,7 @@ async fn run_branch_graph(
     graph: &WorkflowGraph,
     backend: &RuntimeBackendKind,
     llama: &LlamaCppManager,
-    gate_slot: &GateSlot,
+    open_gates: &OpenGates,
     cancel: &Arc<AtomicBool>,
     emit: &EventEmitter,
     depth: u8,
@@ -143,7 +143,7 @@ async fn run_branch_graph(
         sub_graph,
         backend.clone(),
         llama.clone(),
-        gate_slot.clone(),
+        open_gates.clone(),
         cancel.clone(),
         sub_emitter,
         depth + 1,
@@ -391,7 +391,7 @@ pub(super) async fn run_fanout_node(
     graph: &WorkflowGraph,
     backend: &RuntimeBackendKind,
     llama: &LlamaCppManager,
-    gate_slot: &GateSlot,
+    open_gates: &OpenGates,
     depth: u8,
     ctx: &mut ExecutionContext,
     cancel: &Arc<AtomicBool>,
@@ -435,7 +435,8 @@ pub(super) async fn run_fanout_node(
                 return (None, format!("=== Branch {label} ===\n(not connected)"));
             };
             let branch =
-                run_branch_graph(spec, graph, backend, llama, gate_slot, cancel, emit, depth).await;
+                run_branch_graph(spec, graph, backend, llama, open_gates, cancel, emit, depth)
+                    .await;
             if let Some(note) = branch.note {
                 return (None, format!("=== Branch {label} ===\n{note}"));
             }
@@ -485,7 +486,7 @@ pub(super) async fn run_parallel_map_node(
     graph: &WorkflowGraph,
     backend: &RuntimeBackendKind,
     llama: &LlamaCppManager,
-    gate_slot: &GateSlot,
+    open_gates: &OpenGates,
     depth: u8,
     ctx: &mut ExecutionContext,
     cancel: &Arc<AtomicBool>,
@@ -582,7 +583,8 @@ pub(super) async fn run_parallel_map_node(
             (
                 index,
                 variant,
-                run_branch_graph(spec, graph, backend, llama, gate_slot, cancel, emit, depth).await,
+                run_branch_graph(spec, graph, backend, llama, open_gates, cancel, emit, depth)
+                    .await,
             )
         }))
         .buffer_unordered(concurrency)

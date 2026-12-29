@@ -168,11 +168,9 @@ function ensureSseConnected() {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let pending = "";
-      if (sseInterrupted) {
-        sseInterrupted = false;
-        // The server sends this same event when it had to skip some for a slow client.
-        deliverSse(JSON.stringify({ event: "loors://events-missed" }));
-      }
+      // The server sends "missed" too, when it had to skip some for a slow client.
+      deliverSse(JSON.stringify({ event: sseInterrupted ? "loors://events-missed" : "loors://events-connected" }));
+      sseInterrupted = false;
       try {
         while (!controller.signal.aborted) {
           const { value, done } = await reader.read();

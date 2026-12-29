@@ -1,6 +1,7 @@
 /** Spanish of the English texts in the code (see `translate.ts`). */
 export const studio = {
   "(No changes in current workspace)": "(Sin cambios en el workspace actual)",
+  "Approvals waiting: {count}. The next one opens when you answer this one.": "Aprobaciones en espera: {count}. La siguiente se abre al responder esta.",
   "(No content or Git changes to preview)": "(Sin contenido ni cambios en Git para previsualizar)",
   "(none recorded)": "(sin registro)",
   "{missing} steps left": "Faltan {missing} pasos",

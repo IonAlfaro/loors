@@ -1,4 +1,5 @@
-﻿import { ModalBackdrop } from "./ModalBackdrop";
+﻿import type { ReactNode } from "react";
+import { ModalBackdrop } from "./ModalBackdrop";
 import { Boxes, Cloud, Cpu, Globe, HardDrive, X } from "lucide-react";
 import { useModelsModalState } from "./models/useModelsModalState";
 import { CloudTab } from "./models/CloudTab";
@@ -8,6 +9,16 @@ import type { ModelsModalProps } from "./models/modelsHelpers";
 import { Notice } from "./Notice";
 import { isAuxiliaryModel } from "../types/graph";
 import { tr } from "../translations/translate.ts";
+
+function HubTab({ active, icon, label, count, onSelect }: { active: boolean; icon: ReactNode; label: string; count?: number | string; onSelect: () => void }) {
+  return (
+    <button type="button" role="tab" aria-selected={active} className={`hub-tab-btn ${active ? "active" : ""}`} onClick={onSelect}>
+      {icon}
+      <span>{label}</span>
+      {count !== undefined && <span className="hub-tab-count">{count}</span>}
+    </button>
+  );
+}
 
 export function ModelsModal({
   open,
@@ -62,40 +73,9 @@ export function ModelsModal({
           </div>
 
           <div className="hub-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={hubTab === "local"}
-              className={`hub-tab-btn ${hubTab === "local" ? "active" : ""}`}
-              onClick={() => setHubTab("local")}
-            >
-              <HardDrive size={14} />
-              <span>{t("models.tabLocal")}</span>
-              <span className="hub-tab-count">{hasScannedLocal ? modelCount : "…"}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={hubTab === "discover"}
-              className={`hub-tab-btn ${hubTab === "discover" ? "active" : ""}`}
-              onClick={() => setHubTab("discover")}
-            >
-              <Globe size={14} />
-              <span>{t("models.tabDiscover")}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={hubTab === "cloud"}
-              className={`hub-tab-btn ${hubTab === "cloud" ? "active" : ""}`}
-              onClick={() => setHubTab("cloud")}
-            >
-              <Cloud size={14} />
-              <span>{t("models.tabCloud")}</span>
-              {enabledCloudCount > 0 && (
-                <span className="hub-tab-count">{enabledCloudCount}</span>
-              )}
-            </button>
+            <HubTab active={hubTab === "local"} icon={<HardDrive size={14} />} label={t("models.tabLocal")} count={hasScannedLocal ? modelCount : "…"} onSelect={() => setHubTab("local")} />
+            <HubTab active={hubTab === "discover"} icon={<Globe size={14} />} label={t("models.tabDiscover")} onSelect={() => setHubTab("discover")} />
+            <HubTab active={hubTab === "cloud"} icon={<Cloud size={14} />} label={t("models.tabCloud")} count={enabledCloudCount || undefined} onSelect={() => setHubTab("cloud")} />
           </div>
 
           <button type="button" className="icon-btn" aria-label={t("models.close")} onClick={onClose}>
@@ -105,27 +85,8 @@ export function ModelsModal({
       ) : initialTab !== "cloud" ? (
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 12, flexWrap: "wrap" }}>
           <div className="hub-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={hubTab === "local"}
-              className={`hub-tab-btn ${hubTab === "local" ? "active" : ""}`}
-              onClick={() => setHubTab("local")}
-            >
-              <HardDrive size={14} />
-              <span>{t("models.tabLocal")}</span>
-              <span className="hub-tab-count">{hasScannedLocal ? modelCount : "…"}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={hubTab === "discover"}
-              className={`hub-tab-btn ${hubTab === "discover" ? "active" : ""}`}
-              onClick={() => setHubTab("discover")}
-            >
-              <Globe size={14} />
-              <span>{t("models.tabDiscover")}</span>
-            </button>
+            <HubTab active={hubTab === "local"} icon={<HardDrive size={14} />} label={t("models.tabLocal")} count={hasScannedLocal ? modelCount : "…"} onSelect={() => setHubTab("local")} />
+            <HubTab active={hubTab === "discover"} icon={<Globe size={14} />} label={t("models.tabDiscover")} onSelect={() => setHubTab("discover")} />
           </div>
           {(gpuLabel || ramLabel) && (
             <div className="hub-hw-pill">

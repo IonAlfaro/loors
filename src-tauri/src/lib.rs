@@ -1,6 +1,7 @@
 #![cfg_attr(not(feature = "desktop"), allow(dead_code))]
 
 mod agent_chat;
+mod append_log;
 mod architect;
 mod connections;
 mod custom_nodes;

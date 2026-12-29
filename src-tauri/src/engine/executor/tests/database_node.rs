@@ -195,7 +195,7 @@ pub(super) async fn e2e_for_each_json_validator_retry_loop_and_metrics() {
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         emitter,
     )
@@ -339,7 +339,7 @@ pub(super) async fn failing_node_with_an_error_edge_routes_there_and_memory_path
         unhandled,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -352,7 +352,7 @@ pub(super) async fn failing_node_with_an_error_edge_routes_there_and_memory_path
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -447,7 +447,7 @@ pub(super) async fn database_node_binds_prompt_as_a_parameter_and_routes_errors(
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         emitter,
     )
@@ -569,7 +569,7 @@ pub(super) async fn database_node_postgres_url_from_env_with_typed_params() {
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         emitter,
     )

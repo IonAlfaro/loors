@@ -6,7 +6,6 @@
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -102,31 +101,7 @@ pub fn record_to(path: &Path, entry: &GateAuditEntry<'_>) {
     let Ok(_guard) = GATE_AUDIT_LOCK.lock() else {
         return;
     };
-    if path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .is_some_and(|parent| fs::create_dir_all(parent).is_err())
-    {
-        return;
-    }
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if !meta.is_file() {
-            return;
-        }
-        if meta.len() >= MAX_LOG_BYTES {
-            let mut rotated = path.as_os_str().to_os_string();
-            rotated.push(".1");
-            let _ = fs::rename(path, PathBuf::from(rotated));
-        }
-    }
-    let mut opts = fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let Ok(mut file) = opts.open(path) else {
+    let Some(mut file) = crate::append_log::open(path, MAX_LOG_BYTES) else {
         return;
     };
     let ts = SystemTime::now()
@@ -157,6 +132,7 @@ pub fn record_to(path: &Path, entry: &GateAuditEntry<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn records_who_how_and_why_as_jsonl() {

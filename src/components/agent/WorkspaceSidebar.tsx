@@ -7,8 +7,6 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
-  MessageSquare,
-  MoreHorizontal,
   Pencil,
   Pin,
   PinOff,
@@ -19,13 +17,14 @@ import {
 } from "lucide-react";
 import { ChatState, chatState, topChatState } from "./ChatState";
 import { type AgentSessionSummary } from "../../types/graph";
-import { normWs, displaySessionTitle, formatRelativeAge } from "./agentHelpers";
+import { normWs } from "./agentHelpers";
+import { ChatRow } from "./WorkspaceChatRow";
 import { useSidebarMinWidth } from "./useAgentWorkspaceLayout";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 import { tr } from "../../translations/translate.ts";
 
 export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
-  const { locale, t, sidebarWidth, setSidebarWidth, projects, collapsedProjects, setCollapsedProjects, confirmRemoveProj, setConfirmRemoveProj, session, runningSessionIds, chatMenuId, setChatMenuId, renamingId, setRenamingId, renamingDraft, setRenamingDraft, sidebarOpen, handleNewSession, handleSelectSession, handleRecoverSession, handleDeleteSession, handleTogglePinSession, handleStartRenameSession, handleCommitRenameSession, handleAddProject, handleRemoveProject, projectLabels, sidebarSessions, orphanSessions } = ctx;
+  const { locale, t, sidebarWidth, setSidebarWidth, projects, collapsedProjects, setCollapsedProjects, confirmRemoveProj, setConfirmRemoveProj, session, runningSessionIds, sidebarOpen, handleNewSession, handleRecoverSession, handleDeleteSession, handleTogglePinSession, handleStartRenameSession, handleAddProject, handleRemoveProject, projectLabels, sidebarSessions, orphanSessions } = ctx;
   const contextMenu = useContextMenu();
   // Same actions as the row's "…" menu, reachable with a right click.
   const chatMenuItems = (s: AgentSessionSummary): ContextMenuItem[] => {
@@ -85,115 +84,10 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
           <div className="projects-tree-scroll">
             {orphanSessions.length > 0 && (
               <div className="standalone-chats-block">
-                {orphanSessions.map((s) => {
-                  const isCurrent = s.id === session.id;
-                  const isLive = runningSessionIds.includes(s.id);
-                  const isRenaming = renamingId === s.id;
-                  const isMenuOpen = chatMenuId === s.id;
-                  return (
-                    <div
-                      key={s.id}
-                      className={`project-chat-pill ${isCurrent ? "active" : ""} ${isMenuOpen ? "menu-open" : ""}`}
-                      onContextMenu={(event) => contextMenu.open(event, chatMenuItems(s))}
-                      onClick={() => {
-                        if (!isRenaming) void handleSelectSession(s.id);
-                      }}
-                    >
-                      {s.pinned ? (
-                        <Pin size={12} className="u-accent-fg u-shrink-0" />
-                      ) : (
-                        <MessageSquare size={12} className="u-subtle u-shrink-0" />
-                      )}
-                      {isRenaming ? (
-                        <input
-                          type="text"
-                          autoFocus
-                          className="chat-rename-input"
-                          value={renamingDraft}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => setRenamingDraft(e.target.value)}
-                          onBlur={() => void handleCommitRenameSession(s.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.currentTarget.blur();
-                            } else if (e.key === "Escape") {
-                              setRenamingId(null);
-                            }
-                          }}
-                        />
-                      ) : (
-                        <button type="button" aria-current={isCurrent ? "true" : undefined} className="project-chat-title truncate-text">
-                          {displaySessionTitle(s.title, locale)}
-                        </button>
-                      )}
-                      <span className="project-chat-right">
-                        {chatState(ctx, s.id) ? (
-                          <ChatState kind={chatState(ctx, s.id)!} locale={locale} />
-                        ) : (
-                          <span className="project-chat-age tabular-nums">
-                            {formatRelativeAge(s.updatedAt, locale)}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          className="chat-more-btn icon-btn"
-                          title={tr(locale, "Options")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setChatMenuId(isMenuOpen ? null : s.id);
-                          }}
-                        >
-                          <MoreHorizontal size={14} />
-                        </button>
-                      </span>
-                      {isMenuOpen && (
-                        <div
-                          className="chat-row-menu"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {s.recoveryAvailable && (
-                              <button type="button" className="chat-row-menu-item" onClick={() => void handleRecoverSession(s.id)}>
-                                <RefreshCw size={12} />
-                                <span>{tr(locale, "Recover backup as new conversation")}</span>
-                              </button>
-                            )}
-                          <button
-                            type="button"
-                            className="chat-row-menu-item"
-                            disabled={isLive} onClick={() => void handleTogglePinSession(s.id)}
-                          >
-                            {s.pinned ? <PinOff size={12} /> : <Pin size={12} />}
-                            <span>
-                              {s.pinned
-                                ? tr(locale, "Unpin")
-                                : tr(locale, "Pin")}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className="chat-row-menu-item"
-                            disabled={isLive} onClick={() => handleStartRenameSession(s)}
-                          >
-                            <Pencil size={12} />
-                            <span>{tr(locale, "Rename")}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="chat-row-menu-item danger"
-                            disabled={isLive}
-                            onClick={(e) => {
-                              setChatMenuId(null);
-                              void handleDeleteSession(e, s.id);
-                            }}
-                          >
-                            <Trash2 size={12} />
-                            <span>{tr(locale, "Delete")}</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                {orphanSessions.map((s) => (
+                  <ChatRow key={s.id} ctx={ctx} chat={s} plainIcon canDelete canSelect
+                    onContextMenu={(event) => contextMenu.open(event, chatMenuItems(s))} />
+                ))}
               </div>
             )}
 
@@ -342,118 +236,12 @@ export function WorkspaceSidebar({ ctx }: { ctx: AgentWorkspaceCtx }) {
                             {tr(locale, "No conversations yet")}
                           </button>
                         ) : (
-                          chatList.map((s) => {
-                            const isCurrent = s.id === session.id;
-                            const isLive = runningSessionIds.includes(s.id);
-                            const isRenaming = renamingId === s.id;
-                            const isMenuOpen = chatMenuId === s.id;
-                            const isSaved = savedChats.some((saved) => saved.id === s.id);
-                            return (
-                              <div
-                                key={s.id}
-                                className={`project-chat-pill ${isCurrent ? "active" : ""} ${isMenuOpen ? "menu-open" : ""}`}
-                                onContextMenu={(event) => contextMenu.open(event, chatMenuItems(s))}
-                                onClick={() => {
-                                  if (!isRenaming && (hasCurrentInSaved || !isCurrent)) {
-                                    void handleSelectSession(s.id);
-                                  }
-                                }}
-                              >
-                                {s.pinned && (
-                                  <Pin size={12} className="u-accent-fg u-shrink-0" />
-                                )}
-                                {isRenaming ? (
-                                  <input
-                                    type="text"
-                                    autoFocus
-                                    className="chat-rename-input"
-                                    value={renamingDraft}
-                                    onClick={(e) => e.stopPropagation()}
-                                    onChange={(e) => setRenamingDraft(e.target.value)}
-                                    onBlur={() => void handleCommitRenameSession(s.id)}
-                                    onKeyDown={(e) => {
-                                      if (e.key === "Enter") {
-                                        e.currentTarget.blur();
-                                      } else if (e.key === "Escape") {
-                                        setRenamingId(null);
-                                      }
-                                    }}
-                                  />
-                                ) : (
-                                  <button type="button" aria-current={isCurrent ? "true" : undefined} className="project-chat-title truncate-text">
-                                    {displaySessionTitle(s.title, locale)}
-                                  </button>
-                                )}
-                                <span className="project-chat-right">
-                                  {chatState(ctx, s.id) ? (
-                          <ChatState kind={chatState(ctx, s.id)!} locale={locale} />
-                        ) : (
-                                    <span className="project-chat-age tabular-nums">
-                                      {formatRelativeAge(s.updatedAt, locale)}
-                                    </span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    className="chat-more-btn icon-btn"
-                                    title={tr(locale, "Options")}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setChatMenuId(isMenuOpen ? null : s.id);
-                                    }}
-                                  >
-                                    <MoreHorizontal size={14} />
-                                  </button>
-                                </span>
-                                {isMenuOpen && (
-                                  <div
-                                    className="chat-row-menu"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    {s.recoveryAvailable && (
-                                        <button type="button" className="chat-row-menu-item" onClick={() => void handleRecoverSession(s.id)}>
-                                          <RefreshCw size={12} />
-                                          <span>{tr(locale, "Recover backup as new conversation")}</span>
-                                        </button>
-                                      )}
-                                    <button
-                                      type="button"
-                                      className="chat-row-menu-item"
-                                      disabled={isLive} onClick={() => void handleTogglePinSession(s.id)}
-                                    >
-                                      {s.pinned ? <PinOff size={12} /> : <Pin size={12} />}
-                                      <span>
-                                        {s.pinned
-                                          ? tr(locale, "Unpin")
-                                          : tr(locale, "Pin")}
-                                      </span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="chat-row-menu-item"
-                                      disabled={isLive} onClick={() => handleStartRenameSession(s)}
-                                    >
-                                      <Pencil size={12} />
-                                      <span>{tr(locale, "Rename")}</span>
-                                    </button>
-                                    {isSaved && (
-                                      <button
-                                        type="button"
-                                        className="chat-row-menu-item danger"
-                            disabled={isLive}
-                                        onClick={(e) => {
-                                          setChatMenuId(null);
-                                          void handleDeleteSession(e, s.id);
-                                        }}
-                                      >
-                                        <Trash2 size={12} />
-                                        <span>{tr(locale, "Delete")}</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })
+                          chatList.map((s) => (
+                            <ChatRow key={s.id} ctx={ctx} chat={s}
+                              canDelete={savedChats.some((saved) => saved.id === s.id)}
+                              canSelect={hasCurrentInSaved || s.id !== session.id}
+                              onContextMenu={(event) => contextMenu.open(event, chatMenuItems(s))} />
+                          ))
                         )}
                       </div>
                     )}

@@ -373,23 +373,13 @@ impl AnthropicStreamState {
         }
 
         validate_completed_tool_calls(&self.tool_calls_map)?;
-        let is_local_endpoint = reqwest::Url::parse(base_url)
-            .ok()
-            .and_then(|u| {
-                u.host_str()
-                    .map(|h| matches!(h, "localhost" | "127.0.0.1" | "::1" | "[::1]"))
-            })
-            .unwrap_or(false);
-        let cost_model = if is_local_endpoint { "local" } else { model_id };
-        let recorded_completion = self
-            .completion_tokens
-            .unwrap_or_else(|| (self.generated_bytes as u64).div_ceil(4));
-        super::super::record_inference_usage(
-            cost_model,
-            self.prompt_tokens.unwrap_or(0),
-            recorded_completion,
+        record_stream_usage(
+            base_url,
+            model_id,
+            self.prompt_tokens,
+            self.completion_tokens,
+            self.generated_bytes,
         );
-        super::usage::record_tokens(self.prompt_tokens.unwrap_or(0), recorded_completion);
         Ok(ChatResponse {
             tokens_per_second: None,
             prefill_ms: None,
@@ -444,44 +434,12 @@ where
     }
     super::usage::record_rate_limits(resp.headers());
 
-    let mut stream = resp.bytes_stream();
-    let mut sse_buf = Vec::new();
-    let mut received_bytes = 0usize;
     let mut state = AnthropicStreamState::default();
-    'stream: while let Some(chunk_res) = cloud_wait(stream.next(), cancel).await? {
-        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
-            return Err("__CANCELLED__".to_string());
-        }
-        let chunk = chunk_res.map_err(|e| format!("Could not read the Anthropic stream: {e}"))?;
-        received_bytes = received_bytes
-            .checked_add(chunk.len())
-            .ok_or("Provider stream size overflow")?;
-        if received_bytes > 32 * 1024 * 1024 {
-            return Err("Provider stream exceeds size limit".into());
-        }
-        for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
-            append_cloud_sse(&mut sse_buf, piece)?;
-            if !piece.ends_with(b"\n") {
-                continue;
-            }
-            let raw = std::mem::take(&mut sse_buf);
-            let line = std::str::from_utf8(&raw)
-                .map_err(|_| "Invalid UTF-8 in cloud SSE stream")?
-                .trim();
-
-            if !line.starts_with("data:") {
-                continue;
-            }
-            let data = line.trim_start_matches("data:").trim();
-            if data.is_empty() {
-                continue;
-            }
-            let parsed = serde_json::from_str::<Value>(data)
-                .map_err(|_| "Invalid JSON in Anthropic SSE event")?;
-            if state.apply_event(&parsed, &mut on_token)? {
-                break 'stream;
-            }
-        }
-    }
+    read_sse(resp, cancel, "Anthropic", |data| {
+        let parsed = serde_json::from_str::<Value>(data)
+            .map_err(|_| "Invalid JSON in Anthropic SSE event")?;
+        state.apply_event(&parsed, &mut on_token)
+    })
+    .await?;
     state.finish(base_url, model_id)
 }

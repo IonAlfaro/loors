@@ -13,7 +13,7 @@ const TICKS_PER_HISTORY_CHECK: u32 = 8;
 pub(in crate::engine::executor) async fn run_human_gate_node(
     run_id: &str,
     node: &GraphNode,
-    gate_slot: &GateSlot,
+    open_gates: &OpenGates,
     ctx: &mut ExecutionContext,
     cancel: &Arc<AtomicBool>,
     emit: &EventEmitter,
@@ -34,7 +34,7 @@ pub(in crate::engine::executor) async fn run_human_gate_node(
     let gate = Gate::open(run_id, node, ctx.iteration, message, preview, settings);
     let view = GateView {
         gate: &gate,
-        gate_slot,
+        open_gates,
         emit,
         log,
     };
@@ -48,14 +48,8 @@ pub(in crate::engine::executor) async fn run_human_gate_node(
     let earlier_decision = gate.stored.as_ref().and_then(decision_in);
     let (tx, rx) = oneshot::channel::<HumanDecision>();
     if earlier_decision.is_none() {
-        if let Ok(mut slot) = gate_slot.lock() {
-            if slot.is_some() {
-                return NodeStepOutcome::Finish(
-                    RunOutcomeKind::Failed,
-                    "Another Human Gate is already pending".into(),
-                );
-            }
-            *slot = Some((gate.request_id.clone(), tx));
+        if let Ok(mut open) = open_gates.lock() {
+            open.insert(gate.request_id.clone(), tx);
         }
     }
     gate.describe_in(ctx);
@@ -328,7 +322,7 @@ enum NoDecision {
 /// A gate and the places where it shows itself.
 struct GateView<'a, L: Fn(u32, LogStreamKind, String)> {
     gate: &'a Gate<'a>,
-    gate_slot: &'a GateSlot,
+    open_gates: &'a OpenGates,
     emit: &'a EventEmitter,
     log: &'a L,
 }
@@ -377,7 +371,7 @@ impl<L: Fn(u32, LogStreamKind, String)> GateView<'_, L> {
         };
         let sent = gate_channels::notify_email(
             config,
-            self.gate_slot.clone(),
+            self.open_gates.clone(),
             &gate.request_id,
             &gate.node.data.title,
             gate.iter,
@@ -400,7 +394,7 @@ impl<L: Fn(u32, LogStreamKind, String)> GateView<'_, L> {
         };
         let sent = gate_channels::notify_telegram(
             config,
-            self.gate_slot.clone(),
+            self.open_gates.clone(),
             &gate.request_id,
             &gate.node.data.title,
             gate.iter,
@@ -521,10 +515,8 @@ impl<L: Fn(u32, LogStreamKind, String)> GateView<'_, L> {
     }
 
     fn stop_waiting(&self) {
-        if let Ok(mut slot) = self.gate_slot.lock() {
-            if slot.as_ref().map(|(id, _)| id.as_str()) == Some(self.gate.request_id.as_str()) {
-                slot.take();
-            }
+        if let Ok(mut open) = self.open_gates.lock() {
+            open.remove(&self.gate.request_id);
         }
         (self.emit)(EngineEvent::HumanGateResolved {
             request_id: self.gate.request_id.clone(),

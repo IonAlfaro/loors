@@ -23,26 +23,35 @@ export function beginSwarmRun(
   };
 }
 
+type SwarmRunUpdate = { runsByTab: SwarmRunsByTab; latestRunByTab: SwarmLatestRunByTab; selected: boolean };
+
+function updateSwarmRun(
+  runsByTab: SwarmRunsByTab,
+  latestRunByTab: SwarmLatestRunByTab,
+  tabId: string,
+  runId: string,
+  update: (previous: SwarmRunsByTab[string][string]) => SwarmRunsByTab[string][string],
+): SwarmRunUpdate {
+  const selectedRunId = latestRunByTab[tabId] ?? runId;
+  const previous = runsByTab[tabId]?.[runId] ?? { agents: {}, messages: [] };
+  return {
+    runsByTab: { ...runsByTab, [tabId]: { ...runsByTab[tabId], [runId]: update(previous) } },
+    latestRunByTab: { ...latestRunByTab, [tabId]: selectedRunId },
+    selected: selectedRunId === runId,
+  };
+}
+
 export function putSwarmAgent(
   runsByTab: SwarmRunsByTab,
   latestRunByTab: SwarmLatestRunByTab,
   tabId: string,
   runId: string,
   agent: SwarmAgentLiveStatus,
-): { runsByTab: SwarmRunsByTab; latestRunByTab: SwarmLatestRunByTab; selected: boolean } {
-  const selectedRunId = latestRunByTab[tabId] ?? runId;
-  const previous = runsByTab[tabId]?.[runId] ?? { agents: {}, messages: [] };
-  return {
-    runsByTab: {
-      ...runsByTab,
-      [tabId]: {
-        ...runsByTab[tabId],
-        [runId]: { ...previous, agents: { ...previous.agents, [`${agent.nodeId}::${agent.agentId}`]: agent } },
-      },
-    },
-    latestRunByTab: { ...latestRunByTab, [tabId]: selectedRunId },
-    selected: selectedRunId === runId,
-  };
+): SwarmRunUpdate {
+  return updateSwarmRun(runsByTab, latestRunByTab, tabId, runId, (previous) => ({
+    ...previous,
+    agents: { ...previous.agents, [`${agent.nodeId}::${agent.agentId}`]: agent },
+  }));
 }
 
 export function appendSwarmMessage(
@@ -51,18 +60,9 @@ export function appendSwarmMessage(
   tabId: string,
   runId: string,
   message: SwarmBoardLiveMessage,
-): { runsByTab: SwarmRunsByTab; latestRunByTab: SwarmLatestRunByTab; selected: boolean } {
-  const selectedRunId = latestRunByTab[tabId] ?? runId;
-  const previous = runsByTab[tabId]?.[runId] ?? { agents: {}, messages: [] };
-  return {
-    runsByTab: {
-      ...runsByTab,
-      [tabId]: {
-        ...runsByTab[tabId],
-        [runId]: { ...previous, messages: [...previous.messages.slice(-299), message] },
-      },
-    },
-    latestRunByTab: { ...latestRunByTab, [tabId]: selectedRunId },
-    selected: selectedRunId === runId,
-  };
+): SwarmRunUpdate {
+  return updateSwarmRun(runsByTab, latestRunByTab, tabId, runId, (previous) => ({
+    ...previous,
+    messages: [...previous.messages.slice(-299), message],
+  }));
 }
