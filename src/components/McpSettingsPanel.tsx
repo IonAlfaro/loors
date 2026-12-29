@@ -1,6 +1,7 @@
 ﻿import { useEffect, useState } from "react";
 import { PlugZap, Plus, Trash2 } from "lucide-react";
 import { invoke } from "../lib/bridge";
+import { splitArguments } from "../lib/commandArguments";
 import { useI18n } from "../i18n";
 import type { SavedMcpServer } from "../types/graph";
 import { Notice } from "./Notice";
@@ -39,11 +40,13 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
       .finally(() => setLoading(false));
   }, []);
 
-  const persist = async (next: SavedMcpServer[], toast?: string) => {
+  /** Edits the list as it is stored now: the one shown may be old, or have failed to load. */
+  const persist = async (edit: (stored: SavedMcpServer[]) => SavedMcpServer[], toast?: string) => {
     setSaving(true);
     setError(null);
     try {
-      await invoke("save_mcp_servers", { servers: next });
+      const stored = await invoke<SavedMcpServer[]>("get_mcp_servers");
+      await invoke("save_mcp_servers", { servers: edit(stored) });
       setServers(await invoke<SavedMcpServer[]>("get_mcp_servers"));
       if (toast) onNotice?.(toast);
       return true;
@@ -59,10 +62,7 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
     const cleanName = name.trim();
     const cleanCmd = command.trim();
     if (!cleanName || !cleanCmd) return;
-    const args = argsText
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
+    const args = splitArguments(argsText);
     const env: Record<string, string> = {};
     for (const line of envText.split("\n")) {
       const idx = line.indexOf("=");
@@ -82,7 +82,7 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
       allowedTools: [],
     };
     const saved = await persist(
-      [...servers, created],
+      (stored) => [...stored, created],
       tr(locale, "MCP server '{cleanName}' saved for Agent Mode.", { cleanName })
     );
     if (!saved) return;
@@ -161,7 +161,7 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
                       aria-label={`${L("Enable")} ${server.name}`}
                       onChange={(event) => {
                         const enabled = event.target.checked;
-                        void persist(servers.map((item) => item.id === server.id ? { ...item, enabled } : item));
+                        void persist((stored) => stored.map((item) => item.id === server.id ? { ...item, enabled } : item));
                       }} />
                   </label>
                   <button type="button" className="btn-secondary" disabled={testingId !== null || saving} onClick={() => void handleTest(server)}>
@@ -170,7 +170,7 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
                   <button type="button" className="icon-btn danger" disabled={saving || testingId === server.id}
                     aria-label={`${L("Remove")} ${server.name}`}
                     title={L("Remove server")}
-                    onClick={() => void persist(servers.filter((item) => item.id !== server.id), L("MCP server removed."))}>
+                    onClick={() => void persist((stored) => stored.filter((item) => item.id !== server.id), L("MCP server removed."))}>
                     <Trash2 size={14} />
                   </button>
                 </div>
@@ -209,7 +209,7 @@ export function McpSettingsPanel({ onNotice }: McpSettingsPanelProps) {
           <label className="field">
             <span>{L("Arguments")}</span>
             <input type="text" value={argsText} onChange={(event) => setArgsText(event.target.value)}
-              placeholder={L("Separate arguments with spaces")} />
+              placeholder={L("Separate arguments with spaces; use quotes for one that has them")} />
               <small>{L("Arguments are protected at rest, but may be visible to other processes while the server runs. Prefer environment variables for secrets when supported.")}</small>
           </label>
           <details className="mcp-form-advanced">

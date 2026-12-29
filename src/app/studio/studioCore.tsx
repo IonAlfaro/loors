@@ -88,7 +88,7 @@ export function useStudioCore() {
   const savedLibraryName = useGraphStore((s) => s.savedLibraryName);
   const dirty = useGraphStore((s) => s.dirty);
   const autoSaveHarnesses = useGraphStore((s) => s.autoSaveHarnesses);
-  const pendingGate = useGraphStore((s) => s.pendingGate);
+  const pendingGates = useGraphStore((s) => s.pendingGates);
   const setSelectedNodeId = useGraphStore((s) => s.setSelectedNodeId);
   const exportWorkflow = useGraphStore((s) => s.exportWorkflow);
   const importWorkflow = useGraphStore((s) => s.importWorkflow);
@@ -532,7 +532,7 @@ export function useStudioCore() {
     savedLibraryName,
     dirty,
     autoSaveHarnesses,
-    pendingGate,
+    pendingGates,
     setSelectedNodeId,
     exportWorkflow,
     importWorkflow,

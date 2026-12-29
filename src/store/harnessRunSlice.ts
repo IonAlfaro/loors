@@ -1,6 +1,6 @@
 import type { StateCreator } from "zustand";
 import type { GraphStoreState } from "./useGraphStore";
-import { applyEventToTabState, snapshotActiveTab } from "./harnessRunState.ts";
+import { applyEventToTabState, snapshotActiveTab, withoutGate } from "./harnessRunState.ts";
 import { appendSwarmMessage, beginSwarmRun, putSwarmAgent } from "./swarmRunState.ts";
 import { tr } from "../translations/translate.ts";
 
@@ -91,7 +91,7 @@ export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], Harnes
         activeActivity: updated.activeActivity,
         nodes: updated.nodes,
         logs: updated.logs,
-        pendingGate: updated.pendingGate,
+        pendingGates: updated.pendingGates,
         harnessTabs: state.harnessTabs.map((tab) => tab.id === targetTabId ? updated : tab),
       });
     } else {
@@ -121,9 +121,9 @@ export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], Harnes
       } : {}),
     },
   })),
-  clearPendingGate: (requestId) => set((state) => (
-    state.pendingGate?.requestId === requestId ? { pendingGate: null } : {}
-  )),
+  clearPendingGate: (requestId) => set((state) => ({
+    pendingGates: withoutGate(state.pendingGates, requestId),
+  })),
   prepareRun: () => {
     const state = get();
     const resetNodes = state.nodes.map((node) => ({
@@ -140,7 +140,7 @@ export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], Harnes
       activeActivity: tr(state.locale, "Starting workflow…"),
       logs: [],
       consoleOpen: true,
-      pendingGate: null,
+      pendingGates: [],
       nodes: resetNodes,
       harnessTabs: state.harnessTabs.map((tab) =>
         tab.id === state.activeHarnessTabId
@@ -153,7 +153,7 @@ export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], Harnes
               runSummary: null,
               activeActivity: tr(state.locale, "Starting workflow…"),
               logs: [],
-              pendingGate: null,
+              pendingGates: [],
               nodes: resetNodes,
             }
           : tab

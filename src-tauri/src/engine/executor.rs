@@ -108,12 +108,12 @@ pub async fn execute_graph(
     graph: WorkflowGraph,
     backend: RuntimeBackendKind,
     llama: LlamaCppManager,
-    gate_slot: GateSlot,
+    open_gates: OpenGates,
     cancel: Arc<AtomicBool>,
     emit: EventEmitter,
 ) -> RunOutcomeKind {
     execute_graph_with_depth(
-        run_id, graph, backend, llama, gate_slot, cancel, emit, 0, None, None,
+        run_id, graph, backend, llama, open_gates, cancel, emit, 0, None, None,
     )
     .await
 }
@@ -124,7 +124,7 @@ fn execute_graph_with_depth(
     graph: WorkflowGraph,
     backend: RuntimeBackendKind,
     llama: LlamaCppManager,
-    gate_slot: GateSlot,
+    open_gates: OpenGates,
     cancel: Arc<AtomicBool>,
     emit: EventEmitter,
     depth: u8,
@@ -136,7 +136,7 @@ fn execute_graph_with_depth(
         graph,
         backend,
         llama,
-        gate_slot,
+        open_gates,
         cancel,
         emit,
         depth,
@@ -152,7 +152,7 @@ fn execute_graph_inner(
     graph: WorkflowGraph,
     backend: RuntimeBackendKind,
     llama: LlamaCppManager,
-    gate_slot: GateSlot,
+    open_gates: OpenGates,
     cancel: Arc<AtomicBool>,
     emit: EventEmitter,
     depth: u8,
@@ -274,10 +274,20 @@ fn execute_graph_inner(
             let step_iteration = ctx.iteration;
             let node_started = std::time::Instant::now();
             let step = run_node(
-                &run_id, node, &graph, &node_map, &backend, &llama, &gate_slot, depth, &mut ctx,
-                &cancel, &emit,
+                &run_id,
+                node,
+                &graph,
+                &node_map,
+                &backend,
+                &llama,
+                &open_gates,
+                depth,
+                &mut ctx,
+                &cancel,
+                &emit,
             );
-            let step_result = within_run_deadline(step, run_deadline, &gate_slot).await;
+            let step_result =
+                within_run_deadline(step, run_deadline, &open_gates, &run_id, &emit).await;
             let elapsed_label = format_duration_ms(node_started.elapsed().as_millis());
 
             // A node that fails but has an `error` edge hands the failure to that branch, so one
@@ -374,7 +384,7 @@ async fn run_node(
     node_map: &HashMap<String, &GraphNode>,
     backend: &RuntimeBackendKind,
     llama: &LlamaCppManager,
-    gate_slot: &GateSlot,
+    open_gates: &OpenGates,
     depth: u8,
     ctx: &mut ExecutionContext,
     cancel: &Arc<AtomicBool>,
@@ -401,7 +411,7 @@ async fn run_node(
         None => {}
     }
     let outcome = run_node_live(
-        run_id, node, graph, node_map, backend, llama, gate_slot, depth, ctx, cancel, emit,
+        run_id, node, graph, node_map, backend, llama, open_gates, depth, ctx, cancel, emit,
     )
     .await;
     if let NodeStepOutcome::Continue(port) = &outcome {
@@ -418,7 +428,7 @@ async fn run_node_live(
     node_map: &HashMap<String, &GraphNode>,
     backend: &RuntimeBackendKind,
     llama: &LlamaCppManager,
-    gate_slot: &GateSlot,
+    open_gates: &OpenGates,
     depth: u8,
     ctx: &mut ExecutionContext,
     cancel: &Arc<AtomicBool>,
@@ -475,7 +485,9 @@ async fn run_node_live(
 
         "context_compactor" => run_context_compactor_node(node, ctx, &log),
 
-        "human_gate" => run_human_gate_node(run_id, node, gate_slot, ctx, cancel, emit, &log).await,
+        "human_gate" => {
+            run_human_gate_node(run_id, node, open_gates, ctx, cancel, emit, &log).await
+        }
 
         "knowledge_rag" if config_str(node, "mode", "") == "external" => {
             run_external_rag_node(run_id, node, ctx, &log).await
@@ -505,21 +517,21 @@ async fn run_node_live(
 
         "subgraph" => {
             run_subgraph_node(
-                run_id, node, backend, llama, gate_slot, depth, ctx, cancel, emit, &log,
+                run_id, node, backend, llama, open_gates, depth, ctx, cancel, emit, &log,
             )
             .await
         }
 
         "parallel_fanout" => {
             run_fanout_node(
-                run_id, node, graph, backend, llama, gate_slot, depth, ctx, cancel, emit, &log,
+                run_id, node, graph, backend, llama, open_gates, depth, ctx, cancel, emit, &log,
             )
             .await
         }
 
         "parallel_map" => {
             run_parallel_map_node(
-                run_id, node, graph, backend, llama, gate_slot, depth, ctx, cancel, emit, &log,
+                run_id, node, graph, backend, llama, open_gates, depth, ctx, cancel, emit, &log,
             )
             .await
         }
@@ -691,7 +703,7 @@ mod stagnation_node_tests {
             graph,
             RuntimeBackendKind::Cpu,
             LlamaCppManager::new(),
-            Arc::new(Mutex::new(None)),
+            Arc::default(),
             Arc::new(AtomicBool::new(false)),
             Arc::new(move |event| {
                 if let EngineEvent::RunFinished { summary, .. } = event {

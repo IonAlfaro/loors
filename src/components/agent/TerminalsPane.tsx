@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight, Square, X } from "lucide-react";
-import { invoke } from "../../lib/bridge";
+import { ignoreFailure, invoke } from "../../lib/bridge";
 import type { BgTask } from "./backgroundTasks";
 import { tr, type Locale } from "../../translations/translate.ts";
 
@@ -78,9 +78,10 @@ export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale
     let timer: number | undefined;
     setTasks([]);
     const tick = async () => {
-      const next = await invoke<BgTask[]>("list_bg_tasks", { sessionId }).catch(() => []);
+      const next = await invoke<BgTask[]>("list_bg_tasks", { sessionId }).catch(() => null);
       if (stopped) return;
-      setTasks(Array.isArray(next) ? next : []);
+      // A failed reading says nothing about the commands: keep showing the last ones.
+      if (Array.isArray(next)) setTasks(next);
       timer = window.setTimeout(tick, 1000);
     };
     void tick();
@@ -91,7 +92,7 @@ export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale
   }, [sessionId]);
 
   const dismiss = (taskId: string | null) => {
-    void invoke("dismiss_bg_tasks", { sessionId, taskId });
+    void invoke("dismiss_bg_tasks", { sessionId, taskId }).catch(ignoreFailure("dismiss background task"));
     setTasks((current) => current.filter((task) => task.running || (taskId !== null && task.id !== taskId)));
   };
 
@@ -114,7 +115,7 @@ export function TerminalsPane({ sessionId, locale }: { sessionId: string; locale
           key={task.id}
           task={task}
           locale={locale}
-          onStop={() => void invoke("stop_bg_task", { sessionId, taskId: task.id })}
+          onStop={() => void invoke("stop_bg_task", { sessionId, taskId: task.id }).catch(ignoreFailure("stop background task"))}
           onDismiss={() => dismiss(task.id)}
         />
       ))}

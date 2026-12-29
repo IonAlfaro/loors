@@ -91,7 +91,7 @@ It reacts to `@app` mentions, direct messages and slash commands; bot messages, 
 
 ## Telegram
 
-`triggerType: telegram` long-polls the Bot API (`botToken`, mandatory `allowedChatId` list, persisted offset). A `notify` with `channel: telegram` inherits token and chat from a Telegram trigger when left empty. A `human_gate` with a token and chat id can also be decided by replying `aprobar CODE` / `rechazar CODE: reason`.
+`triggerType: telegram` long-polls the Bot API (`botToken`, mandatory `allowedChatId` list, persisted offset). The text of a message, or the caption of a photo, video or file, is the payload; the file itself is not downloaded. A `notify` with `channel: telegram` inherits token and chat from a Telegram trigger when left empty. A `human_gate` with a token and chat id can also be decided by replying `aprobar CODE` / `rechazar CODE: reason`.
 
 ## Webhooks
 

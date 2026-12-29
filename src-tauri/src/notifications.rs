@@ -60,11 +60,8 @@ pub fn save(prefs: &Prefs) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(
-        path,
-        serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())
+    let raw = serde_json::to_vec_pretty(prefs).map_err(|e| e.to_string())?;
+    crate::safe_write::replace_file(&path, &raw).map_err(|e| e.to_string())
 }
 
 fn text(v: &Value, key: &str) -> String {

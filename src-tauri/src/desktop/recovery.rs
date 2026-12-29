@@ -227,14 +227,10 @@ pub(super) fn reject_isolated_change_review(
     }
 }
 
+/// Asks yes or no in a window of the system, which the interface cannot answer by itself.
+/// No is the default; failure and cancellation both deny.
 #[cfg(windows)]
-pub(super) fn confirm_isolated_change(
-    path: &std::path::Path,
-    operation: &str,
-    before: Option<&[u8]>,
-    after: Option<&[u8]>,
-) -> bool {
-    use sha2::{Digest, Sha256};
+fn ask_natively(message: &std::ffi::OsStr, caption: &str) -> bool {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "user32")]
     extern "system" {
@@ -245,6 +241,29 @@ pub(super) fn confirm_isolated_change(
             flags: u32,
         ) -> i32;
     }
+    let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
+    let caption: Vec<u16> = caption.encode_utf16().chain(Some(0)).collect();
+    // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST.
+    // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that outlive the blocking
+    // MessageBoxW call; a null owner window is allowed.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            caption.as_ptr(),
+            0x0004 | 0x0030 | 0x0100 | 0x40000,
+        ) == 6
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn confirm_isolated_change(
+    path: &std::path::Path,
+    operation: &str,
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+) -> bool {
+    use sha2::{Digest, Sha256};
     let prompt = match (operation, before.is_some(), after.is_some()) {
         ("create", false, true) => "Create this reviewed file?\n¿Crear el archivo revisado?",
         ("replace", true, true) => {
@@ -269,21 +288,7 @@ pub(super) fn confirm_isolated_change(
         describe(before),
         describe(after)
     ));
-    let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
-    let caption: Vec<u16> = "Loors — Isolated change review"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that outlive the blocking
-    // MessageBoxW call; a null owner window is allowed.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            caption.as_ptr(),
-            0x0004 | 0x0030 | 0x0100 | 0x40000,
-        ) == 6
-    }
+    ask_natively(&message, "Loors — Isolated change review")
 }
 
 #[tauri::command]
@@ -323,6 +328,30 @@ pub(super) async fn apply_isolated_change_review(
     }
 }
 
+/// Asks for the project of a recovery record, or for a folder to export it to, and works on it
+/// outside the interface's thread. `None` when the person picks nothing.
+#[cfg(windows)]
+async fn with_recovery_record(
+    id: String,
+    export: bool,
+    unavailable: &str,
+    work: impl FnOnce(&str, &std::path::Path) -> Result<&'static str, String> + Send + 'static,
+) -> Result<Option<&'static str>, String> {
+    if !tools::commands::valid_appcontainer_recovery_id(&id) {
+        return Err("Invalid recovery record ID".into());
+    }
+    let interaction = RecoveryInteraction::acquire()?;
+    let Some(folder) = pick_recovery_directory(export).await? else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let _interaction = interaction;
+        work(&id, &folder).map(Some)
+    })
+    .await
+    .map_err(|_| unavailable.to_owned())?
+}
+
 #[tauri::command]
 pub(super) async fn inspect_appcontainer_recovery(
     window: tauri::WebviewWindow,
@@ -333,19 +362,10 @@ pub(super) async fn inspect_appcontainer_recovery(
     }
     #[cfg(windows)]
     {
-        if !tools::commands::valid_appcontainer_recovery_id(&id) {
-            return Err("Invalid recovery record ID".into());
-        }
-        let interaction = RecoveryInteraction::acquire()?;
-        let Some(project) = pick_recovery_project().await? else {
-            return Ok(None);
-        };
-        tauri::async_runtime::spawn_blocking(move || {
-            let _interaction = interaction;
-            tools::commands::inspect_appcontainer_recovery(&id, &project).map(Some)
+        with_recovery_record(id, false, "Recovery review unavailable", |id, project| {
+            tools::commands::inspect_appcontainer_recovery(id, project)
         })
         .await
-        .map_err(|_| "Recovery review unavailable".to_owned())?
     }
     #[cfg(not(windows))]
     {
@@ -364,16 +384,6 @@ pub(super) fn confirm_recovery_restore(
     after: Option<&[u8]>,
 ) -> bool {
     use sha2::{Digest, Sha256};
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "user32")]
-    extern "system" {
-        fn MessageBoxW(
-            hwnd: *mut std::ffi::c_void,
-            text: *const u16,
-            caption: *const u16,
-            flags: u32,
-        ) -> i32;
-    }
     let prompt = match (operation, before.is_some(), after.is_some()) {
         ("replace", true, true) => {
             "Restore the original contents?\n¿Restaurar el contenido original?"
@@ -400,21 +410,7 @@ pub(super) fn confirm_recovery_restore(
         describe(before),
         describe(after)
     ));
-    let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
-    let caption: Vec<u16> = "Loors — File recovery"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that outlive the blocking
-    // MessageBoxW call; a null owner window is allowed.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            caption.as_ptr(),
-            0x0004 | 0x0030 | 0x0100 | 0x40000,
-        ) == 6
-    }
+    ask_natively(&message, "Loors — File recovery")
 }
 
 #[cfg(windows)]
@@ -429,16 +425,6 @@ pub(super) fn confirm_recovery_export(path: &std::path::Path) -> bool {
 
 #[cfg(windows)]
 pub(super) fn confirm_recovery_action(path: &std::path::Path, action: &str) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "user32")]
-    extern "system" {
-        fn MessageBoxW(
-            hwnd: *mut std::ffi::c_void,
-            text: *const u16,
-            caption: *const u16,
-            flags: u32,
-        ) -> i32;
-    }
     let mut message = std::ffi::OsString::from(if action == "export" {
         "Export an unencrypted copy of the original file to this location?\n¿Exportar una copia sin cifrar del archivo original a esta ubicación?\n\n"
     } else if action == "discard" {
@@ -454,23 +440,7 @@ pub(super) fn confirm_recovery_action(path: &std::path::Path, action: &str) -> b
     } else {
         "\n\nA new encrypted undo record will be saved.\nSe conservará una nueva copia cifrada para deshacer la restauración."
     });
-    let text: Vec<u16> = message.encode_wide().chain(Some(0)).collect();
-    let caption: Vec<u16> = "Loors — File recovery"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST.
-    // No is the default; failure and cancellation both deny mutation.
-    // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that outlive the blocking
-    // MessageBoxW call; a null owner window is allowed.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            caption.as_ptr(),
-            0x0004 | 0x0030 | 0x0100 | 0x40000,
-        ) == 6
-    }
+    ask_natively(&message, "Loors — File recovery")
 }
 
 // All native confirmation pages must be accepted before the first write.
@@ -479,15 +449,6 @@ pub(super) fn confirm_recovery_batch(
     project: &std::path::Path,
     plan: &tools::commands::RecoveryBatchPlan,
 ) -> bool {
-    #[link(name = "user32")]
-    extern "system" {
-        fn MessageBoxW(
-            hwnd: *mut std::ffi::c_void,
-            text: *const u16,
-            caption: *const u16,
-            flags: u32,
-        ) -> i32;
-    }
     let Some(project) = project.to_str() else {
         return false;
     };
@@ -501,10 +462,6 @@ pub(super) fn confirm_recovery_batch(
         return false;
     }
     let skipped = plan.steps.len() - pending.len();
-    let caption: Vec<u16> = "Loors — Batch recovery"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
     // Bound each page rather than truncating paths or hashes. No is default.
     for (index, step) in pending.iter().enumerate() {
         let operation = match step.inverse {
@@ -530,18 +487,7 @@ pub(super) fn confirm_recovery_batch(
         if message.encode_utf16().count() > 6000 {
             return false;
         }
-        let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-        // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers that outlive the
-        // blocking MessageBoxW call; a null owner window is allowed.
-        if unsafe {
-            MessageBoxW(
-                std::ptr::null_mut(),
-                text.as_ptr(),
-                caption.as_ptr(),
-                0x0004 | 0x0030 | 0x0100 | 0x40000,
-            )
-        } != 6
-        {
+        if !ask_natively(message.as_ref(), "Loors — Batch recovery") {
             return false;
         }
     }
@@ -641,24 +587,14 @@ pub(super) async fn restore_appcontainer_recovery(
     }
     #[cfg(windows)]
     {
-        if !tools::commands::valid_appcontainer_recovery_id(&id) {
-            return Err("Invalid recovery record ID".into());
-        }
-        let interaction = RecoveryInteraction::acquire()?;
-        let Some(project) = pick_recovery_project().await? else {
-            return Ok(None);
-        };
-        tauri::async_runtime::spawn_blocking(move || {
-            let _interaction = interaction;
+        with_recovery_record(id, false, "Recovery restore unavailable", |id, project| {
             tools::commands::restore_any_appcontainer_recovery(
-                &id,
-                &project,
+                id,
+                project,
                 confirm_recovery_restore,
             )
-            .map(Some)
         })
         .await
-        .map_err(|_| "Recovery restore unavailable".to_owned())?
     }
     #[cfg(not(windows))]
     {
@@ -677,20 +613,19 @@ pub(super) async fn discard_appcontainer_recovery(
     }
     #[cfg(windows)]
     {
-        if !tools::commands::valid_appcontainer_recovery_id(&id) {
-            return Err("Invalid recovery record ID".into());
-        }
-        let interaction = RecoveryInteraction::acquire()?;
-        let Some(project) = pick_recovery_project().await? else {
-            return Ok(None);
-        };
-        tauri::async_runtime::spawn_blocking(move || {
-            let _interaction = interaction;
-            tools::commands::discard_appcontainer_recovery(&id, &project, confirm_recovery_discard)
-                .map(Some)
-        })
+        with_recovery_record(
+            id,
+            false,
+            "Recovery record deletion unavailable",
+            |id, project| {
+                tools::commands::discard_appcontainer_recovery(
+                    id,
+                    project,
+                    confirm_recovery_discard,
+                )
+            },
+        )
         .await
-        .map_err(|_| "Recovery record deletion unavailable".to_owned())?
     }
     #[cfg(not(windows))]
     {
@@ -709,24 +644,19 @@ pub(super) async fn export_appcontainer_recovery(
     }
     #[cfg(windows)]
     {
-        if !tools::commands::valid_appcontainer_recovery_id(&id) {
-            return Err("Invalid recovery record ID".into());
-        }
-        let interaction = RecoveryInteraction::acquire()?;
-        let Some(destination) = pick_recovery_directory(true).await? else {
-            return Ok(None);
-        };
-        tauri::async_runtime::spawn_blocking(move || {
-            let _interaction = interaction;
-            tools::commands::export_appcontainer_recovery(
-                &id,
-                &destination,
-                confirm_recovery_export,
-            )
-            .map(Some)
-        })
+        with_recovery_record(
+            id,
+            true,
+            "Recovery export unavailable",
+            |id, destination| {
+                tools::commands::export_appcontainer_recovery(
+                    id,
+                    destination,
+                    confirm_recovery_export,
+                )
+            },
+        )
         .await
-        .map_err(|_| "Recovery export unavailable".to_owned())?
     }
     #[cfg(not(windows))]
     {

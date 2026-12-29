@@ -34,18 +34,37 @@ All notable changes to **Loors** are documented in this file.
 - An agent that visits several pages sees the screenshot of each one. Before, all of them showed the last page, which also made every step slower.
 - A long answer of an agent without tools that reaches the output limit is continued and joined, instead of keeping only its last part.
 - An agent that answers nothing after its retries follows its `error` edge if it has one, like any other failure.
+- Parallel branches can each wait for an approval at the same time. The second one used to fail with "Another Human Gate is already pending". The Studio asks for them one after the other, and a branch that runs out of time no longer closes the approvals of the others.
 - An approval answered through Telegram, email or a link closes in the Studio too. It used to stay open and give an error when answered there. Reminders of an approval inside a parallel branch or a sub-workflow arrive as well.
 - An agent that runs out of steps shortens a conversation that no longer fits before asking for its final summary, instead of failing with the work done.
 - An MCP server whose environment variables or headers are not valid JSON is not connected, and the log says why. It used to connect without them.
 - Stopping a run while the LLM Judge or the LLM Router load their model ends it as cancelled, not as failed.
 - The run history no longer loses steps, or leaves a finished run as running, when another process writes to it at the same moment.
+- If the file with your MCP servers, your model providers or the names of your secrets is damaged, saving keeps a copy of it (`.damaged-…`) next to the new one. It used to be replaced as if it had been empty. The names of secrets are no longer cut short if the app closes halfway.
+- Adding an MCP server or saving a provider when the list had failed to load no longer deletes the ones that were stored.
+- A message to the agent that could not be sent goes back to the composer together with what you typed meanwhile. It used to be lost if you had already started another one.
+- When the web panel loses its connection for a moment, what the agent wrote or asked for meanwhile still appears. The agent used to wait for an answer nobody could give.
+- Closing or reloading the web panel no longer stops the agent. It keeps working on the server, and on coming back the conversation shows what it has done so far and goes on live. A cut connection, or a proxy that closes long requests, does not end the turn either.
+- The Telegram trigger reads the text that goes with a photo, a video or a file. Those messages were ignored.
+- The email trigger looks only at the headers of the messages it does not accept or has already read. It downloaded them whole on every check.
+- The notice of a finished background task no longer ends up in the composer when it cannot be delivered: it waits in the queue. Pressing Enter twice while the conversation is being saved sends the message once.
+- Emails in ISO-8859-1, Windows-1252 and other character sets keep their accents, long subjects no longer get spaces in the middle, and attachments keep their name when it is written in the newer form.
+- An email in the mailbox that cannot be read, such as a very large one, no longer stops the ones after it from arriving.
+- With **Mark fetched emails as read**, the email trigger marks only the messages it accepts. It also marked those of senders outside the allowed list.
+- Emails that are sent carry their date, and accents in the names of the sender and recipients are written so that every mail server understands them.
+- The Slack trigger reconnects after the computer sleeps or changes network. It could stay connected to nothing, without receiving messages or saying so.
+- A webhook refused because the workflow was busy can be sent again with the same `Idempotency-Key`. It was taken for a duplicate and never ran.
+- A scheduled workflow runs on time after the computer has been suspended or its clock has changed.
+- A Telegram message that could not be handed to the workflow is asked for again instead of being lost.
+- An argument of an MCP server can have spaces in it, such as a folder: write it in double quotes.
+- The notices after loading the models of a provider or saving the providers follow the language chosen.
 - Two identical trigger events that arrive at the same time run the workflow once.
 - Updating llama.cpp keeps the installed version working until the new one is downloaded, checked and unpacked; a download that fails or arrives damaged no longer leaves you without a runtime.
 - The web panel recovers after losing the connection: a run that ended meanwhile no longer shows as running, and an approval requested meanwhile appears.
 - Memory File no longer replaces a file it cannot read, such as one with accents that is not saved as UTF-8, when adding to it: the step stops and says why.
 - A Telegram, Slack or email trigger that cannot receive messages (a wrong token or password, a server that is down) says so in the Studio and in `lastError` of `get_trigger_status`. The Telegram one waits longer between attempts instead of asking non-stop.
 - When a Telegram, Slack, Discord, Teams or webhook message, or an HTTP Request step, cannot be sent, the error no longer includes the address, which may carry a token.
-- Saving a workflow, a custom node or the list of servers no longer leaves the file cut short if the app closes halfway.
+- Saving or exporting a workflow, a custom node, the list of servers, the accounts connected, the secrets of a server, its deployments or a Memory File no longer leaves the file empty or cut short if the app or the computer stops halfway.
 - In a container, a run that was cut off by a restart is resumed. It used to stay as running for ever, because the new process has the same number as the old one.
 - Events waiting in the queue of a trigger are kept when the workflow is stopped or published again; they run when it starts.
 - An email that could not be handed over because the workflow was busy is accepted when it is sent again, instead of being taken for a duplicate.

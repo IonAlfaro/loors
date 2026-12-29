@@ -5,6 +5,7 @@ mod deployments;
 mod enroll;
 mod http;
 mod http_routes;
+mod live_turns;
 mod metrics;
 mod rpc;
 mod rpc_commands;
@@ -92,6 +93,7 @@ pub async fn shutdown_signal() {
 pub struct HeadlessState {
     pub engine: EngineManager,
     pub agent: AgentChatState,
+    live_turns: live_turns::LiveTurns,
     pub architect: ArchitectState,
     pub triggers: TriggerManager,
     pub downloads: ModelDownloadManager,
@@ -128,6 +130,7 @@ impl HeadlessState {
         let state = Arc::new(Self {
             engine: EngineManager::default(),
             agent: AgentChatState::default(),
+            live_turns: Default::default(),
             architect: ArchitectState::default(),
             triggers: TriggerManager::default(),
             downloads: ModelDownloadManager::default(),
@@ -222,7 +225,7 @@ impl HeadlessState {
                         .as_secs();
                     obj.insert("created_at".to_string(), json!(ts));
                 }
-                // Bound memory: gates are one-per-run, but never let this grow unchecked.
+                // Bound memory: a run has few gates open at once, but never let this grow unchecked.
                 if gates.len() < 256 {
                     gates.insert(request_id.to_string(), entry);
                 }

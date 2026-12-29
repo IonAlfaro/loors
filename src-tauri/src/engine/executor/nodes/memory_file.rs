@@ -42,7 +42,7 @@ pub(in crate::engine::executor) async fn run_memory_file_node(
                 let _ = std::fs::create_dir_all(parent);
             }
             let rendered = ctx.render_template(&template);
-            if let Err(e) = std::fs::write(&target, &rendered) {
+            if let Err(e) = crate::safe_write::replace_file(&target, rendered.as_bytes()) {
                 let msg = format!("Could not write memory '{}': {e}", rel_path);
                 log(iter, LogStreamKind::Stderr, msg.clone());
                 return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);

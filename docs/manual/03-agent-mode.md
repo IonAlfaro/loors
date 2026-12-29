@@ -9,6 +9,10 @@ Agent Mode is a workspace for longer coding and research tasks: you chat with an
 - **Planning and verification**: a live task list, subagents working in parallel, background processes, scheduled tasks and questions back to you. When a background command ends, the agent is told and continues on its own, even if its turn had finished (at most 10 times in a row without a message from you; **Stop** ends the commands). The **Terminals** tab of the project panel shows each command and its output. A command runs for at most 6 hours and only while Loors is open. The agent runs checks after changes and records whether they passed. Denied permissions and failing checks count as blockers, not as success.
 - **Sessions**: saved under `agent_sessions/` and resumable (`loors agent --session <id>`).
 
+## Closing the web panel
+
+In the web panel a turn runs on the server: you can close or reload the page and the agent goes on; open the panel again to follow it. Use **Stop** to end it.
+
 ## Dictation
 
 The microphone button next to **Send**, here and in the Workflow Designer, writes what you say. Press it, speak, and press it again: the text appears at the cursor, for you to check before sending. The cross discards the recording. A recording lasts five minutes at most.

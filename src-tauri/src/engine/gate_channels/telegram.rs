@@ -1,4 +1,4 @@
-use crate::engine::executor::GateSlot;
+use crate::engine::executor::OpenGates;
 use crate::engine::types::HumanDecision;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -122,7 +122,7 @@ impl TelegramGateConfig {
 pub(super) struct PendingGate {
     pub(super) chat_ids: Vec<String>,
     pub(super) request_id: String,
-    pub(super) slot: GateSlot,
+    pub(super) open_gates: OpenGates,
 }
 
 #[derive(Default)]
@@ -138,19 +138,16 @@ pub(super) fn hubs() -> &'static Mutex<HashMap<String, Hub>> {
 
 /// Delivers a reply to the gate if it is still waiting. First answer wins.
 pub(super) fn resolve_slot(
-    slot: &GateSlot,
+    open_gates: &OpenGates,
     request_id: &str,
     reply: &GateReply,
     channel: &str,
     decided_by: &str,
 ) -> bool {
-    let Ok(mut guard) = slot.lock() else {
+    let Ok(mut open) = open_gates.lock() else {
         return false;
     };
-    if guard.as_ref().map(|(id, _)| id.as_str()) != Some(request_id) {
-        return false;
-    }
-    let Some((_, tx)) = guard.take() else {
+    let Some(tx) = open.remove(request_id) else {
         return false;
     };
     tx.send(HumanDecision {
@@ -164,10 +161,10 @@ pub(super) fn resolve_slot(
     .is_ok()
 }
 
-pub(super) fn gate_is_waiting(slot: &GateSlot, request_id: &str) -> bool {
-    slot.lock()
-        .map(|g| g.as_ref().map(|(id, _)| id.as_str()) == Some(request_id))
-        .unwrap_or(false)
+pub(super) fn gate_is_waiting(open_gates: &OpenGates, request_id: &str) -> bool {
+    open_gates
+        .lock()
+        .is_ok_and(|open| open.contains_key(request_id))
 }
 
 pub(super) fn http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
@@ -204,7 +201,7 @@ pub(super) async fn telegram_send(
 /// Returns an error only if the message could not be delivered to any chat.
 pub async fn notify_telegram(
     cfg: &TelegramGateConfig,
-    slot: GateSlot,
+    open_gates: OpenGates,
     request_id: &str,
     title: &str,
     iteration: u32,
@@ -222,7 +219,7 @@ pub async fn notify_telegram(
             PendingGate {
                 chat_ids: cfg.chat_ids.clone(),
                 request_id: request_id.to_string(),
-                slot,
+                open_gates,
             },
         );
         if !hub.running {
@@ -307,7 +304,7 @@ pub(super) async fn poll_loop(token: String) {
                 return;
             };
             hub.pending
-                .retain(|_, p| gate_is_waiting(&p.slot, &p.request_id));
+                .retain(|_, p| gate_is_waiting(&p.open_gates, &p.request_id));
             if hub.pending.is_empty() {
                 hubs.remove(&token);
                 return;
@@ -356,15 +353,15 @@ pub(super) async fn poll_loop(token: String) {
                         p.chat_ids
                             .iter()
                             .any(|c| c == &chat_id)
-                            .then(|| (p.slot.clone(), p.request_id.clone()))
+                            .then(|| (p.open_gates.clone(), p.request_id.clone()))
                     })
                 })
             };
-            let Some((slot, request_id)) = target else {
+            let Some((open_gates, request_id)) = target else {
                 continue;
             };
             let who = telegram_identity(msg, &chat_id);
-            if resolve_slot(&slot, &request_id, &reply, "telegram", &who) {
+            if resolve_slot(&open_gates, &request_id, &reply, "telegram", &who) {
                 forget(&token, &reply.code);
                 let ack = if reply.approved {
                     format!("✅ Approved ({})", reply.code)

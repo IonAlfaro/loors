@@ -1,6 +1,8 @@
 use super::*;
 
-pub type GateSlot = Arc<Mutex<Option<(String, oneshot::Sender<HumanDecision>)>>>;
+/// The human gates of a run that wait for an answer, by request id. Parallel branches share their
+/// run's, so several can wait at once.
+pub type OpenGates = Arc<Mutex<HashMap<String, oneshot::Sender<HumanDecision>>>>;
 pub type EventEmitter = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 
 pub(in crate::engine) type LiveQueue = Arc<Mutex<Vec<String>>>;
@@ -60,7 +62,7 @@ impl Drop for LiveQueueGuard {
 
 pub(in crate::engine) struct ActiveRun {
     pub(in crate::engine) cancel: Arc<AtomicBool>,
-    pub(in crate::engine) pending_gate: GateSlot,
+    pub(in crate::engine) open_gates: OpenGates,
 }
 
 pub(in crate::engine) type ResumeSlot = Arc<Mutex<Option<LastRunSnapshot>>>;

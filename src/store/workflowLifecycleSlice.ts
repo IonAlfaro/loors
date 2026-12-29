@@ -117,10 +117,10 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
       selectedNodeId: null,
       runStatus: "idle",
       runSummary: null,
-      pendingGate: null,
+      pendingGates: [],
       harnessTabs: get().harnessTabs.map((t) =>
         t.id === get().activeHarnessTabId
-          ? { ...t, workflowName: "nuevo-flujo", runStatus: "idle", pendingGate: null }
+          ? { ...t, workflowName: "nuevo-flujo", runStatus: "idle", pendingGates: [] }
           : t
       ),
     });

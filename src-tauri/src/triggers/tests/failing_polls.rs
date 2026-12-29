@@ -233,6 +233,106 @@ async fn an_email_refused_because_the_service_is_busy_may_be_sent_again() {
 }
 
 #[tokio::test]
+async fn a_webhook_refused_because_the_service_is_busy_may_be_sent_again_with_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());
+    crate::runstore::with_store(store, async {
+        let (runtime, graph) = runtime("webhook-busy");
+        let send = || {
+            dispatch_keyed(
+                &runtime,
+                graph.clone(),
+                RuntimeBackendKind::Cpu,
+                &EngineManager::default(),
+                &quiet_sink(),
+                Some("order-1"),
+            )
+            .unwrap()
+        };
+        runtime.active_runs.store(1, Ordering::SeqCst);
+        assert!(matches!(send(), DispatchResult::Skipped));
+        runtime.active_runs.store(0, Ordering::SeqCst);
+        assert!(matches!(send(), DispatchResult::Started(_)));
+        assert!(matches!(send(), DispatchResult::Duplicate(_)));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_telegram_message_that_could_not_be_run_is_asked_for_again() {
+    let cp = TriggerCheckpoint {
+        telegram_offset: 41,
+        ..Default::default()
+    };
+    save_checkpoint("telegram-held", &cp);
+    let (url, requests) = serve(
+        "200 OK",
+        r#"{"ok":true,"result":[{"update_id":41,"message":{"chat":{"id":5},"photo":[],"caption":"hi"}}]}"#,
+    )
+    .await;
+    // A queue service with no queue, and no history: the message cannot be handed over.
+    let graph = graph_with_trigger(HashMap::new());
+    let spec = TriggerSpec::Telegram {
+        bot_token: "t".into(),
+        allowed_chat_ids: vec![],
+    };
+    let runtime = super::super::service_start::new_service_runtime(
+        "telegram-held",
+        &spec,
+        &graph,
+        ConcurrencyPolicy::Queue,
+        1,
+        None,
+    );
+    let task = tokio::spawn(run_telegram_loop(
+        url,
+        "secret-token".into(),
+        vec!["5".into()],
+        runtime.clone(),
+        graph,
+        RuntimeBackendKind::Cpu,
+        EngineManager::default(),
+        quiet_sink(),
+    ));
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(load_checkpoint("telegram-held").telegram_offset, 41);
+    runtime.stop();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("it stops")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_slack_connection_that_goes_silent_is_dropped() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let _open = tokio_tungstenite::accept_async(socket).await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let (runtime, graph) = runtime("slack-silent");
+    let (channels, engine, sink) = (["C1".into()], EngineManager::default(), quiet_sink());
+    let session = run_slack_session(
+        &url,
+        None,
+        &channels,
+        &[],
+        &runtime,
+        &graph,
+        &RuntimeBackendKind::Cpu,
+        &engine,
+        &sink,
+    );
+    let ended = tokio::time::timeout(Duration::from_secs(5), session)
+        .await
+        .expect("it does not wait for ever");
+    assert!(ended.is_err_and(|reason| reason.contains("stopped answering")));
+}
+
+#[tokio::test]
 async fn events_waiting_in_a_stopped_service_go_back_to_the_store() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(crate::runstore::RunStore::open(&dir.path().join("loors.db")).unwrap());

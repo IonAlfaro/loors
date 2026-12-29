@@ -289,7 +289,7 @@ export const settings = {
   "Select the original project to verify a change. Verified creations, replacements and deletions can be undone with native confirmation. Conflicts are not overwritten; original copies can be exported when available.":
     "Selecciona el proyecto original para comprobar un cambio. Puedes deshacer creaciones, modificaciones y eliminaciones verificadas con confirmación nativa. Los conflictos no se sobrescriben; si existe una copia original, puedes exportarla.",
   "Selected model: {value}": "Modelo seleccionado: {value}",
-  "Separate arguments with spaces": "Separa los argumentos con espacios",
+  "Separate arguments with spaces; use quotes for one that has them": "Separa los argumentos con espacios; usa comillas si uno los lleva",
   "Server added": "Servidor añadido",
   "Servers": "Servidores",
   "Settings changed": "Ajustes cambiados",

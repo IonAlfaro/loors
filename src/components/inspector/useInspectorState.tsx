@@ -2,6 +2,7 @@ import { isAuxiliaryModel } from "../../types/graph";
 import { useReactFlow } from "@xyflow/react";
 import { useEffect, useState } from "react";
 import { invoke } from "../../lib/bridge";
+import { splitArguments } from "../../lib/commandArguments";
 import {
   NODE_BLUEPRINTS,
   type LoorsFlowNode,
@@ -133,10 +134,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
       } catch {
         throw new Error(L("The Headers JSON field is not valid JSON."));
       }
-      const args = String(cfg.args ?? "")
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean);
+      const args = splitArguments(String(cfg.args ?? ""));
       const allowedTools = String(cfg.allowedTools ?? "")
         .split(",")
         .map((s) => s.trim())

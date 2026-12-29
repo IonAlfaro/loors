@@ -18,7 +18,7 @@ const tab = {
   runSummary: null,
   activeActivity: null,
   logs: [],
-  pendingGate: null,
+  pendingGates: [],
 };
 
 test("execution events stay tied to the active run and reject older node steps", () => {
@@ -56,11 +56,11 @@ test("gate, status, and finish transitions update only the execution snapshot", 
     type: "human_gate_sla", request_id: "gate-1", run_id: "run-1", node_id: "gate", node_title: "Review",
     stage: "escalated", message: "Escalated",
   });
-  assert.equal(escalated.pendingGate.slaStage, "escalated");
+  assert.equal(escalated.pendingGates[0].slaStage, "escalated");
 
   const answered = (request_id) => applyEventToTabState(escalated, { type: "human_gate_resolved", request_id, run_id: "run-1" });
   assert.equal(answered("another"), escalated);
-  assert.equal(answered("gate-1").pendingGate, null);
+  assert.deepEqual(answered("gate-1").pendingGates, []);
   assert.equal(answered("gate-1").runStatus, "running");
 
   const finished = applyEventToTabState(escalated, {
@@ -69,7 +69,7 @@ test("gate, status, and finish transitions update only the execution snapshot", 
   assert.equal(finished.runStatus, "completed");
   assert.equal(finished.runSummary, "done");
   assert.equal(finished.activeActivity, null);
-  assert.equal(finished.pendingGate, null);
+  assert.deepEqual(finished.pendingGates, []);
 });
 
 test("starting a run clears old results and initializes its execution identity", () => {
@@ -99,4 +99,17 @@ test("a tab that reloaded mid-run adopts the live run so it shows Stop, not Run"
     iteration: 1, stream: "stdout", text: "late",
   });
   assert.equal(stray.runStatus, "success");
+});
+
+test("approvals asked at once by parallel branches are kept and answered one by one", () => {
+  const ask = (from, request_id) => applyEventToTabState(from, {
+    type: "human_gate_waiting", request_id, run_id: `run-1-${request_id}`, node_id: "gate", node_title: "Review",
+    iteration: 1, message: "Check", git_diff: "",
+  });
+  const ids = (at) => at.pendingGates.map((gate) => gate.requestId);
+  const both = ask(ask(ask(tab, "m1"), "m2"), "m1");
+  assert.deepEqual(ids(both), ["m1", "m2"]);
+  const late = applyEventToTabState(both, { type: "human_gate_sla", request_id: "m2", run_id: "run-1-m2", node_id: "gate", node_title: "Review", stage: "reminder", message: "Check" });
+  assert.deepEqual(late.pendingGates.map((gate) => gate.slaStage), [undefined, "reminder"]);
+  assert.deepEqual(ids(applyEventToTabState(late, { type: "human_gate_resolved", request_id: "m1", run_id: "run-1-m1" })), ["m2"]);
 });

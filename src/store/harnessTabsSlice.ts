@@ -110,7 +110,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
       runSummary: null,
       activeActivity: null,
       logs: [],
-      pendingGate: null,
+      pendingGates: [],
     };
     set({
       harnessTabs: [...updatedTabs, newTab],
@@ -129,7 +129,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
       runSummary: null,
       activeActivity: null,
       logs: [],
-      pendingGate: null,
+      pendingGates: [],
     });
   },
 
@@ -161,7 +161,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
       runSummary: target.runSummary,
       activeActivity: target.activeActivity,
       logs: target.logs,
-      pendingGate: target.pendingGate,
+      pendingGates: target.pendingGates,
       swarmAgents: selectedSwarm?.agents ?? {},
       swarmMessages: selectedSwarm?.messages ?? [],
     });
@@ -207,7 +207,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
         runSummary: null,
         activeActivity: null,
         logs: [],
-        pendingGate: null,
+        pendingGates: [],
         swarmAgents: {},
         swarmMessages: [],
       });
@@ -235,7 +235,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
       runSummary: next.runSummary,
       activeActivity: next.activeActivity,
       logs: next.logs,
-      pendingGate: next.pendingGate,
+      pendingGates: next.pendingGates,
       swarmAgents: nextSwarm?.agents ?? {},
       swarmMessages: nextSwarm?.messages ?? [],
     });

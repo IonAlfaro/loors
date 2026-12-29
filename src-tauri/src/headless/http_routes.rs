@@ -50,7 +50,7 @@ pub(super) async fn serve_health(
 
 pub(super) async fn serve_webhook(
     out: &mut Reply,
-    peer_str: &String,
+    peer_str: &str,
     req: &ParsedRequest,
     started: &Instant,
     state: &Arc<HeadlessState>,
@@ -86,7 +86,7 @@ pub(super) async fn serve_webhook(
 
 pub(super) async fn serve_approval(
     out: &mut Reply,
-    peer_str: &String,
+    peer_str: &str,
     req: &ParsedRequest,
     started: &Instant,
     state: &Arc<HeadlessState>,
@@ -110,18 +110,43 @@ pub(super) async fn serve_approval(
     Ok(StepFlow::Next(()))
 }
 
+fn audit_request(
+    client: &AuthenticatedClient,
+    role: RpcAccess,
+    peer: &str,
+    req: &ParsedRequest,
+    started: &Instant,
+    cmd: Option<&str>,
+    status: u16,
+) {
+    append_audit_event(&AuditRecord {
+        principal: &client.principal,
+        role: role.as_str(),
+        peer,
+        method: &req.method,
+        path: &req.path,
+        cmd,
+        status,
+        duration_ms: started.elapsed().as_millis() as u64,
+        ok: status < 400,
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn serve_metrics(
     can_keep_alive: &bool,
     client: &AuthenticatedClient,
     effective_role: &RpcAccess,
     out: &mut Reply,
-    peer_str: &String,
+    peer_str: &str,
     req: &ParsedRequest,
     resp_opts: &ResponseOptions,
     started: &Instant,
     state: &Arc<HeadlessState>,
 ) -> Result<StepFlow<()>, std::io::Error> {
+    let audit = |cmd: Option<&str>, status: u16| {
+        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
+    };
     if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
         let status = state.triggers.status();
         let body = state.metrics.render_prometheus(
@@ -130,17 +155,7 @@ pub(super) async fn serve_metrics(
             status.services.len(),
             state.triggers.active_run_count(),
         );
-        append_audit_event(&AuditRecord {
-            principal: &client.principal,
-            role: effective_role.as_str(),
-            peer: peer_str,
-            method: &req.method,
-            path: &req.path,
-            cmd: Some("metrics"),
-            status: 200,
-            duration_ms: started.elapsed().as_millis() as u64,
-            ok: true,
-        });
+        audit(Some("metrics"), 200);
         write_response_opts(
             out,
             200,
@@ -164,23 +179,16 @@ pub(super) async fn serve_auth_verify(
     client: &AuthenticatedClient,
     effective_role: &RpcAccess,
     out: &mut Reply,
-    peer_str: &String,
+    peer_str: &str,
     req: &ParsedRequest,
     resp_opts: &ResponseOptions,
     started: &Instant,
 ) -> Result<StepFlow<()>, std::io::Error> {
+    let audit = |cmd: Option<&str>, status: u16| {
+        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
+    };
     if req.method == "POST" && req.path == "/api/auth/verify" {
-        append_audit_event(&AuditRecord {
-            principal: &client.principal,
-            role: effective_role.as_str(),
-            peer: peer_str,
-            method: &req.method,
-            path: &req.path,
-            cmd: Some("auth_verify"),
-            status: 200,
-            duration_ms: started.elapsed().as_millis() as u64,
-            ok: true,
-        });
+        audit(Some("auth_verify"), 200);
         write_json_opts(
             out,
             200,
@@ -207,23 +215,16 @@ pub(super) async fn serve_workflows(
     client: &AuthenticatedClient,
     effective_role: &RpcAccess,
     out: &mut Reply,
-    peer_str: &String,
+    peer_str: &str,
     req: &ParsedRequest,
     resp_opts: &ResponseOptions,
     started: &Instant,
 ) -> Result<StepFlow<()>, std::io::Error> {
+    let audit = |cmd: Option<&str>, status: u16| {
+        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
+    };
     if req.method == "GET" && req.path == "/api/workflows" {
-        append_audit_event(&AuditRecord {
-            principal: &client.principal,
-            role: effective_role.as_str(),
-            peer: peer_str,
-            method: &req.method,
-            path: &req.path,
-            cmd: Some("list_saved_workflows"),
-            status: 200,
-            duration_ms: started.elapsed().as_millis() as u64,
-            ok: true,
-        });
+        audit(Some("list_saved_workflows"), 200);
         write_json_opts(out, 200, "OK", &list_workflows_json(), *resp_opts).await?;
         if !(*can_keep_alive) {
             return Ok(StepFlow::Break);
@@ -238,7 +239,7 @@ pub(super) async fn serve_artifact(
     client: &AuthenticatedClient,
     effective_role: &RpcAccess,
     out: &mut Reply,
-    peer_str: &String,
+    peer_str: &str,
     req: &ParsedRequest,
     started: &Instant,
 ) -> Result<StepFlow<()>, std::io::Error> {
@@ -277,26 +278,19 @@ pub(super) async fn serve_rpc(
     client: &AuthenticatedClient,
     effective_role: &RpcAccess,
     out: &mut Reply,
-    peer_str: &String,
+    peer_str: &str,
     req: &ParsedRequest,
     resp_opts: &ResponseOptions,
     started: &Instant,
     state: &Arc<HeadlessState>,
 ) -> Result<StepFlow<()>, std::io::Error> {
+    let audit = |cmd: Option<&str>, status: u16| {
+        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
+    };
     if req.method == "POST" && req.path.starts_with("/api/rpc/") {
         let cmd = req.path.trim_start_matches("/api/rpc/").trim();
         if !effective_role.allows(cmd) {
-            append_audit_event(&AuditRecord {
-                principal: &client.principal,
-                role: effective_role.as_str(),
-                peer: peer_str,
-                method: &req.method,
-                path: &req.path,
-                cmd: Some(cmd),
-                status: 403,
-                duration_ms: started.elapsed().as_millis() as u64,
-                ok: false,
-            });
+            audit(Some(cmd), 403);
             write_json_opts(
                 out,
                 403,
@@ -316,17 +310,7 @@ pub(super) async fn serve_rpc(
             match serde_json::from_slice::<Value>(&req.body) {
                 Ok(v) if v.is_object() => v,
                 _ => {
-                    append_audit_event(&AuditRecord {
-                        principal: &client.principal,
-                        role: effective_role.as_str(),
-                        peer: peer_str,
-                        method: &req.method,
-                        path: &req.path,
-                        cmd: Some(cmd),
-                        status: 400,
-                        duration_ms: started.elapsed().as_millis() as u64,
-                        ok: false,
-                    });
+                    audit(Some(cmd), 400);
                     write_json_opts(
                         out,
                         400,
@@ -370,29 +354,9 @@ pub(super) async fn serve_rpc(
         match dispatch_rpc_as(state.clone(), *effective_role, cmd, args).await {
             Ok(data) => {
                 if let Some(detail) = gate_audit.as_deref() {
-                    append_audit_event(&AuditRecord {
-                        principal: &client.principal,
-                        role: effective_role.as_str(),
-                        peer: peer_str,
-                        method: &req.method,
-                        path: &req.path,
-                        cmd: Some(detail),
-                        status: 200,
-                        duration_ms: started.elapsed().as_millis() as u64,
-                        ok: true,
-                    });
+                    audit(Some(detail), 200);
                 }
-                append_audit_event(&AuditRecord {
-                    principal: &client.principal,
-                    role: effective_role.as_str(),
-                    peer: peer_str,
-                    method: &req.method,
-                    path: &req.path,
-                    cmd: Some(cmd),
-                    status: 200,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    ok: true,
-                });
+                audit(Some(cmd), 200);
                 write_json_opts(
                     out,
                     200,
@@ -407,17 +371,7 @@ pub(super) async fn serve_rpc(
                     .metrics
                     .rpc_errors_total
                     .fetch_add(1, Ordering::Relaxed);
-                append_audit_event(&AuditRecord {
-                    principal: &client.principal,
-                    role: effective_role.as_str(),
-                    peer: peer_str,
-                    method: &req.method,
-                    path: &req.path,
-                    cmd: Some(cmd),
-                    status: 400,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    ok: false,
-                });
+                audit(Some(cmd), 400);
                 write_json_opts(
                     out,
                     400,
@@ -442,25 +396,18 @@ pub(super) async fn serve_runs(
     client: &AuthenticatedClient,
     effective_role: &RpcAccess,
     out: &mut Reply,
-    peer_str: &String,
+    peer_str: &str,
     req: &ParsedRequest,
     resp_opts: &ResponseOptions,
     started: &Instant,
     state: &Arc<HeadlessState>,
 ) -> Result<StepFlow<()>, std::io::Error> {
+    let audit = |cmd: Option<&str>, status: u16| {
+        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
+    };
     if req.method == "POST" && req.path == "/api/runs" {
         if !effective_role.allows("start_workflow") {
-            append_audit_event(&AuditRecord {
-                principal: &client.principal,
-                role: effective_role.as_str(),
-                peer: peer_str,
-                method: &req.method,
-                path: &req.path,
-                cmd: Some("start_workflow"),
-                status: 403,
-                duration_ms: started.elapsed().as_millis() as u64,
-                ok: false,
-            });
+            audit(Some("start_workflow"), 403);
             write_json_opts(
                 out,
                 403,
@@ -497,17 +444,7 @@ pub(super) async fn serve_runs(
             .fetch_add(1, Ordering::Relaxed);
         match dispatch_rpc_as(state.clone(), *effective_role, "start_workflow", body_val).await {
             Ok(run_id) => {
-                append_audit_event(&AuditRecord {
-                    principal: &client.principal,
-                    role: effective_role.as_str(),
-                    peer: peer_str,
-                    method: &req.method,
-                    path: &req.path,
-                    cmd: Some("start_workflow"),
-                    status: 200,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    ok: true,
-                });
+                audit(Some("start_workflow"), 200);
                 write_json_opts(
                     out,
                     200,
@@ -522,17 +459,7 @@ pub(super) async fn serve_runs(
                     .metrics
                     .rpc_errors_total
                     .fetch_add(1, Ordering::Relaxed);
-                append_audit_event(&AuditRecord {
-                    principal: &client.principal,
-                    role: effective_role.as_str(),
-                    peer: peer_str,
-                    method: &req.method,
-                    path: &req.path,
-                    cmd: Some("start_workflow"),
-                    status: 400,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    ok: false,
-                });
+                audit(Some("start_workflow"), 400);
                 write_json_opts(
                     out,
                     400,
@@ -557,24 +484,17 @@ pub(super) async fn serve_events(
     close_opts: &ResponseOptions,
     effective_role: &RpcAccess,
     out: &mut Reply,
-    peer_str: &String,
+    peer_str: &str,
     req: &ParsedRequest,
     started: &Instant,
     state: &Arc<HeadlessState>,
 ) -> Result<StepFlow<()>, std::io::Error> {
+    let audit = |cmd: Option<&str>, status: u16| {
+        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
+    };
     if req.method == "GET" && req.path == "/api/events" {
         if *effective_role != RpcAccess::Full {
-            append_audit_event(&AuditRecord {
-                principal: &client.principal,
-                role: effective_role.as_str(),
-                peer: peer_str,
-                method: &req.method,
-                path: &req.path,
-                cmd: Some("events"),
-                status: 403,
-                duration_ms: started.elapsed().as_millis() as u64,
-                ok: false,
-            });
+            audit(Some("events"), 403);
             write_json_opts(
                 out,
                 403,
@@ -596,17 +516,7 @@ pub(super) async fn serve_events(
             .await?;
             return Ok(StepFlow::Return);
         };
-        append_audit_event(&AuditRecord {
-            principal: &client.principal,
-            role: effective_role.as_str(),
-            peer: peer_str,
-            method: &req.method,
-            path: &req.path,
-            cmd: Some("events"),
-            status: 200,
-            duration_ms: started.elapsed().as_millis() as u64,
-            ok: true,
-        });
+        audit(Some("events"), 200);
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
         let mut events = state.events_tx.subscribe();
         tokio::spawn(async move {

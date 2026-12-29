@@ -82,7 +82,7 @@ export function loadInitialTabsState(
         runSummary: null,
         activeActivity: null,
         logs: [],
-        pendingGate: null,
+        pendingGates: [],
       }));
     if (hydrated.length === 0) return starter();
     const activeId = hydrated.some((tab) => tab.id === parsed.activeId)

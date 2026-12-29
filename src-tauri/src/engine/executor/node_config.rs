@@ -16,13 +16,38 @@ fn text_map(node: &GraphNode, key: &str, label: &str) -> Result<HashMap<String, 
     })
 }
 
+/// The arguments written in one line, separated by spaces. One with spaces goes in double quotes,
+/// whole or after an equals sign (`--root="C:\My files"`); any other quote is part of the text, so
+/// JSON can be written as it is. The Studio reads them the same way (`commandArguments.ts`).
+fn split_arguments(line: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = line.trim_start();
+    while !rest.is_empty() {
+        let word_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let quoted = rest[..word_end].find('"').and_then(|open| {
+            let name = &rest[..open];
+            let opens = name.is_empty() || name.find('=') == Some(open - 1);
+            let inside = &rest[open + 1..];
+            let close = inside.find('"').filter(|_| opens)?;
+            let after = &inside[close + 1..];
+            let ends = after.is_empty() || after.starts_with(char::is_whitespace);
+            ends.then(|| (format!("{name}{}", &inside[..close]), after))
+        });
+        let (argument, after) =
+            quoted.unwrap_or_else(|| (rest[..word_end].to_string(), &rest[word_end..]));
+        found.push(argument);
+        rest = after.trim_start();
+    }
+    found
+}
+
 /// The server a node describes. Settings that cannot be read are an error: without them it would
 /// connect with no credentials.
 pub(super) fn mcp_config_from_node(node: &GraphNode) -> Result<McpServerConfig, String> {
     let name = config_str(node, "serverName", &node.data.title);
     let command = config_str(node, "command", "");
     let args_raw = config_str(node, "args", "");
-    let args: Vec<String> = args_raw.split_whitespace().map(|s| s.to_string()).collect();
+    let args: Vec<String> = split_arguments(&args_raw);
     let url = config_str(node, "url", "").trim().to_string();
     // A server by address ignores the environment, and one by command has no headers.
     let (env, headers) = if url.is_empty() {
@@ -182,5 +207,26 @@ mod tests {
         };
         assert_eq!(url(r#"{"X": "1"}"#).unwrap().headers["X"], "1");
         assert!(url("{X: 1}").err().unwrap().starts_with("Headers"));
+    }
+}
+
+#[cfg(test)]
+mod split_arguments_tests {
+    use super::split_arguments;
+
+    /// The same cases as `tests/commandArguments.test.mjs`.
+    #[test]
+    fn quotes_keep_spaces_together_and_json_stays_as_written() {
+        let cases: [(&str, &[&str]); 6] = [
+            ("", &[]),
+            ("  -y  pkg ", &["-y", "pkg"]),
+            (r#""C:\My files" x"#, &[r"C:\My files", "x"]),
+            (r#"--root="C:\My files" x"#, &[r"--root=C:\My files", "x"]),
+            (r#"--json {"a":1}"#, &["--json", r#"{"a":1}"#]),
+            (r#""open end"#, &[r#""open"#, "end"]),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(split_arguments(line), expected, "{line}");
+        }
     }
 }

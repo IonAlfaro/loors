@@ -59,7 +59,8 @@ pub fn save_update_repo(repo: &str) -> Result<(), String> {
         repo: repo.trim().to_string(),
     })
     .map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| format!("Could not save updater.json: {e}"))
+    crate::safe_write::replace_file(&path, json.as_bytes())
+        .map_err(|e| format!("Could not save updater.json: {e}"))
 }
 
 pub fn configured_update_repo() -> Option<String> {

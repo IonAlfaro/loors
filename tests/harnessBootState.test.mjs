@@ -19,7 +19,7 @@ const fallback = {
   runSummary: null,
   activeActivity: null,
   logs: [],
-  pendingGate: null,
+  pendingGates: [],
 };
 
 function storageWith(values) {

@@ -193,6 +193,15 @@ pub(super) async fn slack_open_connection(
         .ok_or_else(|| "Slack gave no WebSocket URL".to_string())
 }
 
+/// Slack sends a ping every few seconds. After this long without a word the connection is dead,
+/// even if nobody closed it: the computer slept or changed network.
+#[cfg(not(test))]
+pub(super) const SLACK_SILENCE: Duration = Duration::from_secs(90);
+#[cfg(test)]
+pub(super) const SLACK_SILENCE: Duration = Duration::from_millis(400);
+/// A connection that lasted this long was a good one.
+const SLACK_STEADY: Duration = Duration::from_secs(30);
+
 pub(super) enum SlackSession {
     /// Slack asked for a new connection or the socket closed: reconnect right away.
     Reconnect,
@@ -213,13 +222,18 @@ pub(super) async fn run_slack_session(
 ) -> Result<SlackSession, String> {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
-    let (mut socket, _) = tokio_tungstenite::connect_async(url)
+    let connecting = tokio_tungstenite::connect_async(url);
+    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(20), connecting)
         .await
+        .map_err(|_| "Slack WebSocket timed out".to_string())?
         .map_err(|e| format!("Slack WebSocket failed: {e}"))?;
     runtime.note_poll(Ok(()));
     loop {
         let frame = tokio::select! {
             frame = socket.next() => frame,
+            _ = tokio::time::sleep(SLACK_SILENCE) => {
+                return Err("Slack stopped answering".into());
+            }
             _ = runtime.stop_notify.notified() => {
                 let _ = socket.close(None).await;
                 return Ok(SlackSession::Stopped);
@@ -291,9 +305,9 @@ pub(super) async fn run_slack_loop(
         .unwrap_or_default();
     let mut delay = Duration::from_secs(1);
     while !runtime.stop_flag.load(Ordering::SeqCst) {
+        let started = tokio::time::Instant::now();
         let session = async {
             let url = slack_open_connection(&client, &app_token).await?;
-            delay = Duration::from_secs(1);
             run_slack_session(
                 &url,
                 bot_token.as_deref(),
@@ -311,9 +325,15 @@ pub(super) async fn run_slack_loop(
             outcome = session => outcome,
             _ = runtime.stop_notify.notified() => break,
         };
+        let steady = started.elapsed() >= SLACK_STEADY;
+        if steady {
+            delay = Duration::from_secs(1);
+        }
         match outcome {
             Ok(SlackSession::Stopped) => break,
-            Ok(SlackSession::Reconnect) => continue,
+            Ok(SlackSession::Reconnect) if steady => continue,
+            // Closed as soon as it opened: asking again at once would only repeat it.
+            Ok(SlackSession::Reconnect) => {}
             Err(err) => {
                 eprintln!(
                     "[loors-slack:{}] {err}; retrying in {}s",
@@ -321,12 +341,12 @@ pub(super) async fn run_slack_loop(
                     delay.as_secs()
                 );
                 runtime.note_poll(Err(err));
-                tokio::select! {
-                    _ = tokio::time::sleep(delay) => {}
-                    _ = runtime.stop_notify.notified() => break,
-                }
-                delay = (delay * 2).min(Duration::from_secs(60));
             }
         }
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = runtime.stop_notify.notified() => break,
+        }
+        delay = (delay * 2).min(Duration::from_secs(60));
     }
 }

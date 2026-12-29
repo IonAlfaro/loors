@@ -60,25 +60,15 @@ pub fn save_custom_runtime_path(path: &str, spanish: bool) -> Result<(), String>
     }
     let cfg_path = custom_runtime_config_path();
     if let Some(parent) = cfg_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            if spanish {
-                format!("Could not create the configuration folder: {e}")
-            } else {
-                format!("Could not create configuration directory: {e}")
-            }
-        })?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create the configuration folder: {e}"))?;
     }
     let json = serde_json::to_string_pretty(&CustomRuntimeConfig {
         binary_path: trimmed.to_string(),
     })
     .map_err(|e| e.to_string())?;
-    fs::write(cfg_path, json).map_err(|e| {
-        if spanish {
-            format!("Could not save the custom runtime: {e}")
-        } else {
-            format!("Could not save custom runtime: {e}")
-        }
-    })
+    crate::safe_write::replace_file(&cfg_path, json.as_bytes())
+        .map_err(|e| format!("Could not save the custom runtime: {e}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -420,7 +410,8 @@ pub(super) fn activate_in(
         .ok_or_else(|| message("Manifest ilegible.", "Unreadable manifest."))?;
     info.binary_path = binary_path.to_string_lossy().to_string();
     let raw = serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?;
-    fs::write(active.join("manifest.json"), raw).map_err(|e| e.to_string())?;
+    crate::safe_write::replace_file(&active.join("manifest.json"), raw.as_bytes())
+        .map_err(|e| e.to_string())?;
     Ok(info)
 }
 

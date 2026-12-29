@@ -50,11 +50,11 @@ pub(super) async fn database_node_logs_the_human_gate_decision() {
                 edge("e3", "log", "ok", "out"),
             ],
         };
-    let slot: GateSlot = Arc::new(Mutex::new(None));
+    let slot = OpenGates::default();
     let resolver_slot = slot.clone();
     let resolver = tokio::spawn(async move {
         loop {
-            let pending = resolver_slot.lock().unwrap().take();
+            let pending = resolver_slot.lock().unwrap().drain().next();
             if let Some((request_id, tx)) = pending {
                 let _ = tx.send(HumanDecision {
                     request_id,
@@ -287,7 +287,7 @@ pub(super) async fn resume_from_node_reuses_last_run_snapshot_without_rerunning_
         make_graph(gen_cmd),
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
         0,
@@ -316,7 +316,7 @@ pub(super) async fn resume_from_node_reuses_last_run_snapshot_without_rerunning_
         make_graph("exit 1"),
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         emitter,
         0,
@@ -417,7 +417,7 @@ pub(super) async fn global_run_budget_timeout_stops_loop_as_exhausted() {
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         emitter,
     )
@@ -545,7 +545,7 @@ pub(super) async fn compare_documents_node_publishes_redline_output() {
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         emitter,
     )

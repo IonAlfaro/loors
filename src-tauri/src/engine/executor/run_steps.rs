@@ -136,11 +136,14 @@ pub(super) fn open_run_checkpoint(
     }
 }
 
-/// Runs a node step, ending it as exhausted if the run's deadline passes first.
+/// Runs a node step, ending it as exhausted if the run's deadline passes first. The gates it left
+/// waiting are closed; those of other branches, which share `open_gates`, stay open.
 pub(super) async fn within_run_deadline(
     step: impl std::future::Future<Output = NodeStepOutcome>,
     run_deadline: Option<tokio::time::Instant>,
-    gate_slot: &GateSlot,
+    open_gates: &OpenGates,
+    run_id: &str,
+    emit: &EventEmitter,
 ) -> NodeStepOutcome {
     let Some(run_deadline) = run_deadline else {
         return step.await;
@@ -148,8 +151,23 @@ pub(super) async fn within_run_deadline(
     match tokio::time::timeout_at(run_deadline, step).await {
         Ok(result) => result,
         Err(_) => {
-            if let Ok(mut gate) = gate_slot.lock() {
-                gate.take();
+            // The step is gone, and with it the receiving end of its gates.
+            let mut abandoned = Vec::new();
+            if let Ok(mut open) = open_gates.lock() {
+                open.retain(|request_id, answer| {
+                    if answer.is_closed() {
+                        abandoned.push(request_id.clone());
+                    }
+                    !answer.is_closed()
+                });
+            }
+            for request_id in abandoned {
+                // Otherwise the history would keep offering it for as long as the parent run goes on.
+                crate::runstore::gate_close(&request_id, "expired");
+                emit(EngineEvent::HumanGateResolved {
+                    request_id,
+                    run_id: run_id.to_string(),
+                });
             }
             NodeStepOutcome::Finish(
                 RunOutcomeKind::Exhausted,

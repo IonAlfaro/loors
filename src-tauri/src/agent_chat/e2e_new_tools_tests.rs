@@ -153,6 +153,11 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
             .as_ref()
             .map(|(id, _)| id.clone())
             .unwrap_or_default();
+        // A client that lost the event can still find out what is being asked.
+        let awaiting = state_bg.awaiting.lock().unwrap().clone();
+        assert!(
+            matches!(awaiting, Some(AgentChatEvent::QuestionRequested { request_id: ref id, .. }) if *id == request_id)
+        );
         let _ = state_bg.resolve_question(QuestionDecision {
             request_id,
             answers: vec!["Option B".to_string()],
@@ -182,6 +187,7 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
     )
     .await;
     assert!(out4.contains("Option B"), "Expected Option B in: {out4}");
+    assert!(state.awaiting.lock().unwrap().is_none());
 
     // Verify emitted UI events
     let evs = events.lock().unwrap();

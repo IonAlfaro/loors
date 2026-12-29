@@ -294,13 +294,8 @@ fn write_connections(list: &[Connection]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    let raw = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
+    crate::safe_write::replace_file(&path, &raw).map_err(|e| e.to_string())
 }
 
 pub fn save_connection(connection: Connection) -> Result<Connection, String> {

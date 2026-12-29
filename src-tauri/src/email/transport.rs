@@ -359,18 +359,7 @@ pub(super) async fn imap_login<S: AsyncRead + AsyncWrite + Unpin>(
     Err("IMAP XOAUTH2 did not complete".into())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn fetch_imap_messages(
-    cfg: &ImapConfig,
-    mailbox: &str,
-    search_query: &str,
-    max_messages: usize,
-    mark_seen: bool,
-    attachment_dir: &Path,
-    workspace_root: &Path,
-    poll_cursor: Option<&mut u32>,
-    accept: impl Fn(&str, &str) -> bool,
-) -> Result<Vec<InboundEmail>, String> {
+fn check_imap_config(cfg: &ImapConfig) -> Result<(), String> {
     if cfg.host.trim().is_empty()
         || cfg.username.trim().is_empty()
         || (cfg.password.is_empty() && cfg.connection.is_empty())
@@ -383,31 +372,62 @@ pub async fn fetch_imap_messages(
     if !cfg.tls && !is_loopback_host(&cfg.host) {
         return Err("Remote IMAP connections must use TLS".into());
     }
+    Ok(())
+}
+
+/// Connects, reads the greeting and signs in, with the tag `A0001`.
+async fn open_imap(cfg: &ImapConfig) -> Result<BufReader<Box<dyn AsyncStream>>, String> {
+    let stream = connect_tcp_or_tls(&cfg.host, cfg.port, cfg.tls).await?;
+    let mut reader = BufReader::new(stream);
+    let (greeting, _) = read_imap_line_with_literals(&mut reader).await?;
+    let greeting = greeting.trim();
+    let signed_in = greeting.starts_with("* PREAUTH");
+    if !signed_in && !greeting.starts_with("* OK") {
+        return Err(format!("Unexpected IMAP greeting: {greeting}"));
+    }
+    if !signed_in {
+        imap_login(&mut reader, "A0001", cfg).await?;
+    }
+    Ok(reader)
+}
+
+/// One part of a message (`HEADER`, or all of it when empty), without marking it as read.
+async fn fetch_imap_part<S: AsyncRead + AsyncWrite + Unpin>(
+    reader: &mut BufReader<S>,
+    tag: &str,
+    uid: u32,
+    part: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let command = format!("UID FETCH {uid} (BODY.PEEK[{part}])");
+    send_imap_command(reader.get_mut(), tag, &command).await?;
+    let (_, literals) = read_imap_tagged_response(reader, tag).await?;
+    Ok(literals.into_iter().next())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_imap_messages(
+    cfg: &ImapConfig,
+    mailbox: &str,
+    search_query: &str,
+    max_messages: usize,
+    mark_seen: bool,
+    attachment_dir: &Path,
+    workspace_root: &Path,
+    poll_cursor: Option<&mut u32>,
+    accept: impl Fn(&str, &str) -> bool,
+) -> Result<Vec<InboundEmail>, String> {
+    check_imap_config(cfg)?;
     validate_no_crlf(mailbox, "IMAP mailbox")?;
     validate_no_crlf(search_query, "IMAP search query")?;
 
-    let stream = connect_tcp_or_tls(&cfg.host, cfg.port, cfg.tls).await?;
-    let mut reader = BufReader::new(stream);
-
-    // Server greeting
-    let (greeting, _) = read_imap_line_with_literals(&mut reader).await?;
-    if !greeting.trim_start().starts_with("* OK") && !greeting.trim_start().starts_with("* PREAUTH")
-    {
-        return Err(format!("Unexpected IMAP greeting: {}", greeting.trim()));
-    }
-
-    let mut seq = 1u32;
+    let mut reader = open_imap(cfg).await?;
+    // The first one was for signing in.
+    let mut seq = 2u32;
     let mut next_tag = || {
         let t = format!("A{seq:04}");
         seq += 1;
         t
     };
-
-    // LOGIN
-    if !greeting.trim_start().starts_with("* PREAUTH") {
-        let tag = next_tag();
-        imap_login(&mut reader, &tag, cfg).await?;
-    }
 
     // SELECT mailbox
     let mb = if mailbox.trim().is_empty() {
@@ -456,19 +476,45 @@ pub async fn fetch_imap_messages(
         uids = uids[uids.len() - limit..].to_vec();
     }
 
-    let fetch_item = if mark_seen { "BODY[]" } else { "BODY.PEEK[]" };
     let last_uid = uids.last().copied();
     let mut results = Vec::new();
     for uid in uids {
-        let tag = next_tag();
-        send_imap_command(
-            reader.get_mut(),
-            &tag,
-            &format!("UID FETCH {uid} ({fetch_item})"),
-        )
-        .await?;
-        let (_, literals) = read_imap_tagged_response(&mut reader, &tag).await?;
-        if let Some(raw_bytes) = literals.into_iter().next() {
+        // Read without marking: only what is accepted is marked as read, further down.
+        let (header_tag, tag) = (next_tag(), next_tag());
+        let fetched = async {
+            // A poll finds the same refused messages every time: their headers are enough to
+            // leave them out. Without a Message-ID the whole message is needed to recognise it.
+            if poll_cursor.is_some() {
+                let head = fetch_imap_part(&mut reader, &header_tag, uid, "HEADER").await?;
+                let headers = parse_headers(split_headers_and_body(&head.unwrap_or_default()).0);
+                let from = headers.get("from").map(|s| decode_rfc2047(s));
+                let id = headers.get("message-id").map(|s| s.trim());
+                if let Some(id) = id.filter(|id| !id.is_empty()) {
+                    if !accept(&from.unwrap_or_default(), id) {
+                        return Ok(None);
+                    }
+                }
+            }
+            fetch_imap_part(&mut reader, &tag, uid, "").await
+        }
+        .await;
+        let message = match fetched {
+            Ok(message) => message,
+            Err(reason) => {
+                // One message that cannot be read (too large, for example) must not hold back
+                // the others: the next poll goes on after it. The connection is no longer usable.
+                let Some(cursor) = poll_cursor else {
+                    return Err(reason);
+                };
+                *cursor = uid;
+                if results.is_empty() {
+                    return Err(format!("message {uid} could not be read: {reason}"));
+                }
+                eprintln!("[email] message {uid} could not be read: {reason}");
+                return Ok(results);
+            }
+        };
+        if let Some(raw_bytes) = message {
             let msg_dir = attachment_dir.join(format!("uid_{uid}"));
             let headers = parse_headers(split_headers_and_body(&raw_bytes).0);
             let from = headers
@@ -481,6 +527,18 @@ pub async fn fetch_imap_messages(
             let mut parsed = parse_rfc5322_email(&raw_bytes, &msg_dir, workspace_root)?;
             parsed.uid = Some(uid);
             results.push(parsed);
+            if mark_seen {
+                let tag = next_tag();
+                let command = format!("UID STORE {uid} +FLAGS.SILENT (\\Seen)");
+                let marked = async {
+                    send_imap_command(reader.get_mut(), &tag, &command).await?;
+                    read_imap_tagged_response(&mut reader, &tag).await
+                }
+                .await;
+                if let Err(reason) = marked {
+                    eprintln!("[email] message {uid} could not be marked as read: {reason}");
+                }
+            }
         }
     }
 
@@ -499,18 +557,7 @@ pub async fn append_imap_draft(
     drafts_mailbox: &str,
     raw_rfc5322: &[u8],
 ) -> Result<(), String> {
-    if cfg.host.trim().is_empty()
-        || cfg.username.trim().is_empty()
-        || (cfg.password.is_empty() && cfg.connection.is_empty())
-    {
-        return Err(
-            "IMAP configuration requires host, username, and a password or an OAuth connection"
-                .into(),
-        );
-    }
-    if !cfg.tls && !is_loopback_host(&cfg.host) {
-        return Err("Remote IMAP connections must use TLS".into());
-    }
+    check_imap_config(cfg)?;
     let mb = if drafts_mailbox.trim().is_empty() {
         "Drafts"
     } else {
@@ -518,19 +565,7 @@ pub async fn append_imap_draft(
     };
     validate_no_crlf(mb, "Drafts mailbox")?;
 
-    let stream = connect_tcp_or_tls(&cfg.host, cfg.port, cfg.tls).await?;
-    let mut reader = BufReader::new(stream);
-
-    let (greeting, _) = read_imap_line_with_literals(&mut reader).await?;
-    if !greeting.trim_start().starts_with("* OK") && !greeting.trim_start().starts_with("* PREAUTH")
-    {
-        return Err(format!("Unexpected IMAP greeting: {}", greeting.trim()));
-    }
-
-    if !greeting.trim_start().starts_with("* PREAUTH") {
-        imap_login(&mut reader, "A0001", cfg).await?;
-    }
-
+    let mut reader = open_imap(cfg).await?;
     let append_cmd = format!(
         "APPEND {} (\\Draft) {{{}}}",
         imap_quote(mb)?,

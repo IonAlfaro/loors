@@ -3,7 +3,7 @@
 //! lives in separate property tables (styles, bullets, fonts) is not.
 
 use super::docx::hyperlink_target;
-use super::xlsx::{format_serial, trim_float, CellKind};
+use super::xlsx::{format_serial, trim_float, without_empty_columns, CellKind};
 use super::*;
 use std::io::Read;
 
@@ -111,22 +111,7 @@ pub(crate) fn xls_to_markdown(path: &Path) -> Result<String, String> {
             out.push_str("(empty)\n\n");
             continue;
         }
-        let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-        let keep: Vec<usize> = (0..width)
-            .filter(|&c| {
-                rows.iter()
-                    .any(|r| r.get(c).is_some_and(|v| !v.trim().is_empty()))
-            })
-            .collect();
-        let rows: Vec<Vec<String>> = rows
-            .into_iter()
-            .map(|r| {
-                keep.iter()
-                    .map(|&c| r.get(c).cloned().unwrap_or_default())
-                    .collect()
-            })
-            .collect();
-        out.push_str(&md_table(rows));
+        out.push_str(&md_table(without_empty_columns(rows)));
         out.push_str("\n\n");
         if out.len() > MAX_OUTPUT_BYTES {
             return Err("Spreadsheet output exceeds limit".into());

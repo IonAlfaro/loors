@@ -103,7 +103,9 @@ pub(super) async fn run_telegram_loop(
         }
 
         let mut offset_changed = false;
+        let mut held_back = false;
         for u in &updates {
+            let before = offset;
             if let Some(uid) = u.get("update_id").and_then(Value::as_i64) {
                 if uid + 1 > offset {
                     offset = uid + 1;
@@ -118,8 +120,10 @@ pub(super) async fn run_telegram_loop(
                 .and_then(Value::as_i64)
                 .map(|i| i.to_string())
                 .unwrap_or_default();
+            // A photo, a video or a file carries its text as a caption.
             let text = msg
                 .get("text")
+                .or_else(|| msg.get("caption"))
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim()
@@ -187,12 +191,29 @@ pub(super) async fn run_telegram_loop(
                 }
             }
 
-            let _ = dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit);
+            if let Err(err) =
+                dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit)
+            {
+                // Telegram forgets what is behind the offset: this message is asked for again.
+                eprintln!(
+                    "[trigger:{}] message left for the next poll: {err}",
+                    runtime.id
+                );
+                offset = before;
+                held_back = true;
+                break;
+            }
         }
 
         if offset_changed {
             cp.telegram_offset = offset;
             save_checkpoint(&runtime.id, &cp);
+        }
+        if held_back {
+            tokio::select! {
+                _ = tokio::time::sleep(FIRST_WAIT) => {}
+                _ = runtime.stop_notify.notified() => break,
+            }
         }
     }
 }

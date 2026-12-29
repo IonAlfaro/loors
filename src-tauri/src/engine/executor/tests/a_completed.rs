@@ -35,7 +35,7 @@ pub(super) async fn without_a_store_the_engine_writes_nothing_and_still_runs() {
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         emitter,
     )
@@ -257,7 +257,7 @@ pub(super) async fn e2e_webkit_qwen36_real_run() {
         graph,
         RuntimeBackendKind::Vulkan,
         llama.clone(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         emitter,
     )
@@ -497,7 +497,7 @@ pub(super) async fn e2e_audit_qwen38_27b_full() {
         graph,
         RuntimeBackendKind::Vulkan,
         llama.clone(),
-        Arc::new(Mutex::new(None)),
+        Arc::default(),
         Arc::new(AtomicBool::new(false)),
         emitter,
     )

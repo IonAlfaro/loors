@@ -74,7 +74,7 @@ describe("HumanGateModal", () => {
   beforeEach(() => {
     invoke.mockReset();
     invoke.mockResolvedValue(undefined);
-    setStore({ locale: "en", pendingGate: null, activeHarnessTabId: "tab-1" });
+    setStore({ locale: "en", pendingGates: [], activeHarnessTabId: "tab-1" });
   });
 
   it("renders nothing when no gate is pending", () => {
@@ -83,10 +83,10 @@ describe("HumanGateModal", () => {
   });
 
   it("shows the gate, approves it with the pre-filled form and clears the gate", async () => {
-    setStore({ pendingGate: gate({
+    setStore({ pendingGates: [gate({
       formSchema: { properties: { reason: { type: "string", title: "Reason" } } },
       formInitial: { reason: "ship it" },
-    }) });
+    })] });
     render(<HumanGateModal />);
     expect(screen.getByText("Release gate · Iteration #3")).toBeTruthy();
     expect(screen.getByText("(No content or Git changes to preview)")).toBeTruthy();
@@ -95,26 +95,41 @@ describe("HumanGateModal", () => {
       tabId: "tab-1",
       decision: { request_id: "req-1", approved: true, feedback: null, data: { reason: "ship it" } },
     });
-    expect(useGraphStore.getState().pendingGate).toBeNull();
+    expect(useGraphStore.getState().pendingGates).toEqual([]);
   });
 
   it("closes when the gate is answered through another channel", () => {
-    setStore({ pendingGate: gate() });
+    setStore({ pendingGates: [gate()] });
     render(<HumanGateModal />);
     act(() => useGraphStore.getState().applyEngineEvent({ type: "human_gate_resolved", request_id: "req-1", run_id: "run-1" }));
     expect(screen.queryByText("Please review")).toBeNull();
   });
 
   it("leaves open a gate that arrived while the previous one was being answered", async () => {
-    invoke.mockImplementationOnce(async () => setStore({ pendingGate: gate({ requestId: "req-2" }) }));
-    setStore({ pendingGate: gate() });
+    invoke.mockImplementationOnce(async () => setStore({ pendingGates: [gate({ requestId: "req-2" })] }));
+    setStore({ pendingGates: [gate()] });
     render(<HumanGateModal />);
     await userEvent.click(screen.getByRole("button", { name: /Approve and continue/ }));
-    expect(useGraphStore.getState().pendingGate?.requestId).toBe("req-2");
+    expect(useGraphStore.getState().pendingGates.map((g) => g.requestId)).toEqual(["req-2"]);
+  });
+
+  it("asks for two approvals one after the other, each with its own feedback", async () => {
+    setStore({ pendingGates: [gate(), gate({ requestId: "req-2", nodeTitle: "Second gate" })] });
+    render(<HumanGateModal />);
+    expect(screen.getByText(/Approvals waiting: 2/)).toBeTruthy();
+    await userEvent.type(screen.getByRole("textbox"), "only for the first");
+    await userEvent.click(screen.getByRole("button", { name: /Reject and retry/ }));
+    expect(screen.getByText("Second gate · Iteration #3")).toBeTruthy();
+    expect(screen.queryByText(/Approvals waiting/)).toBeNull();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: /Approve and continue/ }));
+    expect(invoke.mock.calls.map(([, args]) => [args.decision.request_id, args.decision.approved]))
+      .toEqual([["req-1", false], ["req-2", true]]);
+    expect(useGraphStore.getState().pendingGates).toEqual([]);
   });
 
   it("rejects with trimmed feedback and sends no form data", async () => {
-    setStore({ pendingGate: gate() });
+    setStore({ pendingGates: [gate()] });
     render(<HumanGateModal />);
     await userEvent.type(screen.getByRole("textbox"), "  cover empty arrays ");
     await userEvent.click(screen.getByRole("button", { name: /Reject and retry/ }));
@@ -126,23 +141,23 @@ describe("HumanGateModal", () => {
 
   it("keeps the gate open and shows the server's reason when the decision is refused", async () => {
     invoke.mockRejectedValueOnce(new Error("Four eyes: you started this run"));
-    setStore({ pendingGate: gate({ fourEyes: true }) });
+    setStore({ pendingGates: [gate({ fourEyes: true })] });
     render(<HumanGateModal />);
     await userEvent.click(screen.getByRole("button", { name: /Approve and continue/ }));
     expect(await screen.findByText("Four eyes: you started this run")).toBeTruthy();
-    expect(useGraphStore.getState().pendingGate).not.toBeNull();
+    expect(useGraphStore.getState().pendingGates).toHaveLength(1);
     expect(screen.getByText(/the person who started this run cannot decide it/)).toBeTruthy();
   });
 
   it("stops the workflow from the gate", async () => {
-    setStore({ pendingGate: gate() });
+    setStore({ pendingGates: [gate()] });
     render(<HumanGateModal />);
     await userEvent.click(screen.getByRole("button", { name: "Stop workflow" }));
     expect(invoke).toHaveBeenCalledWith("stop_workflow", { tabId: "tab-1" });
   });
 
   it("warns when the gate has been escalated", () => {
-    setStore({ pendingGate: gate({ slaStage: "escalated" }) });
+    setStore({ pendingGates: [gate({ slaStage: "escalated" })] });
     render(<HumanGateModal />);
     expect(screen.getByText(/has been escalated/)).toBeTruthy();
   });

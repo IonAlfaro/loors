@@ -115,11 +115,11 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
       });
       setGgufFiles(files);
     } catch (err) {
-      setError(typeof err === "string" ? err : "Error listando archivos GGUF.");
+      setError(typeof err === "string" ? err : tr(locale, "Could not list the GGUF files."));
     } finally {
       setLoadingFiles(false);
     }
-  }, []);
+  }, [locale]);
 
   const runSearch = useCallback(
     async (searchText: string, sortMode?: HfSortMode) => {
@@ -345,6 +345,16 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
     setExpandedProviderId(id);
   };
 
+  /** Saves the list. If the stored one never loaded, its providers are added so they are not lost. */
+  const storeProviders = async (providers: CloudProviderConfig[]) => {
+    let all = providers;
+    if (savedCloudProviders.length === 0) {
+      const stored = await invoke<CloudProviderConfig[]>("get_cloud_providers");
+      all = [...stored.filter((p) => !providers.some((own) => own.id === p.id)), ...providers];
+    }
+    await invoke("save_cloud_providers", { providers: all });
+  };
+
   const handleFetchProviderModels = async (index: number) => {
     const prov = cloudProviders[index];
     if (!prov) return;
@@ -361,10 +371,10 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
       const updated = cloudProviders.map((p, idx) =>
         idx === index ? { ...p, models, enabled: true } : p
       );
-      await invoke("save_cloud_providers", { providers: updated });
+      await storeProviders(updated);
       await refreshCloudProviders();
       window.dispatchEvent(new CustomEvent("loors:providers-changed"));
-      onNotice(`${prov.name}: ${models.length} modelos cargados`);
+      onNotice(tr(locale, "{name}: {count} models loaded", { name: prov.name, count: models.length }));
     } catch (err) {
       setProviderErrors((prev) => ({
         ...prev,
@@ -411,11 +421,11 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
     setSavingCloud(true);
     setError(null);
     try {
-      await invoke("save_cloud_providers", { providers: cloudProviders });
+      await storeProviders(cloudProviders);
       await refreshCloudProviders();
       window.dispatchEvent(new CustomEvent("loors:providers-changed"));
       if (!silent) {
-        onNotice("Proveedores Cloud / API guardados");
+        onNotice(tr(locale, "Cloud / API providers saved"));
       }
     } catch (err) {
       setError(typeof err === "string" ? err : String(err));
@@ -429,7 +439,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
       p.id === provider.id ? { ...p, enabled: true } : p
     );
     try {
-      await invoke("save_cloud_providers", { providers: updated });
+      await storeProviders(updated);
       await refreshCloudProviders();
       window.dispatchEvent(new CustomEvent("loors:providers-changed"));
       selectModel(`cloud::${provider.id}::${modelId}`);

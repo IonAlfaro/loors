@@ -164,7 +164,7 @@ export interface GraphStoreState {
   swarmLatestRunByTab: SwarmLatestRunByTab;
   logs: RunLogEntry[];
   consoleOpen: boolean;
-  pendingGate: HumanGatePrompt | null;
+  pendingGates: HumanGatePrompt[];
   customNodes: CustomNodeDef[];
   appMode: AppMode;
   locale: Locale;
@@ -268,7 +268,7 @@ const FALLBACK_TAB: HarnessTabState = {
   runSummary: null,
   activeActivity: null,
   logs: [],
-  pendingGate: null,
+  pendingGates: [],
 };
 const BOOT_TABS = loadInitialTabsState(FALLBACK_TAB);
 /** Restored drafts that were dropped for being malformed; the UI reports them once. */
@@ -331,7 +331,7 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   logs: [],
   consoleOpen: false,
   savedWorkflowNames: [],
-  pendingGate: null,
+  pendingGates: [],
   architectSeedPrompt: null,
   architectSeedAutoSend: false,
   agentRunning: false,

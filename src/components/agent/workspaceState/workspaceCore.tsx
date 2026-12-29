@@ -6,7 +6,7 @@ import { useI18n } from "../../../i18n";
 import { type QueuedMessageItem } from "../../ChatActivity";
 import { type AgentArtifactPreview, type AgentChatEvent, type AgentSession, type AgentSessionSummary, type AgentTodoItem, type PendingAgentQuestion, type BrowserFrameEvent, type CloudProviderConfig, type LocalModelFile, type ModelTuningProfile, type RuntimeDownloadEvent, type SkillSummary } from "../../../types/graph";
 import { loadAgentAuxMap, makeSessionId, normWs, loadStoredProjects, saveStoredProjects } from "../agentHelpers";
-import { type PermissionRequest } from "../useAgentEventStream";
+import { type PermissionRequest, type AttachTurn } from "../useAgentEventStream";
 import { useModelShortlist, usePanelWidths } from "../useAgentWorkspaceLayout";
 import { tr } from "../../../translations/translate.ts";
 
@@ -166,6 +166,7 @@ export function useAgentWorkspaceCore() {
   const diffRequestId = useRef(0);
   const previewRequestId = useRef(0);
   const activeTurnIds = useRef(new Map<string, string>());
+  const attachTurn = useRef<AttachTurn>(async () => null);
   const pinRequestId = useRef(0);
   const refreshWorkspaceDiff = async (id: string, workspace: string) => {
     const request = ++diffRequestId.current;
@@ -480,6 +481,7 @@ export function useAgentWorkspaceCore() {
     diffRequestId,
     previewRequestId,
     activeTurnIds,
+    attachTurn,
     pinRequestId,
     refreshWorkspaceDiff,
     turnOutcomes,
