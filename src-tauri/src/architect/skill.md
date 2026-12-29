@@ -64,9 +64,9 @@ Supported in the text settings of most nodes (`agent.systemPrompt`, `shell.comma
 ## 5. Native tools valid for `agent.tools`
 - **Files**: `list_files`, `find_files`, `read_file`, `compare_documents`, `edit_file`, `write_file`, `delete_file`
 - **Search and AST**: `grep_search`, `code_symbols`
-- **Execution and Git**: `run_cmd`, `git_diff`, `git_log`
+- **Execution and Git**: `run_cmd`, `run_bg_cmd` (servers and watchers; they end with the step), `git_diff`, `git_log`
 - **Security / reversing / testing**: `binary_inspect` (PE/ELF/Mach-O, entropy, strings, disasm, Ghidra headless), `debug_crash` (ASan/UBSan), `differential_test`
-- **Web and browser**: `web_search`, `fetch_url`, `browser_action` (live CDP)
+- **Web and browser**: `web_search`, `fetch_url`, `browser_action` (live CDP; it opens public pages and files of the workspace, and pages of this computer such as `localhost:3000` only when the agent's config has `allowLocalPages: true`: set it only in agents that try out a program they build here)
 - **Data and containers**: `sql_query`, `docker_exec`
 - **Research**: `research_record`, `research_recall` (the shared research notebook)
 - **Computation**: `python_exec` (Python in a session that keeps its variables; Docker, no network; shares sessions with `kernel` nodes)

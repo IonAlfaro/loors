@@ -52,7 +52,7 @@ export function agent(
   title: string,
   column: number,
   row: number,
-  config: { systemPrompt: string; tools: string[]; promptTemplate?: string; reasoningEffort?: string },
+  config: { systemPrompt: string; tools: string[]; promptTemplate?: string; reasoningEffort?: string; allowLocalPages?: boolean },
 ): LoorsFlowNode {
   return node(id, "agent", title, column, row, { maxSteps: 0, retries: AGENT_RETRIES, ...config });
 }

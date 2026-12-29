@@ -12,6 +12,84 @@ pub(super) struct AgentToolbox {
     knowledge_top_k: usize,
     knowledge_ws: String,
     knowledge_embedding_model: String,
+    /// The browser may open pages served by this computer (`allowLocalPages`).
+    local_pages: bool,
+    /// Owner of the background commands of this step, which end with it.
+    background_owner: String,
+}
+
+/// The step is over, whatever the way: what it left running ends too.
+impl Drop for AgentToolbox {
+    fn drop(&mut self) {
+        let _ = crate::tools::cancel_session_bg_tasks(&self.background_owner);
+    }
+}
+
+/// Turning on `run_bg_cmd` also gives the agent the tools to look at what it started and stop it.
+fn background_tool_definitions() -> Vec<serde_json::Value> {
+    let tool = |name: &str, description: &str, properties: serde_json::Value, required: &[&str]| {
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": { "type": "object", "properties": properties, "required": required }
+            }
+        })
+    };
+    vec![
+        tool(
+            "run_bg_cmd",
+            "Starts a command that keeps running, such as a server or a watcher, without waiting for it, and returns a task_id. Everything started this way is stopped when this step ends.",
+            serde_json::json!({ "command": { "type": "string", "description": "Command to run in the background, from the workspace root" } }),
+            &["command"],
+        ),
+        tool(
+            "bg_task_status",
+            "Shows whether a background command is still running and its last output lines.",
+            serde_json::json!({
+                "task_id": { "type": "string", "description": "The task_id returned by run_bg_cmd. Omit it to list all of them." },
+                "tail_lines": { "type": "integer", "description": "How many recent lines to return (default 40)" }
+            }),
+            &[],
+        ),
+        tool(
+            "kill_bg_task",
+            "Stops a background command started with run_bg_cmd.",
+            serde_json::json!({ "task_id": { "type": "string", "description": "The task_id to stop" } }),
+            &["task_id"],
+        ),
+    ]
+}
+
+fn call_background_tool(
+    owner: &str,
+    workspace: &str,
+    name: &str,
+    args: &serde_json::Value,
+) -> Option<ToolResult> {
+    let text = |key: &str| args.get(key).and_then(|v| v.as_str());
+    Some(match name {
+        "run_bg_cmd" => {
+            match crate::tools::start_bg_task(owner, workspace, text("command").unwrap_or("")) {
+                // In a workflow nobody announces the end of the command.
+                Ok(message) => ToolResult::success(message.replace(
+                    " You will be told when it exits, so do not poll or sleep waiting for it.",
+                    "",
+                )),
+                Err(error) => ToolResult::failed(error),
+            }
+        }
+        "bg_task_status" => {
+            let lines = args
+                .get("tail_lines")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(40);
+            crate::tools::get_bg_task_status(owner, text("task_id"), lines as usize)
+        }
+        "kill_bg_task" => crate::tools::kill_bg_task(owner, text("task_id").unwrap_or("")),
+        _ => return None,
+    })
 }
 
 impl AgentToolbox {
@@ -86,6 +164,9 @@ impl AgentToolbox {
         let mut mcp_sessions: Vec<McpSession> = Vec::new();
         let mut mcp_routes: HashMap<String, (usize, String)> = HashMap::new();
         let mut tool_defs = tool_definitions(enabled_tools);
+        if enabled_tools.iter().any(|tool| tool == "run_bg_cmd") {
+            tool_defs.extend(background_tool_definitions());
+        }
 
         if !on_demand_skills.is_empty() {
             tool_defs.push(serde_json::json!({
@@ -235,6 +316,8 @@ impl AgentToolbox {
             knowledge_top_k,
             knowledge_ws,
             knowledge_embedding_model,
+            local_pages: config_bool(node, "allowLocalPages", false),
+            background_owner: format!("step-{}", crate::headless::generate_random_token()),
         }
     }
 
@@ -307,9 +390,16 @@ impl AgentToolbox {
                 Ok(out) => ToolResult::success(out),
                 Err(err) => ToolResult::failed(format!("Error MCP: {err}")),
             }
+        } else if let Some(result) =
+            call_background_tool(&self.background_owner, node_ws, name, &parsed_args)
+        {
+            result
         } else {
-            let out =
-                execute_tool_result_cancellable(node_ws, name, &parsed_args, Some(cancel)).await;
+            let out = crate::tools::with_local_pages(
+                self.local_pages,
+                execute_tool_result_cancellable(node_ws, name, &parsed_args, Some(cancel)),
+            )
+            .await;
             if name == "browser_action" && has_mmproj && out.status == ToolStatus::Success {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out.output) {
                     if let Some(shot) = v.get("screenshot").and_then(|s| s.as_str()) {
@@ -321,5 +411,54 @@ impl AgentToolbox {
             }
             out
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::{list_bg_tasks, ToolStatus};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn background_commands_run_are_seen_and_end_with_the_step() {
+        let owner = "step-test";
+        let folder = tempfile::tempdir().unwrap();
+        let workspace = folder.path().to_str().unwrap();
+        let call = |name: &str, args| call_background_tool(owner, workspace, name, &args);
+        assert!(call("run_cmd", json!({})).is_none());
+        let command = if cfg!(windows) {
+            "Write-Output ready; Start-Sleep -Seconds 60"
+        } else {
+            "echo ready; sleep 60"
+        };
+        let started = call("run_bg_cmd", json!({ "command": command })).unwrap();
+        assert_eq!(started.status, ToolStatus::Success);
+        assert!(!started.output.contains("You will be told"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let id = list_bg_tasks(owner)[0].id.clone();
+        while !call("bg_task_status", json!({ "task_id": id }))
+            .unwrap()
+            .output
+            .contains("ready")
+        {
+            assert!(std::time::Instant::now() < deadline, "no output");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(list_bg_tasks(owner)[0].running);
+        drop(AgentToolbox {
+            on_demand_skills: HashMap::new(),
+            mcp_sessions: Vec::new(),
+            mcp_routes: HashMap::new(),
+            tool_defs: background_tool_definitions(),
+            knowledge_index: None,
+            knowledge_max_chars: 0,
+            knowledge_top_k: 0,
+            knowledge_ws: String::new(),
+            knowledge_embedding_model: String::new(),
+            local_pages: false,
+            background_owner: owner.into(),
+        });
+        assert!(list_bg_tasks(owner).is_empty());
     }
 }

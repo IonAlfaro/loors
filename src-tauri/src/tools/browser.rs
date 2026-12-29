@@ -41,6 +41,7 @@ use self::watcher::*;
 
 mod interact;
 pub use interact::browser_interact;
+pub(crate) use tabs::with_local_pages;
 mod drive;
 use drive::drive_cdp_action;
 

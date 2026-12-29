@@ -198,6 +198,26 @@ pub(super) async fn ensure_session_tab(
 pub(super) static ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+tokio::task_local! {
+    static LOCAL_PAGES: bool;
+}
+
+/// Runs `work` with the browser allowed, or not, to open pages served by this computer. Whoever
+/// calls the tool decides it; nothing in the arguments the model writes can turn it on.
+pub(crate) async fn with_local_pages<F: std::future::Future>(allowed: bool, work: F) -> F::Output {
+    LOCAL_PAGES.scope(allowed, work).await
+}
+
+/// Only this computer: never another machine of the local network.
+fn is_this_computer(host: &str) -> bool {
+    let host = host.trim_matches(&['[', ']'][..]).trim_end_matches('.');
+    host.eq_ignore_ascii_case("localhost")
+        || host.to_ascii_lowercase().ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 pub(super) async fn validate_agent_navigation(raw: &str) -> Result<(), String> {
     if raw == "about:blank" {
         return Ok(());
@@ -217,6 +237,14 @@ pub(super) async fn validate_agent_navigation(raw: &str) -> Result<(), String> {
         return Err("Agent navigation requires HTTP(S) without embedded credentials".into());
     }
     let host = url.host_str().ok_or("Missing browser host")?;
+    if is_this_computer(host) {
+        let never = std::env::var("LOORS_HTTP_BLOCK_PRIVATE")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        if !never && LOCAL_PAGES.try_with(|allowed| *allowed).unwrap_or(false) {
+            return Ok(());
+        }
+        return Err("Pages served by this computer (localhost) are blocked for this agent. In a workflow, the Agent step can allow them; a file of the workspace opens by its path".into());
+    }
     let port = url.port_or_known_default().ok_or("Missing browser port")?;
     if !matches!(port, 80 | 443) {
         return Err("Agent navigation requires port 80 or 443".into());

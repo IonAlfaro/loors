@@ -86,6 +86,15 @@ test("software builder: only checked work is delivered, and unfinished work is n
   }
 });
 
+test("only the software builder's agents that try out the product may open local pages", () => {
+  const allowed = (id) => find(id).nodes.filter((n) => n.data.config.allowLocalPages).map((n) => n.id).sort();
+  assert.deepEqual(allowed("software-builder"), ["accept", "build", "critic", "repair"]);
+  assert.deepEqual(allowed("novelist"), []);
+  for (const { data } of find("software-builder").nodes) {
+    if (data.config.allowLocalPages) assert.ok(data.config.tools.includes("run_bg_cmd") && data.config.tools.includes("browser_action"));
+  }
+});
+
 test("novelist: a missing style guide is put in place before the plan is judged", () => {
   const { edges } = find("novelist");
   const goes = (source, handle, target) =>

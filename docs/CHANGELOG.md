@@ -8,6 +8,8 @@ All notable changes to **Loors** are documented in this file.
 
 - Two new workflow templates. **Autonomous software builder** plans a whole product, builds it task by task, checks and repairs each one, uses the result like a real user and keeps going until nothing is missing, without asking anything. **Professional novelist** plans, writes scene by scene, criticises and revises a complete novel, remembers what happened in the whole book and delivers it in Word; a run that stops goes on from the last chapter.
 - An Agent step can have its own message, so it gets only the context it needs, and can start again by itself when the model server drops, is busy or answers nothing.
+- An Agent step can let its browser open pages of this computer, such as `localhost:3000`, to try out a program it builds. It is off unless you turn it on; the software builder template has it on.
+- An Agent step can start servers and watchers that keep running (`run_bg_cmd`), look at their output and stop them. They end with the step.
 - Repeat Until can count again for each item of a For Each, so every item gets all of its retries.
 - An Output can end the run as incomplete, for the branch where the goal was not reached.
 - Any variable can be cut or padded: `{{stdout|tail=4000}}`, `{{memory|chars=4000}}`, `{{index:chapters|pad=3}}`. `{{index:<id>}}` is the position in a given For Each, also inside another one.

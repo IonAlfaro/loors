@@ -115,7 +115,7 @@ export const TOOL_GROUPS: { titleEn: string; titleEs: string; tools: { id: strin
   {
     titleEn: "Terminal",
     titleEs: "Terminal",
-    tools: [{ id: "run_cmd", label: "run_cmd" }],
+    tools: [{ id: "run_cmd", label: "run_cmd" }, { id: "run_bg_cmd", label: "run_bg_cmd" }],
   },
   {
     titleEn: "Web & Browser",

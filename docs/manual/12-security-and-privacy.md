@@ -19,6 +19,7 @@ Loors assumes a trusted internal network (or VPN), one server per organisation, 
 ## Outbound traffic
 
 - **SSRF guard** on HTTP, notify, MCP, OAuth and external search: private, loopback, link-local/IMDS, CGNAT and internal names are refused (including after DNS resolution and on redirects). Per-node or per-server `allowPrivateNetwork`, or `LOORS_HTTP_ALLOW_PRIVATE=1`, lifts it; `LOORS_HTTP_BLOCK_PRIVATE=1` overrides everything.
+- **Agent browser**: it opens public pages and files of the workspace. Pages served by this computer (`localhost`) are refused, except in an Agent step with `allowLocalPages`, which lets it try out a program it builds; that step could also open other local pages you have running. Other machines of the local network are always refused, and `LOORS_HTTP_BLOCK_PRIVATE=1` refuses the local pages too.
 - **OAuth tokens** go only to a connection's `allowedHosts`.
 - **Secrets** belong in environment variables (`${NAME}`); the run store keeps the graph as written, so never paste secrets into a workflow.
 - **Personal data** can be tokenized, masked or blocked before reaching cloud models ([chapter 6](06-models-and-providers.md#personal-data-redaction)).
