@@ -26,6 +26,9 @@ All notable changes to **Loors** are documented in this file.
 - Stopping a run while the LLM Judge or the LLM Router load their model ends it as cancelled, not as failed.
 - The run history no longer loses steps, or leaves a finished run as running, when another process writes to it at the same moment.
 - If the file with your MCP servers, your model providers or the names of your secrets is damaged, saving keeps a copy of it (`.damaged-…`) next to the new one. It used to be replaced as if it had been empty. The names of secrets are no longer cut short if the app closes halfway.
+- Adding an MCP server or saving a provider when the list had failed to load no longer deletes the ones that were stored.
+- An argument of an MCP server can have spaces in it, such as a folder: write it in double quotes.
+- The notices after loading the models of a provider or saving the providers follow the language chosen.
 - Two identical trigger events that arrive at the same time run the workflow once.
 - Updating llama.cpp keeps the installed version working until the new one is downloaded, checked and unpacked; a download that fails or arrives damaged no longer leaves you without a runtime.
 - The web panel recovers after losing the connection: a run that ended meanwhile no longer shows as running, and an approval requested meanwhile appears.
