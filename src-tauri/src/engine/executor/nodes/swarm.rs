@@ -116,7 +116,7 @@ pub(in crate::engine::executor) async fn run_swarm_node(
         iter,
         LogStreamKind::System,
         format!(
-            "Swarm iniciado: {} workers (maxRounds={}, maxConcurrency={}, worktrees={})...",
+            "Swarm started: {} workers (maxRounds={}, maxConcurrency={}, worktrees={})...",
             swarm_cfg.workers.len(),
             swarm_cfg.max_rounds,
             swarm_cfg.max_concurrency,

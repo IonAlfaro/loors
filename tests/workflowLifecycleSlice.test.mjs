@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { HARNESS_TEMPLATES } from "../src/templates/harnesses.ts";
 import { createWorkflowLifecycleSlice } from "../src/store/workflowLifecycleSlice.ts";
 
 function makeStore() {
@@ -29,10 +30,8 @@ function makeStore() {
     harnessTabs: [active],
     activeHarnessTabId: active.id,
     activeModelPath: "",
-    architectEpochByTab: {},
-    bumpArchitectEpoch: (tabId) => {
-      state = { ...state, architectEpochByTab: { ...state.architectEpochByTab, [tabId]: (state.architectEpochByTab[tabId] ?? 0) + 1 } };
-    },
+    savedWorkflowNames: [],
+    createHarnessTab: () => {},
   };
   const set = (patch) => {
     state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
@@ -42,20 +41,11 @@ function makeStore() {
   return { get, slice };
 }
 
-test("new workflow preserves the workspace and selected model while clearing run state", () => {
+test("a template keeps the workspace and the model of the workflow it was opened from", () => {
   const { get, slice } = makeStore();
-  slice.newWorkflow();
-  assert.equal(get().workflowName, "nuevo-flujo");
+  slice.loadTemplate(HARNESS_TEMPLATES[0].id);
   assert.equal(get().nodes.find((node) => node.data.kind === "task_input").data.config.workspace, "C:/project");
-  assert.equal(get().nodes.find((node) => node.data.kind === "local_model").data.config.modelPath, "C:/models/coder.gguf");
-  assert.equal(get().runStatus, "idle");
-  assert.equal(get().runSummary, null);
-  assert.deepEqual(get().pendingGates, []);
-  assert.equal(get().harnessTabs[0].workflowName, "nuevo-flujo");
-});
-
-test("a new workflow in a tab drops the Workflow Designer conversation of the old one", () => {
-  const { get, slice } = makeStore();
-  slice.newWorkflow();
-  assert.equal(get().architectEpochByTab["tab-1"], 1);
+  const model = get().nodes.find((node) => node.data.kind === "local_model").data;
+  assert.equal(model.config.modelPath, "C:/models/coder.gguf");
+  assert.equal(model.title, "coder");
 });

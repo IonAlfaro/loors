@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyEventToTabState } from "../src/store/harnessRunState.ts";
+import { applyEventToTabState, replaceRun } from "../src/store/harnessRunState.ts";
 
 const tab = {
   id: "tab-1",
@@ -112,4 +112,25 @@ test("approvals asked at once by parallel branches are kept and answered one by 
   const late = applyEventToTabState(both, { type: "human_gate_sla", request_id: "m2", run_id: "run-1-m2", node_id: "gate", node_title: "Review", stage: "reminder", message: "Check" });
   assert.deepEqual(late.pendingGates.map((gate) => gate.slaStage), [undefined, "reminder"]);
   assert.deepEqual(ids(applyEventToTabState(late, { type: "human_gate_resolved", request_id: "m1", run_id: "run-1-m1" })), ["m2"]);
+});
+
+test("what a stopped run still says does not touch the one started after it", () => {
+  replaceRun("run-stopped");
+  const starting = { ...tab, activeRunId: null };
+  const late = [
+    { type: "run_finished", run_id: "run-stopped", outcome: "cancelled", total_iterations: 1, summary: "Stopped" },
+    { type: "node_status", run_id: "run-stopped-A", node_id: "agent", status: "running", iteration: 1, message: null },
+  ];
+  for (const event of late) assert.equal(applyEventToTabState(starting, event), starting);
+
+  const failed = applyEventToTabState(starting, {
+    type: "run_finished", run_id: "local", outcome: "failed", total_iterations: 0, summary: "No engine",
+  });
+  assert.equal(failed.runStatus, "failed");
+
+  const resumed = applyEventToTabState({ ...tab, activeRunId: null, runStatus: "idle" }, {
+    type: "run_resumed", run_id: "run-stopped", workflow_name: "Example", from_node: "agent", step: 1,
+  });
+  assert.equal(resumed.activeRunId, "run-stopped");
+  assert.equal(resumed.runStatus, "running");
 });

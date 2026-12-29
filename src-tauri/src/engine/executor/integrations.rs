@@ -97,22 +97,28 @@ pub(super) async fn send_guarded(
         .build()
         .map_err(|_| "Could not initialise the HTTP client.".to_string())?;
     let plan = HttpPlan {
-        headers: parse_header_object(headers_json),
+        headers: parse_header_object(headers_json)?,
         connection,
         allow_private,
     };
     send_following_redirects(&client, &plan, initial_url, method, body).await
 }
 
-/// The string-valued entries of a JSON object; anything else yields no headers.
-fn parse_header_object(raw: &str) -> Vec<(String, String)> {
-    match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(serde_json::Value::Object(map)) => map
-            .into_iter()
-            .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
-            .collect(),
-        _ => Vec::new(),
+/// The headers of a JSON object. A request sent without the ones it was meant to carry could
+/// reach the service with no credentials, so anything else is an error (which never quotes them).
+fn parse_header_object(raw: &str) -> Result<Vec<(String, String)>, String> {
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
     }
+    let map: serde_json::Map<String, Value> = serde_json::from_str(raw)
+        .map_err(|_| "The headers are not a JSON object such as {\"Name\": \"value\"}.")?;
+    map.into_iter()
+        .map(|(name, value)| match value {
+            Value::String(text) => Ok((name, text)),
+            Value::Number(_) | Value::Bool(_) => Ok((name, value.to_string())),
+            _ => Err(format!("The value of the header '{name}' must be a text.")),
+        })
+        .collect()
 }
 
 /// Sends the request and follows redirects by hand, so each hop passes the SSRF policy and the
@@ -210,7 +216,11 @@ async fn send_following_redirects(
         }
         let ok = resp.status().is_success();
         let mut bytes = Vec::new();
-        while let Ok(Some(chunk)) = resp.chunk().await {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|err| format!("HTTP response cut short: {}", request_error(err)))?
+        {
             if bytes.len().saturating_add(chunk.len()) > MAX_HTTP_RESPONSE_BYTES {
                 return Err("HTTP response exceeds 8 MiB limit".to_string());
             }

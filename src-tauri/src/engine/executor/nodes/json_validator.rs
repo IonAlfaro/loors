@@ -27,7 +27,12 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
             )
         }
     };
-    let checked = validate_json_output(&rendered, &expect_type, &required_keys).and_then(|clean| {
+    let shaped = validate_json_output(&rendered, &expect_type, &required_keys);
+    if shaped.is_err() {
+        // What was refused, not the data of the item before it.
+        ctx.last_custom_output = rendered;
+    }
+    let checked = shaped.and_then(|clean| {
         if rules.is_empty() {
             return Ok(clean);
         }

@@ -103,6 +103,18 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
 
   const handleLoadFromLibrary = async (entry: SavedWorkflowEntry) => {
     setErrorMsg(null);
+    // Two tabs on the same file would overwrite each other's changes.
+    const state = useGraphStore.getState();
+    const isIt = (name: string | null) => name?.toLowerCase() === entry.name.toLowerCase();
+    const open = isIt(state.savedLibraryName)
+      ? state.activeHarnessTabId
+      : state.harnessTabs.find((tab) => tab.id !== state.activeHarnessTabId && isIt(tab.savedLibraryName))?.id;
+    if (open) {
+      state.switchHarnessTab(open);
+      onNotice(L("\"{name}\" was already open", { name: entry.name }));
+      onClose();
+      return;
+    }
     try {
       const raw = await invoke<string>("load_workflow_from_library", {
         path: entry.path,

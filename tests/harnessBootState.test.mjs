@@ -90,3 +90,13 @@ test("an empty saved tab list with no active tab restores to nothing loaded", ()
   ])));
   assert.equal(legacy.tabs[0].id, "tab-fallback");
 });
+
+test("a draft whose node has no place or settings opens with both", () => {
+  const storage = storageWith(new Map([[TABS_STORAGE_KEY, JSON.stringify({
+    activeId: "tab-1",
+    tabs: [{ id: "tab-1", workflowName: "w", nodes: [{ id: "n1", data: { kind: "agent", title: "Agent" } }] }],
+  })]]));
+  const [node] = loadInitialTabsState(fallback, () => storage).tabs[0].nodes;
+  assert.ok(Number.isFinite(node.position.x) && Number.isFinite(node.position.y));
+  assert.deepEqual(node.data.config, {});
+});

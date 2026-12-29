@@ -1,5 +1,5 @@
 import { PanelResizer } from "../components/PanelResizer";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Background, MiniMap, Panel, ReactFlow, useStore } from "@xyflow/react";
 import {
   AlertTriangle,
@@ -39,6 +39,7 @@ import { SimulateButton } from "../components/SimulateButton";
 import { Inspector, ArchitectChat, edgeTypes, nodeTypes } from "./appShared";
 import type { StudioCtx } from "./useStudioState";
 import { tr } from "../translations/translate.ts";
+import { getNodeDescription, getNodeLabel } from "../i18n";
 
 /** Below these widths the side panels float over the canvas instead of squeezing it. */
 const NARROW_PALETTE_PX = 1200;
@@ -65,6 +66,26 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
   const contextMenu = useContextMenu();
   const [publishing, setPublishing] = useState(false);
   const noHarness = harnessTabs.length === 0;
+
+  const quickAddQuery = quickAdd?.query.trim().toLowerCase() ?? "";
+  const quickAddKinds = quickAdd
+    ? (Object.keys(NODE_BLUEPRINTS) as LoorsNodeKind[])
+        .filter((kind) => kind !== "custom")
+        .filter((kind) => [getNodeLabel(kind, locale), getNodeDescription(kind, locale), NODE_BLUEPRINTS[kind].label]
+          .some((text) => text.toLowerCase().includes(quickAddQuery)))
+        // A name that matches comes before a description that mentions it.
+        .sort((a, b) => Number(getNodeLabel(b, locale).toLowerCase().includes(quickAddQuery))
+          - Number(getNodeLabel(a, locale).toLowerCase().includes(quickAddQuery)))
+        .slice(0, 8)
+    : [];
+  const addQuickly = (kind: LoorsNodeKind) => {
+    if (!quickAdd) return;
+    if (quickAdd.fromNodeId) addNodeConnected(kind, quickAdd.fromNodeId);
+    else addNode(kind, quickAdd.flowPos);
+    setRightPanelTab("inspector");
+    setQuickAdd(null);
+  };
+  const nameBeforeRename = useRef("");
 
   // Right-click menus: a shortcut to actions that also live in the Inspector, the palette and the tab.
   const nodeMenu = (id: string): ContextMenuItem[] => {
@@ -239,11 +260,13 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                         autoFocus
                         value={workflowName}
                         aria-label={tr(locale, "Workflow name")}
+                        onFocus={() => { nameBeforeRename.current = workflowName; }}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => setWorkflowName(e.target.value)}
                         onBlur={() => setRenamingHarness(false)}
                         onKeyDown={(e) => {
                           e.stopPropagation();
+                          if (e.key === "Escape" && workflowName !== nameBeforeRename.current) setWorkflowName(nameBeforeRename.current);
                           if (e.key === "Enter" || e.key === "Escape") setRenamingHarness(false);
                         }}
                       />
@@ -539,43 +562,25 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   }
                   onKeyDown={(e) => {
                     if (e.key === "Escape") setQuickAdd(null);
+                    if (e.key === "Enter" && quickAddKinds.length > 0) addQuickly(quickAddKinds[0]);
                   }}
                 />
                 <div className="quick-add-list">
-                  {(Object.keys(NODE_BLUEPRINTS) as LoorsNodeKind[])
-                    .filter((k) => k !== "custom")
-                    .filter((k) => {
-                      const q = quickAdd.query.trim().toLowerCase();
-                      if (!q) return true;
-                      const bp = NODE_BLUEPRINTS[k];
-                      return (
-                        bp.label.toLowerCase().includes(q) ||
-                        bp.description.toLowerCase().includes(q)
-                      );
-                    })
-                    .slice(0, 8)
-                    .map((k) => {
-                      const bp = NODE_BLUEPRINTS[k];
-                      return (
-                        <button
-                          key={k}
-                          type="button"
-                          className="quick-add-item"
-                          onClick={() => {
-                            if (quickAdd.fromNodeId) addNodeConnected(k, quickAdd.fromNodeId);
-                            else addNode(k, quickAdd.flowPos);
-                            setRightPanelTab("inspector");
-                            setQuickAdd(null);
-                          }}
-                        >
-                          <span
-                            className="loors-node-dot"
-                            style={{ background: bp.accent }}
-                          />
-                          <span>{bp.label}</span>
-                        </button>
-                      );
-                    })}
+                  {quickAddKinds.map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      className="quick-add-item"
+                      title={getNodeDescription(kind, locale)}
+                      onClick={() => addQuickly(kind)}
+                    >
+                      <span
+                        className="loors-node-dot"
+                        style={{ background: NODE_BLUEPRINTS[kind].accent }}
+                      />
+                      <span>{getNodeLabel(kind, locale)}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
             )}

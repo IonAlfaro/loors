@@ -328,6 +328,8 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
   const selectModel = (modelPath: string) => {
     const local = localModels.find((m) => m.path === modelPath);
     if (local && isAuxiliaryModel(local)) return;
+    const { modelPickNodeId, setNodeModel } = useGraphStore.getState();
+    if (modelPickNodeId) setNodeModel(modelPickNodeId, modelPath);
     setActiveModelPath(modelPath);
     const short = modelPath.startsWith("cloud::")
       ? modelPath.split("::").slice(1).join("/")

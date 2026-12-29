@@ -17,15 +17,14 @@ interface PersistedHarnessTab {
 const browserStorage: StorageReaderFactory = () =>
   typeof window === "undefined" ? null : window.localStorage;
 
-/** Why a restored draft would not load, or null when the document is well formed. */
-function draftProblem(tab: PersistedHarnessTab): string | null {
+/** The document of a restored draft, or why it would not load. */
+function readDraft(tab: PersistedHarnessTab): Pick<PersistedHarnessTab, "nodes" | "edges"> | string {
   try {
-    parseWorkflowJson(JSON.stringify({
+    return parseWorkflowJson(JSON.stringify({
       name: tab.workflowName || "harness",
       nodes: tab.nodes,
       edges: Array.isArray(tab.edges) ? tab.edges : [],
     }));
-    return null;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -57,10 +56,11 @@ export function loadInitialTabsState(
     }
     const hydrated: HarnessTabState[] = parsed.tabs
       .filter((tab) => tab && typeof tab.id === "string" && Array.isArray(tab.nodes))
-      .filter((tab) => {
-        const reason = draftProblem(tab);
-        if (reason) rejected.push({ name: tab.workflowName || "harness", reason });
-        return reason === null;
+      .flatMap((tab) => {
+        const draft = readDraft(tab);
+        if (typeof draft !== "string") return [{ ...tab, ...draft }];
+        rejected.push({ name: tab.workflowName || "harness", reason: draft });
+        return [];
       })
       .map((tab) => ({
         id: tab.id,
@@ -72,7 +72,7 @@ export function loadInitialTabsState(
           type: "loorsNode" as const,
           data: { ...node.data, status: "idle" as const, statusMessage: null },
         })),
-        edges: Array.isArray(tab.edges) ? tab.edges : [],
+        edges: tab.edges,
         selectedNodeId: null,
         runStatus: "idle",
         activeRunId: null,

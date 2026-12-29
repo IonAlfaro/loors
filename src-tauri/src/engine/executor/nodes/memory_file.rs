@@ -87,7 +87,7 @@ pub(in crate::engine::executor) async fn run_memory_file_node(
             log(
                 iter,
                 LogStreamKind::System,
-                format!("Memory File actualizado (append): '{rel_path}'."),
+                format!("Memory File added to: '{rel_path}'."),
             );
         }
         _ => {

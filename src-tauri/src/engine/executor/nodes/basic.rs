@@ -46,6 +46,11 @@ pub(in crate::engine::executor) fn run_task_input_node(
 ) -> NodeStepOutcome {
     let workspace = config_str(node, "workspace", ".");
     let prompt = config_str(node, "prompt", "");
+    // "." means nobody chose a folder: the one a trigger brought stays.
+    let workspace = match workspace.trim() {
+        "" | "." if !ctx.workspace.trim().is_empty() => ctx.workspace.clone(),
+        _ => workspace,
+    };
     ctx.workspace = workspace.clone();
     let merged_prompt = if !ctx.initial_prompt.is_empty() && ctx.initial_prompt != prompt {
         format!("{prompt}\n\n{}", ctx.initial_prompt)
@@ -119,7 +124,7 @@ pub(in crate::engine::executor) fn run_condition_node(
         ctx.iteration,
         LogStreamKind::System,
         format!(
-            "Evaluando '{}' (exit_code={:?}, iter={}) => {}",
+            "Evaluating '{}' (exit_code={:?}, iter={}) => {}",
             expr, ctx.last_exit_code, ctx.iteration, passed
         ),
     );
@@ -220,6 +225,7 @@ pub(in crate::engine::executor) fn run_context_compactor_node(
 
 pub(in crate::engine::executor) fn run_for_each_node(
     node: &GraphNode,
+    graph: &WorkflowGraph,
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
@@ -230,6 +236,7 @@ pub(in crate::engine::executor) fn run_for_each_node(
             total,
             value,
         } => {
+            crate::engine::control_flow_nodes::restart_inner_loops(node, graph, ctx);
             log(
                 iter,
                 LogStreamKind::System,

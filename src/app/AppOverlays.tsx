@@ -6,6 +6,7 @@ import { ModalBackdrop } from "../components/ModalBackdrop";
 import { HumanGateModal } from "../components/HumanGateModal";
 import { OperatorInbox, WorkflowIoModal, SettingsModal, ModelTuningModal } from "./appShared";
 import type { StudioCtx } from "./useStudioState";
+import { useGraphStore } from "../store/useGraphStore";
 import { tr } from "../translations/translate.ts";
 
 export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
@@ -19,7 +20,10 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
         initialTab={settingsTab}
         updateInfo={updateInfo}
         onUpdateChecked={setUpdateInfo}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          useGraphStore.getState().setModelPickNodeId(null);
+        }}
         onNotice={(msg) => setBanner(msg)}
       />}
       {ioOpen && <WorkflowIoModal

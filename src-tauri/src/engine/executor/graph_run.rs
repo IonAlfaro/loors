@@ -130,6 +130,12 @@ pub(super) fn initial_context(
                         return Err((0, "The saved working folder is no longer available.".into()));
                     }
                     snapshot.hydrate_into(&mut ctx);
+                    // The prompt the step had then, which an earlier step may have rewritten.
+                    if let Some(prompt) =
+                        requested_start.and_then(|start| snapshot.prompts.get(&start.id))
+                    {
+                        ctx.current_prompt = prompt.clone();
+                    }
                 }
             }
         }
@@ -166,12 +172,21 @@ pub(super) fn reroute_failure(
     }
 }
 
+/// The port of an output, its beginning, and whether there is more of it.
+pub(super) type OutputPreview = (Option<String>, Option<String>, bool);
+
+/// What a step that failed and went on by its `error` edge is reported with: the reason.
+pub(super) fn failure_preview(ctx: &ExecutionContext) -> OutputPreview {
+    let reason = ctx.last_stderr.chars().take(2000).collect();
+    (Some("error".into()), Some(reason), false)
+}
+
 /// The output a finished node is reported with: (port it came from, truncated preview, was cut).
 pub(super) fn node_output_preview(
     ctx: &ExecutionContext,
     node: &GraphNode,
     out_port: &str,
-) -> (Option<String>, Option<String>, bool) {
+) -> OutputPreview {
     let value = match node.data.kind.as_str() {
         "agent" => Some(("response", ctx.last_agent_output.as_str())),
         "shell" if ctx.last_stdout.is_empty() => Some(("stderr", ctx.last_stderr.as_str())),
@@ -257,15 +272,29 @@ fn stored_previews_hide_credentials() {
     assert_eq!(mask_secrets("plain text"), "plain text");
 }
 
+/// Notes the prompt a step is about to work with, so "run from here" gives it the same one.
+pub(super) fn remember_prompt(slot: &ResumeSlot, node_id: &str, prompt: &str) {
+    if let Ok(mut saved) = slot.lock() {
+        if let Some(saved) = saved.as_mut() {
+            saved.prompts.insert(node_id.into(), prompt.into());
+        }
+    }
+}
+
 /// Remembers the state after a step so "run from here" can start from it. Too big a state
 /// (over 4 MB of text) is not kept.
 pub(super) fn save_resume_snapshot(slot: &ResumeSlot, ctx: &ExecutionContext) {
     let Ok(mut saved) = slot.lock() else {
         return;
     };
-    let size = ctx.node_outputs.iter().fold(0usize, |n, (k, v)| {
-        n.saturating_add(k.len()).saturating_add(v.len())
-    });
+    let prompts = saved.take().map(|s| s.prompts).unwrap_or_default();
+    let size = ctx
+        .node_outputs
+        .iter()
+        .chain(&prompts)
+        .fold(0usize, |n, (k, v)| {
+            n.saturating_add(k.len()).saturating_add(v.len())
+        });
     let extra = [
         &ctx.workspace,
         &ctx.last_agent_output,
@@ -277,12 +306,17 @@ pub(super) fn save_resume_snapshot(slot: &ResumeSlot, ctx: &ExecutionContext) {
         &ctx.last_rag_context,
         &ctx.last_git_diff,
         &ctx.last_judge_reason,
+        &ctx.last_swarm_output,
+        &ctx.last_swarm_board,
         &ctx.current_item,
     ]
     .iter()
     .fold(0usize, |n, v| n.saturating_add(v.len()));
     *saved = if size.saturating_add(extra) <= 4 * 1024 * 1024 {
-        Some(LastRunSnapshot::from_ctx(ctx))
+        Some(LastRunSnapshot {
+            prompts,
+            ..LastRunSnapshot::from_ctx(ctx)
+        })
     } else {
         None
     };
@@ -348,19 +382,19 @@ pub(super) struct StepReport<'a> {
 }
 
 impl StepReport<'_> {
-    pub(super) fn success(
+    /// The run goes on from this step: it worked, or it failed and has an `error` edge.
+    pub(super) fn continued(
         &self,
+        status: NodeStatusKind,
         ctx: &ExecutionContext,
         out_port: &str,
-        value_port: Option<String>,
-        value_preview: Option<String>,
-        value_truncated: bool,
+        (value_port, value_preview, value_truncated): OutputPreview,
         elapsed_label: String,
     ) {
         (self.emit)(EngineEvent::NodeResult {
             run_id: self.run_id.to_string(),
             node_id: self.node.id.clone(),
-            status: NodeStatusKind::Success,
+            status: status.clone(),
             iteration: self.step_iteration,
             step: self.step,
             out_port: Some(out_port.to_string()),
@@ -371,7 +405,7 @@ impl StepReport<'_> {
         (self.emit)(EngineEvent::NodeStatus {
             run_id: self.run_id.to_string(),
             node_id: self.node.id.clone(),
-            status: NodeStatusKind::Success,
+            status,
             iteration: ctx.iteration,
             message: Some(elapsed_label),
         });

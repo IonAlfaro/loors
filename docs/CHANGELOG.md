@@ -79,6 +79,24 @@ All notable changes to **Loors** are documented in this file.
 - A model split in several files checks that all of them fit on the disk before starting.
 - The list of local models shows up to 1,000 files, those downloaded in Loors first. It stopped at 100 without saying so.
 - A folder is no longer accepted as the path of your own llama-server.
+- Choosing a model no longer replaces the one already chosen in other steps of the open workflow.
+- Typing in a step is undone in one go instead of letter by letter.
+- A workflow file whose steps have no position or settings opens normally.
+- Stopping or closing a workflow without a trigger no longer stops the triggers of the others.
+- A workflow that is running cannot be started a second time, and one that fails to start shows the real reason.
+- Starting a workflow right after stopping it no longer shows the new run as finished.
+- Opening a library workflow that is already open goes to its tab.
+- The quick-add menu shows and searches step names in the language of the app, and Enter adds the first one.
+- Escape while renaming a workflow tab brings the old name back.
+- For Each gives every item all the attempts of the loops inside it.
+- "Run from here" gives a step the prompt, parallel results and HTTP status it had.
+- A step that fails and goes on by its error port is shown as failed, and no longer passes on the output of an earlier step.
+- An HTTP request whose answer is cut short, or whose headers cannot be read, is an error.
+- Parallel branches can use the output of the steps before them, and leave no temporary copy of the project behind when time runs out.
+- A sub-workflow gives its result to the workflow that ran it, and one that starts with a trigger gets its input.
+- Too many levels of parallel steps stop the run with a message instead of going on with old data.
+- On Windows, git warnings about line endings are no longer shown as changes.
+- A trigger's folder is kept when the task input after it has none.
 
 ## [0.3.2] - 2026-12-24 — Faster long turns with local models
 

@@ -19,6 +19,43 @@ struct BranchSpec {
     entry: Vec<(&'static str, Value)>,
 }
 
+/// The git worktree of a branch, removed when dropped: also when the run's time is up and the
+/// branch is abandoned half way.
+struct Worktree {
+    repository: String,
+    path: String,
+}
+
+impl Drop for Worktree {
+    fn drop(&mut self) {
+        let abandoned = self.take();
+        if !abandoned.1.is_empty() {
+            std::thread::spawn(move || delete_worktree(&abandoned));
+        }
+    }
+}
+
+impl Worktree {
+    /// Repository and path; empty from then on.
+    fn take(&mut self) -> (String, String) {
+        (
+            std::mem::take(&mut self.repository),
+            std::mem::take(&mut self.path),
+        )
+    }
+
+    /// Removes it now, so nothing is left when the program ends right after the run.
+    async fn remove(mut self) {
+        let finished = self.take();
+        let _ = tokio::task::spawn_blocking(move || delete_worktree(&finished)).await;
+    }
+}
+
+fn delete_worktree((repository, path): &(String, String)) {
+    remove_worktree(repository, path);
+    let _ = std::fs::remove_dir_all(path);
+}
+
 struct BranchOutcome {
     outcome: Option<RunOutcomeKind>,
     logs: String,
@@ -31,6 +68,7 @@ struct BranchOutcome {
 #[allow(clippy::too_many_arguments)]
 async fn run_branch_graph(
     spec: BranchSpec,
+    ctx: &ExecutionContext,
     graph: &WorkflowGraph,
     backend: &RuntimeBackendKind,
     llama: &LlamaCppManager,
@@ -40,7 +78,7 @@ async fn run_branch_graph(
     depth: u8,
 ) -> BranchOutcome {
     let label = spec.label.as_str();
-    let mut worktree_dir: Option<std::path::PathBuf> = None;
+    let mut worktree: Option<Worktree> = None;
     let mut started_from = String::new();
     let effective_ws = if spec.use_worktrees {
         let ts = SystemTime::now()
@@ -52,13 +90,17 @@ async fn run_branch_graph(
             crate::headless::generate_random_token()
         ));
         let wt_str = wt.to_string_lossy().to_string();
-        let _ = run_git(
+        let created = Worktree {
+            repository: spec.workspace.clone(),
+            path: wt_str.clone(),
+        };
+        let added = try_git(
             &spec.workspace,
             &["worktree", "add", "--detach", &wt_str, "HEAD"],
         )
         .await;
-        if wt.exists() {
-            worktree_dir = Some(wt);
+        if added.is_ok() {
+            worktree = Some(created);
             started_from = run_git(&wt_str, &["rev-parse", "HEAD"]).await;
             wt_str
         } else {
@@ -67,7 +109,10 @@ async fn run_branch_graph(
                 logs: String::new(),
                 diff: String::new(),
                 snapshot: None,
-                note: Some("Worktree creation failed; branch not executed".into()),
+                note: Some(format!(
+                    "Worktree creation failed; branch not executed: {}",
+                    added.err().unwrap_or_default()
+                )),
             };
         }
     } else {
@@ -137,7 +182,10 @@ async fn run_branch_graph(
     });
 
     // The run fills this after each node, which is how the branch's results come back.
-    let results: ResumeSlot = Arc::new(Mutex::new(None));
+    let results: ResumeSlot = Arc::new(Mutex::new(Some(LastRunSnapshot::for_branch(
+        ctx,
+        &effective_ws,
+    ))));
     let outcome = execute_graph_with_depth(
         spec.run_id,
         sub_graph,
@@ -152,17 +200,15 @@ async fn run_branch_graph(
     )
     .await;
 
-    let diff = if worktree_dir.is_some() {
+    let diff = if worktree.is_some() {
         // The worktree is about to be removed, so this is all that is left of the branch's work:
         // new files and commits count as much as edits.
         worktree_changes(&effective_ws, started_from.trim()).await
     } else {
         String::new()
     };
-    if let Some(ref wt) = worktree_dir {
-        let wt_str = wt.to_string_lossy().to_string();
-        let _ = run_git(&spec.workspace, &["worktree", "remove", "--force", &wt_str]).await;
-        let _ = std::fs::remove_dir_all(wt);
+    if let Some(worktree) = worktree {
+        worktree.remove().await;
     }
     let logs = branch_logs
         .lock()
@@ -400,12 +446,11 @@ pub(super) async fn run_fanout_node(
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
     if depth >= 4 {
-        log(
-            iter,
-            LogStreamKind::Stderr,
-            "Maximum parallelism depth reached.".into(),
+        // Going on would pass the results of an earlier step for those of the branches.
+        return NodeStepOutcome::Finish(
+            RunOutcomeKind::Failed,
+            "Maximum parallelism depth reached (4).".into(),
         );
-        return NodeStepOutcome::Continue("merged".to_string());
     }
 
     // A rehearsal writes nothing, so its branches get no worktree.
@@ -420,13 +465,14 @@ pub(super) async fn run_fanout_node(
     let branch_a = find_next_node(&graph.edges, &node.id, "branch_a");
     let branch_b = find_next_node(&graph.edges, &node.id, "branch_b");
 
+    let parent = &*ctx;
     let run_branch = |label: &'static str, start_target: Option<String>| {
         let spec = start_target.map(|target| BranchSpec {
             label: label.to_string(),
             run_id: format!("{run_id}-{label}"),
             start_target: target,
-            prompt: ctx.current_prompt.clone(),
-            workspace: ctx.workspace.clone(),
+            prompt: parent.current_prompt.clone(),
+            workspace: parent.workspace.clone(),
             use_worktrees,
             entry: Vec::new(),
         });
@@ -434,9 +480,10 @@ pub(super) async fn run_fanout_node(
             let Some(spec) = spec else {
                 return (None, format!("=== Branch {label} ===\n(not connected)"));
             };
-            let branch =
-                run_branch_graph(spec, graph, backend, llama, open_gates, cancel, emit, depth)
-                    .await;
+            let branch = run_branch_graph(
+                spec, parent, graph, backend, llama, open_gates, cancel, emit, depth,
+            )
+            .await;
             if let Some(note) = branch.note {
                 return (None, format!("=== Branch {label} ===\n{note}"));
             }
@@ -496,12 +543,11 @@ pub(super) async fn run_parallel_map_node(
     let iter = ctx.iteration;
     ctx.branch_results.clear();
     if depth >= 4 {
-        log(
-            iter,
-            LogStreamKind::Stderr,
-            "Maximum parallelism depth reached.".into(),
+        // Going on would pass the results of an earlier step for those of the branches.
+        return NodeStepOutcome::Finish(
+            RunOutcomeKind::Failed,
+            "Maximum parallelism depth reached (4).".into(),
         );
-        return NodeStepOutcome::Continue("merged".to_string());
     }
     let Some(target) = find_next_node(&graph.edges, &node.id, "each") else {
         log(
@@ -578,13 +624,16 @@ pub(super) async fn run_parallel_map_node(
         format!("Parallel Map: {total} attempt(s), {concurrency} at a time."),
     );
     use futures_util::stream::{self, StreamExt};
+    let parent = &*ctx;
     let mut finished: Vec<(usize, String, BranchOutcome)> =
         stream::iter(specs.into_iter().map(|(index, variant, spec)| async move {
             (
                 index,
                 variant,
-                run_branch_graph(spec, graph, backend, llama, open_gates, cancel, emit, depth)
-                    .await,
+                run_branch_graph(
+                    spec, parent, graph, backend, llama, open_gates, cancel, emit, depth,
+                )
+                .await,
             )
         }))
         .buffer_unordered(concurrency)

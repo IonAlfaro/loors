@@ -78,6 +78,12 @@ pub(in crate::engine) struct LastRunSnapshot {
     pub(in crate::engine) last_stderr: String,
     pub(in crate::engine) last_custom_output: String,
     pub(in crate::engine) last_http_response: String,
+    pub(in crate::engine) last_http_status: Option<u16>,
+    pub(in crate::engine) last_swarm_output: String,
+    pub(in crate::engine) last_swarm_board: String,
+    pub(in crate::engine) branch_results: Vec<BranchSummary>,
+    /// The prompt each step had when it started.
+    pub(in crate::engine) prompts: HashMap<String, String>,
     pub(in crate::engine) last_db_result: String,
     pub(in crate::engine) last_db_row_count: usize,
     pub(in crate::engine) last_gate_code: String,
@@ -118,6 +124,11 @@ impl LastRunSnapshot {
             last_stderr: ctx.last_stderr.clone(),
             last_custom_output: ctx.last_custom_output.clone(),
             last_http_response: ctx.last_http_response.clone(),
+            last_http_status: ctx.last_http_status,
+            last_swarm_output: ctx.last_swarm_output.clone(),
+            last_swarm_board: ctx.last_swarm_board.clone(),
+            branch_results: ctx.branch_results.clone(),
+            prompts: HashMap::new(),
             last_db_result: ctx.last_db_result.clone(),
             last_db_row_count: ctx.last_db_row_count,
             last_gate_code: ctx.last_gate_code.clone(),
@@ -149,6 +160,23 @@ impl LastRunSnapshot {
         }
     }
 
+    /// What a parallel branch knows when it starts: everything so far, except the answers and
+    /// verdicts that would pass for its own.
+    pub(in crate::engine) fn for_branch(ctx: &ExecutionContext, workspace: &str) -> Self {
+        Self {
+            workspace: workspace.to_string(),
+            last_agent_output: String::new(),
+            last_stdout: String::new(),
+            last_stderr: String::new(),
+            last_custom_output: String::new(),
+            last_judge_reason: String::new(),
+            last_exit_code: None,
+            last_verdict: String::new(),
+            branch_results: Vec::new(),
+            ..Self::from_ctx(ctx)
+        }
+    }
+
     pub(in crate::engine) fn hydrate_into(&self, ctx: &mut ExecutionContext) {
         ctx.workspace = self.workspace.clone();
         ctx.node_outputs = self.node_outputs.clone();
@@ -157,6 +185,10 @@ impl LastRunSnapshot {
         ctx.last_stderr = self.last_stderr.clone();
         ctx.last_custom_output = self.last_custom_output.clone();
         ctx.last_http_response = self.last_http_response.clone();
+        ctx.last_http_status = self.last_http_status;
+        ctx.last_swarm_output = self.last_swarm_output.clone();
+        ctx.last_swarm_board = self.last_swarm_board.clone();
+        ctx.branch_results = self.branch_results.clone();
         ctx.last_db_result = self.last_db_result.clone();
         ctx.last_db_row_count = self.last_db_row_count;
         ctx.last_gate_code = self.last_gate_code.clone();

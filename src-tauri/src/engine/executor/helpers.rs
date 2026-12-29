@@ -125,7 +125,7 @@ pub(super) fn db_param(ctx: &ExecutionContext, index: usize, item: Value) -> Res
                 "int" | "integer" => text
                     .parse::<i64>()
                     .map(Value::from)
-                    .map_err(|_| bad("un entero")),
+                    .map_err(|_| bad("a whole number")),
                 "float" | "number" | "double" => text
                     .parse::<f64>()
                     .ok()
@@ -135,7 +135,7 @@ pub(super) fn db_param(ctx: &ExecutionContext, index: usize, item: Value) -> Res
                 "bool" | "boolean" => match text.to_ascii_lowercase().as_str() {
                     "true" | "1" | "yes" | "si" | "sí" => Ok(Value::Bool(true)),
                     "false" | "0" | "no" => Ok(Value::Bool(false)),
-                    _ => Err(bad("un booleano")),
+                    _ => Err(bad("true or false")),
                 },
                 "text" | "string" => Ok(Value::String(raw)),
                 "json" => serde_json::from_str(text).map_err(|_| bad("valid JSON")),
@@ -254,6 +254,14 @@ pub(super) fn record_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {
         ctx.node_outputs.insert(node.id.clone(), v.clone());
         ctx.node_outputs.insert(node.data.title.clone(), v);
     }
+}
+
+/// A step that failed produced nothing: without this its last good output, from an earlier item
+/// or cycle, would pass for the result of this one.
+pub(super) fn forget_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {
+    ctx.node_outputs.insert(node.id.clone(), String::new());
+    ctx.node_outputs
+        .insert(node.data.title.clone(), String::new());
 }
 
 pub(super) fn truncate(s: &str, max: usize) -> String {

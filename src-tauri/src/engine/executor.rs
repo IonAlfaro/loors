@@ -82,8 +82,9 @@ use self::http_guard::env_http_allow_private;
 pub(crate) use self::http_guard::{env_http_allow_private_pub, validate_outbound_http_url};
 mod graph_run;
 use graph_run::{
-    artifact_collection_plan, initial_context, new_run_budget, node_output_preview,
-    reroute_failure, run_research_store, save_resume_snapshot, scope_run, StepReport,
+    artifact_collection_plan, failure_preview, initial_context, new_run_budget,
+    node_output_preview, remember_prompt, reroute_failure, run_research_store,
+    save_resume_snapshot, scope_run, StepReport,
 };
 mod ingest_node;
 mod kernel_node;
@@ -270,6 +271,9 @@ fn execute_graph_inner(
             });
 
             crate::runstore::set_current_node(&node.id);
+            if let Some(slot) = &resume_slot {
+                remember_prompt(slot, &node.id, &ctx.current_prompt);
+            }
             let step_iteration = ctx.iteration;
             let node_started = std::time::Instant::now();
             let step = run_node(
@@ -291,7 +295,9 @@ fn execute_graph_inner(
 
             // A node that fails but has an `error` edge hands the failure to that branch, so one
             // bad item in a loop does not end the whole run. Budget exhaustion and cancellation still end it.
+            let finished = matches!(step_result, NodeStepOutcome::Finish(..));
             let step_result = reroute_failure(step_result, &graph, node, &mut ctx);
+            let failed = finished && matches!(step_result, NodeStepOutcome::Continue(_));
 
             let report = StepReport {
                 emit: &emit,
@@ -302,19 +308,31 @@ fn execute_graph_inner(
             };
             match step_result {
                 NodeStepOutcome::Continue(out_port) => {
-                    record_node_output(&mut ctx, node);
-                    let (value_port, value_preview, value_truncated) =
-                        node_output_preview(&ctx, node, &out_port);
-                    report.success(
+                    if failed {
+                        forget_node_output(&mut ctx, node);
+                    } else {
+                        record_node_output(&mut ctx, node);
+                    }
+                    let preview = if failed {
+                        failure_preview(&ctx)
+                    } else {
+                        node_output_preview(&ctx, node, &out_port)
+                    };
+                    report.continued(
+                        if failed {
+                            NodeStatusKind::Error
+                        } else {
+                            NodeStatusKind::Success
+                        },
                         &ctx,
                         &out_port,
-                        value_port,
-                        value_preview,
-                        value_truncated,
+                        preview,
                         elapsed_label,
                     );
                     if !cancel.load(Ordering::SeqCst) {
-                        if let Some(slot) = &resume_slot {
+                        if depth > 0 {
+                            keep_branch_snapshot(resume_slot.as_ref(), &ctx);
+                        } else if let Some(slot) = &resume_slot {
                             save_resume_snapshot(slot, &ctx);
                         }
                     }
@@ -544,7 +562,7 @@ async fn run_node_live(
             .await
         }
 
-        "for_each" => run_for_each_node(node, ctx, &log),
+        "for_each" => run_for_each_node(node, graph, ctx, &log),
 
         "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document"
         | "excel_rows" | "cloud_file" => {

@@ -84,3 +84,40 @@ test("custom node and resource actions are graph edits with undoable state", () 
   slice.undoGraphEdit();
   assert.equal(get().nodes.some((node) => node.data.kind === "skill"), false);
 });
+
+const agent = (config = {}) => ({
+  id: "agent", type: "loorsNode", position: { x: 0, y: 0 },
+  data: { kind: "agent", title: "Agent", status: "idle", config },
+});
+
+test("typing in a field is one step to undo, and each checkbox is its own", () => {
+  const { get, slice } = makeSliceState([agent({ role: "" })]);
+  for (const role of ["a", "ab", "abc"]) slice.updateNodeConfig("agent", { role });
+  slice.updateNodeTitle("agent", "Writer");
+  slice.updateNodeConfig("agent", { web: true });
+  slice.updateNodeConfig("agent", { web: false });
+  slice.undoGraphEdit();
+  assert.equal(get().nodes[0].data.config.web, true);
+  slice.undoGraphEdit();
+  slice.undoGraphEdit();
+  assert.equal(get().nodes[0].data.title, "Agent");
+  assert.equal(get().nodes[0].data.config.role, "abc");
+  slice.undoGraphEdit();
+  assert.equal(get().nodes[0].data.config.role, "");
+  slice.redoGraphEdit();
+  slice.updateNodeConfig("agent", { role: "abcd" });
+  slice.undoGraphEdit();
+  assert.equal(get().nodes[0].data.config.role, "abc");
+});
+
+test("nodes added in the same instant have different ids", () => {
+  const { get, slice } = makeSliceState();
+  for (let index = 0; index < 20; index += 1) slice.addNode("agent");
+  assert.equal(new Set(get().nodes.map((node) => node.id)).size, 20);
+});
+
+test("a copy is named in the language of the app", () => {
+  const { get, slice } = makeSliceState([agent()]);
+  slice.duplicateNode("agent");
+  assert.equal(get().nodes.at(-1).data.title, "Agent (copy)");
+});
