@@ -131,7 +131,10 @@ test("novelist: a missing style guide is put in place before the plan is judged"
 
 test("software builder: whoever tries the product does it on data of its own", () => {
   const prompt = (id) => find("software-builder").nodes.find((n) => n.id === id).data.config.systemPrompt;
-  for (const id of ["build", "repair", "inspect", "accept", "critic"]) assert.match(prompt(id), /new, empty data folder/, id);
+  for (const id of ["build", "repair", "inspect", "accept", "critic"]) assert.match(prompt(id), /never does it on its real data/, id);
+  // Empty screens hide what only shows with data, such as a calendar that is a list of raw dates.
+  for (const id of ["build", "inspect", "accept", "critic"]) assert.match(prompt(id), /full of example data/, id);
+  assert.match(prompt("architect"), /fills such a folder with example data/);
   assert.match(prompt("inspect"), /"Not verified" is never a problem/);
 });
 
