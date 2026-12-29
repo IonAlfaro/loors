@@ -91,7 +91,7 @@ fn note_use(path: &Path, id: &str) {
     let mut used = last_used(path);
     used.insert(id.to_string(), at);
     if let Ok(raw) = serde_json::to_vec(&used) {
-        let _ = fs::write(used_path(path), raw);
+        let _ = crate::safe_write::replace_file(&used_path(path), &raw);
     }
 }
 
@@ -137,15 +137,8 @@ fn load(path: &Path) -> Result<Book, String> {
 }
 
 fn save(path: &Path, book: &Book) -> Result<(), String> {
-    let tmp = path.with_extension("json.tmp");
     let raw = serde_json::to_vec_pretty(book).map_err(|e| e.to_string())?;
-    fs::write(&tmp, raw).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp, path).map_err(|e| e.to_string())
+    crate::safe_write::replace_private_file(path, &raw).map_err(|e| e.to_string())
 }
 
 fn change<T>(path: &Path, edit: impl FnOnce(&mut Book) -> T) -> Result<T, String> {

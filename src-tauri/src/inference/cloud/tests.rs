@@ -115,3 +115,18 @@ fn saves_and_loads_cloud_providers() {
     );
     let _ = fs::remove_file(&tmp);
 }
+
+#[test]
+fn saving_over_a_damaged_file_keeps_a_copy_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("providers.json");
+    let damaged = r#"[{"id":"mine","name":"#;
+    std::fs::write(&path, damaged).unwrap();
+    save_cloud_providers_to(&path, &[]).unwrap();
+    let copy = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|found| *found != path)
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), damaged);
+}

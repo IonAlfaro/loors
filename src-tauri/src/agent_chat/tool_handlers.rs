@@ -115,7 +115,7 @@ where
         return format!("Failed creating artifacts dir: {e}");
     }
     let dest = dir.join(&safe_name);
-    if let Err(e) = fs::write(&dest, &content) {
+    if let Err(e) = crate::safe_write::replace_file(&dest, content.as_bytes()) {
         record.status = "error".to_string();
         return format!("Failed writing artifact: {e}");
     }

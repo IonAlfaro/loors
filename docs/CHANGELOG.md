@@ -25,13 +25,14 @@ All notable changes to **Loors** are documented in this file.
 - An MCP server whose environment variables or headers are not valid JSON is not connected, and the log says why. It used to connect without them.
 - Stopping a run while the LLM Judge or the LLM Router load their model ends it as cancelled, not as failed.
 - The run history no longer loses steps, or leaves a finished run as running, when another process writes to it at the same moment.
+- If the file with your MCP servers, your model providers or the names of your secrets is damaged, saving keeps a copy of it (`.damaged-…`) next to the new one. It used to be replaced as if it had been empty. The names of secrets are no longer cut short if the app closes halfway.
 - Two identical trigger events that arrive at the same time run the workflow once.
 - Updating llama.cpp keeps the installed version working until the new one is downloaded, checked and unpacked; a download that fails or arrives damaged no longer leaves you without a runtime.
 - The web panel recovers after losing the connection: a run that ended meanwhile no longer shows as running, and an approval requested meanwhile appears.
 - Memory File no longer replaces a file it cannot read, such as one with accents that is not saved as UTF-8, when adding to it: the step stops and says why.
 - A Telegram, Slack or email trigger that cannot receive messages (a wrong token or password, a server that is down) says so in the Studio and in `lastError` of `get_trigger_status`. The Telegram one waits longer between attempts instead of asking non-stop.
 - When a Telegram, Slack, Discord, Teams or webhook message, or an HTTP Request step, cannot be sent, the error no longer includes the address, which may carry a token.
-- Saving a workflow, a custom node or the list of servers no longer leaves the file cut short if the app closes halfway.
+- Saving or exporting a workflow, a custom node, the list of servers, the accounts connected, the secrets of a server, its deployments or a Memory File no longer leaves the file empty or cut short if the app or the computer stops halfway.
 - In a container, a run that was cut off by a restart is resumed. It used to stay as running for ever, because the new process has the same number as the old one.
 - Events waiting in the queue of a trigger are kept when the workflow is stopped or published again; they run when it starts.
 - An email that could not be handed over because the workflow was busy is accepted when it is sent again, instead of being taken for a duplicate.

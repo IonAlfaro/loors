@@ -61,15 +61,8 @@ fn save(list: &[Deployment]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("json.tmp");
     let raw = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
-    fs::write(&tmp, raw).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    crate::safe_write::replace_private_file(&path, &raw).map_err(|e| e.to_string())
 }
 
 fn service_id(id: &str) -> String {

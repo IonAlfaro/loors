@@ -430,6 +430,11 @@ pub(super) fn save_cloud_providers_unlocked(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
     }
+    crate::safe_write::keep_if_damaged::<Vec<CloudProviderConfig>>(
+        path,
+        MAX_PROVIDER_CONFIG_BYTES as u64,
+    )
+    .map_err(|e| format!("The damaged provider configuration could not be kept: {e}"))?;
     let old_references = read_provider_config(path)
         .ok()
         .and_then(|raw| serde_json::from_str::<Vec<CloudProviderConfig>>(&raw).ok())

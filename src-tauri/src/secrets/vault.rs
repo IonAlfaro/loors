@@ -86,16 +86,8 @@ impl Vault {
         lock.lock().map_err(|e| e.to_string())?;
         let mut entries = self.load()?;
         edit(&mut entries);
-        let tmp = self.file.with_extension("json.tmp");
         let raw = serde_json::to_vec_pretty(&entries).map_err(|e| e.to_string())?;
-        fs::write(&tmp, raw).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-                .map_err(|e| e.to_string())?;
-        }
-        fs::rename(&tmp, &self.file).map_err(|e| e.to_string())
+        crate::safe_write::replace_private_file(&self.file, &raw).map_err(|e| e.to_string())
     }
 
     pub(super) fn write(&self, name: &str, value: &str) -> Result<(), String> {
