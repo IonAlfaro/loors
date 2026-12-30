@@ -1,3 +1,5 @@
+/** Reads and writes the preferences of the interface kept in this browser. */
+
 export type UiAppMode = "agent" | "harness";
 export type PanelSide = "left" | "right";
 

@@ -1,3 +1,5 @@
+/** One message of the person, with its attachments. */
+
 import { memo, useState, type CSSProperties } from "react";
 import { Copy, RotateCcw } from "lucide-react";
 import { hasTextSelection, useContextMenu } from "./ContextMenu";

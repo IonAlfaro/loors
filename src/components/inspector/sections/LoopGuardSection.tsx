@@ -1,3 +1,5 @@
+/** Inspector section of the node that limits a loop. */
+
 
 
 import { VarInserter } from "../helpers";

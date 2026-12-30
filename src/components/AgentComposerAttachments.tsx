@@ -1,3 +1,5 @@
+/** The files that will go with the next message. */
+
 import { Pin, RefreshCw, X } from "lucide-react";
 import { getAttachmentBadge } from "./AgentUserMessage";
 import { tr, type Locale } from "../translations/translate.ts";

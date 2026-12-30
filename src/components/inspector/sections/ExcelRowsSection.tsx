@@ -1,3 +1,5 @@
+/** Inspector section of the node that works on the rows of a spreadsheet. */
+
 import { AccountOptions } from "../AccountOptions";
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";

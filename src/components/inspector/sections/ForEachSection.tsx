@@ -1,3 +1,5 @@
+/** Inspector section of the node that repeats for each item. */
+
 
 
 import { VarInserter } from "../helpers";

@@ -1,3 +1,5 @@
+/** The context window of a model, how many agents share it and when it is compacted. */
+
 import type { ModelTuningState } from "./useModelTuningState";
 
 export function ContextCard({ s }: { s: ModelTuningState }) {

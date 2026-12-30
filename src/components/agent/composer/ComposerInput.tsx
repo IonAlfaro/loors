@@ -1,3 +1,5 @@
+/** The message box with its attachments, queued messages and dictation. */
+
 import { useEffect, useState } from "react";
 import { AgentExecutionCheckpoint } from "../../AgentExecutionCheckpoint";
 import { AgentLimitSettings } from "../../AgentLimitSettings";

@@ -1,3 +1,5 @@
+/** Inspector section of the node that runs branches in parallel. */
+
 
 
 import type { InspectorCtx } from "../nodeView";

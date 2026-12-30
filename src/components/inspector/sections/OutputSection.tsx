@@ -1,3 +1,5 @@
+/** Inspector section of the output node. */
+
 
 
 import type { InspectorCtx } from "../nodeView";

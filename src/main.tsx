@@ -1,3 +1,5 @@
+/** Where the interface starts, and what a desktop app must not do like a web page. */
+
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { PanelRoot } from "./components/PanelRoot";

@@ -1,3 +1,5 @@
+/** Inspector section of the memory node. */
+
 
 
 import { WorkspaceField } from "../helpers";

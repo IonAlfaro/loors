@@ -1,3 +1,5 @@
+/** The edge that changes the width of a panel, with the mouse or the keyboard. */
+
 import { useRef } from "react";
 
 interface PanelResizerProps {

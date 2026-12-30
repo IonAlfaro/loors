@@ -29,6 +29,15 @@ test("every Rust module opens by saying what it is for", () => {
   assert.deepEqual(silent, []);
 });
 
+test("every file of the interface says what it is for", () => {
+  const silent = filesIn("src", (name) => /\.tsx?$/.test(name)).filter((name) => {
+    const text = readFileSync(join(root, name), "utf8").replaceAll("\r\n", "\n");
+    // At the top of the file, or on what it exports.
+    return !/^\/[/*]/.test(text) && !/\*\/\nexport /.test(text);
+  });
+  assert.deepEqual(silent, []);
+});
+
 test("links between documents lead somewhere", () => {
   const broken = [];
   for (const document of documents) {

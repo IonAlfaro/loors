@@ -1,3 +1,5 @@
+/** One answer of the agent: its reasoning, the tools it used and its text. */
+
 import { AgentContextMeter } from "./AgentContextMeter";
 import { memo, useState, type CSSProperties, type ComponentProps } from "react";
 import { Bot, Check, Copy } from "lucide-react";

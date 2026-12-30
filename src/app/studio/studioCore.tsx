@@ -1,3 +1,5 @@
+/** The state of the Studio: what is open, what is running and the canvas. */
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MarkerType, useNodesInitialized, useReactFlow, useStore, type Viewport } from "@xyflow/react";
 import { checkHeadlessHealth, invoke, listen, ignoreFailure} from "../../lib/bridge";

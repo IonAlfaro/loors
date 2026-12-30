@@ -1,3 +1,5 @@
+/** Inspector section of the HTTP request node. */
+
 
 
 import type { InspectorCtx } from "../nodeView";

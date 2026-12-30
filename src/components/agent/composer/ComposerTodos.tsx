@@ -1,3 +1,5 @@
+/** The task list the agent keeps, above the message box. */
+
 import { useEffect, useRef } from "react";
 import { Check, ChevronRight, Circle, CircleDot, LoaderCircle, X } from "lucide-react";
 import { Reveal } from "../../../lib/motion";

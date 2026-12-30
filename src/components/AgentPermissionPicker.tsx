@@ -1,3 +1,5 @@
+/** The menu that chooses how much the agent may do without asking. */
+
 import { Check, ChevronUp, Eye, Lock, Shield, Zap } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { PermissionMode } from "../types/graph";

@@ -1,3 +1,5 @@
+/** Inspector section of the project folder node. */
+
 
 
 import { WorkspaceField } from "../helpers";

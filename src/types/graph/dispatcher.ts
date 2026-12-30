@@ -1,3 +1,5 @@
+/** The routes of a dispatcher node, and the ports they become. */
+
 export interface DispatcherRouteSpec {
   id: string;
   label: string;

@@ -1,3 +1,5 @@
+/** Inspector section of the agent node. */
+
 import { ChevronRight, Plus } from "lucide-react";
 import type { ReactNode } from "react";
 

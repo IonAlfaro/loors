@@ -1,3 +1,5 @@
+/** The hardware and the llama.cpp runtime, as the backend describes them. */
+
 
 
 export type RuntimeBackendKind = "auto" | "cuda" | "vulkan" | "rocm" | "metal" | "cpu";

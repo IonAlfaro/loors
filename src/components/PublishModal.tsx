@@ -1,3 +1,5 @@
+/** Publishes a workflow to a server. */
+
 import { useEffect, useState } from "react";
 import { CloudUpload, X } from "lucide-react";
 import { invoke } from "../lib/bridge";

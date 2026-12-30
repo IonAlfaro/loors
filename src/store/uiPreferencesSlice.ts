@@ -1,3 +1,5 @@
+/** The preferences of the interface: mode, language and panels. */
+
 import type { StateCreator } from "zustand";
 import type { GraphStoreState } from "./useGraphStore";
 import {

@@ -1,3 +1,5 @@
+/** Inspector section of the Git checkpoint node. */
+
 
 
 import { WorkspaceField } from "../helpers";

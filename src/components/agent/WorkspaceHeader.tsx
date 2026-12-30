@@ -1,3 +1,5 @@
+/** The title bar of a conversation. */
+
 import { PanelToggle } from "../PanelToggle";
 import { displaySessionTitle } from "./agentHelpers";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";

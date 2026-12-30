@@ -1,3 +1,5 @@
+/** Everything the Studio knows, put together from one hook per subject. */
+
 import { useStudioCore } from "./studio/studioCore";
 import { useStudioHandlers } from "./studio/studioHandlers";
 import { useStudioShell } from "./studio/studioShell";

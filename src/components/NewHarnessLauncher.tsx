@@ -1,3 +1,5 @@
+/** How a new workflow starts: described in words, from a template or empty. */
+
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ChevronRight, LayoutTemplate, Sparkles, SquarePlus, X } from "lucide-react";
 import { ModalBackdrop } from "./ModalBackdrop";

@@ -1,3 +1,5 @@
+/** Inspector section of the node that compares two documents. */
+
 
 
 import { VarInserter } from "../helpers";

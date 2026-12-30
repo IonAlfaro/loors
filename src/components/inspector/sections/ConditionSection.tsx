@@ -1,3 +1,5 @@
+/** Inspector section of the condition node. */
+
 import type { InspectorCtx } from "../nodeView";
 import { getNodeTitle } from "../../../i18n";
 import { DataPicker } from "../DataPicker";

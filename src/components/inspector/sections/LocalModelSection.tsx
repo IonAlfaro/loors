@@ -1,3 +1,5 @@
+/** Inspector section of the model node. */
+
 import { Settings } from "lucide-react";
 
 

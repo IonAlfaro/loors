@@ -1,3 +1,5 @@
+/** Inspector section of the Google Drive and OneDrive nodes. */
+
 import { AccountOptions } from "../AccountOptions";
 import type { InspectorCtx } from "../nodeView";
 

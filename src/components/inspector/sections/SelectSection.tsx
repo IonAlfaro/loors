@@ -1,3 +1,5 @@
+/** Inspector section of the node that chooses among attempts. */
+
 
 
 import type { InspectorCtx } from "../nodeView";

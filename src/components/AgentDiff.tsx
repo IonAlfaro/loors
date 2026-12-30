@@ -1,3 +1,5 @@
+/** A diff with coloured lines, in a tool call or in the changes of the project. */
+
 import { useMemo, useRef } from "react";
 import { ChevronRight, ChevronsUpDown, FileCode2, GitCompareArrows } from "lucide-react";
 import hljs from "highlight.js/lib/common";

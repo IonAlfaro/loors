@@ -1,3 +1,5 @@
+/** The text field of the message box: Enter sends, and pasted files are attached. */
+
 import { useRef, type Ref } from "react";
 
 interface Props {

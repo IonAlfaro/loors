@@ -1,3 +1,5 @@
+/** Inspector section of the node that transforms data. */
+
 
 
 import { VarInserter } from "../helpers";

@@ -1,3 +1,5 @@
+/** Chooses what to show first: the sign-in, the inbox or the Studio, by server and role. */
+
 import { useEffect, useState } from "react";
 import App from "../App";
 import { WebAuthGate } from "./WebAuthGate";

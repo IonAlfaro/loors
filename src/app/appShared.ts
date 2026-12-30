@@ -1,3 +1,5 @@
+/** The heavy panels, loaded the first time they open. */
+
 import { lazy } from "react";
 import { type EdgeTypes, type NodeTypes } from "@xyflow/react";
 import { LoopbackEdge } from "../components/nodes/LoopbackEdge";

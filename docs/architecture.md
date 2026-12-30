@@ -83,7 +83,7 @@ Ports and resume policy per node kind are declared once in `src/types/workflow-c
 - `App.tsx` and `src/app/`: the shell (`useStudioState` holds Studio's state; `AppRail`, `StudioWorkspace`, `AppOverlays` render it).
 - `src/store/`: the Zustand store, one slice per concern (canvas, run state, tabs, persistence, workflow import and export).
 - `src/types/graph/`: node blueprints (display metadata), validation and the dispatcher; the contract file wins at load time.
-- `src/components/agent/`: Agent Mode. `useAgentWorkspaceState` composes the hooks (`useAgentEventStream` for the live event stream, `useAgentWorkspaceLayout` for panel sizes) and the components render it.
+- `src/components/agent/`: Agent Mode. `useAgentWorkspaceState` composes one hook per subject from `workspaceState/` (models, first steps, conversations, files, turns); `useAgentEventStream` receives the live events, and the components render the result.
 - `src/components/inspector/`, `src/components/models/`: a state hook plus per-section components, loaded lazily.
 - `src/styles/`: plain CSS, one file per area, loaded in order by `src/index.css`; later files win. Colours and sizes are tokens (`src/styles/01-tokens.css`).
 - `src/translations/`: the interface texts. The code has them in English (`tr(locale, "Save")`, or `L("Save")` with `translator`), and `es/` has their Spanish; a text with no translation does not compile. `src/i18n.ts` keeps the older texts that go by key, and the names and guides of the nodes.

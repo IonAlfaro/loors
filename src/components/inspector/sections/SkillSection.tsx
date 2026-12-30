@@ -1,3 +1,5 @@
+/** Inspector section of the skill node. */
+
 import { Sparkles } from "lucide-react";
 import { RichText } from "../../RichText";
 import type { InspectorCtx } from "../nodeView";

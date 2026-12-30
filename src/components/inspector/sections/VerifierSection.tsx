@@ -1,3 +1,5 @@
+/** Inspector section of the verifier node. */
+
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
 

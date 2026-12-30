@@ -1,3 +1,5 @@
+/** Inspector section of the custom nodes. */
+
 import { type CustomFieldDef } from "../../../types/graph";
 
 

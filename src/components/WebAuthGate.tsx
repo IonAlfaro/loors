@@ -1,3 +1,5 @@
+/** The sign-in page of the web panel. */
+
 import { ModalBackdrop } from "./ModalBackdrop";
 import { useState } from "react";
 import { KeyRound, Lock, RefreshCw } from "lucide-react";

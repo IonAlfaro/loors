@@ -1,3 +1,5 @@
+/** The question of the agent before it uses a tool that needs permission. */
+
 import { useEffect, useMemo, useRef } from "react";
 import { Shield } from "lucide-react";
 import hljs from "highlight.js/lib/common";

@@ -1,3 +1,5 @@
+/** Runs one node by itself with the data of the last run. */
+
 import { useState } from "react";
 import { FlaskConical } from "lucide-react";
 import { isTauriDesktop } from "../../lib/bridge";

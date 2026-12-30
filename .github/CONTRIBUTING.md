@@ -61,7 +61,7 @@ Read [docs/architecture.md](../docs/architecture.md) first: it maps the backend 
 Register it for the desktop in `src-tauri/src/desktop.rs` and for the server in the file of its topic under `src-tauri/src/headless/rpc_commands/`, and decide which roles may call it in `headless/rpc.rs`; the UI calls it through `invoke` in `src/lib/bridge.ts`, which reaches both.
 
 ## Code style for larger changes
-Start every Rust module with a `//!` line that says what it is for; `tests/projectDocs.test.mjs` checks it, and checks that the links and the files named in the documentation exist. Say in a comment why, not what.
+Start every Rust module with a `//!` line that says what it is for, and every file of the interface with a `/** */` one, at the top or on what it exports; `tests/projectDocs.test.mjs` checks it, and checks that the links and the files named in the documentation exist. Say in a comment why, not what.
 
 Keep functions short. Values that travel together go in a struct (`NodeCall` in the executor, `Service` in the triggers), not in a list of ten arguments. When one grows past a screen, split it into a struct that carries the context with one method per phase, plus small helpers; turn early returns into `Result` with `?`. Do not refactor `windows_appcontainer.rs` or `broker_workspace/source.rs` for style.
 

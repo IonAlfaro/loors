@@ -1,3 +1,5 @@
+/** What the Workflow Designer shows before the first message. */
+
 import { ArrowUpRight, ListChecks, PencilLine, Sparkles, Wand2 } from "lucide-react";
 import type { ArchitectChatState } from "./useArchitectChatState";
 

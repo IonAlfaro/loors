@@ -1,3 +1,5 @@
+/** Inspector section of the node with the task of the run. */
+
 import { ArrowUpRight } from "lucide-react";
 
 

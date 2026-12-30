@@ -1,3 +1,5 @@
+/** Inspector section of the node where a model judges a result. */
+
 
 
 import { VarInserter } from "../helpers";

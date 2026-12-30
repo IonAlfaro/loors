@@ -1,3 +1,5 @@
+/** Inspector section of the command node. */
+
 
 
 import { WorkspaceField } from "../helpers";

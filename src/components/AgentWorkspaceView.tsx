@@ -1,3 +1,5 @@
+/** Agent Mode: the conversations, the open one and the panel on the right. */
+
 import { type ReactNode } from "react";
 import { useAgentWorkspaceState, type AgentWorkspaceCtx } from "./agent/useAgentWorkspaceState";
 import { WorkspaceSidebar } from "./agent/WorkspaceSidebar";

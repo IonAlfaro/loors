@@ -1,3 +1,5 @@
+/** Inspector section of the node that checks JSON. */
+
 
 
 import { VarInserter } from "../helpers";

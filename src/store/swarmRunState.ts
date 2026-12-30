@@ -1,3 +1,5 @@
+/** What each agent of a swarm has done, by tab and run. */
+
 import type { SwarmAgentLiveStatus, SwarmBoardLiveMessage } from "../types/graph";
 
 export interface SwarmRunState {
