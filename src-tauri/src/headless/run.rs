@@ -1,6 +1,7 @@
 //! Runs a workflow or a test suite from the command line.
 
 use super::*;
+use crate::engine::types::NodeKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HumanGatePolicy {
@@ -40,8 +41,8 @@ pub struct HeadlessRunOptions {
 
 pub(super) fn graph_uses_local_model(graph: &WorkflowGraph) -> bool {
     for node in &graph.nodes {
-        match node.data.kind.as_str() {
-            "local_model" => {
+        match node.data.kind {
+            NodeKind::LocalModel => {
                 if let Some(path) = node.data.config.get("modelPath").and_then(Value::as_str) {
                     let trimmed = path.trim();
                     if !trimmed.is_empty() && !inference::cloud::is_cloud_model(trimmed) {
@@ -49,7 +50,7 @@ pub(super) fn graph_uses_local_model(graph: &WorkflowGraph) -> bool {
                     }
                 }
             }
-            "swarm" => {
+            NodeKind::Swarm => {
                 let workers = match node.data.config.get("workers") {
                     Some(Value::Array(arr)) => arr.clone(),
                     Some(Value::String(raw)) => {
@@ -81,8 +82,8 @@ pub(super) fn apply_workflow_overrides(
     max_llm_calls: Option<u32>,
 ) {
     for node in &mut graph.nodes {
-        match node.data.kind.as_str() {
-            "task_input" => {
+        match node.data.kind {
+            NodeKind::TaskInput => {
                 if let Some(ws) = workspace {
                     node.data.config.insert("workspace".to_string(), json!(ws));
                 }
@@ -100,7 +101,7 @@ pub(super) fn apply_workflow_overrides(
                         .insert("maxLlmCalls".to_string(), json!(max_calls));
                 }
             }
-            "trigger" => {
+            NodeKind::Trigger => {
                 if let Some(ws) = workspace {
                     node.data.config.insert("workspace".to_string(), json!(ws));
                 }
@@ -120,17 +121,17 @@ pub(super) fn apply_workflow_overrides(
                         .insert("maxLlmCalls".to_string(), json!(max_calls));
                 }
             }
-            "workspace" => {
+            NodeKind::Workspace => {
                 if let Some(ws) = workspace {
                     node.data.config.insert("path".to_string(), json!(ws));
                 }
             }
-            "local_model" => {
+            NodeKind::LocalModel => {
                 if let Some(m) = model {
                     node.data.config.insert("modelPath".to_string(), json!(m));
                 }
             }
-            "swarm" => {
+            NodeKind::Swarm => {
                 if let Some(m) = model {
                     if let Some(workers_val) = node.data.config.get_mut("workers") {
                         if let Some(arr) = workers_val.as_array_mut() {
@@ -201,7 +202,7 @@ pub fn validate_workflow_headless(
     validate_workflow_graph(&graph)?;
     missing_required_settings(&graph)?;
 
-    let has_trigger = graph.nodes.iter().any(|n| n.data.kind == "trigger");
+    let has_trigger = graph.nodes.iter().any(|n| n.data.kind == NodeKind::Trigger);
     let trigger_info = if has_trigger {
         let parsed = parse_trigger_config(&graph)?;
         Some(json!({
@@ -222,7 +223,7 @@ pub fn validate_workflow_headless(
 
     let mut warnings = Vec::new();
     for node in &graph.nodes {
-        if node.data.kind == "local_model" {
+        if node.data.kind == NodeKind::LocalModel {
             let model_path = node
                 .data
                 .config
@@ -239,12 +240,12 @@ pub fn validate_workflow_headless(
                     "Local model file not found on this host: {model_path}"
                 ));
             }
-        } else if node.data.kind == "human_gate" {
+        } else if node.data.kind == NodeKind::HumanGate {
             warnings.push(format!(
                 "Node '{}' is a human_gate; headless runs use --on-human-gate (default: fail)",
                 node.id
             ));
-        } else if node.data.kind == "verifier" {
+        } else if node.data.kind == NodeKind::Verifier {
             let setting = |key: &str| {
                 node.data
                     .config

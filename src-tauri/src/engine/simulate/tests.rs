@@ -27,7 +27,7 @@ async fn a_rehearsal_lists_the_request_and_sends_nothing() {
     .unwrap();
     assert_eq!(seen.outcome, "completed", "{}", seen.summary);
     assert_eq!(seen.calls.len(), 1);
-    assert_eq!(seen.calls[0].kind, "http_request");
+    assert_eq!(seen.calls[0].kind, NodeKind::HttpRequest);
     assert!(serde_json::Value::Object(seen.calls[0].summary.clone())
         .to_string()
         .contains("https://erp/hi"));
@@ -78,7 +78,7 @@ async fn the_request_of_a_sub_workflow_is_held_back_too() {
     .unwrap();
     let seen = simulate(outer).await.unwrap();
     assert!(
-        seen.calls.iter().any(|c| c.kind == "http_request"),
+        seen.calls.iter().any(|c| c.kind == NodeKind::HttpRequest),
         "{:?} {}",
         seen.calls,
         seen.summary

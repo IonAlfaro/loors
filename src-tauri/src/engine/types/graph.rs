@@ -1,5 +1,6 @@
 //! Workflows as they are saved, and the events and state of a run.
 
+use super::NodeKind;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -84,7 +85,7 @@ pub struct GraphNode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphNodeData {
-    pub kind: String,
+    pub kind: NodeKind,
     pub title: String,
     #[serde(default)]
     pub config: HashMap<String, Value>,

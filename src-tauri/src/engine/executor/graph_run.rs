@@ -12,7 +12,7 @@ pub(super) fn new_run_budget(
     let limit = graph
         .nodes
         .iter()
-        .find(|node| matches!(node.data.kind.as_str(), "task_input" | "trigger"))
+        .find(|node| node.data.kind.is_entry())
         .map_or(0, |node| config_u64(node, "maxLlmCalls", 0) as usize);
     let remaining = checkpoint
         .and_then(|cp| cp.llm_budget_remaining)
@@ -32,10 +32,7 @@ pub(super) fn artifact_collection_plan(
     if depth != 0 {
         return None;
     }
-    let entry = graph
-        .nodes
-        .iter()
-        .find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
+    let entry = graph.nodes.iter().find(|n| n.data.kind.is_entry())?;
     let patterns = super::super::artifacts::parse_patterns(&config_str(entry, "artifacts", ""));
     (!patterns.is_empty()).then(|| {
         (
@@ -57,10 +54,7 @@ pub(super) fn run_research_store(
     if depth != 0 {
         return None;
     }
-    let entry = graph
-        .nodes
-        .iter()
-        .find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
+    let entry = graph.nodes.iter().find(|n| n.data.kind.is_entry())?;
     let dir = super::super::research_store::campaign_dir(
         &config_str(entry, "workspace", "."),
         // The notebook belongs to the workflow, not to one run: pressing Run again continues
@@ -99,7 +93,7 @@ pub(super) fn initial_context(
     if let Some(entry_node) = graph
         .nodes
         .iter()
-        .find(|n| (n.data.kind == "task_input" || n.data.kind == "trigger") && checkpoint.is_none())
+        .find(|n| n.data.kind.is_entry() && checkpoint.is_none())
     {
         ctx.max_llm_calls = config_u64(entry_node, "maxLlmCalls", 0) as usize;
         let explicit_secs = config_u64(entry_node, "maxRunSeconds", 0);
@@ -187,20 +181,11 @@ pub(super) fn node_output_preview(
     node: &GraphNode,
     out_port: &str,
 ) -> OutputPreview {
-    let value = match node.data.kind.as_str() {
-        "agent" => Some(("response", ctx.last_agent_output.as_str())),
-        "shell" if ctx.last_stdout.is_empty() => Some(("stderr", ctx.last_stderr.as_str())),
-        "shell" => Some(("stdout", ctx.last_stdout.as_str())),
-        "email" => Some((out_port, ctx.last_email_output.as_str())),
-        "data_transform" | "llm_dispatcher" | "compare_documents" => ctx
-            .node_outputs
-            .get(&node.id)
-            .map(|value| (out_port, value.as_str())),
-        "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document"
-        | "excel_rows" | "cloud_file" => ctx
-            .node_outputs
-            .get(&node.id)
-            .map(|value| ("exec", value.as_str())),
+    let value = match &node.data.kind {
+        NodeKind::Agent => Some(("response", ctx.last_agent_output.as_str())),
+        NodeKind::Shell if ctx.last_stdout.is_empty() => Some(("stderr", ctx.last_stderr.as_str())),
+        NodeKind::Shell => Some(("stdout", ctx.last_stdout.as_str())),
+        NodeKind::Email => Some((out_port, ctx.last_email_output.as_str())),
         // Any other step that leaves an output, so history can show what it produced.
         _ => ctx
             .node_outputs

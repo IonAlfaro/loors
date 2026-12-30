@@ -1,6 +1,7 @@
 //! The Telegram trigger.
 
 use super::*;
+use crate::engine::types::NodeKind;
 
 pub(super) struct TelegramFailure {
     pub(super) reason: String,
@@ -139,7 +140,7 @@ pub(super) async fn run_telegram_loop(
             if let Some(trig) = run_graph
                 .nodes
                 .iter_mut()
-                .find(|n| n.data.kind == "trigger")
+                .find(|n| n.data.kind == NodeKind::Trigger)
             {
                 let existing = trig
                     .data
@@ -164,7 +165,7 @@ pub(super) async fn run_telegram_loop(
                     .insert("lastChatId".to_string(), Value::String(chat_id.clone()));
             }
             for n in run_graph.nodes.iter_mut() {
-                if n.data.kind == "notify" {
+                if n.data.kind == NodeKind::Notify {
                     let has_chat = n
                         .data
                         .config

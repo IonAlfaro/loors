@@ -126,9 +126,7 @@ async fn run_branch_graph(
     let mut sub_graph = graph.clone();
     // The branch gets an entry node of its own, which carries its number, variant and budget: the
     // engine reads them from the first entry node it finds, so the run's own cannot stay.
-    sub_graph
-        .nodes
-        .retain(|n| !matches!(n.data.kind.as_str(), "task_input" | "trigger"));
+    sub_graph.nodes.retain(|n| !n.data.kind.is_entry());
     let retained: HashSet<_> = sub_graph
         .nodes
         .iter()

@@ -20,19 +20,7 @@ pub struct PublishedWorkflow {
 }
 
 fn entry_node(graph: &WorkflowGraph) -> Option<usize> {
-    graph
-        .nodes
-        .iter()
-        .position(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))
-}
-
-/// The text field of the entry node that inputs are written into.
-fn text_key(kind: &str) -> &'static str {
-    if kind == "trigger" {
-        "payloadTemplate"
-    } else {
-        "prompt"
-    }
+    graph.nodes.iter().position(|n| n.data.kind.is_entry())
 }
 
 /// `Some` when the graph is published for operators.
@@ -143,7 +131,7 @@ pub fn prepare(mut graph: WorkflowGraph, inputs: &Value) -> Result<WorkflowGraph
     if map.is_empty() {
         return Ok(graph);
     }
-    let key = text_key(&node.data.kind);
+    let key = node.data.kind.entry_text().unwrap_or("prompt");
     let current = node
         .data
         .config

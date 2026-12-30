@@ -18,7 +18,7 @@ const DEFAULT_MESSAGE: &str =
     "Loors: '{{workflow_name}}' failed at '{{failed_step}}': {{error}}\nRun {{run_id}}";
 
 pub(super) fn is_alert(node: &GraphNode) -> bool {
-    node.data.kind == "notify"
+    node.data.kind == NodeKind::Notify
         && node
             .data
             .config

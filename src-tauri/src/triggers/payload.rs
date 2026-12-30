@@ -1,6 +1,7 @@
 //! Puts an event's data into the workflow it starts.
 
 use super::*;
+use crate::engine::types::NodeKind;
 
 pub(super) fn merge_trigger_template(existing: &str, header: &str, payload: &str) -> String {
     let trimmed = existing.trim();
@@ -18,7 +19,11 @@ pub(super) fn inject_payload(graph: &mut WorkflowGraph, header: &str, payload: &
     if payload.trim().is_empty() {
         return;
     }
-    if let Some(trig) = graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
+    if let Some(trig) = graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.data.kind == NodeKind::Trigger)
+    {
         let existing = trig
             .data
             .config
@@ -30,7 +35,11 @@ pub(super) fn inject_payload(graph: &mut WorkflowGraph, header: &str, payload: &
             "payloadTemplate".to_string(),
             Value::String(merge_trigger_template(&existing, header, payload)),
         );
-    } else if let Some(inp) = graph.nodes.iter_mut().find(|n| n.data.kind == "task_input") {
+    } else if let Some(inp) = graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.data.kind == NodeKind::TaskInput)
+    {
         let base_prompt = inp
             .data
             .config
@@ -90,14 +99,14 @@ pub(super) fn resolve_trigger_workspace(graph: &WorkflowGraph) -> PathBuf {
     let raw = graph
         .nodes
         .iter()
-        .find(|n| n.data.kind == "trigger")
+        .find(|n| n.data.kind == NodeKind::Trigger)
         .and_then(|n| n.data.config.get("workspace").and_then(Value::as_str))
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
             graph
                 .nodes
                 .iter()
-                .find(|n| n.data.kind == "task_input")
+                .find(|n| n.data.kind == NodeKind::TaskInput)
                 .and_then(|n| n.data.config.get("workspace").and_then(Value::as_str))
                 .filter(|s| !s.trim().is_empty())
         })
@@ -270,7 +279,11 @@ pub(super) fn inject_email(graph: &mut WorkflowGraph, email: &ParsedEmail) {
         )
     };
     inject_payload(graph, "Email", &formatted);
-    if let Some(trig) = graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
+    if let Some(trig) = graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.data.kind == NodeKind::Trigger)
+    {
         trig.data.config.insert(
             "lastEmailFrom".to_string(),
             Value::String(email.from.clone()),

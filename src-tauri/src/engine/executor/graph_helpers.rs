@@ -12,9 +12,9 @@ pub(crate) fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), Strin
 /// such a failure can be caught by an `error` edge, so only `loors validate` and Studio block it.
 pub(crate) fn missing_required_settings(graph: &WorkflowGraph) -> Result<(), String> {
     for node in &graph.nodes {
-        if let Some(key) =
-            workflow_contract::missing_config(&node.data.kind, |key| node.data.config.get(key))
-        {
+        if let Some(key) = workflow_contract::missing_config(node.data.kind.as_str(), |key| {
+            node.data.config.get(key)
+        }) {
             return Err(format!(
                 "Node '{}' is missing the required setting '{key}'.",
                 node.data.title
@@ -51,14 +51,14 @@ pub(super) fn validate_graph_connections(
     }
     let mut config_bytes = 0usize;
     for node in &graph.nodes {
-        if !workflow_contract::known_node(&node.data.kind) {
+        if !workflow_contract::known_node(node.data.kind.as_str()) {
             return Err(format!(
                 "Workflow node '{}' has unknown type '{}'.",
                 node.data.title, node.data.kind
             ));
         }
         isolated_workflow_node_policy(node)?;
-        if node.data.kind == "condition" {
+        if node.data.kind == NodeKind::Condition {
             let expr = crate::engine::control_flow_nodes::condition_expression(node);
             if !crate::engine::control_flow_nodes::is_valid_condition(&expr) {
                 return Err(format!(
@@ -67,7 +67,7 @@ pub(super) fn validate_graph_connections(
                 ));
             }
         }
-        if node.data.kind == "database"
+        if node.data.kind == NodeKind::Database
             && crate::db::query_has_template(&config_str(node, "query", ""))
         {
             return Err(format!(
@@ -107,13 +107,23 @@ pub(super) fn validate_graph_connections(
         let target_node = nodes[&edge.target];
         let source = edge.source_handle.as_deref().unwrap_or("exec");
         let target = edge.target_handle.as_deref().unwrap_or("exec");
-        if !contract_port_exists(&source_node.data.kind, "outputs", source, source_node) {
+        if !contract_port_exists(
+            source_node.data.kind.as_str(),
+            "outputs",
+            source,
+            source_node,
+        ) {
             return Err(format!(
                 "Connection uses unknown output port '{source}' on node '{}'.",
                 source_node.data.title
             ));
         }
-        if !contract_port_exists(&target_node.data.kind, "inputs", target, target_node) {
+        if !contract_port_exists(
+            target_node.data.kind.as_str(),
+            "inputs",
+            target,
+            target_node,
+        ) {
             return Err(format!(
                 "Connection uses unknown input port '{target}' on node '{}'.",
                 target_node.data.title

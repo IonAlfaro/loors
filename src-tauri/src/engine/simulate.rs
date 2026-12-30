@@ -7,6 +7,7 @@
 use super::effects::{Call, EffectPolicy, Mode};
 use super::types::{GraphNode, RunOutcomeKind};
 use super::{suite, WorkflowGraph};
+use crate::engine::types::NodeKind;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::time::Duration;
@@ -20,7 +21,7 @@ const DEPTH: usize = 8;
 pub struct Unsimulated {
     pub node_id: String,
     pub title: String,
-    pub kind: String,
+    pub kind: NodeKind,
     pub reason: String,
 }
 
@@ -35,9 +36,9 @@ pub struct Simulation {
 }
 
 fn why_not(node: &GraphNode) -> Option<&'static str> {
-    match node.data.kind.as_str() {
-        "swarm" => Some("its workers run on their own and cannot be rehearsed"),
-        "knowledge_rag"
+    match &node.data.kind {
+        NodeKind::Swarm => Some("its workers run on their own and cannot be rehearsed"),
+        NodeKind::KnowledgeRag
             if node.data.config.get("mode").and_then(|v| v.as_str()) == Some("external") =>
         {
             Some("it searches an external service")
@@ -50,7 +51,7 @@ fn collect(graph: &WorkflowGraph, workspace: &str, depth: usize, found: &mut Vec
     for node in &graph.nodes {
         let reason = if let Some(reason) = why_not(node) {
             Some(reason.to_string())
-        } else if node.data.kind == "subgraph" {
+        } else if node.data.kind == NodeKind::Subgraph {
             let sub = match super::subflows::embedded(node) {
                 Some(Ok(sub)) => Ok(sub),
                 Some(Err(e)) => Err(e),
@@ -96,7 +97,7 @@ pub fn unsimulated(graph: &WorkflowGraph) -> Vec<Unsimulated> {
     let workspace = graph
         .nodes
         .iter()
-        .find(|n| n.data.kind == "task_input")
+        .find(|n| n.data.kind == NodeKind::TaskInput)
         .and_then(|n| n.data.config.get("workspace"))
         .and_then(|v| v.as_str())
         .unwrap_or(".");

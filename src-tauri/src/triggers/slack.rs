@@ -1,6 +1,7 @@
 //! The Slack trigger, over Socket Mode.
 
 use super::*;
+use crate::engine::types::NodeKind;
 
 /// Base URL of the Slack Web API (overridable so tests can talk to a local stand-in).
 pub(crate) fn slack_api_base() -> String {
@@ -110,7 +111,7 @@ pub(super) fn slack_run_graph(
     if let Some(trig) = run_graph
         .nodes
         .iter_mut()
-        .find(|n| n.data.kind == "trigger")
+        .find(|n| n.data.kind == NodeKind::Trigger)
     {
         let existing = trig
             .data
@@ -130,7 +131,7 @@ pub(super) fn slack_run_graph(
     for node in run_graph
         .nodes
         .iter_mut()
-        .filter(|n| n.data.kind == "notify")
+        .filter(|n| n.data.kind == NodeKind::Notify)
     {
         let is_slack = node.data.config.get("channel").and_then(Value::as_str) == Some("slack");
         if !is_slack {

@@ -22,7 +22,8 @@ use self::nodes::*;
 
 use crate::engine::types::{
     BranchSummary, EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision,
-    LogStreamKind, NodeStatusKind, RunCheckpoint, RunOutcomeKind, WorkflowGraph,
+    LogStreamKind, MainOutput, NodeKind, NodeStatusKind, RunCheckpoint, RunOutcomeKind,
+    WorkflowGraph,
 };
 use crate::engine::workflow_contract;
 use crate::hardware::RuntimeBackendKind;
@@ -55,8 +56,6 @@ pub(crate) use self::compaction::{
     compact_local_agent_messages, local_compaction_threshold, local_tool_preview,
 };
 mod parsing;
-#[cfg(test)]
-use self::isolated_policy::isolated_workflow_node_allowed;
 pub use self::parsing::parse_inline_tool_calls;
 pub(crate) use self::parsing::parse_json_output;
 use self::parsing::{
@@ -488,91 +487,104 @@ async fn run_node_live(call: NodeCall<'_>, ctx: &mut ExecutionContext) -> NodeSt
             format!("{{{{node:{field}}}}} is not in that step's output."),
         );
     }
-    match node.data.kind.as_str() {
-        "trigger" => run_trigger_node(node, ctx, &log),
+    match &node.data.kind {
+        NodeKind::Trigger => run_trigger_node(node, ctx, &log),
 
-        "task_input" => run_task_input_node(node, ctx, &log),
+        NodeKind::TaskInput => run_task_input_node(node, ctx, &log),
 
-        "workspace" => run_workspace_node(node, ctx, &log),
+        NodeKind::Workspace => run_workspace_node(node, ctx, &log),
 
-        "agent" => run_agent_node(call, ctx, &log).await,
+        NodeKind::Agent => run_agent_node(call, ctx, &log).await,
 
-        "shell" => run_shell_node(node, graph, node_map, ctx, cancel, &log).await,
+        NodeKind::Shell => run_shell_node(node, graph, node_map, ctx, cancel, &log).await,
 
-        "condition" => run_condition_node(node, ctx, &log),
+        NodeKind::Condition => run_condition_node(node, ctx, &log),
 
-        "loop_guard" => run_loop_guard_node(run_id, node, graph, ctx, emit, &log),
+        NodeKind::LoopGuard => run_loop_guard_node(run_id, node, graph, ctx, emit, &log),
 
-        "git_checkpoint" => run_git_checkpoint_node(node, graph, node_map, ctx, &log).await,
+        NodeKind::GitCheckpoint => run_git_checkpoint_node(node, graph, node_map, ctx, &log).await,
 
-        "context_compactor" => run_context_compactor_node(node, ctx, &log),
+        NodeKind::ContextCompactor => run_context_compactor_node(node, ctx, &log),
 
-        "human_gate" => {
+        NodeKind::HumanGate => {
             run_human_gate_node(run_id, node, open_gates, ctx, cancel, emit, &log).await
         }
 
-        "knowledge_rag" if config_str(node, "mode", "") == "external" => {
+        NodeKind::KnowledgeRag if config_str(node, "mode", "") == "external" => {
             run_external_rag_node(run_id, node, ctx, &log).await
         }
 
-        "knowledge_rag" => run_rag_node(node, graph, node_map, backend, ctx, &log).await,
+        NodeKind::KnowledgeRag => run_rag_node(node, graph, node_map, backend, ctx, &log).await,
 
-        "memory_file" => run_memory_file_node(node, graph, node_map, ctx, &log).await,
+        NodeKind::MemoryFile => run_memory_file_node(node, graph, node_map, ctx, &log).await,
 
-        "llm_judge" => run_llm_judge_node(call, ctx, &log).await,
+        NodeKind::LlmJudge => run_llm_judge_node(call, ctx, &log).await,
 
-        "llm_dispatcher" => run_llm_dispatcher_node(call, ctx, &log).await,
+        NodeKind::LlmDispatcher => run_llm_dispatcher_node(call, ctx, &log).await,
 
-        "email" => email_nodes::run_email_node(run_id, node, graph, node_map, ctx, &log).await,
-
-        "notify" => notify_nodes::run_notify_node(node, graph, ctx, &log).await,
-
-        "database" => database_nodes::run_database_node(node, graph, node_map, ctx, &log).await,
-
-        "http_request" => integrations::http_request(node, ctx, &log).await,
-
-        "custom" => run_custom_node(call, ctx, &log).await,
-
-        "subgraph" => run_subgraph_node(call, ctx, &log).await,
-
-        "parallel_fanout" => run_fanout_node(call, ctx, &log).await,
-
-        "parallel_map" => run_parallel_map_node(call, ctx, &log).await,
-
-        "select" => run_select_node(node, graph, ctx, &log),
-
-        "swarm" => run_swarm_node(call, ctx, &log).await,
-
-        "for_each" => run_for_each_node(node, graph, ctx, &log),
-
-        "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document"
-        | "excel_rows" | "cloud_file" => {
-            run_document_node(run_id, node, graph, node_map, ctx, &log).await
+        NodeKind::Email => {
+            email_nodes::run_email_node(run_id, node, graph, node_map, ctx, &log).await
         }
 
-        "compare_documents" => {
+        NodeKind::Notify => notify_nodes::run_notify_node(node, graph, ctx, &log).await,
+
+        NodeKind::Database => {
+            database_nodes::run_database_node(node, graph, node_map, ctx, &log).await
+        }
+
+        NodeKind::HttpRequest => integrations::http_request(node, ctx, &log).await,
+
+        NodeKind::Custom => run_custom_node(call, ctx, &log).await,
+
+        NodeKind::Subgraph => run_subgraph_node(call, ctx, &log).await,
+
+        NodeKind::ParallelFanout => run_fanout_node(call, ctx, &log).await,
+
+        NodeKind::ParallelMap => run_parallel_map_node(call, ctx, &log).await,
+
+        NodeKind::Select => run_select_node(node, graph, ctx, &log),
+
+        NodeKind::Swarm => run_swarm_node(call, ctx, &log).await,
+
+        NodeKind::ForEach => run_for_each_node(node, graph, ctx, &log),
+
+        NodeKind::CreateExcel
+        | NodeKind::CreateCsv
+        | NodeKind::CreateWord
+        | NodeKind::CreatePdf
+        | NodeKind::ReadDocument
+        | NodeKind::ExcelRows
+        | NodeKind::CloudFile => run_document_node(run_id, node, graph, node_map, ctx, &log).await,
+
+        NodeKind::CompareDocuments => {
             run_compare_documents_node(run_id, node, graph, node_map, ctx, &log).await
         }
 
-        "data_transform" => run_data_transform_node(node, ctx, &log),
+        NodeKind::DataTransform => run_data_transform_node(node, ctx, &log),
 
-        "verifier" => run_verifier_node(node, graph, node_map, ctx, cancel, &log).await,
+        NodeKind::Verifier => run_verifier_node(node, graph, node_map, ctx, cancel, &log).await,
 
-        "research_state" => run_research_state_node(node, ctx, &log),
+        NodeKind::ResearchState => run_research_state_node(node, ctx, &log),
 
-        "kernel" => run_kernel_node(node, graph, node_map, ctx, cancel, &log).await,
+        NodeKind::Kernel => run_kernel_node(node, graph, node_map, ctx, cancel, &log).await,
 
-        "knowledge_ingest" => run_ingest_node(node, graph, node_map, ctx, cancel, &log).await,
+        NodeKind::KnowledgeIngest => {
+            run_ingest_node(node, graph, node_map, ctx, cancel, &log).await
+        }
 
-        "json_validator" => run_json_validator_node(node, graph, ctx, &log).await,
+        NodeKind::JsonValidator => run_json_validator_node(node, graph, ctx, &log).await,
 
-        "output" => run_output_node(node, ctx, &log),
+        NodeKind::Output => run_output_node(node, ctx, &log),
 
-        other => {
+        // They give something to the steps they are connected to, and do nothing on their own.
+        kind @ (NodeKind::LocalModel
+        | NodeKind::Skill
+        | NodeKind::McpServer
+        | NodeKind::Unknown(_)) => {
             log(
                 ctx.iteration,
                 LogStreamKind::System,
-                format!("Node '{other}' skipped in the execution flow."),
+                format!("Node '{kind}' skipped in the execution flow."),
             );
             NodeStepOutcome::Continue("exec".to_string())
         }
@@ -602,7 +614,7 @@ fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
         "unknown",
     ] {
         assert!(
-            !isolated_workflow_node_allowed(kind),
+            !NodeKind::from(kind).allowed_in_isolation(),
             "should reject {kind}"
         );
     }
@@ -614,7 +626,10 @@ fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
         "llm_judge",
         "llm_dispatcher",
     ] {
-        assert!(isolated_workflow_node_allowed(kind), "should allow {kind}");
+        assert!(
+            NodeKind::from(kind).allowed_in_isolation(),
+            "should allow {kind}"
+        );
     }
     assert!(isolated_agent_tool_allowed("read_file"));
     assert!(isolated_agent_tool_allowed("run_cmd"));

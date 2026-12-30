@@ -51,11 +51,14 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     // Inject parent's rendered prompt and workspace into sub-workflow task_input
     let injected_prompt = ctx.render_template(&input_tpl);
     // A workflow made for a trigger has no task input: what it is given is the trigger's payload.
-    let (entry_kind, input_setting) = if sub_graph.nodes.iter().any(|n| n.data.kind == "task_input")
+    let (entry_kind, input_setting) = if sub_graph
+        .nodes
+        .iter()
+        .any(|n| n.data.kind == NodeKind::TaskInput)
     {
-        ("task_input", "prompt")
+        (NodeKind::TaskInput, "prompt")
     } else {
-        ("trigger", "payloadTemplate")
+        (NodeKind::Trigger, "payloadTemplate")
     };
     if let Some(sub_in) = sub_graph
         .nodes

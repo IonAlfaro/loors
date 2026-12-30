@@ -1,6 +1,7 @@
 //! Reads the trigger node of a workflow.
 
 use super::*;
+use crate::engine::types::NodeKind;
 
 type Cfg = HashMap<String, Value>;
 
@@ -9,7 +10,7 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
     let trig = graph
         .nodes
         .iter()
-        .find(|n| n.data.kind == "trigger")
+        .find(|n| n.data.kind == NodeKind::Trigger)
         .ok_or_else(|| {
             format!(
                 "Workflow '{}' has no 'trigger' node; add a Trigger node (cron, interval, webhook, telegram, or email) to run it as a service.",

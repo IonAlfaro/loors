@@ -230,32 +230,27 @@ pub(super) fn node_field(node: &GraphNode, name: &str) -> Option<String> {
 }
 
 pub(super) fn record_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {
-    let val = match node.data.kind.as_str() {
-        "agent" => Some(ctx.last_agent_output.clone()),
-        "shell" => Some(ctx.last_stdout.clone()),
-        "llm_judge" => Some(ctx.last_judge_reason.clone()),
-        "email" => Some(ctx.last_email_output.clone()),
-        "memory_file" => Some(ctx.last_memory.clone()),
-        "knowledge_rag" => Some(ctx.last_rag_context.clone()),
-        "http_request" => Some(ctx.last_http_response.clone()),
-        "database" => Some(ctx.last_db_result.clone()),
-        "custom" | "custom_node" | "json_validator" | "verifier" | "research_state"
-        | "parallel_map" | "kernel" | "knowledge_ingest" => Some(ctx.last_custom_output.clone()),
-        "for_each" => Some(ctx.current_item.clone()),
-        "git_checkpoint"
-            if !matches!(
-                config_str(node, "mode", "diff").as_str(),
-                "delivery_branch" | "delivery_publish"
-            ) =>
-        {
-            Some(ctx.last_git_diff.clone())
-        }
-        _ => None,
-    };
-    if let Some(v) = val {
-        ctx.node_outputs.insert(node.id.clone(), v.clone());
-        ctx.node_outputs.insert(node.data.title.clone(), v);
+    let val = match node.data.kind.main_output() {
+        MainOutput::Agent => &ctx.last_agent_output,
+        MainOutput::Stdout => &ctx.last_stdout,
+        MainOutput::JudgeReason => &ctx.last_judge_reason,
+        MainOutput::Email => &ctx.last_email_output,
+        MainOutput::Memory => &ctx.last_memory,
+        MainOutput::Knowledge => &ctx.last_rag_context,
+        MainOutput::HttpResponse => &ctx.last_http_response,
+        MainOutput::DatabaseResult => &ctx.last_db_result,
+        MainOutput::Custom => &ctx.last_custom_output,
+        MainOutput::CurrentItem => &ctx.current_item,
+        MainOutput::GitDiff => match config_str(node, "mode", "diff").as_str() {
+            // These keep what they did, not a diff.
+            "delivery_branch" | "delivery_publish" => return,
+            _ => &ctx.last_git_diff,
+        },
+        MainOutput::Own => return,
     }
+    .clone();
+    ctx.node_outputs.insert(node.id.clone(), val.clone());
+    ctx.node_outputs.insert(node.data.title.clone(), val);
 }
 
 /// A step that failed produced nothing: without this its last good output, from an earlier item

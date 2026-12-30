@@ -63,7 +63,7 @@ In Plan mode the model explores read-only and ends with `present_plan`: the plan
 3. A node returns `NodeStepOutcome::Continue(port)` (follow the edge from that port) or `Finish(outcome, summary)`. A failing node with an `error` edge is rerouted there instead of ending the run (`reroute_failure`).
 4. Top-level runs write a checkpoint after every node (`runstore`), so `resume` can restart from it; the graph's fingerprint guards against resuming a changed graph.
 
-Ports and resume policy per node kind are declared once in `src/types/workflow-contract.json`. The UI, the CLI validator, the executor and `engine/workflow_contract.rs` all read that file.
+The kinds of node are `NodeKind` (`engine/types/node_kind.rs`), a table with what each one declares to the engine: whether it reaches outside the run, whether it may run under strict isolation or be published without the full role, and which variable holds its output. Ports and resume policy per node kind are declared once in `src/types/workflow-contract.json`. The UI, the CLI validator, the executor and `engine/workflow_contract.rs` all read that file.
 
 ## Local models (`inference/llama_cpp/`)
 

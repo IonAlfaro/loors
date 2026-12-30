@@ -10,13 +10,11 @@ pub(super) async fn run_email_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    match node.data.kind.as_str() {
-        "email" => {
-            let action = config_str(node, "action", "send").to_ascii_lowercase();
-            let iter = ctx.iteration;
-            let workspace = effective_workspace(graph, node_map, node, ctx);
+    let action = config_str(node, "action", "send").to_ascii_lowercase();
+    let iter = ctx.iteration;
+    let workspace = effective_workspace(graph, node_map, node, ctx);
 
-            let email_res: Result<NodeStepOutcome, String> = async {
+    let email_res: Result<NodeStepOutcome, String> = async {
                 match action.as_str() {
                     "fetch" => {
                         let imap = crate::email::ImapConfig {
@@ -169,20 +167,17 @@ pub(super) async fn run_email_node(
                 }
             }.await;
 
-            match email_res {
-                Ok(outcome) => outcome,
-                Err(msg) => {
-                    ctx.last_email_output = msg.clone();
-                    ctx.last_stderr = msg.clone();
-                    log(iter, LogStreamKind::Stderr, msg.clone());
-                    if find_next_node(&graph.edges, &node.id, "error").is_some() {
-                        NodeStepOutcome::Continue("error".to_string())
-                    } else {
-                        NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg)
-                    }
-                }
+    match email_res {
+        Ok(outcome) => outcome,
+        Err(msg) => {
+            ctx.last_email_output = msg.clone();
+            ctx.last_stderr = msg.clone();
+            log(iter, LogStreamKind::Stderr, msg.clone());
+            if find_next_node(&graph.edges, &node.id, "error").is_some() {
+                NodeStepOutcome::Continue("error".to_string())
+            } else {
+                NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg)
             }
         }
-        _ => NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Invalid email node dispatch".into()),
     }
 }

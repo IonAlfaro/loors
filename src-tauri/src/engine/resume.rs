@@ -15,6 +15,7 @@
 //! A run that is not resumed stays `interrupted`, with the reason in its summary, and can be
 //! continued by a person (`resume_run` RPC).
 
+use crate::engine::types::NodeKind;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -87,8 +88,8 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
             ))
         };
     }
-    let kind = node.data.kind.as_str();
-    let Some(spec) = super::workflow_contract::node(kind) else {
+    let kind = &node.data.kind;
+    let Some(spec) = super::workflow_contract::node(kind.as_str()) else {
         return RepeatSafety::Unsafe(format!(
             "unknown node kind '{kind}' (node '{}')",
             node.data.title
@@ -111,31 +112,32 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
         }
     }
     match kind {
-        "read_document" if super::document_nodes::renders_pages(node) => {
+        NodeKind::ReadDocument if super::document_nodes::renders_pages(node) => {
             unsafe_because("rendering pages writes files")
         }
-        "read_document" => RepeatSafety::Repeatable,
-        "memory_file" => match cfg_str(node, "mode", "read").as_str() {
+        NodeKind::ReadDocument => RepeatSafety::Repeatable,
+        NodeKind::MemoryFile => match cfg_str(node, "mode", "read").as_str() {
             "append" => unsafe_because("appending to a file twice duplicates the text"),
             _ => RepeatSafety::Repeatable,
         },
-        "git_checkpoint" => match cfg_str(node, "mode", "diff").as_str() {
+        NodeKind::GitCheckpoint => match cfg_str(node, "mode", "diff").as_str() {
             "diff" => RepeatSafety::Repeatable,
             _ => unsafe_because("it creates commits or branches"),
         },
-        "http_request" => match cfg_str(node, "method", "GET").to_ascii_uppercase().as_str() {
+        NodeKind::HttpRequest => match cfg_str(node, "method", "GET").to_ascii_uppercase().as_str()
+        {
             "GET" | "HEAD" | "OPTIONS" => RepeatSafety::Repeatable,
             method => unsafe_because(&format!("a {method} request may be applied twice")),
         },
-        "database" => match cfg_str(node, "mode", "read").to_ascii_lowercase().as_str() {
+        NodeKind::Database => match cfg_str(node, "mode", "read").to_ascii_lowercase().as_str() {
             "write" => unsafe_because("a database write may be applied twice"),
             _ => RepeatSafety::Repeatable,
         },
-        "email" => unsafe_because("an email could be sent or collected twice"),
-        "notify" => unsafe_because("a notification could be sent twice"),
-        "shell" => unsafe_because("a shell command may have side effects"),
+        NodeKind::Email => unsafe_because("an email could be sent or collected twice"),
+        NodeKind::Notify => unsafe_because("a notification could be sent twice"),
+        NodeKind::Shell => unsafe_because("a shell command may have side effects"),
         // Entries with a key are updated in place; one without a key is a new entry every time.
-        "research_state" => {
+        NodeKind::ResearchState => {
             if cfg_str(node, "op", "record") == "record"
                 && cfg_str(node, "key", "").trim().is_empty()
             {
@@ -144,7 +146,7 @@ pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
                 RepeatSafety::Repeatable
             }
         }
-        "verifier" => match cfg_str(node, "runner", "command").as_str() {
+        NodeKind::Verifier => match cfg_str(node, "runner", "command").as_str() {
             // Only reads files and public pages (or records the first baseline, which is kept once written).
             "citation" | "none" => RepeatSafety::Repeatable,
             _ => unsafe_because("its checking command may have side effects"),

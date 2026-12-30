@@ -19,6 +19,7 @@ All notable changes to **Loors** are documented in this file.
 
 ### Fixed
 
+- A rehearsal (dry run) goes on after a custom node. It answered for the node with a port it does not have, so the steps after it were never rehearsed.
 - Parallel branches can each wait for an approval at the same time. The second one used to fail with "Another Human Gate is already pending". The Studio asks for them one after the other, and a branch that runs out of time no longer closes the approvals of the others.
 - An approval answered through Telegram, email or a link closes in the Studio too. It used to stay open and give an error when answered there. Reminders of an approval inside a parallel branch or a sub-workflow arrive as well.
 - An agent that runs out of steps shortens a conversation that no longer fits before asking for its final summary, instead of failing with the work done.

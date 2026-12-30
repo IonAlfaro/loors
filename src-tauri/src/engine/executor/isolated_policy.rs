@@ -2,25 +2,6 @@
 
 use super::*;
 
-pub(super) fn isolated_workflow_node_allowed(kind: &str) -> bool {
-    matches!(
-        kind,
-        "trigger"
-            | "task_input"
-            | "local_model"
-            | "agent"
-            | "llm_judge"
-            | "llm_dispatcher"
-            | "shell"
-            | "condition"
-            | "loop_guard"
-            | "for_each"
-            | "data_transform"
-            | "json_validator"
-            | "output"
-    )
-}
-
 pub(super) fn isolated_agent_tool_allowed(tool: &str) -> bool {
     matches!(
         tool,
@@ -40,13 +21,13 @@ pub(super) fn isolated_workflow_node_policy(node: &GraphNode) -> Result<(), Stri
     if !crate::tools::commands::isolated_tools_required() {
         return Ok(());
     }
-    if !isolated_workflow_node_allowed(&node.data.kind) {
+    if !node.data.kind.allowed_in_isolation() {
         return Err(format!(
             "Workflow node '{}' disabled by isolated tools policy",
             node.data.kind
         ));
     }
-    if node.data.kind == "shell" && !config_str(node, "dockerImage", "").trim().is_empty() {
+    if node.data.kind == NodeKind::Shell && !config_str(node, "dockerImage", "").trim().is_empty() {
         return Err("Docker shell nodes are disabled by isolated tools policy".into());
     }
     Ok(())

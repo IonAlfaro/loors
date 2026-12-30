@@ -2,11 +2,12 @@
 //! this module owns document reads, rendering and generated-file output.
 use super::control_flow_nodes::{config_str, config_u64};
 use super::types::{ExecutionContext, GraphNode};
+use crate::engine::types::NodeKind;
 use serde_json::Value;
 use std::path::Path;
 
 pub(super) fn renders_pages(node: &GraphNode) -> bool {
-    node.data.kind == "read_document"
+    node.data.kind == NodeKind::ReadDocument
         && node.data.config.get("renderPages").and_then(Value::as_bool) == Some(true)
 }
 
@@ -17,10 +18,10 @@ pub(crate) async fn execute(
     run_id: &str,
     ctx: &mut ExecutionContext,
 ) -> Result<String, String> {
-    let kind = node.data.kind.as_str();
+    let kind = &node.data.kind;
     let path_template = config_str(node, "path", "").replace("{{run_id}}", run_id);
     let path = ctx.render_template(&path_template);
-    if kind == "cloud_file" {
+    if *kind == NodeKind::CloudFile {
         // `path` is the link to the file or folder in OneDrive or SharePoint.
         return crate::tools::cloud_file::run(
             workspace,
@@ -32,7 +33,7 @@ pub(crate) async fn execute(
         )
         .await;
     }
-    if kind == "read_document" {
+    if *kind == NodeKind::ReadDocument {
         let supported = Path::new(&path).extension().is_some_and(|ext| {
             [
                 "docx", "doc", "odt", "xlsx", "xls", "pptx", "ppt", "epub", "pdf", "csv", "txt",
@@ -72,7 +73,7 @@ pub(crate) async fn execute(
     }
 
     let source = ctx.render_template(&config_str(node, "sourceTemplate", "{{agent_output}}"));
-    if kind == "excel_rows" {
+    if *kind == NodeKind::ExcelRows {
         // A list of rows or one row, whichever comes first: a model often wraps either in a code
         // fence or a sentence.
         let rows = super::executor::parse_json_output(&source, "any")?;
@@ -90,7 +91,7 @@ pub(crate) async fn execute(
     }
     let template =
         ctx.render_template(&config_str(node, "templatePath", "").replace("{{run_id}}", run_id));
-    if matches!(kind, "create_word" | "create_excel") && !template.trim().is_empty() {
+    if matches!(kind, NodeKind::CreateWord | NodeKind::CreateExcel) && !template.trim().is_empty() {
         let data = super::executor::parse_json_output(&source, "object")?;
         let allow_missing = node
             .data
@@ -107,7 +108,7 @@ pub(crate) async fn execute(
         )
         .await;
     }
-    if matches!(kind, "create_excel" | "create_csv") {
+    if matches!(kind, NodeKind::CreateExcel | NodeKind::CreateCsv) {
         let rows = super::executor::parse_json_output(&source, "array")?;
         let columns: Vec<&str> = node
             .data
@@ -119,7 +120,7 @@ pub(crate) async fn execute(
             .map(str::trim)
             .filter(|column| !column.is_empty())
             .collect();
-        let format = if kind == "create_csv" {
+        let format = if *kind == NodeKind::CreateCsv {
             crate::tools::spreadsheet::TableFormat::Csv(
                 crate::tools::spreadsheet::Separator::parse(&config_str(node, "separator", ","))?,
             )
@@ -135,7 +136,11 @@ pub(crate) async fn execute(
         )
         .await;
     }
-    let format = if kind == "create_word" { "docx" } else { "pdf" };
+    let format = if *kind == NodeKind::CreateWord {
+        "docx"
+    } else {
+        "pdf"
+    };
     // An upstream JSON object keeps the structured {title, sections} form; anything else is
     // Markdown, which is what models write best.
     if !source.trim_start().starts_with('{') {

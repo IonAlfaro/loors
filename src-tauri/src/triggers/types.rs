@@ -3,6 +3,7 @@
 use super::*;
 use crate::engine::executor::expand_env_vars;
 use crate::engine::types::EngineEvent;
+use crate::engine::types::NodeKind;
 use crate::engine::WorkflowGraph;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -369,7 +370,7 @@ pub(super) fn trigger_max_attempts(graph: &WorkflowGraph) -> u32 {
     let from_node = graph
         .nodes
         .iter()
-        .find(|node| node.data.kind == "trigger")
+        .find(|node| node.data.kind == NodeKind::Trigger)
         .map(|node| cfg_u64(&node.data.config, &["maxAttempts"], 0))
         .filter(|n| *n > 0);
     let from_env = std::env::var("LOORS_TRIGGER_MAX_ATTEMPTS")
@@ -382,7 +383,11 @@ pub(super) fn trigger_concurrency(
     graph: &WorkflowGraph,
     default_concurrency: ConcurrencyPolicy,
 ) -> Result<(ConcurrencyPolicy, usize), String> {
-    let Some(node) = graph.nodes.iter().find(|node| node.data.kind == "trigger") else {
+    let Some(node) = graph
+        .nodes
+        .iter()
+        .find(|node| node.data.kind == NodeKind::Trigger)
+    else {
         return Ok((default_concurrency, 1));
     };
     let cfg = &node.data.config;

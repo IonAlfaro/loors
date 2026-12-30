@@ -34,8 +34,18 @@ pub(super) fn pick_start_node<'a>(
             .and_then(|id| node_map.get(id).copied())
     } else {
         requested_start
-            .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "trigger"))
-            .or_else(|| graph.nodes.iter().find(|n| n.data.kind == "task_input"))
+            .or_else(|| {
+                graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.data.kind == NodeKind::Trigger)
+            })
+            .or_else(|| {
+                graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.data.kind == NodeKind::TaskInput)
+            })
             .or_else(|| graph.nodes.first())
     };
     match start_node {

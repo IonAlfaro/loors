@@ -1,6 +1,7 @@
 //! Trigger settings, services running at once and the durable event queue.
 
 use super::*;
+use crate::engine::types::NodeKind;
 use crate::engine::types::{EngineEvent, RunOutcomeKind};
 use crate::engine::types::{GraphEdge, GraphNode, GraphNodeData};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -183,7 +184,7 @@ pub(super) fn failing_graph(max_attempts: Option<u64>) -> WorkflowGraph {
     }
     let mut graph = graph_with_trigger(config);
     // An HTTP node without a URL fails the run.
-    graph.nodes[1].data.kind = "http_request".into();
+    graph.nodes[1].data.kind = NodeKind::HttpRequest;
     graph.nodes[1].data.config =
         HashMap::from([("url".into(), json!("")), ("method".into(), json!("GET"))]);
     graph

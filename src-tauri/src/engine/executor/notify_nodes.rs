@@ -9,12 +9,6 @@ pub(super) async fn run_notify_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    if node.data.kind != "notify" {
-        return NodeStepOutcome::Finish(
-            RunOutcomeKind::Failed,
-            "Invalid notify node dispatch".into(),
-        );
-    }
     let msg_tpl = config_str(node, "messageTemplate", "{{agent_output}}");
     let rendered_msg = ctx.render_template(&msg_tpl);
     let message = if rendered_msg.trim().is_empty() {

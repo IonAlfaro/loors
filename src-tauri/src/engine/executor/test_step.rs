@@ -9,7 +9,7 @@ fn ending_at(mut graph: WorkflowGraph, node_id: &str) -> WorkflowGraph {
         .nodes
         .iter()
         .filter(|n| {
-            n.id != node_id && n.data.kind == "notify" && config_bool(n, "onFailure", false)
+            n.id != node_id && n.data.kind == NodeKind::Notify && config_bool(n, "onFailure", false)
         })
         .map(|n| n.id.clone())
         .collect();
@@ -26,7 +26,7 @@ fn seeded(graph: &WorkflowGraph, outputs: &HashMap<String, String>) -> LastRunSn
         workspace: graph
             .nodes
             .iter()
-            .find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))
+            .find(|n| n.data.kind.is_entry())
             .map_or_else(|| ".".into(), |n| config_str(n, "workspace", ".")),
         ..Default::default()
     };
@@ -37,16 +37,19 @@ fn seeded(graph: &WorkflowGraph, outputs: &HashMap<String, String>) -> LastRunSn
         seed.node_outputs.insert(node.id.clone(), value.clone());
         seed.node_outputs
             .insert(node.data.title.clone(), value.clone());
-        let slot = match node.data.kind.as_str() {
-            "agent" => &mut seed.last_agent_output,
-            "shell" => &mut seed.last_stdout,
-            "llm_judge" => &mut seed.last_judge_reason,
-            "email" => &mut seed.last_email_output,
-            "memory_file" => &mut seed.last_memory,
-            "knowledge_rag" => &mut seed.last_rag_context,
-            "http_request" => &mut seed.last_http_response,
-            "database" => &mut seed.last_db_result,
-            _ => &mut seed.last_custom_output,
+        let slot = match node.data.kind.main_output() {
+            MainOutput::Agent => &mut seed.last_agent_output,
+            MainOutput::Stdout => &mut seed.last_stdout,
+            MainOutput::JudgeReason => &mut seed.last_judge_reason,
+            MainOutput::Email => &mut seed.last_email_output,
+            MainOutput::Memory => &mut seed.last_memory,
+            MainOutput::Knowledge => &mut seed.last_rag_context,
+            MainOutput::HttpResponse => &mut seed.last_http_response,
+            MainOutput::DatabaseResult => &mut seed.last_db_result,
+            MainOutput::Custom
+            | MainOutput::CurrentItem
+            | MainOutput::GitDiff
+            | MainOutput::Own => &mut seed.last_custom_output,
         };
         slot.clone_from(value);
     }
