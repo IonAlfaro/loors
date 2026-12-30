@@ -1,16 +1,19 @@
 /** Agent Mode state, part 1: preferences, model, menus and refs the other parts build on. */
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Bot, ListChecks, MessageSquare } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
 import { invoke } from "../../../lib/bridge";
 import { useGraphStore } from "../../../store/useGraphStore";
 import { useI18n } from "../../../i18n";
 import { type QueuedMessageItem } from "../../ChatActivity";
-import { type AgentArtifactPreview, type AgentChatEvent, type AgentSession, type AgentSessionSummary, type AgentTodoItem, type PendingAgentQuestion, type BrowserFrameEvent, type CloudProviderConfig, type LocalModelFile, type ModelTuningProfile, type RuntimeDownloadEvent, type SkillSummary } from "../../../types/graph";
-import { loadAgentAuxMap, makeSessionId, normWs, loadStoredProjects, saveStoredProjects } from "../agentHelpers";
-import { type PermissionRequest, type AttachTurn } from "../useAgentEventStream";
+import { type AgentArtifactPreview, type AgentSession, type AgentTodoItem, type BrowserFrameEvent, type CloudProviderConfig, type LocalModelFile, type RuntimeDownloadEvent, type SkillSummary } from "../../../types/graph";
+import { loadAgentAuxMap, makeSessionId, loadStoredProjects } from "../agentHelpers";
+import { type AttachTurn } from "../useAgentEventStream";
 import { useModelShortlist, usePanelWidths } from "../useAgentWorkspaceLayout";
 import { tr } from "../../../translations/translate.ts";
+import { useWorkMode } from "./useWorkMode";
+import { useWorkspacePanel } from "./useWorkspacePanel";
+import { useChatSignals } from "./useChatSignals";
+import { useProjectList } from "./useProjectList";
 
 export function useAgentWorkspaceCore() {
   const { locale, t } = useI18n();
@@ -48,9 +51,6 @@ export function useAgentWorkspaceCore() {
     setBrowserPanelWidth,
   } = usePanelWidths();
 
-  const [projects, setProjects] = useState<string[]>(() => loadStoredProjects());
-  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
-  const [sessions, setSessions] = useState<AgentSessionSummary[]>([]);
   const [localModels, setLocalModels] = useState<LocalModelFile[]>([]);
   const [localModelsScanned, setLocalModelsScanned] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -67,18 +67,6 @@ export function useAgentWorkspaceCore() {
   const [initialArtifacts] = useState(() => loadAgentAuxMap<AgentArtifactPreview>("loors_agent_artifacts_v1"));
   const artifactsBySession = useRef(initialArtifacts);
   const [todoCollapsed, setTodoCollapsed] = useState(false);
-  const [questions, setQuestions] = useState<Record<string, PendingAgentQuestion>>({});
-  const setPendingQuestion = (question: PendingAgentQuestion | null, id = activeSessionIdRef.current) => {
-    setQuestions((prev) => {
-      if (question) return { ...prev, [id]: question };
-      if (!prev[id]) return prev;
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-  };
-  const [selectedQuestionOpts, setSelectedQuestionOpts] = useState<string[]>([]);
-  const [customQuestionAnswer, setCustomQuestionAnswer] = useState("");
   const [activeArtifact, setActiveArtifact] = useState<AgentArtifactPreview | null>(null);
   const [artifactExpanded, setArtifactExpanded] = useState(false);
   const [confirmRemoveProj, setConfirmRemoveProj] = useState<string | null>(null);
@@ -104,32 +92,18 @@ export function useAgentWorkspaceCore() {
     updatedAt: Math.floor(Date.now() / 1000),
   }));
 
+  const activeSessionIdRef = useRef(session.id);
+  activeSessionIdRef.current = session.id;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
   const stagingFiles = (stagingBySession[session.id] ?? 0) > 0;
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const [input, setInput] = useState("");
-  const [workMode, setWorkMode] = useState<"chat" | "plan" | "agent">("agent");
-  const [workModeMenuOpen, setWorkModeMenuOpen] = useState(false);
-  const workModeMenuRef = useRef<HTMLDivElement>(null);
-  const workModeButtonRef = useRef<HTMLButtonElement>(null);
-  const workModeLabel = tr(locale, "Work mode");
-  const workModes = [
-    { id: "chat", label: "Chat", icon: MessageSquare, description: tr(locale, "Chat without tools") },
-    { id: "plan", label: "Plan", icon: ListChecks, description: tr(locale, "Inspect and prepare a plan") },
-    { id: "agent", label: tr(locale, "Agent"), icon: Bot, description: tr(locale, "Carry out tasks within the current permissions") },
-  ] as const;
-  const activeWorkMode = workModes.find((mode) => mode.id === workMode) ?? workModes[2];
-  const WorkModeIcon = activeWorkMode.icon;
-  const composerPlaceholder = workMode === "chat" ? t("agent.composerPlaceholder")
-    : workMode === "plan" ? (tr(locale, "What would you like to plan?"))
-      : (tr(locale, "Describe the task…"));
-  const composerPrompt = () => {
-    const body = input.trim();
-    if (/^\/(chat|plan|agent|resume|approve)(\s|$)/.test(body)) return body;
-    if (!body && pendingAttachments.length === 0) return "";
-    return workMode === "agent" ? body : `/${workMode} ${body}`;
-  };
+  const mode = useWorkMode({ locale, t, pendingAttachments, input });
   const runningTurns = useRef(new Map<string, AgentSession>());
   const discardBufferedTokens = useRef<(id: string) => void>(() => {});
+  const activeTurnIds = useRef(new Map<string, string>());
+  const attachTurn = useRef<AttachTurn>(async () => null);
   const [runningSessionIds, setRunningSessionIds] = useState<string[]>([]);
   const running = runningSessionIds.length > 0;
   const isCurrentRunning = runningSessionIds.includes(session.id);
@@ -147,82 +121,35 @@ export function useAgentWorkspaceCore() {
     togglePinModel,
     toggleHideModel,
   } = useModelShortlist();
-  const [error, setError] = useState<string | null>(null);
-  const [gpuBusyPrompt, setGpuBusyPrompt] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
-  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
-  const [pinQuery, setPinQuery] = useState("");
-  const [pinResults, setPinResults] = useState<string[]>([]);
-  const [rightPanelTab, setRightPanelTab] = useState<"files" | "diff" | "browser" | "terminals">("files");
-  const browserPanel = rightPanelTab === "browser";
-  const diffPanel = rightPanelTab === "diff";
-  const activePanelWidth = browserPanel ? browserPanelWidth : diffPanel ? diffPanelWidth : rightPanelWidth;
-  const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
-  const [fileScanState, setFileScanState] = useState<"loading" | "ready" | "error">("loading");
-  const [fileScanRevision, setFileScanRevision] = useState(0);
-  const [fileFilter, setFileFilter] = useState("");
-  const [selectedPreviewFile, setSelectedPreviewFile] = useState<string | null>(null);
-  const [selectedPreviewContent, setSelectedPreviewContent] = useState<string>("");
-  const [gitDiffText, setGitDiffText] = useState("");
-  const diffRequestId = useRef(0);
-  const previewRequestId = useRef(0);
-  const activeTurnIds = useRef(new Map<string, string>());
-  const attachTurn = useRef<AttachTurn>(async () => null);
-  const pinRequestId = useRef(0);
-  const refreshWorkspaceDiff = async (id: string, workspace: string) => {
-    const request = ++diffRequestId.current;
-    const current = () => request === diffRequestId.current && activeSessionIdRef.current === id && sessionRef.current.workspace === workspace;
-    try {
-      const diff = await invoke<string>("get_workspace_diff", { workspace: workspace || "." });
-      if (current()) setGitDiffText(diff);
-    } catch (err) {
-      if (current()) setGitDiffText(`Error: ${(err instanceof Error ? err.message : String(err)).replace(/^Error:\s*/, "")}`);
-    }
-  };
-  /** Chats that finished while another one was open, until they are looked at. */
-  const [unreadChats, setUnreadChats] = useState<Record<string, "unread" | "failed">>({});
-  useEffect(() => {
-    setUnreadChats((prev) => {
-      if (!prev[session.id]) return prev;
-      const next = { ...prev };
-      delete next[session.id];
-      return next;
-    });
-  }, [session.id]);
-  const [turnOutcomes, setTurnOutcomes] = useState<Record<string, Extract<AgentChatEvent, { type: "turn_finished" }>>>({});
-  const [harnessProgress, setHarnessProgress] = useState<Record<string, Extract<AgentChatEvent, { type: "harness_progress" }>>>({});
-  const clearHarnessProgress = (id: string) => setHarnessProgress(prev => {
-    if (!prev[id]) return prev;
-    const next = { ...prev };
-    delete next[id];
-    return next;
-  });
-  const [contextUsage, setContextUsage] = useState<
-    Record<string, Extract<AgentChatEvent, { type: "context_usage" }>>
-  >({});
-  const [contextProfile, setContextProfile] = useState<{
-    modelPath: string;
-    profile: ModelTuningProfile;
-  } | null>(null);
   const [liveBrowserFrame, setLiveBrowserFrame] = useState<BrowserFrameEvent | null>(null);
   const [browserExpanded, setBrowserExpanded] = useState(false);
   const [chatMenuId, setChatMenuId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renamingDraft, setRenamingDraft] = useState("");
   const [savedShots, setSavedShots] = useState<Record<string, string>>({});
-  const [permissions, setPermissions] = useState<Record<string, PermissionRequest>>({});
-  const pendingQuestion = questions[session.id];
-  const permissionReq = permissions[session.id];
-  const setPermissionReq = (request: PermissionRequest | null, id = activeSessionIdRef.current) => {
-    setPermissions((prev) => {
-      if (request) return { ...prev, [id]: request };
-      if (!prev[id]) return prev;
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-  };
+  const [error, setError] = useState<string | null>(null);
+  const [gpuBusyPrompt, setGpuBusyPrompt] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
+  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const panel = useWorkspacePanel({
+    rightPanelWidth,
+    diffPanelWidth,
+    browserPanelWidth,
+    activeSessionIdRef,
+    sessionRef,
+  });
+  const {
+    diffRequestId,
+    previewRequestId,
+    pinRequestId,
+    setPinResults,
+    setGitDiffText,
+    setSelectedPreviewFile,
+    setSelectedPreviewContent,
+  } = panel;
+  const signals = useChatSignals({ session, activeSessionIdRef });
+  const { setSelectedQuestionOpts, setCustomQuestionAnswer } = signals;
 
   const feedRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
@@ -232,10 +159,6 @@ export function useAgentWorkspaceCore() {
   const compactPopoverRef = useRef<HTMLDivElement>(null);
   const wsMenuRef = useRef<HTMLDivElement>(null);
   const permMenuRef = useRef<HTMLDivElement>(null);
-  const activeSessionIdRef = useRef(session.id);
-  activeSessionIdRef.current = session.id;
-  const sessionRef = useRef(session);
-  sessionRef.current = session;
   const pausedQueues = useRef(new Set<string>());
   const dispatchingQueues = useRef(new Set<string>());
   const completedTurns = useRef(new Map<string, AgentSession>());
@@ -246,8 +169,6 @@ export function useAgentWorkspaceCore() {
   if (input || pendingAttachments.length) drafts.current.set(session.id, { text: input, attachments: pendingAttachments });
   else drafts.current.delete(session.id);
   const sessionSelection = useRef(0);
-  const sessionRefresh = useRef(0);
-  const [hiddenProjects] = useState(() => new Set(loadStoredProjects("loors_hidden_agent_projects")));
 
   const showSession = (next: AgentSession) => {
     const previousId = activeSessionIdRef.current;
@@ -283,45 +204,7 @@ export function useAgentWorkspaceCore() {
     setSession(next);
   };
 
-  const registerProject = useCallback((wsPath: string, reopen = false) => {
-    const trimmed = wsPath.trim();
-    if (!trimmed || trimmed === ".") return;
-    const key = normWs(trimmed);
-    if (hiddenProjects.has(key)) {
-      if (!reopen) return;
-      hiddenProjects.delete(key);
-      saveStoredProjects([...hiddenProjects], "loors_hidden_agent_projects");
-    }
-    setProjects((prev) => {
-      if (prev.some((p) => normWs(p) === key)) return prev;
-      const next = [...prev, trimmed];
-      saveStoredProjects(next);
-      return next;
-    });
-  }, [hiddenProjects]);
-
-  const refreshSessions = useCallback(() => {
-    const request = ++sessionRefresh.current;
-    invoke<AgentSessionSummary[]>("list_agent_sessions")
-      .then((list) => {
-        if (request !== sessionRefresh.current) return;
-        setSessions(list);
-        for (const s of list) {
-          if (s.workspace && s.workspace.trim() !== "" && s.workspace.trim() !== ".") {
-            registerProject(s.workspace);
-          }
-        }
-      })
-      .catch((err) => {
-        if (request === sessionRefresh.current) setError(String(err));
-      });
-  }, [registerProject]);
-
-  // Settings can import conversations while this view stays mounted.
-  useEffect(() => {
-    window.addEventListener("loors:sessions-changed", refreshSessions);
-    return () => window.removeEventListener("loors:sessions-changed", refreshSessions);
-  }, [refreshSessions]);
+  const list = useProjectList({ setError });
 
   const [cloudProviders, setCloudProviders] = useState<CloudProviderConfig[]>([]);
   const [autoInstallingRt, setAutoInstallingRt] = useState(false);
@@ -356,12 +239,7 @@ export function useAgentWorkspaceCore() {
     setDiffPanelWidth,
     browserPanelWidth,
     setBrowserPanelWidth,
-    projects,
-    setProjects,
-    collapsedProjects,
-    setCollapsedProjects,
-    sessions,
-    setSessions,
+    ...list,
     localModels,
     setLocalModels,
     localModelsScanned,
@@ -388,13 +266,7 @@ export function useAgentWorkspaceCore() {
     artifactsBySession,
     todoCollapsed,
     setTodoCollapsed,
-    questions,
-    setQuestions,
-    setPendingQuestion,
-    selectedQuestionOpts,
-    setSelectedQuestionOpts,
-    customQuestionAnswer,
-    setCustomQuestionAnswer,
+    ...signals,
     activeArtifact,
     setActiveArtifact,
     artifactExpanded,
@@ -412,18 +284,7 @@ export function useAgentWorkspaceCore() {
     composerInputRef,
     input,
     setInput,
-    workMode,
-    setWorkMode,
-    workModeMenuOpen,
-    setWorkModeMenuOpen,
-    workModeMenuRef,
-    workModeButtonRef,
-    workModeLabel,
-    workModes,
-    activeWorkMode,
-    WorkModeIcon,
-    composerPlaceholder,
-    composerPrompt,
+    ...mode,
     runningTurns,
     discardBufferedTokens,
     runningSessionIds,
@@ -453,44 +314,9 @@ export function useAgentWorkspaceCore() {
     setExpandedThinking,
     expandedTools,
     setExpandedTools,
-    pinQuery,
-    setPinQuery,
-    pinResults,
-    setPinResults,
-    rightPanelTab,
-    setRightPanelTab,
-    browserPanel,
-    diffPanel,
-    activePanelWidth,
-    workspaceFiles,
-    setWorkspaceFiles,
-    fileScanState,
-    setFileScanState,
-    fileScanRevision,
-    setFileScanRevision,
-    fileFilter,
-    setFileFilter,
-    selectedPreviewFile,
-    setSelectedPreviewFile,
-    selectedPreviewContent,
-    setSelectedPreviewContent,
-    gitDiffText,
-    previewRequestId,
+    ...panel,
     activeTurnIds,
     attachTurn,
-    pinRequestId,
-    refreshWorkspaceDiff,
-    turnOutcomes,
-    unreadChats,
-    setUnreadChats,
-    setTurnOutcomes,
-    harnessProgress,
-    setHarnessProgress,
-    clearHarnessProgress,
-    contextUsage,
-    setContextUsage,
-    contextProfile,
-    setContextProfile,
     liveBrowserFrame,
     setLiveBrowserFrame,
     browserExpanded,
@@ -503,11 +329,6 @@ export function useAgentWorkspaceCore() {
     setRenamingDraft,
     savedShots,
     setSavedShots,
-    permissions,
-    setPermissions,
-    pendingQuestion,
-    permissionReq,
-    setPermissionReq,
     feedRef,
     stickToBottomRef,
     showJumpToLatest,
@@ -527,10 +348,7 @@ export function useAgentWorkspaceCore() {
     pendingSaves,
     deletedSessions,
     sessionSelection,
-    hiddenProjects,
     showSession,
-    registerProject,
-    refreshSessions,
     cloudProviders,
     setCloudProviders,
     autoInstallingRt,

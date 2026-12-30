@@ -80,11 +80,12 @@ Ports and resume policy per node kind are declared once in `src/types/workflow-c
 
 ## Frontend (`src`)
 
-- `App.tsx` and `src/app/`: the shell (`useStudioState` holds Studio's state; `AppRail`, `StudioWorkspace`, `AppOverlays` render it).
-- `src/store/`: the Zustand store, one slice per concern (canvas, run state, tabs, persistence, workflow import and export).
+- `App.tsx` and `src/app/`: the shell (`useStudioState` holds Studio's state; `AppRail`, `StudioWorkspace`, `AppOverlays` render it). `src/app/studio/` has one hook per subject of that state (running, saving, shortcuts, backend events) and the pieces of the screen: tabs, header buttons, canvas and right panel.
+- `src/store/`: the Zustand store, one slice per concern (canvas, run state, tabs, persistence, workflow import and export). `graphLayout.ts` arranges the nodes and draws each kind of connection.
 - `src/types/graph/`: node blueprints (display metadata), validation and the dispatcher; the contract file wins at load time.
 - `src/components/agent/`: Agent Mode. `useAgentWorkspaceState` composes one hook per subject from `workspaceState/` (models, first steps, conversations, files, turns); `useAgentEventStream` receives the live events, and the components render the result.
-- `src/components/inspector/`, `src/components/models/`: a state hook plus per-section components, loaded lazily.
+- `src/components/inspector/`, `src/components/models/`: a state hook plus per-section components, loaded lazily. `inspector/nodeSections.ts` says which section each kind of node shows; a kind without one does not compile.
+- `src/components/console/`, `settings/`, `runtime/`, `library/`, `architectChat/` and `interactiveBrowser/`: the parts of the window or panel of that name. The state that talks to the backend is in a `use…` hook, and the components receive it.
 - `src/styles/`: plain CSS, one file per area, loaded in order by `src/index.css`; later files win. Colours and sizes are tokens (`src/styles/01-tokens.css`).
 - `src/translations/`: the interface texts. The code has them in English (`tr(locale, "Save")`, or `L("Save")` with `translator`), and `es/` has their Spanish; a text with no translation does not compile. `src/i18n.ts` keeps the older texts that go by key, and the names and guides of the nodes.
 

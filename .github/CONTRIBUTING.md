@@ -47,7 +47,7 @@ Read [docs/architecture.md](../docs/architecture.md) first: it maps the backend 
 
 **A new node kind**
 1. Declare its ports and resume policy in `src/types/workflow-contract.json`; the UI, CLI validation, executor and resume policy all read it.
-2. Add its display blueprint in `src/types/graph/blueprints.ts` and an Inspector section in `src/components/inspector/sections/`.
+2. Add its display blueprint in `src/types/graph/blueprints.ts` and an Inspector section in `src/components/inspector/sections/`, listed in `src/components/inspector/nodeSections.ts`.
 3. Add its row to the table in `src-tauri/src/engine/types/node_kind.rs` (does it reach outside the run, may it run isolated, which variable holds its output) and its arm to `run_node_live` in `src-tauri/src/engine/executor.rs`, with the logic in its own file (see `engine/executor/nodes/` or the `*_node.rs` files). Return `NodeStepOutcome::Continue(port)` or `Finish(outcome, summary)`.
 4. Write the UI strings in English in the code and add their Spanish to `src/translations/es/` (the name and guide of the node go in `src/i18n.ts`), and document the node in `docs/manual/05-node-reference.md`; the Workflow Designer reads that chapter.
 5. Cover it with an engine test that runs a small graph (see `engine/executor/ingest_node.rs` for an example).

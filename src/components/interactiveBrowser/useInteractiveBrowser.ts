@@ -5,6 +5,8 @@ import { invoke, listen } from "../../lib/bridge";
 import type { BrowserFrameEvent } from "../../types/graph";
 import { useI18n } from "../../i18n";
 import { translator } from "../../translations/translate.ts";
+import { useFrameCanvas } from "./useFrameCanvas";
+import { useBrowserInput } from "./useBrowserInput";
 export interface BrowserTabInfo {
   id: string;
   title: string;
@@ -65,7 +67,6 @@ export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false
   const [tabs, setTabs] = useState<BrowserTabInfo[]>([]);
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
-  const [hasFrame, setHasFrame] = useState(false);
   const [viewportSize, setViewportSize] = useState({ width: 960, height: 720 });
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -73,11 +74,6 @@ export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false
   const [viewportFocused, setViewportFocused] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const decoderImgRef = useRef<HTMLImageElement | null>(null);
-  const decodingRef = useRef(false);
-  const latestFrameUrlRef = useRef<string | null>(null);
-  const hasFrameRef = useRef(false);
   const postClickSyncRef = useRef<number | null>(null);
   const lastScreencastTsRef = useRef<number>(0);
   const viewportSizeRef = useRef({ width: 960, height: 720 });
@@ -92,57 +88,7 @@ export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false
   const measuredRef = useRef({ width: 960, height: 720 });
   const dismissedAgentFrameRef = useRef<BrowserFrameEvent | null>(null);
 
-  const drawFrameToCanvas = useCallback((dataUrl: string) => {
-    if (!hasFrameRef.current) {
-      hasFrameRef.current = true;
-      setHasFrame(true);
-    }
-    if (decodingRef.current) {
-      // Always keep only the newest frame so we never accumulate lag or abort in-flight decodes
-      latestFrameUrlRef.current = dataUrl;
-      return;
-    }
-    if (!decoderImgRef.current) {
-      decoderImgRef.current = new Image();
-    }
-    const img = decoderImgRef.current;
-    decodingRef.current = true;
-    const finish = () => {
-      decodingRef.current = false;
-      const queued = latestFrameUrlRef.current;
-      if (queued) {
-        latestFrameUrlRef.current = null;
-        drawFrameToCanvas(queued);
-      }
-    };
-    img.onload = () => {
-      const canvas = canvasRef.current;
-      if (canvas && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
-          canvas.width = img.naturalWidth;
-          canvas.height = img.naturalHeight;
-        }
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(img, 0, 0);
-        }
-      }
-      finish();
-    };
-    img.onerror = finish;
-    img.src = dataUrl;
-  }, []);
-
-  const clearCanvas = useCallback(() => {
-    hasFrameRef.current = false;
-    latestFrameUrlRef.current = null;
-    setHasFrame(false);
-    const canvas = canvasRef.current;
-    if (canvas) {
-      const ctx = canvas.getContext("2d");
-      ctx?.clearRect(0, 0, canvas.width, canvas.height);
-    }
-  }, []);
+  const { drawFrameToCanvas, clearCanvas, canvasRef, hasFrame } = useFrameCanvas();
 
   // Subscribe to continuous push CDP Page.startScreencast frames (~30-60 FPS) straight to <canvas>
   useEffect(() => {
@@ -414,120 +360,27 @@ export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false
     void callBrowser({ action: "navigate", url: next }, { showSpinner: true });
   };
 
-  const mapPointerCoords = (clientX: number, clientY: number) => {
-    const canvas = canvasRef.current;
-    const vw = viewportSizeRef.current.width || viewportSize.width;
-    const vh = viewportSizeRef.current.height || viewportSize.height;
-    if (!canvas) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    const natW = canvas.width || vw || Math.max(1, rect.width);
-    const natH = canvas.height || vh || Math.max(1, rect.height);
-    // Matches `object-fit: contain; object-position: top left;`
-    const scale = Math.min(rect.width / natW, rect.height / natH);
-    const renderedW = Math.max(1, natW * scale);
-    const renderedH = Math.max(1, natH * scale);
-    const relX = Math.max(0, Math.min(renderedW, clientX - rect.left));
-    const relY = Math.max(0, Math.min(renderedH, clientY - rect.top));
-    // Map rendered canvas ratio -> CSS logical viewport coordinates expected by CDP Input.dispatchMouseEvent
-    return {
-      x: Math.round((relX / renderedW) * vw),
-      y: Math.round((relY / renderedH) * vh),
-    };
-  };
-
-  const handleViewportMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (agentBusy) return;
-    e.preventDefault();
-    viewportRef.current?.focus();
-    setViewportFocused(true);
-    const { x, y } = mapPointerCoords(e.clientX, e.clientY);
-    const button = e.button === 2 ? "right" : e.button === 1 ? "middle" : "left";
-    void callBrowser({
-      action: "click",
-      x,
-      y,
-      button,
-      clickCount: e.detail >= 2 ? 2 : 1,
-    });
-    // Sync omnibox URL & tab title shortly after clicking in case the click triggered a navigation
-    if (postClickSyncRef.current) window.clearTimeout(postClickSyncRef.current);
-    postClickSyncRef.current = window.setTimeout(() => {
-      postClickSyncRef.current = null;
-      if (!inFlightRef.current && !agentBusy) {
-        void callBrowser({ action: "status" }, { silent: true });
-      }
-    }, 900);
-  };
-
-  const handleViewportWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!active || agentBusy) return;
-    const { x, y } = mapPointerCoords(e.clientX, e.clientY);
-    if (pendingWheelRef.current) {
-      pendingWheelRef.current.dx += e.deltaX;
-      pendingWheelRef.current.dy += e.deltaY;
-    } else {
-      pendingWheelRef.current = { x, y, dx: e.deltaX, dy: e.deltaY };
-    }
-    if (!wheelTimerRef.current) {
-      wheelTimerRef.current = window.setTimeout(() => {
-        wheelTimerRef.current = null;
-        if (inFlightRef.current) return; // Will flush immediately in finally()
-        const p = pendingWheelRef.current;
-        pendingWheelRef.current = null;
-        if (p) {
-          void callBrowser({ action: "wheel", x: p.x, y: p.y, deltaX: p.dx, deltaY: p.dy }, { silent: true });
-        }
-      }, 16);
-    }
-  };
-
-  const handleViewportKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!active || agentBusy) return;
-    // Allow paste to be handled by onPaste
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
-      return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-
-    const modifiers =
-      (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
-
-    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      pendingTextRef.current += e.key;
-      if (!textTimerRef.current) {
-        textTimerRef.current = window.setTimeout(() => {
-          textTimerRef.current = null;
-          if (inFlightRef.current) return; // Will flush immediately in finally()
-          const txt = pendingTextRef.current;
-          pendingTextRef.current = "";
-          if (txt) {
-            void callBrowser({ action: "text", text: txt }, { silent: true });
-          }
-        }, 24);
-      }
-      return;
-    }
-
-    void callBrowser(
-      {
-        action: "key",
-        key: e.key,
-        code: e.code,
-        modifiers,
-      },
-      { silent: true }
-    );
-  };
-
-  const handleViewportPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-    if (!active || agentBusy) return;
-    const text = e.clipboardData.getData("text");
-    if (text) {
-      e.preventDefault();
-      void callBrowser({ action: "text", text }, { silent: true });
-    }
-  };
+  const {
+    handleViewportMouseDown,
+    handleViewportWheel,
+    handleViewportKeyDown,
+    handleViewportPaste,
+  } = useBrowserInput({
+    agentBusy,
+    active,
+    viewportSize,
+    setViewportFocused,
+    viewportRef,
+    postClickSyncRef,
+    viewportSizeRef,
+    inFlightRef,
+    wheelTimerRef,
+    pendingWheelRef,
+    pendingTextRef,
+    textTimerRef,
+    canvasRef,
+    callBrowser,
+  });
 
   const handleCopyUrl = () => {
     if (!url) return;
