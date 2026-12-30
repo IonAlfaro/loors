@@ -1,3 +1,5 @@
+//! Talking to models: local ones through `llama_cpp`, providers through `cloud`.
+
 use base64::Engine as _;
 
 pub mod cloud;

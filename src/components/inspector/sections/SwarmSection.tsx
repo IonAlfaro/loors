@@ -1,3 +1,5 @@
+/** Inspector section of the swarm node. */
+
 import { ChevronRight, Plus, Trash2 } from "lucide-react";
 
 

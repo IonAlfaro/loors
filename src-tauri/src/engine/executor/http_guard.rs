@@ -1,3 +1,5 @@
+//! Where a workflow may send HTTP requests: no private addresses unless allowed, on redirects too.
+
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};

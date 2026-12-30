@@ -1,3 +1,5 @@
+//! Chat requests to the local server.
+
 use super::*;
 
 impl LlamaCppManager {

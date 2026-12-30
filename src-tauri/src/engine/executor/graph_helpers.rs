@@ -1,3 +1,5 @@
+//! Checks on a workflow before it runs, and following its connections.
+
 use super::*;
 
 pub(crate) fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), String> {

@@ -1,3 +1,5 @@
+//! The loop of a sub-agent: a helper with its own short conversation that returns a report.
+
 use super::*;
 
 pub(super) struct SubagentReport {

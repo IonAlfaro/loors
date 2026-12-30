@@ -1,3 +1,5 @@
+//! What an agent node can call besides the built-in tools: MCP servers, skills and sub-workflows.
+
 use super::*;
 
 /// Everything an agent node can call besides the built-in workspace tools:

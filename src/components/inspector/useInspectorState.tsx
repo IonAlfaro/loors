@@ -1,3 +1,5 @@
+/** What the inspector's sections need from the store, and the actions they share. */
+
 import { isAuxiliaryModel } from "../../types/graph";
 import { useReactFlow } from "@xyflow/react";
 import { useEffect, useState } from "react";

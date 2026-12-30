@@ -1,4 +1,6 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+/** The console under the canvas: log, changed files, past runs and the swarm board. */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ChevronDown,

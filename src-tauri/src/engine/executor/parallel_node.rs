@@ -65,18 +65,22 @@ struct BranchOutcome {
     note: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Runs one branch to its end and gathers what it did. `call` is the node that starts it.
 async fn run_branch_graph(
     spec: BranchSpec,
     ctx: &ExecutionContext,
-    graph: &WorkflowGraph,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    open_gates: &OpenGates,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
-    depth: u8,
+    call: NodeCall<'_>,
 ) -> BranchOutcome {
+    let NodeCall {
+        graph,
+        backend,
+        llama,
+        open_gates,
+        cancel,
+        emit,
+        depth,
+        ..
+    } = call;
     let label = spec.label.as_str();
     let mut worktree: Option<Worktree> = None;
     let mut started_from = String::new();
@@ -186,18 +190,19 @@ async fn run_branch_graph(
         ctx,
         &effective_ws,
     ))));
-    let outcome = execute_graph_with_depth(
-        spec.run_id,
-        sub_graph,
-        backend.clone(),
-        llama.clone(),
-        open_gates.clone(),
-        cancel.clone(),
-        sub_emitter,
-        depth + 1,
-        Some(synthetic_id),
-        Some(results.clone()),
-    )
+    let outcome = execute_graph_run(GraphRun {
+        run_id: spec.run_id,
+        graph: sub_graph,
+        backend: backend.clone(),
+        llama: llama.clone(),
+        open_gates: open_gates.clone(),
+        cancel: cancel.clone(),
+        emit: sub_emitter,
+        depth: depth + 1,
+        start_node_id: Some(synthetic_id),
+        resume_slot: Some(results.clone()),
+        checkpoint: None,
+    })
     .await;
 
     let diff = if worktree.is_some() {
@@ -430,20 +435,18 @@ fn select_attempts(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_fanout_node(
-    run_id: &str,
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    open_gates: &OpenGates,
-    depth: u8,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        run_id,
+        node,
+        graph,
+        depth,
+        ..
+    } = call;
     let iter = ctx.iteration;
     if depth >= 4 {
         // Going on would pass the results of an earlier step for those of the branches.
@@ -480,10 +483,7 @@ pub(super) async fn run_fanout_node(
             let Some(spec) = spec else {
                 return (None, format!("=== Branch {label} ===\n(not connected)"));
             };
-            let branch = run_branch_graph(
-                spec, parent, graph, backend, llama, open_gates, cancel, emit, depth,
-            )
-            .await;
+            let branch = run_branch_graph(spec, parent, call).await;
             if let Some(note) = branch.note {
                 return (None, format!("=== Branch {label} ===\n{note}"));
             }
@@ -526,20 +526,19 @@ pub(super) async fn run_fanout_node(
     NodeStepOutcome::Continue("merged".to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_parallel_map_node(
-    run_id: &str,
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    open_gates: &OpenGates,
-    depth: u8,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        run_id,
+        node,
+        graph,
+        depth,
+        cancel,
+        ..
+    } = call;
     let iter = ctx.iteration;
     ctx.branch_results.clear();
     if depth >= 4 {
@@ -627,14 +626,7 @@ pub(super) async fn run_parallel_map_node(
     let parent = &*ctx;
     let mut finished: Vec<(usize, String, BranchOutcome)> =
         stream::iter(specs.into_iter().map(|(index, variant, spec)| async move {
-            (
-                index,
-                variant,
-                run_branch_graph(
-                    spec, parent, graph, backend, llama, open_gates, cancel, emit, depth,
-                )
-                .await,
-            )
+            (index, variant, run_branch_graph(spec, parent, call).await)
         }))
         .buffer_unordered(concurrency)
         .collect()

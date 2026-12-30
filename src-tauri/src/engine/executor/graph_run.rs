@@ -1,4 +1,4 @@
-//! Pieces of `execute_graph_inner`: run-level setup, the entry-node context, per-step
+//! Pieces of `execute_graph_run`: run-level setup, the entry-node context, per-step
 //! reporting and the scopes a run executes inside.
 
 use super::*;

@@ -1,3 +1,5 @@
+//! Which nodes and tools may run when strict isolation is required.
+
 use super::*;
 
 pub(super) fn isolated_workflow_node_allowed(kind: &str) -> bool {

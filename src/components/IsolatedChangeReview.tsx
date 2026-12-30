@@ -1,3 +1,5 @@
+/** Windows: reviewing the file changes an isolated command proposes. */
+
 import { useEffect, useRef, useState } from "react";
 import { invoke, isTauriDesktop } from "../lib/bridge";
 import { tr, type Locale } from "../translations/translate.ts";

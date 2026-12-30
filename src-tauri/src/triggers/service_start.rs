@@ -1,3 +1,5 @@
+//! Starts a trigger service: its listener or loop, its queue and its schedule.
+
 use super::*;
 
 impl TriggerManager {
@@ -22,29 +24,26 @@ impl TriggerManager {
         self.start_spec(
             service_id,
             parsed.spec,
-            concurrency,
-            max_concurrent,
+            (concurrency, max_concurrent),
             overrides.run_immediately,
-            graph,
-            backend,
-            engine,
-            emit,
+            RunTarget {
+                graph,
+                backend,
+                engine,
+                emit,
+            },
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Replaces the service with that id, if there is one, and starts waiting for its events.
     pub(super) async fn start_spec(
         &self,
         service_id: String,
         spec: TriggerSpec,
-        concurrency: ConcurrencyPolicy,
-        max_concurrent: usize,
+        (concurrency, max_concurrent): (ConcurrencyPolicy, usize),
         run_immediately: bool,
-        graph: WorkflowGraph,
-        backend: RuntimeBackendKind,
-        engine: EngineManager,
-        emit: TriggerEventSink,
+        target: RunTarget,
     ) -> Result<TriggerServiceStatus, String> {
         self.stop_service(&service_id);
 
@@ -57,7 +56,7 @@ impl TriggerManager {
         let runtime = new_service_runtime(
             &service_id,
             &spec,
-            &graph,
+            &target.graph,
             concurrency,
             max_concurrent,
             queue_tx,
@@ -66,15 +65,12 @@ impl TriggerManager {
         // Pre-bind TCP listener before registering service so bind errors fail fast cleanly.
         let listener_opt = bind_trigger_listener(&spec).await?;
 
-        let launch = ServiceLaunch {
+        let service = Service {
             runtime: runtime.clone(),
-            graph,
-            backend,
-            engine,
-            emit,
+            target,
         };
         if let Some(rx) = queue_rx {
-            launch.spawn_queue_worker(rx);
+            spawn_async(run_queued_events(service.clone(), rx));
         }
 
         if let Ok(mut guard) = self.services.lock() {
@@ -84,20 +80,15 @@ impl TriggerManager {
             }
         }
         if crate::runstore::enabled() {
-            spawn_async(run_event_dispatcher(
-                runtime.clone(),
-                launch.backend.clone(),
-                launch.engine.clone(),
-                launch.emit.clone(),
-            ));
+            spawn_async(run_event_dispatcher(service.clone()));
         }
 
         let snap = runtime.snapshot();
 
         if run_immediately {
-            launch.dispatch();
+            service.dispatch_scheduled();
         }
-        launch.start_trigger(spec, listener_opt, run_immediately);
+        service.start_trigger(spec, listener_opt, run_immediately);
 
         Ok(snap)
     }
@@ -174,12 +165,10 @@ async fn bind_trigger_listener(spec: &TriggerSpec) -> Result<Option<TcpListener>
 /// Runs the events of a `queue` service one after another until the service stops. The events still
 /// waiting then go back to the store, where the service finds them when it starts again.
 pub(super) async fn run_queued_events(
-    runtime: Arc<ServiceRuntime>,
-    backend: RuntimeBackendKind,
-    engine: EngineManager,
-    emit: TriggerEventSink,
+    service: Service,
     mut rx: mpsc::Receiver<(WorkflowGraph, Option<String>)>,
 ) {
+    let runtime = &service.runtime;
     let give_back = |event: Option<String>| {
         if let Some(id) = event {
             crate::runstore::trigger_requeue(&id, 0, "The service stopped before running it.");
@@ -190,14 +179,7 @@ pub(super) async fn run_queued_events(
             give_back(event);
             break;
         }
-        match start_run_tracked(
-            &runtime,
-            graph,
-            backend.clone(),
-            &engine,
-            &emit,
-            event.as_deref(),
-        ) {
+        match start_run_tracked(&service, graph, event.as_deref()) {
             Ok((_, done_rx)) => {
                 tokio::select! {
                     _ = done_rx => {}
@@ -217,36 +199,10 @@ pub(super) async fn run_queued_events(
     }
 }
 
-/// Everything a trigger's background task needs to start runs of its workflow.
-struct ServiceLaunch {
-    runtime: Arc<ServiceRuntime>,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: EngineManager,
-    emit: TriggerEventSink,
-}
-
-impl ServiceLaunch {
-    /// Starts one run now, following the service's concurrency policy.
-    fn dispatch(&self) {
-        let _ = dispatch_service_event(
-            &self.runtime,
-            self.graph.clone(),
-            self.backend.clone(),
-            &self.engine,
-            &self.emit,
-        );
-    }
-
-    /// Runs the events of a `queue` service one after another.
-    fn spawn_queue_worker(&self, rx: mpsc::Receiver<(WorkflowGraph, Option<String>)>) {
-        spawn_async(run_queued_events(
-            self.runtime.clone(),
-            self.backend.clone(),
-            self.engine.clone(),
-            self.emit.clone(),
-            rx,
-        ));
+impl Service {
+    /// Starts one run now, with nothing to add to the graph, following the concurrency policy.
+    fn dispatch_scheduled(&self) {
+        let _ = dispatch_keyed(self, self.target.graph.clone(), None);
     }
 
     /// Starts the background task that waits for this trigger's events.
@@ -262,24 +218,15 @@ impl ServiceLaunch {
                 signing_secret,
                 signature_scheme,
                 ..
-            } => self.serve_endpoint(listener, |l| {
-                webhook_endpoint(
-                    auth_token,
-                    signing_secret,
-                    signature_scheme,
-                    l.runtime,
-                    l.graph,
-                    l.backend,
-                    l.engine,
-                    l.emit,
-                )
+            } => self.serve_endpoint(listener, |service| {
+                webhook_endpoint(auth_token, signing_secret, signature_scheme, service)
             }),
             TriggerSpec::Interval {
                 minutes,
                 run_on_start,
             } => {
                 if run_on_start && !run_immediately {
-                    self.dispatch();
+                    self.dispatch_scheduled();
                 }
                 self.spawn_interval(minutes);
             }
@@ -288,7 +235,7 @@ impl ServiceLaunch {
                 run_on_start,
             } => {
                 if run_on_start && !run_immediately {
-                    self.dispatch();
+                    self.dispatch_scheduled();
                 }
                 self.spawn_cron(schedule);
             }
@@ -302,11 +249,7 @@ impl ServiceLaunch {
                 bot_token,
                 allowed_channels,
                 allowed_users,
-                self.runtime,
-                self.graph,
-                self.backend,
-                self.engine,
-                self.emit,
+                self,
             )),
             TriggerSpec::Telegram {
                 bot_token,
@@ -315,26 +258,14 @@ impl ServiceLaunch {
                 format!("https://api.telegram.org/bot{bot_token}/getUpdates"),
                 bot_token,
                 allowed_chat_ids,
-                self.runtime,
-                self.graph,
-                self.backend,
-                self.engine,
-                self.emit,
+                self,
             )),
             TriggerSpec::EmailWebhook {
                 auth_token,
                 allowed_senders,
                 ..
-            } => self.serve_endpoint(listener, |l| {
-                email_webhook_endpoint(
-                    auth_token,
-                    allowed_senders,
-                    l.runtime,
-                    l.graph,
-                    l.backend,
-                    l.engine,
-                    l.emit,
-                )
+            } => self.serve_endpoint(listener, |service| {
+                email_webhook_endpoint(auth_token, allowed_senders, service)
             }),
             TriggerSpec::EmailPollApi {
                 url,
@@ -346,11 +277,7 @@ impl ServiceLaunch {
                 auth_token,
                 poll_seconds,
                 allowed_senders,
-                self.runtime,
-                self.graph,
-                self.backend,
-                self.engine,
-                self.emit,
+                self,
             )),
             TriggerSpec::EmailImap {
                 imap,
@@ -360,17 +287,15 @@ impl ServiceLaunch {
                 mark_seen,
                 allowed_senders,
             } => spawn_async(run_email_imap_loop(
-                imap,
-                mailbox,
-                search_query,
+                ImapSource {
+                    imap,
+                    mailbox,
+                    search_query,
+                    mark_seen,
+                },
                 poll_seconds,
-                mark_seen,
                 allowed_senders,
-                self.runtime,
-                self.graph,
-                self.backend,
-                self.engine,
-                self.emit,
+                self,
             )),
         }
     }
@@ -394,7 +319,7 @@ impl ServiceLaunch {
                 tokio::select! {
                     _ = ticker.tick() => {
                         if self.runtime.stop_flag.load(Ordering::SeqCst) { break; }
-                        self.dispatch();
+                        self.dispatch_scheduled();
                     }
                     _ = self.runtime.stop_notify.notified() => break,
                 }
@@ -428,7 +353,7 @@ impl ServiceLaunch {
                 }
                 cp.last_fired_epoch = Some(next_ts);
                 save_checkpoint(&rt.id, &cp);
-                self.dispatch();
+                self.dispatch_scheduled();
             }
         });
     }

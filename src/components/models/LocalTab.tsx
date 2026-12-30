@@ -1,4 +1,6 @@
-﻿import {  } from "../ModalBackdrop";
+/** Model library: the models on this machine. */
+
+import {  } from "../ModalBackdrop";
 import {
   Check,
   ChevronDown,

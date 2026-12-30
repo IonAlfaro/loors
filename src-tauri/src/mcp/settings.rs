@@ -1,3 +1,5 @@
+//! The saved MCP servers and the checks on their commands, variables and addresses.
+
 use super::*;
 use crate::inference::cloud::{
     keyring_reference_parts, read_bound_native_credential, remove_native_credential,

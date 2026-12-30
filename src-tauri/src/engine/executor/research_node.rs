@@ -1,3 +1,5 @@
+//! The `research_state` node: writes to, or reads from, the run's research notebook.
+
 use super::*;
 
 /// The `research_state` node: writes to, or reads from, the run's research store.

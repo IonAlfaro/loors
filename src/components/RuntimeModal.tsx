@@ -1,4 +1,6 @@
-﻿import { ModalBackdrop } from "./ModalBackdrop";
+/** Installing, updating and choosing the local `llama.cpp` runtime. */
+
+import { ModalBackdrop } from "./ModalBackdrop";
 import { useEffect, useState } from "react";
 import { CheckCircle2, Cpu, Download, FolderOpen, Gauge, RefreshCw, Trash2, X } from "lucide-react";
 import { invoke, isTauriDesktop } from "../lib/bridge";

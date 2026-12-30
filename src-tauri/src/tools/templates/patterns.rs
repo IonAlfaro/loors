@@ -1,3 +1,5 @@
+//! The placeholders and loops of a template, inside the XML of the document.
+
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeSet;

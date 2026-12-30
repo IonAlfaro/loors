@@ -1,3 +1,5 @@
+//! The web tools: search and reading pages, never private addresses.
+
 use super::docs;
 
 pub(super) fn public_web_ip(ip: std::net::IpAddr) -> bool {

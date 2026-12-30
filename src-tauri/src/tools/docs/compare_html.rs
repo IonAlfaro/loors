@@ -1,3 +1,5 @@
+//! Differences between two documents, and web pages as Markdown.
+
 use super::*;
 use regex::Regex;
 use std::collections::HashMap;

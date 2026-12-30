@@ -1,3 +1,5 @@
+//! Detects the hardware and picks the runtime that suits it.
+
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;

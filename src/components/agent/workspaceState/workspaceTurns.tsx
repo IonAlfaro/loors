@@ -1,3 +1,5 @@
+/** Agent Mode state, part 3: sending, queueing and stopping turns. */
+
 import { startTurnClock, stopTurnClock } from "../turnClock";
 import { useEffect, useRef } from "react";
 import { ignoreFailure, invoke, isTauriDesktop, listen } from "../../../lib/bridge";

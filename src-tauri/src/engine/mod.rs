@@ -1,3 +1,5 @@
+//! The workflow engine: the executor and what its nodes are built from.
+
 pub mod approval_links;
 pub mod artifacts;
 pub(crate) mod command_template;

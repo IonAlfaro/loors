@@ -1,3 +1,5 @@
+//! What the server tells about itself: workflows, models and providers, without secrets.
+
 use super::*;
 
 pub fn resolve_dist_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {

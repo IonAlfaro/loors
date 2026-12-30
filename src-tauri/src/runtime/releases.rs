@@ -1,3 +1,5 @@
+//! Finding, downloading and unpacking a runtime release.
+
 use super::*;
 use crate::hardware::RuntimeBackendKind;
 use crate::ignored::LogFailure;

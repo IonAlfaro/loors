@@ -1,3 +1,5 @@
+//! The load itself and its recovery steps when graphics memory runs out.
+
 use super::*;
 
 /// What the expert-offload recovery needs from the load that just failed.

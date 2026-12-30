@@ -1,3 +1,5 @@
+/** The events of a workflow run, as the backend sends them. */
+
 
 
 export type NodeRunStatus = "idle" | "running" | "success" | "error" | "paused";

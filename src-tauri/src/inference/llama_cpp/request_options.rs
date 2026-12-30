@@ -1,3 +1,5 @@
+//! Options of a chat request: reasoning effort, context limits and shared slots.
+
 use super::*;
 
 pub(super) async fn bounded_tokenizer_json(response: reqwest::Response) -> Option<Value> {

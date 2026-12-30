@@ -1,3 +1,5 @@
+/** Where the person writes to the Workflow Designer. */
+
 import { useState } from "react";
 import { ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Cloud, FolderPlus, Paperclip, RefreshCw, Square, X } from "lucide-react";
 import { ReasoningEffortSelect } from "../ChatActivity";

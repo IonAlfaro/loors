@@ -1,3 +1,5 @@
+//! The broker's requests and answers.
+
 use super::*;
 
 #[test]

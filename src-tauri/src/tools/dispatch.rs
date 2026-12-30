@@ -1,3 +1,5 @@
+//! Sends a tool call to the function that carries it out.
+
 use super::*;
 mod code_search;
 mod repository;

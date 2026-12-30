@@ -1,4 +1,6 @@
-﻿import { useEffect, useState } from "react";
+/** Settings: MCP servers. */
+
+import { useEffect, useState } from "react";
 import { PlugZap, Plus, Trash2 } from "lucide-react";
 import { invoke } from "../lib/bridge";
 import { splitArguments } from "../lib/commandArguments";

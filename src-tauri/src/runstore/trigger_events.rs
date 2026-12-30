@@ -1,3 +1,5 @@
+//! The durable queue of trigger events: waiting, running, retried or given up.
+
 use super::*;
 
 impl RunStore {

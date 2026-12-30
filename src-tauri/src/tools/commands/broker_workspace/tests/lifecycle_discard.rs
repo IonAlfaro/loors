@@ -1,3 +1,5 @@
+//! Discarding records, their quota and exports.
+
 use super::*;
 
 #[cfg(windows)]

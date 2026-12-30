@@ -1,3 +1,5 @@
+//! Downloads an update, verifies its signature and launches the installer.
+
 use super::*;
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};

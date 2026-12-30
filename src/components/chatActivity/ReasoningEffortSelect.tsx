@@ -1,3 +1,5 @@
+/** The reasoning effort picker, with only the levels the model offers. */
+
 import { useEffect, useRef, useState } from "react";
 import { detectModelReasoningCaps, type ReasoningEffort } from "../../types/graph";
 import { invoke } from "@tauri-apps/api/core";
@@ -143,7 +145,7 @@ export function ReasoningEffortSelect({
   // Keep the stored choice valid for the model that is loaded now.
   useEffect(() => {
     if (modelCaps && offered.length > 0 && effectiveValue !== value) onChange(effectiveValue);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `offered` and `onChange` are new on every render; the model and the choice decide
   }, [modelCaps, effectiveValue, value]);
 
   if (noReasoning) {

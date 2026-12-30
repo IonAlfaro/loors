@@ -1,0 +1,572 @@
+/* The shell: icon rail, view headers, unified composer and canvas toolbar. */
+
+/* =====================================================================
+   Layout v2: icon rail, one header per view, unified composer and
+   floating canvas toolbar. This section is the source of truth for the
+   app shell; earlier rules for the same selectors are legacy.
+   ===================================================================== */
+
+:root {
+  --rail-w: 60px;
+  --header-h: 46px;
+  --control-h: 30px;
+}
+
+/* ---- Shell ---------------------------------------------------------- */
+.loors-shell {
+  flex-direction: row;
+  background: var(--bg);
+}
+
+.loors-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.loors-main > .agent-mode-shell,
+.loors-main > .loors-workspace {
+  flex: 1;
+  min-height: 0;
+}
+
+/* ---- Icon rail ------------------------------------------------------ */
+.app-rail {
+  width: var(--rail-w);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 0 12px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+
+.app-rail-brand {
+  width: 34px;
+  height: 34px;
+  margin-bottom: 10px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-md);
+  color: var(--accent);
+}
+
+.app-rail-brand .brand-icon { color: inherit; }
+
+.app-rail-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.app-rail-spacer { flex: 1; }
+
+.app-rail-sep {
+  width: 22px;
+  height: 1px;
+  margin: 6px 0;
+  background: var(--border-strong);
+}
+
+.app-rail-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.app-rail-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.app-rail-group .app-rail-btn {
+  width: 46px;
+  height: 46px;
+  align-content: center;
+  gap: 3px;
+}
+
+.app-rail-label {
+  font-size: var(--fs-xs);
+  line-height: 1;
+}
+
+.app-rail-btn.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-fg);
+}
+
+.app-rail-btn.active::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+
+.app-rail-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--panel);
+}
+
+.app-rail-dot.amber { background: var(--warning); }
+
+/* ---- View headers --------------------------------------------------- */
+.agent-session-header,
+.harness-header {
+  height: var(--header-h);
+  min-height: var(--header-h);
+  padding: 0 10px 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-session-actions,
+.harness-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.header-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.header-status:empty { display: none; }
+
+.header-status .topbar-banner {
+  max-width: 260px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.header-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 2px;
+  background: var(--border-strong);
+}
+
+.session-title-input {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+
+/* Workbench toggles (Files / Diff / Browser) as one segmented control */
+:is(.agent-session-header, .workbench-panel-heading) .workbench-tab-group {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+
+:is(.agent-session-header, .workbench-panel-heading) .workbench-tab-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+:is(.agent-session-header, .workbench-panel-heading) .workbench-tab-btn:hover { color: var(--text); }
+
+:is(.agent-session-header, .workbench-panel-heading) .workbench-tab-btn[aria-pressed="true"],
+:is(.agent-session-header, .workbench-panel-heading) .workbench-tab-btn.active {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: inset 0 -2px var(--accent-fg);
+}
+
+.workbench-file-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.workbench-files-state {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 18px 14px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.agent-workspace-root .composer-left { min-width: 0; }
+.agent-workspace-root .composer-model-btn,
+.agent-workspace-root .composer-env-pill,
+.agent-workspace-root .ctx-trigger-btn { color: var(--text-2); }
+.agent-workspace-root .composer-left .effort-pop-wrap,
+.agent-workspace-root .composer-left .composer-model-wrap { min-width: 0; }
+
+/* ---- Harness header: tabs + actions + Run --------------------------- */
+.harness-header {
+  padding-left: 8px;
+}
+
+/* The blades light up in turn while an agent or workflow runs. */
+@keyframes loors-turn {
+  0%, 60%, 100% { opacity: 0.35; }
+  25% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .loors-mark.is-running path { animation: loors-turn 1.8s ease-in-out infinite; }
+  .loors-mark.is-running path:nth-child(3) { animation-delay: 0.6s; }
+  .loors-mark.is-running path:nth-child(2) { animation-delay: 1.2s; }
+}
+
+.data-picker-step { display: grid; justify-items: start; gap: 2px; margin-top: 8px; min-width: 0; }
+.data-picker-field { display: flex; gap: 8px; width: 100%; min-width: 0; padding: 2px 8px; background: none; border: 0; text-align: start; cursor: pointer; color: inherit; font-size: var(--fs-xs); }
+.data-picker-field:hover { background: var(--hover, rgba(127, 127, 127, 0.12)); }
+.data-picker-field small, .data-picker-text { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+.server-secrets .mcp-add-form { margin-top: 8px; }
+.server-secrets ul { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 4px; }
+.server-secrets li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.server-secret-form { display: flex; flex-wrap: wrap; gap: 8px; }
+.server-secret-form input { flex: 1 1 140px; min-width: 0; }
+
+.server-changes { display: grid; gap: 8px; margin-top: 8px; }
+.server-changes ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.server-changes li { overflow-wrap: anywhere; }
+.server-changes-pick { display: flex; align-items: center; gap: 8px; }
+
+.server-active-version { display: inline-flex; align-items: center; gap: 6px; }
+.mcp-server-list .server-changes li { display: list-item; border: 0; padding: 0; }
+.server-switch { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.harness-header .harness-tabs-scroll { gap: 2px; }
+
+.harness-header .harness-tab {
+  height: 30px;
+  padding: 0 8px 0 10px;
+  font-size: var(--fs-md);
+}
+
+.harness-header .harness-tab.active {
+  background: var(--panel-2);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.harness-tab-rename {
+  width: 150px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-xs);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+.harness-save-btn { position: relative; }
+
+.harness-save-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.harness-header-actions .btn-primary,
+.harness-header-actions .btn-danger {
+  height: var(--control-h);
+  padding: 0 14px;
+}
+
+/* ---- Agent: sidebar & composer ------------------------------------- */
+.agent-sidebar {
+  background: var(--panel);
+}
+
+.sidebar-top-action {
+  padding: 10px 10px 6px;
+}
+
+.agent-workspace-root .sidebar-new-conv-btn {
+  height: 34px;
+  border-radius: var(--r-md);
+  background: var(--accent);
+  border: none;
+  color: var(--on-accent);
+  font-weight: 600;
+  justify-content: center;
+}
+
+.agent-workspace-root .sidebar-new-conv-btn > svg { color: inherit; }
+
+.agent-workspace-root .sidebar-new-conv-btn:hover {
+  background: var(--accent-strong);
+  color: var(--on-accent);
+}
+
+.agent-workspace-root .sidebar-new-conv-btn.is-secondary {
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+
+.agent-workspace-root .sidebar-new-conv-btn.is-secondary:hover {
+  background: var(--panel-3);
+}
+
+.project-chat-pill {
+  border-radius: var(--r-sm);
+}
+
+.project-chat-pill.active {
+  background: color-mix(in srgb, var(--overlay) 7%, transparent);
+  color: var(--text);
+}
+
+.composer-wrap {
+  padding: 8px 24px 20px;
+}
+
+.floating-composer,
+.agent-workspace-root .floating-composer {
+  max-width: 860px;
+  margin: 0 auto;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-xl);
+  padding: 12px 12px 10px 14px;
+  box-shadow: var(--elev-2);
+}
+
+.agent-workspace-root .floating-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: var(--elev-2), 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 0;
+  border-top: none;
+}
+
+.composer-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.composer-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.composer-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border-strong);
+}
+
+.composer-bar .composer-env-pill,
+.composer-bar .effort-pill-btn,
+.composer-bar .composer-model-btn,
+.composer-bar .ctx-trigger-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+.composer-bar .composer-env-pill:hover,
+.composer-bar .effort-pill-btn:hover,
+.composer-bar .composer-model-btn:hover,
+.composer-bar .ctx-trigger-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.composer-bar .composer-plus-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--muted);
+}
+
+.composer-bar .composer-send-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-md);
+}
+
+.composer-bar .composer-send-btn:disabled {
+  background: var(--panel-3);
+  color: var(--subtle);
+}
+
+/* ---- Harness canvas toolbar ---------------------------------------- */
+.canvas-toolbar.react-flow__panel {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  margin: 0 0 16px 16px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--border-strong);
+  background: var(--panel);
+  box-shadow: var(--elev-2);
+}
+
+.canvas-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.canvas-toolbar-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 2px;
+  background: var(--border-strong);
+}
+
+.canvas-tool-btn {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: none;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.canvas-tool-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.canvas-tool-btn.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-fg);
+}
+
+.canvas-toolbar .canvas-zoom {
+  min-width: 44px;
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.react-flow__minimap {
+  margin: 0 16px 16px 0 !important;
+  border-radius: var(--r-lg) !important;
+  border: 1px solid var(--border-strong) !important;
+  background: var(--panel) !important;
+  box-shadow: var(--elev-2);
+  overflow: hidden;
+}
+
+/* ---- Right panel tabs as segmented control ------------------------- */
+.right-panel-heading {
+  height: var(--header-h);
+  min-height: var(--header-h);
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.right-panel-tabs {
+  flex: 0 1 auto;
+  display: flex;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+
+.right-panel-tab {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 11px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+.right-panel-tab.active {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--elev-1);
+}

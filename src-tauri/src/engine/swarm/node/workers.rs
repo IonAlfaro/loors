@@ -1,3 +1,5 @@
+//! The workers' side of a swarm: one task each, in a checkout of their own.
+
 use super::super::{
     compute_hardware_concurrency, create_worker_checkout, integrate_worker_checkout, run_git_cmd,
     run_single_swarm_agent_turn, unfit_claimed_files, EventEmitter, FileFormat, SwarmBoard,

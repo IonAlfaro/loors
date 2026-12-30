@@ -1,3 +1,5 @@
+//! Verdicts from reports, repeated runs and citations.
+
 use super::*;
 use regex::Regex;
 use serde_json::Value;

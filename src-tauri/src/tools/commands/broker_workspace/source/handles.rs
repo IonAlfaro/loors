@@ -1,3 +1,5 @@
+//! Opens files without following links and replaces them only if they are still the ones reviewed.
+
 use super::*;
 
 pub(in crate::tools::commands::broker_workspace) fn final_path(file: &File) -> io::Result<PathBuf> {

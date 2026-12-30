@@ -1,3 +1,5 @@
+//! Watches the running server: its memory and whether it is still there.
+
 use super::*;
 
 impl LlamaCppManager {

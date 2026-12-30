@@ -1,3 +1,5 @@
+//! Signing in with a ChatGPT plan and the requests made with it.
+
 use super::chatgpt_auth::*;
 use super::responses::*;
 use super::*;

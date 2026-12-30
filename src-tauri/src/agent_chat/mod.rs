@@ -1,3 +1,7 @@
+//! Agent Mode: conversations, the turn loop, permissions, plans and sub-agents.
+//!
+//! `run_agent_turn_with_retry` is the way in. See "The agent turn" in `docs/architecture.md`.
+
 pub(crate) mod context;
 mod loop_inference;
 mod loop_steps;

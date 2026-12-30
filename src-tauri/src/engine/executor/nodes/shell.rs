@@ -1,3 +1,5 @@
+//! The `shell` node: runs a command and keeps its output and exit code.
+
 use super::*;
 use crate::engine::command_template::Dialect;
 

@@ -1,3 +1,5 @@
+//! The tools that run something: crash debugging, differential tests, SQL and Docker.
+
 use super::*;
 
 /// Runs a debug command with crash detection.

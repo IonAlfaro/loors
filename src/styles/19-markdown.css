@@ -1,0 +1,170 @@
+/* Text written by models: headings, tables, code and formulas. */
+
+/* ── Markdown Content Renderer ── */
+
+.md-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--fs-md);
+  line-height: 1.6;
+  color: var(--text);
+  white-space: normal;
+  word-break: break-word;
+}
+
+.md-p {
+  margin: 0;
+}
+
+.md-h {
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.3;
+  margin-top: 4px;
+}
+
+.md-h1 {
+  font-size: var(--fs-xl);
+  padding-bottom: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--overlay) 9%, transparent);
+}
+
+.md-h2 {
+  font-size: var(--fs-lg);
+}
+
+.md-h3 {
+  font-size: var(--fs-lg);
+  color: var(--text-2);
+}
+
+.md-h4 {
+  font-size: var(--fs-md);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.md-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.md-list li {
+  padding-left: 2px;
+}
+
+.md-inline-code {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+  color: var(--text);
+}
+
+.md-link {
+  color: var(--accent-fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.md-quote {
+  margin: 0;
+  padding: 4px 10px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--text-2);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+.md-hr {
+  border: none;
+  border-top: 1px solid color-mix(in srgb, var(--overlay) 10%, transparent);
+  margin: 4px 0;
+}
+
+.md-code-wrap {
+  border: 1px solid color-mix(in srgb, var(--overlay) 9%, transparent);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--accent) 72%, transparent);
+  overflow: hidden;
+}
+
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  background: color-mix(in srgb, var(--scrim) 85%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--overlay) 12%, transparent);
+}
+
+.md-code-lang {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  text-transform: lowercase;
+}
+
+.md-code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: var(--r-xs);
+}
+
+.md-code-copy:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+}
+
+.md-code-pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre;
+}
+
+.md-table-wrap {
+  overflow-x: auto;
+  border: 1px solid color-mix(in srgb, var(--overlay) 9%, transparent);
+  border-radius: var(--r-sm);
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+
+.md-table th,
+.md-table td {
+  padding: 6px 9px;
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, var(--overlay) 12%, transparent);
+}
+
+.md-table th {
+  background: color-mix(in srgb, var(--scrim) 75%, transparent);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.md-table tr:last-child td {
+  border-bottom: none;
+}

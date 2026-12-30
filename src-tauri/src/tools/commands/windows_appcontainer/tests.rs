@@ -1,4 +1,4 @@
 use super::*;
 
-mod only_child;
+mod contained_process;
 mod proposal_response;

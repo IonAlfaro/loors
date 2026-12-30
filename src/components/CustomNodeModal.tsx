@@ -1,4 +1,6 @@
-﻿import { ModalBackdrop } from "./ModalBackdrop";
+/** Creating and editing a custom node. */
+
+import { ModalBackdrop } from "./ModalBackdrop";
 import { useEffect, useState } from "react";
 import { Plus, Trash2, Wrench, X } from "lucide-react";
 import { invoke } from "../lib/bridge";

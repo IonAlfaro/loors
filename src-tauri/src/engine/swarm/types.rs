@@ -1,3 +1,5 @@
+//! The members of a team, the board they write on and the files they claim.
+
 use super::*;
 use crate::hardware::HardwareProfile;
 use crate::inference::ChatMessage;

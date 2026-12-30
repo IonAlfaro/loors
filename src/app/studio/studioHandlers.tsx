@@ -1,3 +1,5 @@
+/** What the studio's buttons and shortcuts do: run, stop, save, open, add nodes. */
+
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "../../lib/bridge";
 import { getHarnessReadiness } from "../../lib/harnessReadiness";

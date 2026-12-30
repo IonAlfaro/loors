@@ -1,3 +1,5 @@
+//! What the app knows about the runs in progress: gates, live instructions, last results.
+
 use super::*;
 
 /// The human gates of a run that wait for an answer, by request id. Parallel branches share their

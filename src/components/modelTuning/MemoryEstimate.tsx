@@ -1,3 +1,5 @@
+/** How much memory a model would take with the chosen options. */
+
 import type { ModelTuningState } from "./useModelTuningState";
 
 export function MemoryEstimate({ s }: { s: ModelTuningState }) {

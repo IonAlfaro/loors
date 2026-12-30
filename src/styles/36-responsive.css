@@ -1,0 +1,187 @@
+/* Narrow windows, reduced motion, notices and utility classes. */
+
+/* Harness header: shrink status before actions so Run never slides under the right panel */
+.loors-center { overflow: hidden; }
+.harness-header { container-type: inline-size; min-width: 0; }
+.harness-header .harness-tabs-scroll { flex: 1 1 120px; min-width: 72px; }
+.harness-header .harness-header-actions { flex: 0 1 auto; min-width: 0; }
+.harness-header-actions > :not(.header-status) { flex-shrink: 0; }
+.harness-header .header-status { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.harness-header .header-status > * { min-width: 0; }
+.harness-header .header-status .topbar-banner { flex: 0 1 auto; white-space: nowrap; }
+.harness-header .bg-run-pill { flex: 0 1 auto; max-width: 240px; }
+.harness-header .bg-run-pill > button, .harness-header .bg-run-pill > .live-pulse { flex-shrink: 0; }
+.harness-header .bg-run-pill > .truncate-text { min-width: 0; }
+@container (max-width: 820px) {
+  .harness-header .header-status .topbar-banner { display: none; }
+}
+@container (max-width: 640px) {
+  .harness-header .bg-run-pill .bg-pill-link { display: none; }
+}
+@container (max-width: 520px) {
+}
+@container (max-width: 420px) {
+  .harness-header .bg-run-pill { display: none; }
+}
+
+/* Provider logos */
+.cloud-view .cloud-row-header .cloud-brand-avatar.has-logo {
+  background: var(--panel-3);
+  border-color: var(--border);
+  color: var(--text);
+}
+.cloud-brand-avatar.has-logo img { width: 20px; height: 20px; object-fit: contain; }
+.cloud-brand-mask {
+  width: 20px;
+  height: 20px;
+  background-color: currentColor;
+  -webkit-mask: center / contain no-repeat;
+  mask: center / contain no-repeat;
+}
+
+/* Transient notices (formerly shown in the header) */
+.app-toast-region {
+  position: fixed;
+  left: calc(var(--rail-w) + 16px);
+  bottom: 18px;
+  z-index: 1450;
+  pointer-events: none;
+}
+.app-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: min(440px, calc(100vw - var(--rail-w) - 48px));
+  padding: 9px 8px 9px 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--shadow) 55%, transparent);
+  pointer-events: auto;
+  animation: app-toast-in 0.16s ease-out;
+}
+.app-toast-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.app-toast-close {
+  display: inline-flex;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.app-toast-close:hover { color: var(--text); background: color-mix(in srgb, var(--overlay) 8%, transparent); }
+@keyframes app-toast-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .app-toast { animation: none; } }
+
+/* Narrow canvas: drop the toolbar label, and the minimap when it would overlap the
+   bottom-left toolbar. */
+@container studio-canvas (max-width: 680px) {
+  .canvas-tool-btn.has-label > span { display: none; }
+}
+@container studio-canvas (max-width: 540px) {
+  .react-flow__minimap { display: none; }
+}
+
+@container studio-canvas (max-width: 380px) {
+  .canvas-toolbar .canvas-zoom { display: none; }
+}
+
+/* Honour the OS "reduce motion" setting everywhere, not just on named spinners. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Console bar: tabs scroll instead of colliding with the action buttons */
+.console-left { flex: 1 1 auto; overflow: hidden; }
+.console-right { flex: 0 0 auto; }
+.console-tabs { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.console-tabs::-webkit-scrollbar { display: none; }
+.console-tab { flex-shrink: 0; }
+.console-status { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@media (max-width: 900px) {
+  .console-sep, .console-status-text { display: none; }
+}
+
+/* Utility classes (replace repeated static inline styles). !important keeps
+   them equivalent to the inline styles they replace. */
+.u-accent-fg { color: var(--accent-fg) !important; }
+.u-muted { color: var(--muted) !important; }
+.u-subtle { color: var(--subtle) !important; }
+.u-warning { color: var(--warning) !important; }
+.u-success { color: var(--success) !important; }
+.u-info { color: var(--info) !important; }
+.u-danger { color: var(--danger) !important; }
+.u-shrink-0 { flex-shrink: 0 !important; }
+.u-flex-1 { flex: 1 !important; }
+.u-min-0 { min-width: 0 !important; }
+.u-grid-2 { display: grid !important; grid-template-columns: 1fr 1fr !important; gap: 8px !important; }
+.u-row-6 { display: flex !important; gap: 6px !important; }
+.u-items-center { align-items: center !important; }
+
+/* Composer: when the chat column is narrow (side panels open), the pills
+   collapse to icons so the bar stays on one row instead of wrapping. */
+.composer-wrap {
+  container-type: inline-size;
+  container-name: composer;
+}
+
+@container composer (max-width: 560px) {
+  .composer-bar :is(.effort-pill-btn, .composer-env-pill) > span,
+  .composer-bar :is(.effort-pill-btn, .composer-env-pill) > .effort-pill-chev {
+    display: none;
+  }
+
+  .composer-bar .composer-sep { display: none; }
+  .composer-bar .composer-left .composer-model-title { max-width: 92px; white-space: nowrap; }
+}
+
+@container composer (min-width: 300px) and (max-width: 560px) {
+  .composer-bar .composer-left { flex-wrap: nowrap; }
+}
+
+/* Very narrow chat column: let the bar wrap instead of overlapping */
+@container composer (max-width: 299px) {
+  .composer-bar { flex-wrap: wrap; }
+  .composer-bar .composer-left { flex-wrap: wrap; flex-basis: 100%; }
+  .composer-bar .composer-right { margin-left: auto; }
+}
+
+.palette-empty {
+  margin: 4px 2px 8px;
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.inbox-modal .inbox-card { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.inbox-modal .inbox-actions { display: flex; gap: 8px; }
+.inbox-modal .inbox-run { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; padding: 4px 0; font-size: var(--fs-md); color: var(--muted); }
+.inbox-modal h4 { margin: 14px 0 6px; }
+.inbox-modal .inbox-run { flex-wrap: wrap; }
+.inbox-modal .inbox-files { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+.inbox-page { min-height: 100vh; display: flex; justify-content: center; padding: 24px 12px; box-sizing: border-box; background: var(--bg, #0b0c0d); color: var(--text); }
+.inbox-page .inbox-modal { width: 100%; max-width: 760px; height: fit-content; }
+
+.local-model-subtitle { color: var(--muted); font-size: 12px; font-weight: 500; }
+
+.runtime-previous { grid-column: 1 / -1; flex-basis: 100%; width: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 4px 0 0; padding: 10px 0 0 26px; border-top: 1px solid var(--border, rgba(255,255,255,0.08)); }
+.runtime-previous-title { color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.runtime-previous-row { display: flex; align-items: center; gap: 10px; }
+
+.update-busy-warning { display: flex; flex-direction: column; gap: 6px; width: 100%; box-sizing: border-box; padding: 12px 14px; margin-bottom: 10px; border: 1px solid var(--warning, #d9a441); border-radius: var(--r-md); background: rgba(217, 164, 65, 0.08); }
+.update-busy-warning p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.update-busy-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
+.update-action-row:has(.update-busy-warning) { flex-direction: column; align-items: stretch; }

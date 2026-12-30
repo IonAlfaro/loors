@@ -1,3 +1,8 @@
+//! Runs a workflow: walks its graph node by node until it ends.
+//!
+//! `execute_graph` is the way in, `run_node_live` sends each node to the code of its kind, and
+//! `NodeCall` is what that code receives. See "The workflow run" in `docs/architecture.md`.
+
 mod helpers;
 mod manager;
 mod run_state;
@@ -111,14 +116,24 @@ pub async fn execute_graph(
     cancel: Arc<AtomicBool>,
     emit: EventEmitter,
 ) -> RunOutcomeKind {
-    execute_graph_with_depth(
-        run_id, graph, backend, llama, open_gates, cancel, emit, 0, None, None,
-    )
+    execute_graph_run(GraphRun {
+        run_id,
+        graph,
+        backend,
+        llama,
+        open_gates,
+        cancel,
+        emit,
+        depth: 0,
+        start_node_id: None,
+        resume_slot: None,
+        checkpoint: None,
+    })
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute_graph_with_depth(
+/// Everything a run of a graph needs: a whole workflow, a sub-workflow or a parallel branch.
+struct GraphRun {
     run_id: String,
     graph: WorkflowGraph,
     backend: RuntimeBackendKind,
@@ -126,11 +141,21 @@ fn execute_graph_with_depth(
     open_gates: OpenGates,
     cancel: Arc<AtomicBool>,
     emit: EventEmitter,
+    /// 0 for the run itself, one more for each sub-workflow or branch it is inside of.
     depth: u8,
+    /// Where to start, when it is not at the entry node.
     start_node_id: Option<String>,
+    /// Receives the state after each node, for "run from here" and for the results of a branch.
     resume_slot: Option<ResumeSlot>,
+    /// The saved state of an interrupted run to go on from.
+    checkpoint: Option<RunCheckpoint>,
+}
+
+/// Runs a graph node by node until it ends. Boxed because nodes run graphs of their own.
+fn execute_graph_run(
+    run: GraphRun,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
-    execute_graph_inner(
+    let GraphRun {
         run_id,
         graph,
         backend,
@@ -141,24 +166,8 @@ fn execute_graph_with_depth(
         depth,
         start_node_id,
         resume_slot,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn execute_graph_inner(
-    run_id: String,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    llama: LlamaCppManager,
-    open_gates: OpenGates,
-    cancel: Arc<AtomicBool>,
-    emit: EventEmitter,
-    depth: u8,
-    start_node_id: Option<String>,
-    resume_slot: Option<ResumeSlot>,
-    checkpoint: Option<RunCheckpoint>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
+        checkpoint,
+    } = run;
     let root_budget = (depth == 0).then(|| new_run_budget(&graph, checkpoint.as_ref()));
     let usage_run_id = run_id.clone();
     // Files the run should keep (entry node `artifacts`), collected once it ends.
@@ -275,19 +284,19 @@ fn execute_graph_inner(
             }
             let step_iteration = ctx.iteration;
             let node_started = std::time::Instant::now();
-            let step = run_node(
-                &run_id,
+            let call = NodeCall {
+                run_id: &run_id,
                 node,
-                &graph,
-                &node_map,
-                &backend,
-                &llama,
-                &open_gates,
+                graph: &graph,
+                node_map: &node_map,
+                backend: &backend,
+                llama: &llama,
+                open_gates: &open_gates,
                 depth,
-                &mut ctx,
-                &cancel,
-                &emit,
-            );
+                cancel: &cancel,
+                emit: &emit,
+            };
+            let step = run_node(call, &mut ctx);
             let step_result =
                 within_run_deadline(step, run_deadline, &open_gates, &run_id, &emit).await;
             let elapsed_label = format_duration_ms(node_started.elapsed().as_millis());
@@ -386,26 +395,32 @@ fn execute_graph_inner(
     )
 }
 
+/// The node being run and what it may use of the run it belongs to.
+#[derive(Clone, Copy)]
+struct NodeCall<'a> {
+    run_id: &'a str,
+    node: &'a GraphNode,
+    graph: &'a WorkflowGraph,
+    node_map: &'a HashMap<String, &'a GraphNode>,
+    backend: &'a RuntimeBackendKind,
+    llama: &'a LlamaCppManager,
+    open_gates: &'a OpenGates,
+    depth: u8,
+    cancel: &'a Arc<AtomicBool>,
+    emit: &'a EventEmitter,
+}
+
+/// What the run does after a node: follow the edge of a port, or end.
 enum NodeStepOutcome {
     Continue(String),
     Finish(RunOutcomeKind, String),
 }
 
 /// Runs one node, unless a test or rehearsal policy (see `engine::effects`) answers for it.
-#[allow(clippy::too_many_arguments)]
-async fn run_node(
-    run_id: &str,
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    open_gates: &OpenGates,
-    depth: u8,
-    ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
-) -> NodeStepOutcome {
+async fn run_node(call: NodeCall<'_>, ctx: &mut ExecutionContext) -> NodeStepOutcome {
+    let NodeCall {
+        run_id, node, emit, ..
+    } = call;
     match super::effects::before(node, ctx) {
         Some(super::effects::Intercept::Port(port)) => {
             emit(EngineEvent::NodeLog {
@@ -426,30 +441,26 @@ async fn run_node(
         }
         None => {}
     }
-    let outcome = run_node_live(
-        run_id, node, graph, node_map, backend, llama, open_gates, depth, ctx, cancel, emit,
-    )
-    .await;
+    let outcome = run_node_live(call, ctx).await;
     if let NodeStepOutcome::Continue(port) = &outcome {
         super::effects::after(node, ctx, Some(port));
     }
     outcome
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_node_live(
-    run_id: &str,
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    open_gates: &OpenGates,
-    depth: u8,
-    ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
-) -> NodeStepOutcome {
+/// Runs one node for real, whatever its kind.
+async fn run_node_live(call: NodeCall<'_>, ctx: &mut ExecutionContext) -> NodeStepOutcome {
+    let NodeCall {
+        run_id,
+        node,
+        graph,
+        node_map,
+        backend,
+        open_gates,
+        cancel,
+        emit,
+        ..
+    } = call;
     let log = |iteration: u32, stream: LogStreamKind, text: String| {
         emit(EngineEvent::NodeLog {
             run_id: run_id.to_string(),
@@ -484,12 +495,7 @@ async fn run_node_live(
 
         "workspace" => run_workspace_node(node, ctx, &log),
 
-        "agent" => {
-            run_agent_node(
-                run_id, node, graph, node_map, backend, llama, ctx, cancel, emit, &log,
-            )
-            .await
-        }
+        "agent" => run_agent_node(call, ctx, &log).await,
 
         "shell" => run_shell_node(node, graph, node_map, ctx, cancel, &log).await,
 
@@ -513,13 +519,9 @@ async fn run_node_live(
 
         "memory_file" => run_memory_file_node(node, graph, node_map, ctx, &log).await,
 
-        "llm_judge" => {
-            run_llm_judge_node(node, graph, node_map, backend, llama, ctx, cancel, &log).await
-        }
+        "llm_judge" => run_llm_judge_node(call, ctx, &log).await,
 
-        "llm_dispatcher" => {
-            run_llm_dispatcher_node(node, graph, node_map, backend, llama, ctx, cancel, &log).await
-        }
+        "llm_dispatcher" => run_llm_dispatcher_node(call, ctx, &log).await,
 
         "email" => email_nodes::run_email_node(run_id, node, graph, node_map, ctx, &log).await,
 
@@ -529,37 +531,17 @@ async fn run_node_live(
 
         "http_request" => integrations::http_request(node, ctx, &log).await,
 
-        "custom" => run_custom_node(node, graph, node_map, backend, llama, ctx, cancel, &log).await,
+        "custom" => run_custom_node(call, ctx, &log).await,
 
-        "subgraph" => {
-            run_subgraph_node(
-                run_id, node, backend, llama, open_gates, depth, ctx, cancel, emit, &log,
-            )
-            .await
-        }
+        "subgraph" => run_subgraph_node(call, ctx, &log).await,
 
-        "parallel_fanout" => {
-            run_fanout_node(
-                run_id, node, graph, backend, llama, open_gates, depth, ctx, cancel, emit, &log,
-            )
-            .await
-        }
+        "parallel_fanout" => run_fanout_node(call, ctx, &log).await,
 
-        "parallel_map" => {
-            run_parallel_map_node(
-                run_id, node, graph, backend, llama, open_gates, depth, ctx, cancel, emit, &log,
-            )
-            .await
-        }
+        "parallel_map" => run_parallel_map_node(call, ctx, &log).await,
 
         "select" => run_select_node(node, graph, ctx, &log),
 
-        "swarm" => {
-            run_swarm_node(
-                run_id, node, graph, node_map, backend, llama, ctx, cancel, emit, &log,
-            )
-            .await
-        }
+        "swarm" => run_swarm_node(call, ctx, &log).await,
 
         "for_each" => run_for_each_node(node, graph, ctx, &log),
 

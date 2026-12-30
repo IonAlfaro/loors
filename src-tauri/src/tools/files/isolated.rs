@@ -1,3 +1,5 @@
+//! The same tools under strict isolation: they never follow links out of the project.
+
 use super::*;
 
 #[cfg(target_os = "linux")]

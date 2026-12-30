@@ -1,3 +1,5 @@
+//! Small pieces several nodes share: settings with `${VARIABLES}`, routes and typed parameters.
+
 use super::*;
 
 /// What a run inside another one (a branch, a sub-workflow) passes on to it: its log and the

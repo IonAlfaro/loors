@@ -1,3 +1,5 @@
+//! Runs a workflow's commands, on the host sandbox or in a container.
+
 use super::*;
 
 pub(super) enum ShellRunError {

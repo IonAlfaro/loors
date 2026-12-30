@@ -1,3 +1,5 @@
+//! Workflows as they are saved, and the events and state of a run.
+
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;

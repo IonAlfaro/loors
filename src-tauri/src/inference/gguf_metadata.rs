@@ -4,7 +4,5 @@ mod header;
 mod parse;
 #[cfg(test)]
 mod tests;
-#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::header::*;
-#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::parse::*;
+pub(super) use self::header::*;
+pub(super) use self::parse::*;

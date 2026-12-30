@@ -1,3 +1,5 @@
+//! The `kernel` node: Python that keeps its variables between steps.
+
 use super::*;
 
 /// Where a Kernel node's Python runs, once its settings are read.

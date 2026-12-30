@@ -1,3 +1,5 @@
+/** A node on the canvas: icon, summary, ports and run state. */
+
 import { useLayoutEffect } from "react";
 import { Handle, Position, useConnection, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
 import {

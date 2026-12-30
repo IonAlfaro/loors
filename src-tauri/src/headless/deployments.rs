@@ -555,7 +555,7 @@ mod tests {
 
     #[tokio::test]
     async fn publish_restart_roll_back_and_delete() {
-        let _env = crate::connections::tests::a_connection::ENV_LOCK
+        let _env = crate::connections::tests::authorization::ENV_LOCK
             .lock()
             .await;
         let dir = tempfile::tempdir().unwrap();

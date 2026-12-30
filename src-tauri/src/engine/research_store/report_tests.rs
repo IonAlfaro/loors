@@ -1,3 +1,5 @@
+//! Shared notebooks and the report made from them.
+
 use super::*;
 use serde_json::json;
 use serde_json::{Map, Value};

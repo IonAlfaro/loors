@@ -1,0 +1,341 @@
+/* The Workflow Designer's conversation, and the run history. */
+
+/* ---- AI Architect chat --------------------------------------------- */
+.architect-drawer {
+  background: var(--panel);
+  border-left: none;
+}
+
+.architect-drawer .architect-subhead {
+  min-height: 38px;
+  padding: 4px 8px 4px 14px;
+  gap: 8px;
+  background: var(--panel);
+}
+
+.architect-drawer .architect-skill summary {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.architect-drawer .architect-messages {
+  padding: 16px 14px 12px;
+  gap: 16px;
+}
+
+/* Empty state */
+.architect-drawer .architect-welcome {
+  margin: auto 0;
+  padding: 8px 2px 24px;
+  align-items: stretch;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.architect-hero-icon {
+  width: 40px;
+  height: 40px;
+  margin-bottom: 8px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-fg);
+}
+
+.architect-drawer .architect-welcome h3 {
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.architect-drawer .architect-welcome p {
+  margin: 0 0 14px;
+  font-size: var(--fs-md);
+  line-height: 1.5;
+}
+
+.architect-drawer .architect-quick {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.architect-drawer .architect-quick-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.architect-drawer .architect-quick-btn:hover {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  background: var(--panel-3);
+}
+
+.architect-quick-icon {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  background: var(--panel-3);
+  color: var(--accent-fg);
+}
+
+.architect-quick-text {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.architect-quick-text strong { font-size: var(--fs-md); font-weight: 600; }
+.architect-quick-text small { font-size: var(--fs-sm); color: var(--muted); }
+
+.architect-quick-arrow {
+  color: var(--subtle);
+  flex-shrink: 0;
+}
+
+.architect-drawer .architect-quick-btn:hover .architect-quick-arrow { color: var(--accent-fg); }
+
+/* Messages */
+.architect-drawer .chat-bubble {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-size: var(--fs-md);
+  line-height: 1.55;
+  gap: 8px;
+}
+
+/* Run state has to read at a glance; these outrank the base card rules above. */
+.react-flow .loors-node.status-running {
+  border-color: var(--accent-fg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent), 0 0 22px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.react-flow .loors-node.status-success {
+  border-color: var(--success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 55%, transparent);
+}
+
+.react-flow .loors-node.status-error {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 55%, transparent);
+}
+
+.loors-node-duration {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: var(--fs-sm, 11px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---- Run history --------------------------------------------------- */
+.run-history { display: flex; gap: 12px; height: 100%; min-height: 0; padding: 8px 12px; }
+.run-history-list { display: flex; flex-direction: column; gap: 4px; width: 210px; flex-shrink: 0; overflow-y: auto; }
+.run-history-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 6px 8px; border: 1px solid var(--border); border-left: 3px solid var(--muted); border-radius: var(--r-sm); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.run-history-item.active { border-color: var(--accent); background: var(--panel-2); }
+.run-history-item.is-completed { border-left-color: var(--success); }
+.run-history-item.is-failed { border-left-color: var(--danger); }
+.run-history-item.is-exhausted { border-left-color: var(--warning); }
+.run-history-item small, .run-history-step small, .run-history-total { color: var(--muted); }
+.run-history-detail { flex: 1; min-width: 0; overflow-y: auto; }
+.run-history-step { border-bottom: 1px solid var(--border); padding: 4px 0; }
+.run-history-step summary { display: flex; justify-content: space-between; gap: 12px; cursor: pointer; }
+.run-history-step.is-error summary { color: var(--danger-fg); }
+.run-history-step h5 { margin: 8px 0 4px; }
+.run-history-step pre { max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.architect-drawer .chat-bubble.role-user {
+  align-self: flex-end;
+  max-width: 88%;
+  padding: 9px 12px;
+  border-radius: var(--r-lg) var(--r-lg) var(--r-xs) var(--r-lg);
+  background: var(--panel-3);
+  border: none;
+  color: var(--text);
+}
+
+.architect-drawer .chat-bubble.role-assistant {
+  background: transparent;
+  border: none;
+  color: var(--text-2);
+}
+
+.architect-drawer .chat-role {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.architect-avatar {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent-fg);
+}
+
+/* Proposed changes card */
+.architect-drawer .architect-patch-card {
+  margin-top: 2px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--panel-2);
+  overflow: hidden;
+}
+
+.architect-patch-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.architect-patch-head > svg { color: var(--accent-fg); }
+
+.architect-drawer .architect-patch-summary {
+  padding: 10px 12px 0;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+
+.architect-drawer .architect-patch-list {
+  margin: 0;
+  padding: 8px 12px;
+}
+
+.architect-drawer .architect-patch-actions {
+  display: flex;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+}
+
+.architect-drawer .architect-patch-actions .apply-graph-btn {
+  flex: 1;
+  margin: 0;
+}
+
+.architect-drawer .architect-json-details {
+  padding: 0 12px 10px;
+}
+
+.architect-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger-fg);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.architect-error > svg { flex-shrink: 0; margin-top: 1px; }
+
+/* Composer card */
+.architect-drawer .architect-att-tray {
+  margin: 0 12px;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: var(--r-md) var(--r-md) 0 0;
+  background: var(--panel-2);
+}
+
+.architect-drawer .architect-composer-box {
+  margin: 0 12px 12px;
+  padding: 10px 10px 8px 12px;
+  gap: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--panel-2);
+  box-shadow: var(--elev-1);
+}
+
+.architect-drawer .architect-composer-box:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.architect-drawer .architect-composer-box textarea {
+  min-height: 44px;
+  font-size: var(--fs-md);
+}
+
+.architect-drawer .architect-composer-box textarea:focus-visible { box-shadow: none; }
+.architect-drawer .architect-composer-box textarea::placeholder { color: var(--subtle); }
+
+.architect-drawer .architect-attach-actions { gap: 2px; }
+
+.architect-drawer .composer-icon-pill {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+}
+
+.architect-drawer .composer-icon-pill:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.architect-drawer .effort-pill-btn {
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.architect-drawer .effort-pill-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.architect-drawer .composer-send-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-md);
+}
+
+.architect-drawer .composer-send-btn:disabled {
+  background: var(--panel-3);
+  color: var(--subtle);
+}
+
+.architect-drawer .architect-subhead > .icon-btn {
+  margin-left: auto;
+}

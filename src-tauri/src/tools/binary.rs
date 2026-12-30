@@ -1,3 +1,5 @@
+//! Looks inside binary files: format, sections, strings.
+
 use super::*;
 
 fn shannon_entropy(data: &[u8]) -> f64 {

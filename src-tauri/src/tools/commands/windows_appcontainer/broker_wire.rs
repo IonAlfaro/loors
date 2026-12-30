@@ -1,3 +1,5 @@
+//! The requests to the broker and its answers, each with a size limit.
+
 use super::*;
 
 pub(in crate::tools::commands) const MAX_SCRIPT_BYTES: usize = 8192;

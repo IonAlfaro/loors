@@ -1,3 +1,5 @@
+//! Runs a tool with its checks: valid input, isolation, cancellation and a typed result.
+
 use super::*;
 use serde_json::Value;
 use std::fs;

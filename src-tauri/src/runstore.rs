@@ -24,8 +24,6 @@ mod schema;
 mod tests;
 mod trigger_events;
 mod usage;
-#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::maintenance::*;
-#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::queries::*;
+use self::maintenance::*;
+pub(crate) use self::queries::*;
 pub use self::schema::*;

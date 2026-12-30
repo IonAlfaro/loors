@@ -1,17 +1,22 @@
+//! The `llm_judge` node: a model passes or fails a result against a rubric.
+
 use super::model::{no_decision, ConnectedModel};
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_llm_judge_node(
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        node,
+        graph,
+        node_map,
+        backend,
+        llama,
+        cancel,
+        ..
+    } = call;
     let rubric = config_str(
                 node,
                 "rubric",

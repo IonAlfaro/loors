@@ -1,3 +1,5 @@
+//! The messages of earlier turns, as the next model call receives them.
+
 use super::*;
 
 pub(in super::super) async fn append_history_messages(

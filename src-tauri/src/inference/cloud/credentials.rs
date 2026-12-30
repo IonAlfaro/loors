@@ -1,3 +1,5 @@
+//! Provider keys in the system's credential store, tied to the address they are for.
+
 use super::*;
 
 // Bind credentials to a specific provider and endpoint. Reusing a keyring

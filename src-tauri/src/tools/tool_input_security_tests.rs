@@ -1,3 +1,5 @@
+//! Tool inputs that are refused.
+
 use super::*;
 #[test]
 fn rejects_invalid_tool_inputs() {

@@ -1,3 +1,5 @@
+//! The definitions of the built-in tools, as the model reads them.
+
 use serde_json::{json, Value};
 
 pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {

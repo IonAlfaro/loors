@@ -1,3 +1,5 @@
+//! Workflow Designer commands of the window, file pickers and answers to human gates.
+
 use super::*;
 use crate::agent_chat::AgentChatState;
 use crate::architect::{

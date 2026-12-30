@@ -1,3 +1,5 @@
+/** Autosave, keyboard shortcuts and window behaviour of the studio. */
+
 import { useEffect } from "react";
 import { invoke, ignoreFailure} from "../../lib/bridge";
 import { Square } from "lucide-react";

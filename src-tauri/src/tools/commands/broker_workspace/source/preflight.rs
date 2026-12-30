@@ -1,3 +1,5 @@
+//! Checks a recovery completely before it changes anything.
+
 use super::*;
 
 // Open a bounded journal by validated ID and keep its handle alive

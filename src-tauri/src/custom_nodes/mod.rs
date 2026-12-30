@@ -1,3 +1,5 @@
+//! Node kinds a person defines, stored as JSON files.
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -165,6 +167,8 @@ mod tests {
 
     #[test]
     fn ids_stay_inside_the_folder_and_do_not_collide() {
+        // Other tests point the data directory elsewhere while they run.
+        let _env = crate::connections::tests::authorization::ENV_LOCK.blocking_lock();
         let dir = global_custom_nodes_dir();
         fs::create_dir_all(&dir).unwrap();
         let outside = dir.parent().unwrap().join("outside-custom-nodes.json");

@@ -1,3 +1,5 @@
+//! Reading the research notebook: searches, summaries for a prompt and detection of a plateau.
+
 use super::*;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;

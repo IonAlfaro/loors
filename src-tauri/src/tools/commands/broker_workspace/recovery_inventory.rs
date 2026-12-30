@@ -1,3 +1,5 @@
+//! What is waiting to be recovered, and doing it in batches.
+
 use super::*;
 use std::io::{self, Write};
 use std::path::Path;
@@ -361,7 +363,6 @@ pub(crate) fn restore(
 }
 
 #[cfg(windows)]
-#[allow(dead_code)]
 pub(crate) fn preflight_batch(
     directory: &Path,
     group_id: &str,
@@ -371,7 +372,6 @@ pub(crate) fn preflight_batch(
 }
 
 #[cfg(windows)]
-#[allow(dead_code)]
 pub(crate) fn execute_batch(
     directory: &Path,
     group_id: &str,
@@ -409,7 +409,6 @@ pub(crate) fn restore_any(
 }
 
 #[cfg(windows)]
-#[allow(dead_code)]
 pub(crate) fn restore_lifecycle(
     directory: &Path,
     id: &str,

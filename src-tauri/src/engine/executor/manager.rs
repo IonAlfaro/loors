@@ -1,3 +1,5 @@
+//! Starts, stops and resumes runs, one per tab, and passes answers to their human gates.
+
 use super::*;
 
 #[derive(Clone)]
@@ -231,19 +233,19 @@ impl EngineManager {
                 crate::runstore::record_event(&ev);
                 emit(ev);
             });
-            execute_graph_inner(
-                run_id_clone,
+            execute_graph_run(GraphRun {
+                run_id: run_id_clone,
                 graph,
                 backend,
                 llama,
                 open_gates,
-                cancel_flag,
-                emitter,
-                0,
+                cancel: cancel_flag,
+                emit: emitter,
+                depth: 0,
                 start_node_id,
-                Some(resume_slot),
+                resume_slot: Some(resume_slot),
                 checkpoint,
-            )
+            })
             .await;
         };
         // Work spawned by a test keeps using the run history that test installed.

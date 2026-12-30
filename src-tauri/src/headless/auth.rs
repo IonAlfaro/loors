@@ -1,3 +1,5 @@
+//! Access tokens of the server, their roles and the limit on failed attempts.
+
 use super::*;
 
 pub(super) const AUTH_WINDOW: Duration = Duration::from_secs(60);

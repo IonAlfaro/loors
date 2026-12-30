@@ -1,0 +1,444 @@
+/* The workflow library and the update card. */
+
+/* =====================================================================
+   Harness Library Modal Toolbar, Tabs & Search
+   ===================================================================== */
+.io-modal-toolbar {
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
+  background: var(--panel);
+}
+
+.io-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.io-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--panel-2);
+  padding: 3px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+}
+
+.io-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--r-sm);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.io-tab-btn:hover {
+  color: var(--text);
+}
+
+.io-tab-btn.active {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--shadow) 25%, transparent);
+}
+
+.io-tab-count {
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-xs);
+  background: color-mix(in srgb, var(--overlay) 16%, transparent);
+  color: var(--text-muted);
+}
+
+.io-search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: var(--r-sm);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  flex: 1;
+  min-width: 170px;
+  max-width: 240px;
+}
+
+.io-search-box input {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  outline: none;
+  width: 100%;
+}
+
+.io-modal-footer {
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+
+/* =====================================================================
+   Minimalist Update Card & Hairline Progress
+   ===================================================================== */
+.update-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.update-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+
+.update-version-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.update-eyebrow {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.update-version-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.update-ver-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.update-ver-badge.is-next {
+  color: var(--accent-fg);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.update-release-card {
+  padding: 14px;
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-release-card.is-available {
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.update-release-card.is-current {
+  border-color: color-mix(in srgb, var(--success) 25%, transparent);
+}
+
+.update-release-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.update-release-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.update-release-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  text-decoration: none;
+}
+
+.update-release-link:hover {
+  color: var(--text);
+}
+
+.update-notes-pre {
+  margin: 0;
+  max-height: 135px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  color: var(--text-muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  padding: 9px 11px;
+  border-radius: var(--r-sm);
+  font-family: inherit;
+}
+
+.update-action-row {
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
+}
+
+.update-install-btn {
+  width: 100%;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 14px;
+}
+
+.update-size-chip {
+  font-size: var(--fs-xs);
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--overlay) 14%, transparent);
+  font-weight: 500;
+}
+
+.update-progress-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.update-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: var(--fs-sm);
+}
+
+.update-progress-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.update-progress-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--info);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--info) 75%, transparent);
+  animation: dlPulse 1.3s ease-in-out infinite;
+}
+
+.update-progress-nums {
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+.update-hairline-track {
+  width: 100%;
+  height: 3px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--overlay) 16%, transparent);
+  overflow: hidden;
+}
+
+.update-hairline-fill {
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  transition: width 0.22s ease;
+}
+
+.update-status-ok {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--success) 25%, transparent);
+}
+
+.harness-close-actions {
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.project-chat-pill button.project-chat-title {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.project-chat-pill button.project-chat-title:focus-visible,
+.panel-resizer:focus-visible,
+.loors-dialog :is(button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--accent-fg);
+  outline-offset: 2px;
+}
+
+.panel-resizer {
+  touch-action: none;
+}
+
+.composer-left .composer-model-title {
+  max-width: min(28vw, 300px);
+}
+
+.loors-canvas .react-flow {
+  --xy-edge-stroke: var(--muted);
+  --xy-edge-stroke-width: 1.7;
+  --xy-edge-stroke-selected: var(--accent-fg);
+  --xy-background-color: var(--bg);
+}
+
+.loors-canvas .react-flow__edge.is-connected-to-selection .react-flow__edge-path {
+  filter: drop-shadow(0 0 2px var(--accent-fg));
+}
+
+.loors-node.is-selected .loors-port-label,
+.loors-node:hover .loors-port-label {
+  color: var(--text);
+}
+
+.loors-node.is-selected .loors-port-label {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.attachment-help {
+  margin: 4px 10px 10px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+.model-pop-tuning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.model-pop-tuning:hover {
+  background: var(--panel-2);
+}
+
+.local-model-fit {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.local-model-fit.fit-warn,
+.local-model-fit.fit-heavy {
+  color: var(--warning);
+}
+
+.local-model-file {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.local-model-file code {
+  overflow-wrap: anywhere;
+}
+
+:is(.architect-quick-btn, .inspector-disclosure summary, .model-pop-tuning):focus-visible {
+  outline: 2px solid var(--accent-fg);
+  outline-offset: 2px;
+}
+
+.loors-node .loors-port-label.is-technical {
+  opacity: 0.5;
+  transition: opacity 0.14s ease;
+}
+
+.loors-node:is(:hover, .is-selected, .is-wiring) .loors-port-label.is-technical,
+.react-flow__node:focus-visible .loors-port-label.is-technical {
+  opacity: 1;
+}
+
+.loors-node .loors-handle {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+}
+
+.loors-port-left > .loors-handle { left: -12px; }
+.loors-port-right > .loors-handle { right: -12px; }
+
+.loors-node .loors-handle::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--port-color);
+  box-shadow: 0 0 0 2px var(--panel-3);
+}
+
+.loors-node .loors-handle.handle-exec::after {
+  border-radius: var(--r-xs);
+  transform: rotate(45deg);
+}
+
+.loors-node.is-wiring .loors-handle:not(.is-compatible, .connectingfrom) {
+  opacity: 0.4;
+}
+.io-tabs-bar .io-search-box { margin-left: auto; }

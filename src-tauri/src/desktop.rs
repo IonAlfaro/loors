@@ -1,3 +1,7 @@
+//! The desktop application's side of the bridge: every command the window can invoke.
+//!
+//! The server offers the same ones to the web panel in `headless/rpc_commands.rs`.
+
 use self::agent_cmds::*;
 use self::model_cmds::*;
 use self::notify::*;
@@ -52,7 +56,5 @@ mod trigger_cmds;
 #[cfg(target_os = "linux")]
 mod webview_guard;
 mod workflow_commands;
-#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::architect_commands::*;
-#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::workflow_commands::*;
+pub(crate) use self::architect_commands::*;
+use self::workflow_commands::*;

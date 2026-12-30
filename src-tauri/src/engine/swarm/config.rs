@@ -1,3 +1,5 @@
+//! The settings of a team, the tools its members have and their git worktrees.
+
 use super::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};

@@ -1,3 +1,5 @@
+//! Reading a provider's streamed answer, within limits and counting its use.
+
 use super::*;
 use crate::inference::ToolCall;
 use futures_util::StreamExt;

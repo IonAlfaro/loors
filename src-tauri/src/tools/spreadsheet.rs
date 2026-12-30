@@ -1,3 +1,5 @@
+//! Creates Excel workbooks and CSV files.
+
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::io::{self, Write};

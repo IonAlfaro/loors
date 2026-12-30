@@ -1,3 +1,5 @@
+//! HTTP triggers: signatures, the listener of a service and the webhook endpoint.
+
 use super::*;
 
 /// Largest clock difference accepted when a request carries a signed timestamp.
@@ -245,27 +247,17 @@ pub(super) async fn run_endpoint_listener(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Answers `POST /trigger`, authorized by the bearer token or by a signature of the body.
 pub(super) fn webhook_endpoint(
     auth_token: String,
     signing_secret: Option<String>,
     signature_scheme: SignatureScheme,
-    runtime: Arc<ServiceRuntime>,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: EngineManager,
-    emit: TriggerEventSink,
+    service: Service,
 ) -> Endpoint {
     Arc::new(move |req: TriggerHttpRequest| {
         let (auth_token, signing_secret) = (auth_token.clone(), signing_secret.clone());
         let signature_scheme = signature_scheme.clone();
-        let (runtime, graph, backend, engine, emit) = (
-            runtime.clone(),
-            graph.clone(),
-            backend.clone(),
-            engine.clone(),
-            emit.clone(),
-        );
+        let service = service.clone();
         Box::pin(async move {
             if req.method != "POST" || req.path != "/trigger" {
                 return (405u16, json!({"ok": false, "error": "Use POST /trigger"}));
@@ -279,30 +271,24 @@ pub(super) fn webhook_endpoint(
                 return (401, json!({"ok": false, "error": "Unauthorized"}));
             }
             let body_text = String::from_utf8_lossy(&req.body).to_string();
-            let mut run_graph = graph;
+            let mut run_graph = service.target.graph.clone();
             inject_payload(&mut run_graph, "Webhook Payload", &body_text);
-            match dispatch_keyed(
-                &runtime,
-                run_graph,
-                backend,
-                &engine,
-                &emit,
-                req.idempotency_key.as_deref(),
-            ) {
+            match dispatch_keyed(&service, run_graph, req.idempotency_key.as_deref()) {
                 Ok(DispatchResult::Duplicate(event_id)) => (
                     200,
-                    json!({"status": "duplicate", "service_id": runtime.id, "event_id": event_id}),
+                    json!({"status": "duplicate", "service_id": service.runtime.id, "event_id": event_id}),
                 ),
                 Ok(DispatchResult::Started(run_id)) => (
                     200,
-                    json!({"status": "triggered", "service_id": runtime.id, "run_id": run_id}),
+                    json!({"status": "triggered", "service_id": service.runtime.id, "run_id": run_id}),
                 ),
-                Ok(DispatchResult::Queued) => {
-                    (202, json!({"status": "queued", "service_id": runtime.id}))
-                }
+                Ok(DispatchResult::Queued) => (
+                    202,
+                    json!({"status": "queued", "service_id": service.runtime.id}),
+                ),
                 Ok(DispatchResult::Skipped) => (
                     409,
-                    json!({"status": "skipped", "service_id": runtime.id, "reason": "service busy"}),
+                    json!({"status": "skipped", "service_id": service.runtime.id, "reason": "service busy"}),
                 ),
                 Err(err) => (503, json!({"status": "error", "error": err})),
             }

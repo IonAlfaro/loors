@@ -1,3 +1,5 @@
+//! The `human_gate` node: stops the run until a person answers, in the app or by message.
+
 use super::*;
 use crate::engine::gate_audit::{self, GateAuditEntry};
 use crate::engine::gate_channels::{self, EmailGateConfig, LinkPlan, TelegramGateConfig};

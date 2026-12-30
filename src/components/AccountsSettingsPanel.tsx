@@ -1,3 +1,5 @@
+/** Settings: connected accounts and their sign-in. */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, Plus, Trash2 } from "lucide-react";
 import { invoke } from "../lib/bridge";

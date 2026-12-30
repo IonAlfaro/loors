@@ -1,3 +1,5 @@
+//! The coordinator's side of a swarm: gives out work, follows it and decides when it is done.
+
 use super::super::{run_single_swarm_agent_turn, SwarmRunResult, SwarmWorkerSpec};
 use super::*;
 use crate::engine::executor::LLM_BUDGET_EXHAUSTED;

@@ -1,3 +1,5 @@
+//! What this machine can run: processor, memory and graphics.
+
 mod gpu_memory;
 #[cfg(test)]
 mod memory_tests;

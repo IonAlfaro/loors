@@ -53,7 +53,7 @@ test("streamed text ends complete, also when the turn ends before it is all show
   const { rerender, container } = render(<MarkdownContent text="One" streaming />);
   rerender(<MarkdownContent text={text} streaming />);
   rerender(<MarkdownContent text={text} />);
-  await waitFor(() => expect(container.textContent).toBe("One paragraph.Another one with an end."), { timeout: 4000 });
+  await waitFor(() => expect(container.textContent).toBe("One paragraph.Another one with an end."));
   expect(container.querySelector(".is-writing")).toBeNull();
 });
 

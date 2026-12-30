@@ -1,3 +1,5 @@
+//! Shortens an agent node's conversation when it no longer fits the model.
+
 use super::*;
 
 pub fn compaction_threshold(context_size: u32, configured: u32) -> u32 {

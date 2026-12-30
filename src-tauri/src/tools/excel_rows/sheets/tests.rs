@@ -81,7 +81,7 @@ fn text_that_looks_like_a_formula_is_written_as_text() {
     assert_eq!(written(&json!({"a": 1})), json!("{\"a\":1}"));
 }
 
-use crate::connections::tests::a_connection::ENV_LOCK;
+use crate::connections::tests::authorization::ENV_LOCK;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

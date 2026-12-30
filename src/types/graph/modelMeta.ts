@@ -1,3 +1,5 @@
+/** Model metadata from a GGUF header, and what a model can do, guessed from its name. */
+
 
 import { tr, type Locale } from "../../translations/translate.ts";
 export interface ParsedGgufMeta {

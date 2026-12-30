@@ -1,3 +1,5 @@
+//! Conversations on disk: encrypted files, their backups and the list of them.
+
 use super::*;
 
 mod encryption;

@@ -1,3 +1,5 @@
+//! How much graphics memory is free and how much a process uses, by vendor.
+
 use super::*;
 use serde::Serialize;
 #[cfg(target_os = "windows")]

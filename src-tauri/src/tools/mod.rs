@@ -1,3 +1,6 @@
+//! What agents and workflow nodes can do outside the model: files, commands, browser,
+//! documents, web.
+
 pub(crate) use bg_tasks::cancel_session_bg_tasks;
 pub use bg_tasks::{
     dismiss_bg_tasks, get_bg_task_status, kill_bg_task, list_bg_tasks, start_bg_task,

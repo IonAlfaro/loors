@@ -1,3 +1,5 @@
+//! Undoing one tool call of a conversation, and noticing files an interrupted turn left half done.
+
 use super::*;
 
 pub(super) fn needs_interrupted_file_check(

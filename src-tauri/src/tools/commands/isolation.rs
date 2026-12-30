@@ -1,3 +1,5 @@
+//! How isolated commands must be, and which workspaces they may touch.
+
 use super::*;
 
 // Operator policy; unknown nonempty settings fail closed.

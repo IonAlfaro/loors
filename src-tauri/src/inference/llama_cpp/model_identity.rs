@@ -1,3 +1,5 @@
+//! Making sure the server runs the model we asked for, and counting prompt tokens.
+
 use super::*;
 
 // Tokenizer endpoints are auxiliary, not a reason to accept unbounded

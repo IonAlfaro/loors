@@ -1,3 +1,5 @@
+/** The way to the backend: the same `invoke` and `listen` over Tauri or over HTTP. */
+
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type Event, type UnlistenFn } from "@tauri-apps/api/event";
 

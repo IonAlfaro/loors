@@ -1,3 +1,5 @@
+//! Runs the checks of a verifier node and turns them into a verdict.
+
 use super::*;
 
 pub(super) fn store_fields(value: Value) -> serde_json::Map<String, Value> {

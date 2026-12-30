@@ -1,3 +1,5 @@
+//! Building the index of a folder and searching it, by words and by meaning.
+
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;

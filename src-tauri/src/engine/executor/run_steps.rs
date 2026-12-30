@@ -1,3 +1,5 @@
+//! Pieces of the run loop: where it starts, when it must stop and how it ends.
+
 use super::*;
 
 /// Registers the queue that live instructions to a running top-level run are put in.

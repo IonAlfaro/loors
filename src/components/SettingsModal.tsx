@@ -1,3 +1,5 @@
+/** The settings window and its sections. */
+
 import { ModalBackdrop } from "./ModalBackdrop";
 import { Fragment, useEffect, useState } from "react";
 import {

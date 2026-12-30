@@ -1,3 +1,5 @@
+//! The shell of the host on each system, and how its exit code is read.
+
 #[cfg(all(test, windows))]
 use super::*;
 

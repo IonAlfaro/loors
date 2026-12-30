@@ -1,3 +1,5 @@
+//! Finds an installed browser, or downloads a portable one.
+
 use super::*;
 
 pub(in crate::tools) fn portable_browser_dir() -> PathBuf {

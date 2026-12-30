@@ -1,3 +1,5 @@
+//! Runs known tools on the host with explicit arguments and environment.
+
 use super::*;
 
 // Only the shell_command builder (which explicitly clears the inherited

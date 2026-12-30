@@ -1,3 +1,5 @@
+/** Model downloads in progress: the button in the rail and its list. */
+
 import { useEffect, useState } from "react";
 import {
   AlertCircle,

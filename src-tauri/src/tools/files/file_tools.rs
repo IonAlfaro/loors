@@ -1,3 +1,5 @@
+//! The file tools on a normal workspace.
+
 use super::*;
 
 pub(in super::super) async fn execute_file_tool(

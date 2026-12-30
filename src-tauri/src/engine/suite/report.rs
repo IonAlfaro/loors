@@ -1,3 +1,5 @@
+//! Reading a suite from its file, and its results as JUnit XML.
+
 use super::super::effects::Call;
 use super::*;
 use serde_json::Value;

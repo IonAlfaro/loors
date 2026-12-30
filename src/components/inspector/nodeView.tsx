@@ -1,3 +1,5 @@
+/** What the inspector shows about a node, worked out from the graph. */
+
 import { type CSSProperties } from "react";
 import { ArrowDownLeft, ArrowUpRight, Database, GitBranch, Play, PlugZap } from "lucide-react";
 import {

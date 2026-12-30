@@ -1,17 +1,22 @@
+//! The `llm_dispatcher` node: a model picks which way the run goes on.
+
 use super::model::{no_decision, ConnectedModel};
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        node,
+        graph,
+        node_map,
+        backend,
+        llama,
+        cancel,
+        ..
+    } = call;
     let routes = parse_dispatcher_routes(node.data.config.get("routes"));
     let instructions = ctx.render_template(&config_str(
                 node,

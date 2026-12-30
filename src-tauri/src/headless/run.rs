@@ -1,3 +1,5 @@
+//! Runs a workflow or a test suite from the command line.
+
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

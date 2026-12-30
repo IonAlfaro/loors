@@ -1,3 +1,5 @@
+//! Reads the settings of a node, with their defaults.
+
 use super::*;
 
 /// Names and values written as a JSON object in a setting. The error does not repeat what is

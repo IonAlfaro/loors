@@ -1,3 +1,5 @@
+//! End-to-end test of the to-do list, artifacts, questions, background tasks and scheduler tools.
+
 use super::*;
 
 #[tokio::test]

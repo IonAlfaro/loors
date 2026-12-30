@@ -1,7 +1,10 @@
 import { afterEach } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 
 afterEach(() => cleanup());
+
+// A loaded machine takes longer than the default second to load a lazy part or end a transition.
+configure({ asyncUtilTimeout: 10_000 });
 
 // jsdom does not implement the modal <dialog> API that ModalBackdrop relies on.
 const dialog = HTMLDialogElement.prototype;

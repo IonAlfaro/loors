@@ -1,3 +1,5 @@
+//! The nodes that search knowledge and read, write, compare or transform documents and data.
+
 use super::*;
 
 pub(in crate::engine::executor) async fn run_external_rag_node(

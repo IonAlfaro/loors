@@ -1,3 +1,5 @@
+//! The `agent` node: a model that works with tools until it has an answer.
+
 use super::model::{ConnectedModel, MODEL_CANCELLED};
 use super::*;
 use crate::inference::llama_cpp::RuntimeLease;
@@ -20,19 +22,22 @@ const MAX_REPEATS: u32 = 3;
 
 const RUN_STOPPED: &str = "Run stopped immediately by the user.";
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_agent_node(
-    run_id: &str,
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        run_id,
+        node,
+        graph,
+        node_map,
+        backend,
+        llama,
+        cancel,
+        emit,
+        ..
+    } = call;
     let node_ws = effective_workspace(graph, node_map, node, ctx);
     let model = match ConnectedModel::find(node, graph, node_map, backend) {
         Ok(model) => model,

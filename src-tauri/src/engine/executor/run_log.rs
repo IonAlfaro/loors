@@ -1,3 +1,5 @@
+//! The log file of a run and the checkpoints it can be resumed from.
+
 use super::*;
 
 pub(super) fn prune_old_run_logs(dir: &Path, keep: usize) {

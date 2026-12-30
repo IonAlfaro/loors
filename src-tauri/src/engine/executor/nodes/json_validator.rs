@@ -1,3 +1,5 @@
+//! The `json_validator` node: checks data against its schema and rules.
+
 use super::*;
 
 pub(in crate::engine::executor) async fn run_json_validator_node(

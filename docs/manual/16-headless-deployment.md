@@ -1,6 +1,6 @@
 # Loors Headless CLI & Enterprise Deployment Guide
 
-> This is the long-form operations reference. For an overview of the whole product start with the [Loors Manual](manual/README.md); its [feature map](manual/15-feature-map.md) tells you which chapter covers each capability.
+> This is the long-form operations reference. For an overview of the whole product start with the [Loors Manual](README.md); its [feature map](15-feature-map.md) tells you which chapter covers each capability.
 
 `loors` runs Loors agents, single-shot workflows, self-contained background workflow services, and the headless HTTP/SSE Web Panel without requiring a desktop GUI.
 
@@ -290,7 +290,7 @@ When strict tool isolation is enabled (`LOORS_REQUIRE_ISOLATED_TOOLS=1`), set `L
 
 ## Container Deployment (Docker & Compose)
 
-The repository includes a multi-stage [`Dockerfile`](../../docker/Dockerfile) (building pure headless `loors` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../../docker-compose.yml):
+The repository includes a multi-stage [`Dockerfile`](../../docker/Dockerfile) (building pure headless `loors` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../../docker/docker-compose.yml):
 
 ```bash
 export LOORS_TOKEN="$(openssl rand -hex 32)"

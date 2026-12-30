@@ -1,3 +1,5 @@
+//! The pipes of a contained process. Only its own ends are inherited.
+
 use super::*;
 
 // All pipe ends start non-inheritable. Mark the three child ends only

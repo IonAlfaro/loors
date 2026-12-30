@@ -1,3 +1,5 @@
+/** How each node kind looks and starts: label, icon, colour and default settings. */
+
 import workflowContract from "../workflow-contract.json" with { type: "json" };
 import type { LoorsNodeKind, PortSpec } from "../graph";
 import { DEFAULT_DISPATCHER_ROUTES } from "./dispatcher.ts";

@@ -1,3 +1,5 @@
+//! The `memory_file` node: notes that outlive the run.
+
 use super::*;
 use std::io::Write;
 

@@ -1,3 +1,5 @@
+//! The Workflow Designer: turns a description into a workflow and checks it before proposing it.
+
 mod architect_tools;
 mod proposal_checks;
 #[cfg(test)]

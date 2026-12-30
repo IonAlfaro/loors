@@ -1,4 +1,6 @@
-﻿import {  } from "../ModalBackdrop";
+/** State and actions of the model library, shared by its tabs. */
+
+import {  } from "../ModalBackdrop";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {  } from "lucide-react";
 import { invoke } from "../../lib/bridge";

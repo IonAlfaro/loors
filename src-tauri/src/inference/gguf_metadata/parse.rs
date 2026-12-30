@@ -1,3 +1,5 @@
+//! What a GGUF header says about a model: layers, experts, cache size and sizes on disk.
+
 use super::*;
 use std::collections::HashMap;
 use std::fs::File;

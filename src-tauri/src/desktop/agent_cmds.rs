@@ -1,3 +1,5 @@
+//! Agent Mode commands of the window.
+
 use super::*;
 
 #[tauri::command]

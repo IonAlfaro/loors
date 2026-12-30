@@ -1,3 +1,5 @@
+//! Recording runs and checkpoints, and reading them back.
+
 use super::*;
 use crate::engine::types::{EngineEvent, RunCheckpoint};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};

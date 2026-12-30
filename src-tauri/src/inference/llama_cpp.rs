@@ -1,3 +1,7 @@
+//! The local model server: `LlamaCppManager` owns the `llama-server` process.
+//!
+//! See "Local models" in `docs/architecture.md`.
+
 mod load_plan;
 mod local_api;
 mod metrics;

@@ -1,3 +1,5 @@
+//! System notifications, and which of them the user wants.
+
 use super::*;
 #[cfg(not(windows))]
 use tauri_plugin_notification::NotificationExt;

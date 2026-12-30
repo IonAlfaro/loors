@@ -1,3 +1,5 @@
+//! The queue of model downloads: start, pause, resume, cancel.
+
 use super::pending_downloads::{PendingDownloads, ProgressNotes};
 use super::*;
 use serde::{Deserialize, Serialize};

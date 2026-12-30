@@ -1,3 +1,5 @@
+//! Provider keys stay in the system's store and never fall back to plain text.
+
 use super::*;
 #[cfg(windows)]
 #[test]

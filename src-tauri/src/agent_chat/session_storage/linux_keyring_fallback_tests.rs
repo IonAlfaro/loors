@@ -1,3 +1,5 @@
+//! Conversations still save on a Linux without a secret service.
+
 use super::*;
 
 #[test]

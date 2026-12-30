@@ -1,27 +1,19 @@
+//! E-mail triggers: messages posted to us, polled from an API or read from a mailbox.
+
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
+/// Answers `POST /email`: a service that receives mail hands each message over as JSON.
 pub(super) fn email_webhook_endpoint(
     auth_token: String,
     allowed_senders: Vec<String>,
-    runtime: Arc<ServiceRuntime>,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: EngineManager,
-    emit: TriggerEventSink,
+    service: Service,
 ) -> Endpoint {
-    let checkpoint = Arc::new(Mutex::new(load_checkpoint(&runtime.id)));
+    let checkpoint = Arc::new(Mutex::new(load_checkpoint(&service.runtime.id)));
     Arc::new(move |req: TriggerHttpRequest| {
         let (auth_token, allowed_senders) = (auth_token.clone(), allowed_senders.clone());
-        let (runtime, graph, backend, engine, emit) = (
-            runtime.clone(),
-            graph.clone(),
-            backend.clone(),
-            engine.clone(),
-            emit.clone(),
-        );
-        let checkpoint = checkpoint.clone();
+        let (service, checkpoint) = (service.clone(), checkpoint.clone());
         Box::pin(async move {
+            let runtime = &service.runtime;
             if req.method != "POST" || !matches!(req.path.as_str(), "/email" | "/trigger") {
                 return (405u16, json!({"ok": false, "error": "Use POST /email"}));
             }
@@ -34,7 +26,7 @@ pub(super) fn email_webhook_endpoint(
                     json!({"ok": false, "error": "Expected JSON email payload"}),
                 );
             };
-            let ws = resolve_trigger_workspace(&graph);
+            let ws = resolve_trigger_workspace(&service.target.graph);
             let Some(mut email) = parse_email_json(&val) else {
                 return (
                     400,
@@ -63,9 +55,9 @@ pub(super) fn email_webhook_endpoint(
                 email.attachments = save_json_email_attachments(&val, &email.message_id, &ws);
                 save_checkpoint(&runtime.id, &cp);
             }
-            let mut run_graph = graph;
+            let mut run_graph = service.target.graph.clone();
             inject_email(&mut run_graph, &email);
-            let dispatched = dispatch_service_event(&runtime, run_graph, backend, &engine, &emit);
+            let dispatched = dispatch_keyed(&service, run_graph, None);
             // We answer that it did not run, so the sender may send it again.
             if matches!(dispatched, Ok(DispatchResult::Skipped) | Err(_)) {
                 if let Ok(mut cp) = checkpoint.lock() {
@@ -96,23 +88,20 @@ pub(super) fn email_webhook_endpoint(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Asks a mail API for new messages every `poll_seconds`.
 pub(super) async fn run_email_poll_loop(
     url: String,
     auth_token: Option<String>,
     poll_seconds: u64,
     allowed_senders: Vec<String>,
-    runtime: Arc<ServiceRuntime>,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: EngineManager,
-    emit: TriggerEventSink,
+    service: Service,
 ) {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(25))
         .build()
         .unwrap_or_default();
+    let runtime = &service.runtime;
     let mut cp = load_checkpoint(&runtime.id);
 
     while !runtime.stop_flag.load(Ordering::SeqCst) {
@@ -154,7 +143,7 @@ pub(super) async fn run_email_poll_loop(
                     Vec::new()
                 };
 
-                let ws = resolve_trigger_workspace(&graph);
+                let ws = resolve_trigger_workspace(&service.target.graph);
                 let mut dirty = false;
                 for item in items.into_iter().take(100) {
                     let Some(mut email) = parse_email_json(item) else {
@@ -168,11 +157,9 @@ pub(super) async fn run_email_poll_loop(
                     }
                     email.attachments = save_json_email_attachments(item, &email.message_id, &ws);
                     dirty = true;
-                    let mut run_graph = graph.clone();
+                    let mut run_graph = service.target.graph.clone();
                     inject_email(&mut run_graph, &email);
-                    if let Err(err) =
-                        dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit)
-                    {
+                    if let Err(err) = dispatch_keyed(&service, run_graph, None) {
                         eprintln!(
                             "[trigger:{}] email left for the next poll: {err}",
                             runtime.id
@@ -193,32 +180,34 @@ pub(super) async fn run_email_poll_loop(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The mailbox to look in and which of its messages to take.
+pub(super) struct ImapSource {
+    pub(super) imap: crate::email::ImapConfig,
+    pub(super) mailbox: String,
+    pub(super) search_query: String,
+    pub(super) mark_seen: bool,
+}
+
+/// Looks in an IMAP mailbox for new messages every `poll_seconds`.
 pub(super) async fn run_email_imap_loop(
-    imap: crate::email::ImapConfig,
-    mailbox: String,
-    search_query: String,
+    source: ImapSource,
     poll_seconds: u64,
-    mark_seen: bool,
     allowed_senders: Vec<String>,
-    runtime: Arc<ServiceRuntime>,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: EngineManager,
-    emit: TriggerEventSink,
+    service: Service,
 ) {
+    let runtime = &service.runtime;
     let mut cp = load_checkpoint(&runtime.id);
-    let ws = resolve_trigger_workspace(&graph);
+    let ws = resolve_trigger_workspace(&service.target.graph);
     let attach_dir = ws.join(".loors").join("inbox");
     let mut poll_cursor = 0;
 
     while !runtime.stop_flag.load(Ordering::SeqCst) {
         let fetch_fut = crate::email::fetch_imap_messages(
-            &imap,
-            &mailbox,
-            &search_query,
+            &source.imap,
+            &source.mailbox,
+            &source.search_query,
             25,
-            mark_seen,
+            source.mark_seen,
             &attach_dir,
             &ws,
             Some(&mut poll_cursor),
@@ -252,11 +241,9 @@ pub(super) async fn run_email_imap_loop(
                     body: item.body,
                     attachments: item.attachments,
                 };
-                let mut run_graph = graph.clone();
+                let mut run_graph = service.target.graph.clone();
                 inject_email(&mut run_graph, &email);
-                if let Err(err) =
-                    dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit)
-                {
+                if let Err(err) = dispatch_keyed(&service, run_graph, None) {
                     eprintln!("[trigger:{}] email not run: {err}", runtime.id);
                     forget_seen_email(&mut cp, &email.message_id);
                 }

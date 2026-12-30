@@ -1,3 +1,5 @@
+/** Settings: the Loors servers where workflows can run. */
+
 import { useCallback, useEffect, useState } from "react";
 import { Plus, Server as ServerIcon, Trash2 } from "lucide-react";
 import { invoke } from "../lib/bridge";

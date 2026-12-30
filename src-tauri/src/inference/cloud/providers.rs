@@ -1,3 +1,5 @@
+//! The configured providers and their file.
+
 use super::*;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]

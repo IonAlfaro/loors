@@ -1,3 +1,5 @@
+//! A write that fails leaves the original file alone.
+
 use super::*;
 #[test]
 fn oversized_write_preserves_original() {

@@ -1,3 +1,5 @@
+/** Inspector section of the database node. */
+
 import {  } from "lucide-react";
 
 

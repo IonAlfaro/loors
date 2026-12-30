@@ -1,4 +1,6 @@
-﻿import {
+/** Model library: providers, their keys and their models. */
+
+import {
   Check,
   ChevronDown,
   ExternalLink,

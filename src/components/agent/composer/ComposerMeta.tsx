@@ -1,3 +1,5 @@
+/** The row under the composer: project, context meter and conversation settings. */
+
 import { Check, ChevronUp, Folder } from "lucide-react";
 import { normWs } from "../agentHelpers";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";

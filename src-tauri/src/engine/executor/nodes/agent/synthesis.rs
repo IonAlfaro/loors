@@ -1,3 +1,5 @@
+//! The last answer of an agent that ran out of steps.
+
 use super::*;
 
 /// Runs the tool-less closing turn that makes an agent which spent all its

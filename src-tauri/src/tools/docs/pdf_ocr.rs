@@ -1,3 +1,5 @@
+//! Text of a PDF, with OCR for the pages that are images.
+
 use std::fs::{self};
 use std::io::Write;
 use std::path::Path;

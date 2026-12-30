@@ -1,3 +1,5 @@
+//! All the tool calls of one answer: runs them in order and records how each one went.
+
 use super::*;
 
 /// How a tool call ran, handed to `settle_tool_record`.

@@ -1,3 +1,6 @@
+//! Commands that serve or manage an installation: `serve`, `models`, `update`, `status` and
+//! the like.
+
 use super::*;
 use loors_lib::headless::{
     generate_random_token, list_models_json, list_workflows_json, load_tokens_file,

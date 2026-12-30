@@ -1,3 +1,5 @@
+//! Provider files, addresses and answers that try to break the rules.
+
 use super::*;
 use std::os::unix::fs::{symlink, PermissionsExt};
 #[test]

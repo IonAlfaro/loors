@@ -1,3 +1,5 @@
+//! Reads the trigger node of a workflow.
+
 use super::*;
 
 type Cfg = HashMap<String, Value>;

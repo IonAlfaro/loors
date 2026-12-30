@@ -1,3 +1,5 @@
+//! Human gates by e-mail: the request, its approval links and reading the reply.
+
 use super::*;
 use crate::engine::executor::OpenGates;
 use std::time::Duration;

@@ -1,3 +1,5 @@
+/** State of the browser panel: live frames, tabs, and the person's clicks and keys. */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, listen } from "../../lib/bridge";
 import type { BrowserFrameEvent } from "../../types/graph";
@@ -316,7 +318,8 @@ export function useInteractiveBrowser({ sessionId, agentFrame, agentBusy = false
       }
       void callBrowser({ action: "status" }, { silent: true });
     }
-  }, [sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- only a change of conversation switches the browser it shows
+  }, [sessionId]);
 
   // Sync live frames pushed by the AI agent's browser_action tool without colliding on CDP
   useEffect(() => {

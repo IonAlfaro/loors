@@ -233,7 +233,7 @@ fn delete_with(name: &str, remove: impl FnOnce(&str) -> Result<(), String>) -> R
 #[cfg(test)]
 #[tokio::test]
 async fn a_secret_that_could_not_be_deleted_stays_on_the_list() {
-    let _env = crate::connections::tests::a_connection::ENV_LOCK
+    let _env = crate::connections::tests::authorization::ENV_LOCK
         .lock()
         .await;
     let dir = tempfile::tempdir().unwrap();

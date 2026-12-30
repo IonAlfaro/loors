@@ -1,3 +1,5 @@
+/** Pieces shared by the inspector's sections: variables, tools and folder fields. */
+
 import { useState } from "react";
 import { FolderOpen } from "lucide-react";
 import { invoke } from "../../lib/bridge";

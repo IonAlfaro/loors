@@ -1,3 +1,5 @@
+/** Inspector section of the knowledge node. */
+
 
 
 import { VarInserter, WorkspaceField } from "../helpers";

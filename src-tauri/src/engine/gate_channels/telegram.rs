@@ -1,3 +1,5 @@
+//! Human gates by Telegram: the message and the replies it accepts.
+
 use crate::engine::executor::OpenGates;
 use crate::engine::types::HumanDecision;
 use serde_json::Value;

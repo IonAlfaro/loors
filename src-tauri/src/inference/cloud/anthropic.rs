@@ -1,3 +1,5 @@
+//! The Anthropic Messages API.
+
 use super::*;
 
 pub(super) fn build_anthropic_messages(

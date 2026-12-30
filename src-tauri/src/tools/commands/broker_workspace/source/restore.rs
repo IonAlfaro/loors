@@ -1,3 +1,5 @@
+//! Puts files back, exports them or discards their records.
+
 use super::*;
 
 pub(in crate::tools::commands::broker_workspace) fn restore_any_reserved(

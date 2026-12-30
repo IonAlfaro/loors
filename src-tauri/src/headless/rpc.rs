@@ -1,3 +1,5 @@
+//! Commands from the network: what each role may call, and approval links.
+
 use super::*;
 
 pub(super) fn get_str(args: &Value, keys: &[&str]) -> String {
@@ -477,22 +479,7 @@ pub async fn dispatch_rpc_as(
             crate::connections::create_public_connection(connection).await?
         ));
     }
-    if let Some(value) = rpc_group_1(&state, cmd, &args).await? {
-        return Ok(value);
-    }
-    if let Some(value) = rpc_group_2(&state, cmd, &args).await? {
-        return Ok(value);
-    }
-    if let Some(value) = rpc_group_3(&state, cmd, &args).await? {
-        return Ok(value);
-    }
-    if let Some(value) = rpc_group_4(&state, cmd, &args).await? {
-        return Ok(value);
-    }
-    if let Some(value) = rpc_group_5(&state, cmd, &args).await? {
-        return Ok(value);
-    }
-    if let Some(value) = rpc_group_6(&state, cmd, &args).await? {
+    if let Some(value) = rpc_commands::dispatch(&state, cmd, &args).await? {
         return Ok(value);
     }
     match cmd {

@@ -216,7 +216,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_browser_sign_in_exchanges_the_code_with_its_verifier() {
-        let _env = crate::connections::tests::a_connection::ENV_LOCK
+        let _env = crate::connections::tests::authorization::ENV_LOCK
             .lock()
             .await;
         let dir = tempfile::tempdir().unwrap();

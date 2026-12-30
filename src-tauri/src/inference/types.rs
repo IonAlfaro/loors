@@ -1,3 +1,5 @@
+//! Chat messages, requests and answers, the same for every model.
+
 use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

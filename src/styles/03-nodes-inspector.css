@@ -1,0 +1,223 @@
+/* Cards on the canvas, their ports, and the fields of the inspector. */
+
+.loors-node {
+  width: 224px;
+  color: var(--text);
+  background: var(--panel-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  font-size: var(--fs-md);
+  transition: border-color 0.15s ease;
+}
+
+.loors-node.is-resource {
+  background: var(--panel-3);
+  border-style: dashed;
+}
+
+.loors-node:hover {
+  border-color: var(--subtle);
+}
+
+.loors-node-heading {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.loors-node-type {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.loors-node-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px 6px;
+}
+
+.loors-node-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--node-accent, var(--accent-fg));
+  flex-shrink: 0;
+}
+
+.loors-node-title {
+  font-weight: 600;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.loors-node-status {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--warning);
+}
+
+.status-running .loors-node-status { color: var(--accent-fg); }
+.status-success .loors-node-status { color: var(--success); }
+.status-error .loors-node-status { color: var(--danger-fg); }
+
+.loors-node-ports {
+  padding: 4px 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.loors-port-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 12px;
+}
+
+.loors-port-left,
+.loors-port-right {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.loors-port-label {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.inspector-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+
+.inspector-kind {
+  align-self: center;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: 600;
+}
+
+.inspector-disclosure {
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.inspector-disclosure summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.inspector-disclosure summary:hover {
+  color: var(--text);
+}
+
+.inspector-disclosure p {
+  margin: 6px 0 0;
+}
+
+.inspector-advanced-fields {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.inspector-body .field > span {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+.inspector-empty {
+  font-size: var(--fs-md);
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.inspector-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: var(--fs-sm);
+}
+
+.field > span {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.field input,
+.field textarea,
+.field select {
+  width: 100%;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  padding: 7px 9px;
+  font-size: var(--fs-md);
+  font-family: inherit;
+}
+
+.field textarea {
+  resize: vertical;
+}
+
+.field input:focus,
+.field textarea:focus,
+.field select:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: var(--r-sm);
+  padding: 4px 8px;
+  font-size: var(--fs-sm);
+  font-family: var(--mono);
+  cursor: pointer;
+}
+
+.chip.active {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent-fg);
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--shadow) 65%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}

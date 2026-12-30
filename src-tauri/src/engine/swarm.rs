@@ -1,3 +1,5 @@
+//! A team of agents that share a board and split a task.
+
 use super::executor::reserve_run_llm_call;
 use crate::engine::executor::{parse_inline_tool_calls, EventEmitter};
 #[cfg(test)]

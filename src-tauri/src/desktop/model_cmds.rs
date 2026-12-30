@@ -1,3 +1,5 @@
+//! Commands of the window for the workflow library, hardware, the runtime and models.
+
 use super::*;
 
 #[tauri::command]

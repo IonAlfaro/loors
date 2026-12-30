@@ -1,3 +1,6 @@
+//! What counts as proof that a change was checked: commands, their exit codes and denied
+//! permissions.
+
 use super::{
     command_exit_code, permission_commands, AgentToolCallRecord, RejectedCommandPermission,
     RejectedCommands, TurnCommandVerification,

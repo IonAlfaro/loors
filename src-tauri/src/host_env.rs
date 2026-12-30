@@ -1,4 +1,3 @@
-#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 //! Environment for programs of the host system (shells, git, python, browsers,
 //! zenity, xdg-open…) when Loors runs as an AppImage.
 //!
@@ -9,6 +8,7 @@
 //! one, every entry under an AppImage mount is taken back out: the current
 //! one, and any `.mount_*` left over from the AppImage that launched this one
 //! (an older Loors relaunching itself after an update passes its own on).
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 /// The changes to make to a child's environment: `Some(value)` sets the
 /// variable, `None` removes it. Empty outside an AppImage.

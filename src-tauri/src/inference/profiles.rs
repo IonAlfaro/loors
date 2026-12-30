@@ -1,3 +1,5 @@
+//! The load settings remembered for each model.
+
 use super::*;
 use serde::Serialize;
 use serde_json::Value;

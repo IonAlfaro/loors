@@ -1,3 +1,5 @@
+//! Which tools each work mode offers and which ones have to ask first.
+
 use super::*;
 
 pub const READONLY_TOOLS: &[&str] = &[

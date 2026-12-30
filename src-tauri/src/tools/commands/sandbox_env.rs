@@ -1,3 +1,5 @@
+//! What a sandboxed command can see: variables, home folder and paths.
+
 use tokio::process::Command;
 
 // Host shell commands should not inherit provider tokens or application secrets.

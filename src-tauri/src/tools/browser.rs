@@ -1,3 +1,5 @@
+//! The agent's browser. See "Browser tool" in `docs/architecture.md`.
+
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -484,9 +486,9 @@ async fn wait_for_page_target_checked(
 }
 
 #[cfg(test)]
-mod tests;
+mod agent_actions_tests;
 #[cfg(test)]
-mod tests_v2;
+mod tests;
 
 #[cfg(test)]
 mod cdp_endpoint_security_tests {

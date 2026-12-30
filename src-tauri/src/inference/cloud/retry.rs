@@ -1,3 +1,5 @@
+//! Which provider failures are worth another attempt, how long to wait and what to fall back to.
+
 use super::*;
 use crate::inference::{ChatMessage, ChatRequest, ChatResponse};
 use std::sync::atomic::AtomicBool;

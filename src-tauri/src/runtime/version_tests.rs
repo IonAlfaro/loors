@@ -1,3 +1,5 @@
+//! Updating a runtime and going back to an earlier version.
+
 use super::*;
 use crate::headless::RuntimeBackendKind;
 use std::fs;

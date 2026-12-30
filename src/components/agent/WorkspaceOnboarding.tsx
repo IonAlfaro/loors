@@ -1,3 +1,5 @@
+/** The first steps in Agent Mode when there is no model yet. */
+
 import { Boxes, Check, Cloud, Download, X } from "lucide-react";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 import { tr } from "../../translations/translate.ts";

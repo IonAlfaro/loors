@@ -1,3 +1,5 @@
+//! The git tools: diff and log.
+
 use super::*;
 
 pub(super) async fn git_diff(workspace: &str, args: &Value) -> ToolResult {

@@ -1,3 +1,6 @@
+//! Keeping a conversation inside the model's context window: what is shortened, summarised or
+//! left out.
+
 use super::{truncate_chars, AgentChatMessage};
 use crate::engine::executor::{chat_prompt_tokens, local_tool_preview};
 use crate::inference::ChatMessage;

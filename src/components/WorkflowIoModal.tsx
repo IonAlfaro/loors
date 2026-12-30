@@ -1,4 +1,6 @@
-﻿import { ModalBackdrop } from "./ModalBackdrop";
+/** The workflow library: open, import, export and start from a template. */
+
+import { ModalBackdrop } from "./ModalBackdrop";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ClipboardCopy,

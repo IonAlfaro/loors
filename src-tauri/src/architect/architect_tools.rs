@@ -1,3 +1,5 @@
+//! The Workflow Designer's conversation loop and the tools it may call.
+
 use super::*;
 use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::{ChatMessage, ChatRequest};

@@ -1,3 +1,5 @@
+//! The `git_checkpoint` node: saves the state of a repository, or goes back to it.
+
 use super::*;
 
 pub(in crate::engine::executor) async fn run_git_checkpoint_node(

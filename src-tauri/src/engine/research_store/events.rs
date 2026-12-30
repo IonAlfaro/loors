@@ -1,3 +1,5 @@
+//! The research notebook on disk: an append-only log of findings, evidence and scores.
+
 use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};

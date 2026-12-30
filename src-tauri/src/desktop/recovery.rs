@@ -1,3 +1,5 @@
+//! Commands to review and recover file changes made by isolated Windows commands.
+
 use super::*;
 
 // Counts only. The frontend can query after startup if it missed the

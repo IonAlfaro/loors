@@ -1,4 +1,6 @@
-﻿import type { ReactNode } from "react";
+/** The model library window and its tabs. */
+
+import type { ReactNode } from "react";
 import { ModalBackdrop } from "./ModalBackdrop";
 import { Boxes, Cloud, Cpu, Globe, HardDrive, X } from "lucide-react";
 import { useModelsModalState } from "./models/useModelsModalState";

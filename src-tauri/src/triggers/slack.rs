@@ -1,3 +1,5 @@
+//! The Slack trigger, over Socket Mode.
+
 use super::*;
 
 /// Base URL of the Slack Web API (overridable so tests can talk to a local stand-in).
@@ -208,17 +210,13 @@ pub(super) enum SlackSession {
     Stopped,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Runs the workflow for each allowed message of one WebSocket connection, until it ends.
 pub(super) async fn run_slack_session(
     url: &str,
     bot_token: Option<&str>,
     allowed_channels: &[String],
     allowed_users: &[String],
-    runtime: &Arc<ServiceRuntime>,
-    graph: &WorkflowGraph,
-    backend: &RuntimeBackendKind,
-    engine: &EngineManager,
-    emit: &TriggerEventSink,
+    service: &Service,
 ) -> Result<SlackSession, String> {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
@@ -227,6 +225,7 @@ pub(super) async fn run_slack_session(
         .await
         .map_err(|_| "Slack WebSocket timed out".to_string())?
         .map_err(|e| format!("Slack WebSocket failed: {e}"))?;
+    let runtime = &service.runtime;
     runtime.note_poll(Ok(()));
     loop {
         let frame = tokio::select! {
@@ -262,18 +261,9 @@ pub(super) async fn run_slack_session(
         let mut acknowledge = true;
         if let Some(msg) = parse_slack_envelope(&envelope) {
             if slack_sender_allowed(&msg, allowed_channels, allowed_users) && !msg.text.is_empty() {
-                let run_graph = slack_run_graph(graph, &msg, bot_token);
+                let run_graph = slack_run_graph(&service.target.graph, &msg, bot_token);
                 // The event id deduplicates Slack's retries of a message it thinks we missed.
-                if dispatch_keyed(
-                    runtime,
-                    run_graph,
-                    backend.clone(),
-                    engine,
-                    emit,
-                    Some(&msg.event_id),
-                )
-                .is_err()
-                {
+                if dispatch_keyed(service, run_graph, Some(&msg.event_id)).is_err() {
                     acknowledge = false;
                 }
             }
@@ -287,18 +277,15 @@ pub(super) async fn run_slack_session(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Keeps a Slack connection open, waiting longer after each one that fails.
 pub(super) async fn run_slack_loop(
     app_token: String,
     bot_token: Option<String>,
     allowed_channels: Vec<String>,
     allowed_users: Vec<String>,
-    runtime: Arc<ServiceRuntime>,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: EngineManager,
-    emit: TriggerEventSink,
+    service: Service,
 ) {
+    let runtime = &service.runtime;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
@@ -313,11 +300,7 @@ pub(super) async fn run_slack_loop(
                 bot_token.as_deref(),
                 &allowed_channels,
                 &allowed_users,
-                &runtime,
-                &graph,
-                &backend,
-                &engine,
-                &emit,
+                &service,
             )
             .await
         };

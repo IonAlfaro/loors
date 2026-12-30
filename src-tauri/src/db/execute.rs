@@ -1,3 +1,5 @@
+//! Runs one query against the engine its connection names. SQLite is handled here.
+
 use super::*;
 use serde_json::{json, Map, Value};
 use std::time::Duration;

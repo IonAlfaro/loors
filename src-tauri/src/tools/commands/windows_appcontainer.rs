@@ -1,3 +1,5 @@
+//! The strict sandbox on Windows: commands run in an AppContainer with no access to the project.
+
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};

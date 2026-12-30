@@ -1,3 +1,5 @@
+//! The OpenAI chat API and the many services compatible with it.
+
 use super::*;
 
 pub(super) fn openai_chat_url(base_url: &str) -> String {

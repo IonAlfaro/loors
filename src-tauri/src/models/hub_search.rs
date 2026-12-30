@@ -1,3 +1,5 @@
+//! Finding models and their files on Hugging Face.
+
 use super::pending_downloads::PendingDownloads;
 use super::*;
 use serde::Deserialize;

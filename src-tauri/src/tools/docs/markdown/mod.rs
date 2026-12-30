@@ -5,7 +5,7 @@
 //! tables, footnotes, slide notes, chart data and typed spreadsheet cells (dates, percentages).
 //! DTDs are never expanded, nesting depth and node counts are bounded.
 
-use super::limits::{checked_archive, read_bounded_limit, MAX_ENTRY_TEXT_BYTES};
+use super::read::{checked_archive, read_bounded_limit, MAX_ENTRY_TEXT_BYTES};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::collections::HashMap;

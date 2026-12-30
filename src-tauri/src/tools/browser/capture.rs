@@ -1,3 +1,5 @@
+//! Screenshots and live frames of the page, and where the agent may navigate.
+
 use super::*;
 
 #[allow(clippy::too_many_arguments)]

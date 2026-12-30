@@ -1,5 +1,5 @@
 use super::*;
-use crate::connections::tests::a_connection::ENV_LOCK;
+use crate::connections::tests::authorization::ENV_LOCK;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

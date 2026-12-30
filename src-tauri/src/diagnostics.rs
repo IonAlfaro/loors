@@ -1,3 +1,5 @@
+//! The diagnostic log a user can read and attach to a problem report.
+
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};

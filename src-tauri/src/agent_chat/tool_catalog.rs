@@ -1,3 +1,6 @@
+//! Which tool definitions the model sees. A few are always there; the rest load through
+//! `enable_tools`.
+
 use serde_json::{json, Value};
 use std::collections::HashSet;
 

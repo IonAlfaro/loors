@@ -1,3 +1,5 @@
+//! The rules a value can be checked against, as written in a workflow.
+
 use super::*;
 use serde_json::Value;
 

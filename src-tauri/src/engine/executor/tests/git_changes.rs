@@ -1,3 +1,5 @@
+//! The changes a run makes in a repository, and steps left without a model.
+
 use super::super::workspace::{capture_git_diff, run_git, worktree_changes};
 use super::*;
 use crate::engine::types::GraphNodeData;

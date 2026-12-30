@@ -1,3 +1,5 @@
+//! `loors serve`: listens for the web panel and the API.
+
 use super::*;
 
 #[derive(Debug, Clone)]

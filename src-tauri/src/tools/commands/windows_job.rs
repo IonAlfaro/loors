@@ -1,3 +1,5 @@
+//! Windows job objects: limits for a command, and an end for everything it started.
+
 // The owned, non-inheritable handle terminates the assigned process tree on drop.
 #[cfg(windows)]
 pub(in crate::tools) struct WindowsJob(pub(in crate::tools) std::os::windows::io::OwnedHandle);

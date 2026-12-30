@@ -1,3 +1,5 @@
+//! How a tool call ended, and its result.
+
 use super::*;
 use std::fs;
 use std::path::{Component, Path, PathBuf};

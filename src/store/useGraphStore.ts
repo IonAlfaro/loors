@@ -1,3 +1,5 @@
+/** The Zustand store. Each concern lives in its own slice; this file joins them. */
+
 import { create } from "zustand";
 import {
   type Connection,

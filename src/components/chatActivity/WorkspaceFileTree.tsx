@@ -1,3 +1,5 @@
+/** The files of a project as a tree. */
+
 import { useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
 import { useContextMenu } from "../ContextMenu";

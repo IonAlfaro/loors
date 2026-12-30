@@ -1,3 +1,5 @@
+//! The private connection to the local server: loopback only, with a random key.
+
 use super::*;
 
 // The embedded runtime is a loopback-only service. Never send local prompts

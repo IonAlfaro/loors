@@ -1,3 +1,5 @@
+//! The connection to Chromium over the DevTools protocol.
+
 use super::*;
 
 pub(super) fn validate_cdp_endpoint(raw: &str, expected_port: u16) -> Result<(), String> {

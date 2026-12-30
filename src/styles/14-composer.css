@@ -1,0 +1,559 @@
+/* The composer: attachments, pinned files, context popover and send button. */
+
+/* =====================================================================
+   Attachments Tray, Pin Popover & Drag-and-Drop Overlay
+   ===================================================================== */
+.agent-main-col.drop-overlay-active::after {
+  content: "Suelta aquí archivos, documentos (PDF/DOCX/XLSX) o imágenes para adjuntar";
+  position: absolute;
+  inset: 14px;
+  z-index: 80;
+  border-radius: var(--r-xl);
+  border: 2px dashed color-mix(in srgb, var(--accent) 85%, transparent);
+  background: color-mix(in srgb, var(--scrim) 88%, transparent);
+  backdrop-filter: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--accent-fg);
+  pointer-events: none;
+}
+
+.composer-attachments-tray {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--overlay) 12%, transparent);
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--accent-fg);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  max-width: 240px;
+}
+
+.attachment-chip.sent {
+  background: color-mix(in srgb, var(--scrim) 52%, transparent);
+  border-color: color-mix(in srgb, var(--overlay) 28%, transparent);
+}
+
+.attachment-chip button {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+  opacity: 0.75;
+}
+
+.attachment-chip button:hover {
+  opacity: 1;
+  color: var(--danger-fg);
+}
+
+.attachment-ext-badge {
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  flex-shrink: 0;
+}
+
+.att-pdf {
+  background: color-mix(in srgb, var(--danger) 22%, transparent);
+  color: var(--danger-fg);
+}
+
+.att-doc {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent-fg);
+}
+
+.att-xls {
+  background: color-mix(in srgb, var(--success) 22%, transparent);
+  color: var(--success);
+}
+
+.att-img {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  color: var(--accent-fg);
+}
+
+.att-file {
+  background: color-mix(in srgb, var(--overlay) 12%, transparent);
+  color: var(--text-2);
+}
+
+.user-msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.composer-bar {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.composer-left {
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+}
+
+.composer-right {
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.composer-left .composer-model-wrap {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.composer-left .composer-model-btn {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.composer-left .composer-model-title {
+  max-width: 130px;
+  min-width: 40px;
+}
+
+.composer-left .composer-ws-pill span {
+  max-width: 88px !important;
+}
+
+.composer-attach-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--scrim) 72%, transparent);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.composer-attach-btn:hover:not(:disabled),
+.composer-attach-btn.active {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+}
+
+.composer-attach-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.pin-badge-count {
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent-fg);
+}
+
+.composer-pin-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: 340px;
+  max-width: 85vw;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--specular), 0 20px 50px color-mix(in srgb, var(--shadow) 72%, transparent);
+  overflow: hidden;
+  z-index: 60;
+}
+
+.composer-pin-results {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pin-result-item.is-pinned {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--info-fg);
+}
+
+
+
+.loors-topbar {
+  height: 44px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  box-shadow: none;
+}
+
+.mode-switcher {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 2px;
+}
+
+.mode-switch-btn {
+  padding: 4px 10px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.mode-switch-btn.active {
+  background: var(--panel-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+  box-shadow: none;
+}
+
+.agent-mode-shell {
+  background: var(--bg);
+}
+
+.agent-sidebar {
+  width: 244px;
+  background: var(--panel);
+  border-right: 1px solid var(--border);
+}
+
+.projects-header {
+  padding: 10px 10px 8px 14px;
+  border-bottom: none;
+}
+
+.projects-title {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.agent-session-header {
+  height: 42px;
+  padding: 0 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: none;
+}
+
+.header-crumb-btn {
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  cursor: pointer;
+  max-width: 160px;
+}
+
+.header-crumb-btn:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--overlay) 5%, transparent);
+}
+
+.header-crumb-sep {
+  color: var(--subtle);
+  font-size: var(--fs-md);
+}
+
+.agent-zero-minimal {
+  margin: clamp(24px, 9vh, 88px) auto 24px;
+  width: min(100%, 440px);
+  display: grid;
+  justify-items: start;
+  gap: 18px;
+}
+
+.composer-wrap {
+  border-top: none;
+  background: transparent;
+  padding: 8px 20px 18px;
+}
+
+.floating-composer {
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-xl);
+  padding: 12px 14px 10px;
+  box-shadow: 0 12px 36px color-mix(in srgb, var(--shadow) 45%, transparent);
+  backdrop-filter: none;
+}
+
+.composer-bar {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--overlay) 6%, transparent);
+}
+
+.composer-icon-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.composer-icon-pill:hover:not(:disabled),
+.composer-icon-pill.active {
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.attach-menu-action {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.attach-menu-action:hover {
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+}
+
+.composer-model-btn {
+  height: 28px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  padding: 0 8px;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+.composer-model-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  border-color: var(--border);
+}
+
+.composer-model-quant {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  flex-shrink: 0;
+}
+
+.perm-track {
+  background: var(--bg);
+  border-color: var(--border);
+}
+
+.perm-btn.active {
+  background: var(--panel-3);
+  color: var(--text);
+}
+
+.ctx-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  padding: 4px 8px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ctx-trigger-btn:hover,
+.ctx-trigger-btn.active {
+  color: var(--text);
+  background: color-mix(in srgb, var(--overlay) 6%, transparent);
+  border-color: var(--border);
+}
+
+.compact-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  width: min(340px, calc(100vw - 24px));
+  max-height: min(600px, 65dvh);
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 60;
+  box-shadow: 0 18px 46px color-mix(in srgb, var(--shadow) 68%, transparent);
+}
+
+.context-gauge,
+.context-card {
+  --context-accent: var(--accent-fg);
+}
+
+.context-gauge {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+}
+
+.context-gauge::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--panel);
+}
+
+.context-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--context-accent) 5%, var(--panel));
+}
+
+.context-card strong {
+  font-size: var(--fs-md);
+}
+
+.context-tuning-card {
+  gap: 16px;
+  padding: 14px;
+}
+
+.context-track {
+  position: relative;
+  height: 6px;
+  margin-inline: 2px;
+  border-radius: var(--r-pill);
+  background: var(--border-strong);
+}
+
+.context-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--context-accent);
+  transition: width 180ms ease;
+}
+
+.context-marker {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 12px;
+  border-radius: var(--r-xs);
+  background: var(--text);
+  transform: translateX(-50%);
+}
+
+.context-hint {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.context-setting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.context-setting input {
+  min-width: 0;
+  flex: 1;
+  padding: 5px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  background: var(--panel);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .context-fill {
+    transition: none;
+  }
+}
+
+.composer-send-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-pill);
+  border: none;
+  background: var(--accent);
+  color: var(--on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease, transform 0.12s ease;
+}
+
+.composer-send-btn:hover:not(:disabled) {
+  background: var(--text);
+  transform: scale(1.04);
+}
+
+.composer-send-btn:disabled {
+  background: var(--line);
+  color: var(--subtle);
+  cursor: not-allowed;
+}
+
+.composer-send-btn.is-stop {
+  background: var(--danger);
+  color: var(--text);
+}

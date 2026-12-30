@@ -1,3 +1,5 @@
+/** The advanced load options: cache types, sampling, memory and threads. */
+
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { KV_TYPES, type ModelTuningState } from "./useModelTuningState";
 

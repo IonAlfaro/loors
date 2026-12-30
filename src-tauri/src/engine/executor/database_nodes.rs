@@ -1,3 +1,5 @@
+//! The `database` node.
+
 use super::*;
 
 pub(super) async fn run_database_node(

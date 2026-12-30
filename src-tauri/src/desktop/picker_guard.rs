@@ -1,3 +1,5 @@
+//! Lets only one native file picker be open at a time.
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static PICKER_OPEN: AtomicBool = AtomicBool::new(false);

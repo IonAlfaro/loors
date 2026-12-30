@@ -1,4 +1,4 @@
-﻿import { ModalBackdrop } from "./ModalBackdrop";
+import { ModalBackdrop } from "./ModalBackdrop";
 import { useState } from "react";
 import { Check, MessageSquareWarning, ShieldAlert } from "lucide-react";
 import { invoke } from "../lib/bridge";

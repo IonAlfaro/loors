@@ -1,3 +1,5 @@
+//! Commands that keep running while the agent does something else.
+
 use std::collections::{HashMap, VecDeque};
 #[cfg(not(windows))]
 use std::process::Stdio;

@@ -1,3 +1,5 @@
+//! One round of the agent loop: limits, stagnation, the model's answer and what follows from it.
+
 use super::no_tools::LAST_ROUND_NOTICE;
 use super::*;
 

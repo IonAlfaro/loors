@@ -1,3 +1,5 @@
+//! A second look by the model at a command before it runs without asking.
+
 use super::*;
 
 pub(super) fn parse_safety_verdict(raw: &str) -> (bool, String) {

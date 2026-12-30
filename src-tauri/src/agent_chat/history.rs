@@ -1,3 +1,5 @@
+//! How past messages and tool results are written for the model, with their size limits.
+
 use super::*;
 
 pub(super) const LEGACY_TOOL_SUMMARY: &str = "[Herramientas ejecutadas en ese turno:";

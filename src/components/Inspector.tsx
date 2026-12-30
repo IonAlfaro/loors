@@ -1,3 +1,5 @@
+/** The right panel for the selected node: its header, settings and last result. */
+
 import {
   ArrowDownLeft,
   ArrowLeft,

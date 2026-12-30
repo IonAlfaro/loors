@@ -1,3 +1,5 @@
+//! One tool call from start to end: deny it, ask for permission, or run it and show its output.
+
 use super::*;
 
 /// Per-call inputs of `TurnLoop::run_tool_call`.

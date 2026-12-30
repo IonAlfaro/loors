@@ -1,18 +1,23 @@
+//! The `swarm` node: prepares a team of agents and hands over to `engine::swarm`.
+
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_swarm_node(
-    run_id: &str,
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        run_id,
+        node,
+        graph,
+        node_map,
+        backend,
+        llama,
+        cancel,
+        emit,
+        ..
+    } = call;
     let iter = ctx.iteration;
     let node_ws = effective_workspace(graph, node_map, node, ctx);
     let connected_model = find_connected_model_node(graph, node_map, &node.id);

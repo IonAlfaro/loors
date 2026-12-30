@@ -1,3 +1,5 @@
+//! Moving the bytes of a model file: resuming, retrying and checking what is already there.
+
 use super::*;
 use gguf_download::download_single_gguf_inner;
 use serde::{Deserialize, Serialize};

@@ -1,0 +1,158 @@
+/* Buttons, icons and the node palette list. */
+
+/* ---- Buttons ------------------------------------------------------ */
+.btn-primary,
+.btn-secondary,
+.btn-danger,
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  font: inherit;
+  font-size: var(--fs-md);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  box-shadow: var(--elev-1);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.btn-secondary {
+  background: var(--panel-2);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--panel-3);
+}
+
+.icon-btn {
+  width: 30px;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.icon-btn.danger:hover:not(:disabled) {
+  color: var(--danger-fg);
+}
+
+.btn-primary:disabled,
+.btn-secondary:disabled,
+.btn-danger:disabled,
+.icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.loors-workspace {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 248px 1fr 310px;
+  min-height: 0;
+}
+
+.loors-sidebar,
+.loors-inspector {
+  background: var(--panel);
+  overflow-y: auto;
+  padding: 12px;
+}
+
+.loors-sidebar {
+  border-right: 1px solid var(--border);
+}
+
+.loors-inspector {
+  border-left: 1px solid var(--border);
+}
+
+.panel-title {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+
+.palette-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.palette-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 8px 9px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.palette-item:hover {
+  border-color: var(--border-strong);
+}
+
+.palette-accent {
+  width: 4px;
+  align-self: stretch;
+  border-radius: var(--r-xs);
+  flex-shrink: 0;
+}
+
+.palette-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.palette-name {
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.palette-desc {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.3;
+}
+
+.palette-plus {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.loors-canvas {
+  position: relative;
+  height: 100%;
+  width: 100%;
+  background: var(--bg);
+}

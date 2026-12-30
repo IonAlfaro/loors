@@ -1,3 +1,5 @@
+//! Reads stay inside the workspace.
+
 use super::*;
 #[tokio::test]
 async fn rejects_absolute_file_outside_workspace() {

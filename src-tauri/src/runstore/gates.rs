@@ -1,3 +1,5 @@
+//! Human gates in the run history: who decided what, and single-use links.
+
 use super::*;
 
 impl RunStore {

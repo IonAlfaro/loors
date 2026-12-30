@@ -1,3 +1,5 @@
+//! The tabs of a conversation: opening, finding, limiting and describing them.
+
 use super::*;
 
 pub(super) async fn list_cdp_tabs(port: u16, active_id: &str) -> Vec<BrowserTabInfo> {

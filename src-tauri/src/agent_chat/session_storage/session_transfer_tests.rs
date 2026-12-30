@@ -1,3 +1,5 @@
+//! Taking conversations to another machine with export and import.
+
 use super::*;
 
 fn session(id: &str, title: &str) -> AgentSession {

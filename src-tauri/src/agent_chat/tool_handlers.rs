@@ -1,3 +1,6 @@
+//! The tools that belong to the conversation itself: questions, artifacts, to-do list, sub-
+//! agents, images.
+
 use super::*;
 
 pub(super) async fn tool_ask_question<F>(

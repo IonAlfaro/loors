@@ -1,3 +1,5 @@
+//! The `notify` node: a message to the desktop, Telegram, Slack and other channels.
+
 use super::*;
 use crate::request_error::request_error;
 

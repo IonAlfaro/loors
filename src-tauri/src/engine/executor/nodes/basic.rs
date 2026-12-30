@@ -1,3 +1,5 @@
+//! The nodes with little logic of their own: entries, conditions, loops and the output.
+
 use super::*;
 
 pub(in crate::engine::executor) fn run_trigger_node(

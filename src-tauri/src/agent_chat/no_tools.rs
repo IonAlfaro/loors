@@ -1,3 +1,5 @@
+//! How a turn ends when the model answers without calling any tool.
+
 use super::*;
 
 impl<'a, F> TurnLoop<'a, F>

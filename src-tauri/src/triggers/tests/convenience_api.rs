@@ -1,4 +1,6 @@
-use super::parses_cron::{graph_with_trigger, quiet_sink};
+//! Triggers started from the Studio.
+
+use super::services::{graph_with_trigger, quiet_sink};
 use super::*;
 
 fn graph() -> WorkflowGraph {

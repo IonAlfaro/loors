@@ -1,3 +1,5 @@
+//! When a series of scores counts as stalled.
+
 use super::stagnation;
 
 #[test]

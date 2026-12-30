@@ -1,3 +1,5 @@
+//! The low-level reader of a GGUF header, with a limit on everything it reads.
+
 use super::*;
 use std::collections::HashMap;
 use std::fs::File;

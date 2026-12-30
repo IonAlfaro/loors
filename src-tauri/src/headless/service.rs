@@ -1,3 +1,5 @@
+//! `loors up` and `loors daemon`: workflows that wait for their triggers.
+
 use super::*;
 
 #[derive(Debug, Clone)]
@@ -158,10 +160,9 @@ pub(super) async fn service_health_reply(
     if req.method == "GET" && matches!(req.path.as_str(), "/health" | "/api/health") {
         let status = triggers.status();
         let usage = inference::inference_usage_snapshot();
-        let _ = write_json_opts(
+        respond_json(
             &mut out,
             200,
-            "OK",
             &json!({
                 "ok": true,
                 "mode": "service-daemon",
@@ -176,31 +177,26 @@ pub(super) async fn service_health_reply(
                 },
             }),
             opts,
-        )
-        .await;
+        );
     } else if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
         let status = triggers.status();
         let active_runs = triggers.active_run_count();
         let body =
             metrics.render_prometheus(active_runs > 0, false, status.services.len(), active_runs);
-        let _ = write_response_opts(
+        respond(
             &mut out,
             200,
-            "OK",
             "text/plain; version=0.0.4; charset=utf-8",
             body.as_bytes(),
             opts,
-        )
-        .await;
+        );
     } else {
-        let _ = write_json_opts(
+        respond_json(
             &mut out,
             404,
-            "Not Found",
             &json!({ "ok": false, "error": "Use GET /health or GET /metrics" }),
             opts,
-        )
-        .await;
+        );
     }
     out
 }

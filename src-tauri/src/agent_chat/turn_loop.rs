@@ -1,3 +1,5 @@
+//! The state of one agent turn, shared by the steps of its loop.
+
 use super::*;
 
 pub(super) struct TurnLoop<'a, F>

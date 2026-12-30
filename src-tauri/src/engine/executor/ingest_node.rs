@@ -1,3 +1,5 @@
+//! The `knowledge_ingest` node: brings documents and pages into the knowledge folder.
+
 use super::*;
 use crate::engine::ingest::{self, Ingested};
 

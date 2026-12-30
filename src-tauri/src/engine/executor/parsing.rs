@@ -1,3 +1,5 @@
+//! Reads what models write: verdicts, routes, tool calls and JSON, however they wrap it.
+
 use super::*;
 
 #[cfg(test)]

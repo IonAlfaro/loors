@@ -1,3 +1,5 @@
+//! The writer thread, schema migrations and pruning of old runs.
+
 use super::*;
 use crate::engine::types::EngineEvent;
 use crate::ignored::LogFailure;

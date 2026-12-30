@@ -1,3 +1,5 @@
+/** Inspector section of the notify node. */
+
 
 
 import { VarInserter } from "../helpers";

@@ -1,3 +1,5 @@
+//! Recovering several changes at once.
+
 #[cfg_attr(not(windows), allow(unused_imports))]
 use super::*;
 

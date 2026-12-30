@@ -1,3 +1,5 @@
+//! Loors without a window: command-line runs, the HTTP server and long-running services.
+
 mod audit;
 mod auth;
 mod compare;
@@ -20,7 +22,6 @@ use self::http::*;
 use self::http_routes::*;
 pub use self::metrics::*;
 pub use self::rpc::*;
-use self::rpc_commands::*;
 pub use self::run::*;
 pub use self::server::*;
 pub use self::service::*;

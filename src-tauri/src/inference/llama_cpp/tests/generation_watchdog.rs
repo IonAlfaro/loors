@@ -1,3 +1,5 @@
+//! Load options chosen for a machine and a model, and the generation watchdog.
+
 use super::*;
 
 #[test]

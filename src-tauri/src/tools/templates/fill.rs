@@ -1,3 +1,5 @@
+//! Fills a Word or Excel template with data.
+
 use super::*;
 use serde_json::Value;
 use std::collections::BTreeSet;

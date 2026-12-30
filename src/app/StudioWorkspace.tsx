@@ -1,3 +1,5 @@
+/** Workflow Studio on screen: tabs, palette, canvas, right panel and console. */
+
 import { PanelResizer } from "../components/PanelResizer";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Background, MiniMap, Panel, ReactFlow, useStore } from "@xyflow/react";

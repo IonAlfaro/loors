@@ -1,3 +1,5 @@
+/** Inspector section of the MCP server node. */
+
 import { PlugZap } from "lucide-react";
 
 

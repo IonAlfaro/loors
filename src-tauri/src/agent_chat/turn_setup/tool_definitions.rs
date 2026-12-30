@@ -1,3 +1,5 @@
+//! The tools a turn offers, including those of the connected MCP servers.
+
 use super::*;
 
 pub(in super::super) async fn connect_mcp_servers(

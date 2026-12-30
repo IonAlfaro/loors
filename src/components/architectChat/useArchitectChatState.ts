@@ -1,3 +1,5 @@
+/** State of the Workflow Designer's conversation: messages, queue, attachments and proposals. */
+
 import { isAuxiliaryModel, NODE_BLUEPRINTS, type LoorsNodeKind, type ReasoningEffort } from "../../types/graph";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "../../lib/bridge";

@@ -1,3 +1,5 @@
+//! Puts an event's data into the workflow it starts.
+
 use super::*;
 
 pub(super) fn merge_trigger_template(existing: &str, header: &str, payload: &str) -> String {

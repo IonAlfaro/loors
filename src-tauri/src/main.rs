@@ -1,3 +1,5 @@
+//! The `loors` program: without arguments it opens the app, with them it runs a command.
+
 // A window application on Windows, so opening it shows no console. Commands attach to the
 // console that launched them.
 #![cfg_attr(

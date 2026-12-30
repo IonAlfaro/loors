@@ -1,3 +1,5 @@
+//! The `email` node: a draft on disk, or a message sent.
+
 use super::*;
 
 pub(super) async fn run_email_node(

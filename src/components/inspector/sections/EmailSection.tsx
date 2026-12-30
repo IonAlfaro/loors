@@ -1,3 +1,5 @@
+/** Inspector section of the email node. */
+
 
 
 import { VarInserter } from "../helpers";

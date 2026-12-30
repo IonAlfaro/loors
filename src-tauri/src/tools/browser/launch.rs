@@ -1,3 +1,5 @@
+//! Starts Chromium with a profile of its own.
+
 use super::*;
 
 pub(super) fn normalize_browser_url(raw: &str) -> String {

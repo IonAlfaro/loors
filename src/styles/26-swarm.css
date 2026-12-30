@@ -1,0 +1,189 @@
+/* The swarm node, its editor and its live board. */
+
+/* =====================================================================
+   Agent Swarm Node, Inspector Editor & Live Console Board
+   ===================================================================== */
+.swarm-node-roster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 10px 6px;
+}
+
+.swarm-roster-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.swarm-roster-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--subtle);
+  flex-shrink: 0;
+}
+
+.swarm-roster-chip.is-working .swarm-roster-dot,
+.swarm-agent-pill.is-working .swarm-roster-dot {
+  background: var(--info);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--info) 70%, transparent);
+}
+
+.swarm-roster-chip.is-done .swarm-roster-dot,
+.swarm-agent-pill.is-done .swarm-roster-dot {
+  background: var(--success);
+}
+
+.swarm-roster-chip.is-error .swarm-roster-dot,
+.swarm-agent-pill.is-error .swarm-roster-dot,
+.swarm-roster-chip.is-blocked .swarm-roster-dot,
+.swarm-agent-pill.is-blocked .swarm-roster-dot {
+  background: var(--danger);
+}
+
+.swarm-presets-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.swarm-presets-row button {
+  font-size: var(--fs-xs);
+  padding: 4px 8px;
+}
+
+.swarm-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.swarm-workers-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.swarm-worker-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+}
+
+.swarm-worker-card-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.swarm-console-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+
+.swarm-console-roster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.swarm-agent-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 4px 9px;
+  border-radius: var(--r-pill);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.swarm-agent-pill.is-selected {
+  border-color: var(--pink);
+  background: color-mix(in srgb, var(--pink) 14%, transparent);
+}
+
+.swarm-agent-pill-sub {
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+}
+
+.swarm-board-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.swarm-board-msg {
+  padding: 7px 9px;
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.swarm-board-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+}
+
+.swarm-board-seq {
+  color: var(--text-muted);
+  font-family: var(--mono);
+}
+
+.swarm-board-from {
+  font-weight: 700;
+  color: var(--pink);
+}
+
+.swarm-board-mentions {
+  color: var(--info);
+  font-weight: 600;
+}
+
+.swarm-board-time {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: var(--fs-2xs);
+  font-family: var(--mono);
+}
+
+.swarm-board-content {
+  font-size: var(--fs-sm);
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.swarm-roster-chip.is-queued .swarm-roster-dot,
+.swarm-agent-pill.is-queued .swarm-roster-dot {
+  background: var(--warning);
+}

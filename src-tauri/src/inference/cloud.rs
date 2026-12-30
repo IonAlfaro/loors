@@ -1,3 +1,5 @@
+//! Models served by providers: credentials, requests, streaming and retries.
+
 use self::anthropic::*;
 pub(crate) use self::credentials::*;
 pub use self::image::*;

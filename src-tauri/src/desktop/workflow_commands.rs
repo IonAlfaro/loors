@@ -1,3 +1,5 @@
+//! Commands to open workflow files, manage connected accounts and look at past runs.
+
 use crate::agent_chat::{self, sessions_dir};
 use crate::custom_nodes::{
     delete_custom_node as do_delete_custom_node, list_custom_nodes as do_list_custom_nodes,

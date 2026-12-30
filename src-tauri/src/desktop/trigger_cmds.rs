@@ -1,3 +1,5 @@
+//! Commands that start and stop triggers from the Studio.
+
 use super::*;
 
 pub(super) fn make_tauri_trigger_sink(app: AppHandle) -> triggers::TriggerEventSink {

@@ -1,3 +1,5 @@
+//! Messages, events and state of the Workflow Designer, and the skill text it starts from.
+
 use super::*;
 use crate::custom_nodes::list_custom_nodes;
 use crate::ignored::LogFailure;

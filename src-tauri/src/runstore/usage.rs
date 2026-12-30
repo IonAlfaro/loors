@@ -1,3 +1,5 @@
+//! Tokens and cost of each run, and the budgets that limit them.
+
 use super::*;
 use crate::ignored::LogFailure;
 

@@ -1,3 +1,5 @@
+//! Groups streamed tokens into log lines, so the UI is not flooded.
+
 use super::*;
 
 fn forward_lines(

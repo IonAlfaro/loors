@@ -1,3 +1,5 @@
+/** Workflow types, and reading workflows and patches from JSON without trusting them. */
+
 import type { Edge, Node } from "@xyflow/react";
 import workflowContract from "./workflow-contract.json" with { type: "json" };
 

@@ -1,3 +1,6 @@
+//! Conversations, messages, tool records and permission answers, as they are stored and sent
+//! to the UI.
+
 use super::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

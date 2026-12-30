@@ -1,3 +1,5 @@
+//! Listing, loading, saving and recovering conversations, with one backup of each.
+
 use super::*;
 
 #[cfg(test)]

@@ -1,3 +1,5 @@
+//! Finds the definitions of functions and types in the project.
+
 use super::*;
 
 pub(super) fn code_symbols(workspace: &str, args: &Value) -> ToolResult {

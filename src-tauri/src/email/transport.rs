@@ -1,3 +1,5 @@
+//! The IMAP and SMTP conversations, with their limits and timeouts.
+
 use super::*;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;

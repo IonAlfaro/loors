@@ -1,3 +1,5 @@
+//! The run's folder and its git state: diffs, worktrees and safe paths.
+
 use super::*;
 
 pub async fn capture_git_diff(workspace: &str) -> String {

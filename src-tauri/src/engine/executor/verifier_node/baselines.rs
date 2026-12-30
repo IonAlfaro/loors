@@ -1,3 +1,5 @@
+//! What protected files looked like at the start, to notice and undo tampering.
+
 use super::*;
 
 /// Puts back every protected file that differs from its recorded baseline. Called by the

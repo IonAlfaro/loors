@@ -1,3 +1,7 @@
+//! Loors, the library behind the desktop application and the `loors` command.
+//!
+//! `docs/architecture.md` is the map of these modules and of how the main flows run.
+
 #![cfg_attr(not(feature = "desktop"), allow(dead_code))]
 
 mod agent_chat;

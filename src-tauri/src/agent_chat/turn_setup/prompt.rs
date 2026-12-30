@@ -1,3 +1,5 @@
+//! The system prompt: rules, project instructions, skills, repository map and pinned files.
+
 use super::*;
 
 #[allow(clippy::too_many_arguments)]

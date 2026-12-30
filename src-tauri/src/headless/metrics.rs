@@ -1,3 +1,5 @@
+//! The counters `/metrics` shows, in Prometheus format.
+
 use super::*;
 
 pub struct RuntimeMetrics {

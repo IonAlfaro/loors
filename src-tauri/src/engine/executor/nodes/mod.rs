@@ -1,3 +1,5 @@
+//! The node kinds whose code fits one file each.
+
 use super::*;
 
 mod agent;

@@ -1,19 +1,24 @@
+//! The `subgraph` node: runs another workflow as one step.
+
 use super::*;
 use crate::engine::subflows;
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_subgraph_node(
-    run_id: &str,
-    node: &GraphNode,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    open_gates: &OpenGates,
-    depth: u8,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        run_id,
+        node,
+        backend,
+        llama,
+        open_gates,
+        depth,
+        cancel,
+        emit,
+        ..
+    } = call;
     let iter = ctx.iteration;
     if depth >= subflows::MAX_DEPTH {
         let msg = "Maximum sub-workflow depth reached (5).".to_string();
@@ -91,18 +96,19 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
         }
     });
     let results = ResumeSlot::default();
-    let sub_outcome = execute_graph_with_depth(
-        sub_run_id,
-        sub_graph,
-        backend.clone(),
-        llama.clone(),
-        open_gates.clone(),
-        cancel.clone(),
-        sub_emitter,
-        depth + 1,
-        None,
-        Some(results.clone()),
-    )
+    let sub_outcome = execute_graph_run(GraphRun {
+        run_id: sub_run_id,
+        graph: sub_graph,
+        backend: backend.clone(),
+        llama: llama.clone(),
+        open_gates: open_gates.clone(),
+        cancel: cancel.clone(),
+        emit: sub_emitter,
+        depth: depth + 1,
+        start_node_id: None,
+        resume_slot: Some(results.clone()),
+        checkpoint: None,
+    })
     .await;
     forget_node_output(ctx, node);
 

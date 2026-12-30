@@ -1,4 +1,6 @@
-use super::parses_cron::{graph_with_trigger, quiet_sink};
+//! Services that cannot reach their source, and events that could not be run.
+
+use super::services::{graph_with_trigger, quiet_sink};
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -40,6 +42,18 @@ fn runtime(id: &str) -> (Arc<ServiceRuntime>, WorkflowGraph) {
     (runtime, graph)
 }
 
+fn service(runtime: &Arc<ServiceRuntime>, graph: WorkflowGraph) -> Service {
+    Service {
+        runtime: runtime.clone(),
+        target: RunTarget {
+            graph,
+            backend: RuntimeBackendKind::Cpu,
+            engine: EngineManager::default(),
+            emit: quiet_sink(),
+        },
+    }
+}
+
 #[test]
 fn one_failed_poll_is_no_problem_two_are_and_a_good_one_clears_it() {
     let (runtime, _) = runtime("poll-notes");
@@ -63,11 +77,7 @@ async fn a_refused_telegram_bot_waits_between_attempts() {
         url,
         "secret-token".into(),
         vec![],
-        runtime.clone(),
-        graph,
-        RuntimeBackendKind::Cpu,
-        EngineManager::default(),
-        quiet_sink(),
+        service(&runtime, graph),
     ));
     tokio::time::sleep(Duration::from_millis(1500)).await;
     // It asks once and then waits.
@@ -105,11 +115,7 @@ async fn an_email_service_that_refuses_us_is_reported() {
         None,
         1,
         vec![],
-        runtime.clone(),
-        graph,
-        RuntimeBackendKind::Cpu,
-        EngineManager::default(),
-        quiet_sink(),
+        service(&runtime, graph),
     ));
     let mut problem = None;
     for _ in 0..50 {
@@ -136,17 +142,15 @@ async fn a_mailbox_that_cannot_be_reached_is_reported() {
         connection: String::new(),
     };
     let task = tokio::spawn(run_email_imap_loop(
-        imap,
-        "INBOX".into(),
-        "UNSEEN".into(),
+        ImapSource {
+            imap,
+            mailbox: "INBOX".into(),
+            search_query: "UNSEEN".into(),
+            mark_seen: false,
+        },
         1,
-        false,
         vec![],
-        runtime.clone(),
-        graph,
-        RuntimeBackendKind::Cpu,
-        EngineManager::default(),
-        quiet_sink(),
+        service(&runtime, graph),
     ));
     let mut problem = None;
     for _ in 0..100 {
@@ -174,11 +178,7 @@ async fn telegram_messages_from_before_the_first_start_are_not_run() {
         url,
         "secret-token".into(),
         vec!["5".into()],
-        runtime.clone(),
-        graph,
-        RuntimeBackendKind::Cpu,
-        EngineManager::default(),
-        quiet_sink(),
+        service(&runtime, graph),
     ));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while load_checkpoint("telegram-first-start").telegram_offset != 42 {
@@ -198,15 +198,7 @@ async fn an_email_refused_because_the_service_is_busy_may_be_sent_again() {
     let _ = std::fs::remove_file(checkpoint_path("email-busy"));
     let (runtime, graph) = runtime("email-busy");
     let token = "t".repeat(32);
-    let endpoint = email_webhook_endpoint(
-        token.clone(),
-        vec![],
-        runtime.clone(),
-        graph,
-        RuntimeBackendKind::Cpu,
-        EngineManager::default(),
-        quiet_sink(),
-    );
+    let endpoint = email_webhook_endpoint(token.clone(), vec![], service(&runtime, graph));
     let send = || {
         endpoint(TriggerHttpRequest {
             method: "POST".into(),
@@ -239,15 +231,8 @@ async fn a_webhook_refused_because_the_service_is_busy_may_be_sent_again_with_it
     crate::runstore::with_store(store, async {
         let (runtime, graph) = runtime("webhook-busy");
         let send = || {
-            dispatch_keyed(
-                &runtime,
-                graph.clone(),
-                RuntimeBackendKind::Cpu,
-                &EngineManager::default(),
-                &quiet_sink(),
-                Some("order-1"),
-            )
-            .unwrap()
+            let service = service(&runtime, graph.clone());
+            dispatch_keyed(&service, graph.clone(), Some("order-1")).unwrap()
         };
         runtime.active_runs.store(1, Ordering::SeqCst);
         assert!(matches!(send(), DispatchResult::Skipped));
@@ -288,11 +273,7 @@ async fn a_telegram_message_that_could_not_be_run_is_asked_for_again() {
         url,
         "secret-token".into(),
         vec!["5".into()],
-        runtime.clone(),
-        graph,
-        RuntimeBackendKind::Cpu,
-        EngineManager::default(),
-        quiet_sink(),
+        service(&runtime, graph),
     ));
     tokio::time::sleep(Duration::from_millis(1000)).await;
     assert_eq!(requests.load(Ordering::SeqCst), 1);
@@ -314,18 +295,8 @@ async fn a_slack_connection_that_goes_silent_is_dropped() {
         std::future::pending::<()>().await;
     });
     let (runtime, graph) = runtime("slack-silent");
-    let (channels, engine, sink) = (["C1".into()], EngineManager::default(), quiet_sink());
-    let session = run_slack_session(
-        &url,
-        None,
-        &channels,
-        &[],
-        &runtime,
-        &graph,
-        &RuntimeBackendKind::Cpu,
-        &engine,
-        &sink,
-    );
+    let (channels, service) = (["C1".into()], service(&runtime, graph));
+    let session = run_slack_session(&url, None, &channels, &[], &service);
     let ended = tokio::time::timeout(Duration::from_secs(5), session)
         .await
         .expect("it does not wait for ever");
@@ -349,14 +320,7 @@ async fn events_waiting_in_a_stopped_service_go_back_to_the_store() {
             ids.push(event.id);
         }
         runtime.stop();
-        super::super::service_start::run_queued_events(
-            runtime,
-            RuntimeBackendKind::Cpu,
-            EngineManager::default(),
-            quiet_sink(),
-            rx,
-        )
-        .await;
+        super::super::service_start::run_queued_events(service(&runtime, graph), rx).await;
         for id in ids {
             let event = store.get_trigger_event(&id).unwrap().unwrap();
             assert_eq!((event.status.as_str(), event.attempts), ("queued", 0));

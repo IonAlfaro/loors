@@ -412,7 +412,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_turn_goes_on_when_the_panel_that_started_it_goes_away() {
-        let _env = crate::connections::tests::a_connection::ENV_LOCK
+        let _env = crate::connections::tests::authorization::ENV_LOCK
             .lock()
             .await;
         let dir = tempfile::tempdir().unwrap();

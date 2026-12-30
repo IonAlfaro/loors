@@ -1,3 +1,5 @@
+//! Memory and process limits of a command on Linux.
+
 use super::*;
 
 // Opt-in Linux isolation. Never fall back to a host shell when requested.

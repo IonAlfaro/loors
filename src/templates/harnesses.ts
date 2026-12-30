@@ -1,3 +1,5 @@
+/** The workflows offered as templates. */
+
 import {
   NODE_BLUEPRINTS,
   type LoorsFlowEdge,

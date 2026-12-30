@@ -1,3 +1,5 @@
+//! What is refused before a load: unsafe extra arguments and missing files.
+
 use super::*;
 
 /// Extra arguments are tuning-only. Never permit overriding the model path,

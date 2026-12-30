@@ -1,3 +1,5 @@
+//! The command line of `llama-server` and the wait until it is ready.
+
 use super::*;
 
 /// Reads the model's storage needs against the machine's memory: `Some((under_pressure,

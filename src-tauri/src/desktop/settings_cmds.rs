@@ -1,3 +1,5 @@
+//! Commands of the window for settings: MCP servers, updates, isolation and web access.
+
 use super::*;
 
 #[tauri::command]

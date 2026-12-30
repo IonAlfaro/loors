@@ -1,3 +1,5 @@
+//! The audit log: who asked the server for what, and how it went.
+
 use super::*;
 
 pub(super) static AUDIT_LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

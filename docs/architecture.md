@@ -10,11 +10,11 @@ React UI (src/)
    ├── desktop  ── Tauri command ───────────────► src-tauri/src/desktop.rs
    └── browser  ── POST /api/rpc/<cmd> (+ SSE) ─► src-tauri/src/headless/ (rpc.rs, http.rs)
 
-loors (src-tauri/src/bin/loors.rs) ─────► loors_lib::headless
+loors <command>  (src-tauri/src/cli_bin/) ───► loors_lib::headless
 ```
 
-- `src-tauri` is one crate (`loors_lib`) with two binaries: the desktop app (`feature = "desktop"`, on by default) and `loors`, which builds without Tauri (`--no-default-features`) and also serves the web panel and the HTTP API.
-- `desktop.rs` registers Tauri commands. `headless/rpc.rs` (`dispatch_rpc_as`) does the same for the network, split into command groups in `headless/rpc_commands.rs`. Access to the network surface is filtered by `RpcAccess`.
+- `src-tauri` is one library (`loors_lib`) and one program, `loors` (`src-tauri/src/main.rs`). Without arguments it opens the app; with arguments it runs a command, among them `loors serve`, which offers the web panel and the HTTP API. Built without Tauri (`--no-default-features`, for servers and containers) only the commands remain.
+- `desktop.rs` registers the Tauri commands, implemented in `desktop/`. For the network, `headless/http_routes.rs` receives the request and `headless/rpc.rs` (`dispatch_rpc_as`) checks with `RpcAccess` that the caller's role may use the command, then looks for it in `headless/rpc_commands/`, one file per topic.
 - `src/lib/bridge.ts` hides the difference from the UI: the same `invoke` goes through Tauri or through HTTP. Add a command to both doors, or the web panel and the CLI will not have it.
 - Code that only makes sense on the desktop is behind `#[cfg(feature = "desktop")]`; platform code uses `cfg(windows)`, `cfg(target_os = "linux")` and so on. Keep these attributes when moving code: only the matching CI job compiles them.
 
@@ -27,11 +27,19 @@ loors (src-tauri/src/bin/loors.rs) ─────► loors_lib::headless
 | `architect/` | The Workflow Designer: prompt, `skill.md`, JSON validation of the workflows it proposes |
 | `inference/` | `llama_cpp/` (runtime load, monitor, chat), `cloud/`, GGUF metadata, embeddings |
 | `tools/` | Tools the agent and nodes call: files, commands (sandbox and broker), browser (CDP), documents, spreadsheets, PDF pages, web, research, scheduler |
-| `triggers/` | Cron, interval, webhook, Telegram, Slack and e-mail triggers and their service loop |
-| `headless/` | CLI commands, HTTP server, RPC, auth, audit log, metrics |
+| `triggers/` | Cron, interval, webhook, Telegram, Slack and e-mail triggers. A `Service` (`manager.rs`) is one running trigger with the workflow it starts; `service_start.rs` launches it |
+| `cli_bin/` | The commands of `loors`: arguments, output and exit codes |
+| `headless/` | What the commands and the web panel run on: HTTP server, RPC, auth, audit log, metrics, services |
 | `runstore/` | SQLite persistence: runs, checkpoints, gates, trigger events, usage |
 | `knowledge/`, `mcp/`, `db/`, `email.rs`, `connections.rs` | Local RAG and external search, MCP clients, database connectors, mail, OAuth connections |
+| `secrets.rs`, `safe_write.rs`, `process_guard.rs`, `host_env.rs` | Stored secrets, atomic file writes, child processes that die with the app, a clean environment for host programs |
 | `models/`, `runtime/`, `hardware.rs`, `updater.rs` | Model files and downloads, runtime installation, hardware detection, signed updates |
+
+Every module opens with a `//!` line that says what it is for, so the quickest way to find something is to read the first lines of the files of a folder.
+
+## Where data lives
+
+Everything the app keeps is in one data directory (`--data-dir`, `LOORS_DATA_DIR`, or the user data folder): run history in `loors.db`, conversations, connections, settings and models. Credentials go to the system's credential store. A project gets a `.loors/` folder with what belongs to it. [Manual chapter 13](manual/13-configuration-reference.md) lists every file.
 
 ## The agent turn (`agent_chat/`)
 
@@ -48,10 +56,10 @@ In Plan mode the model explores read-only and ends with `present_plan`: the plan
 
 ## The workflow run (`engine/`)
 
-`executor.rs::execute_graph` runs a `WorkflowGraph`:
+`executor.rs::execute_graph` runs a `WorkflowGraph`. `GraphRun` is all a run needs (graph, model server, open gates, cancellation, where events go), and `execute_graph_run` takes it; branches and sub-workflows build their own with one more level of `depth`.
 
 1. Validate connections (`validate_graph_connections`) and pick the start node (`pick_start_node`: the checkpoint's next node, a requested one, the trigger, the task input, or the first node).
-2. Loop node by node. Each step checks cancellation, the time budget and the step allowance (`run_limit_reached`), then calls `run_node`, which first lets the test-effects layer answer with a fixture (`effects.rs`) and otherwise calls `run_node_live`, a `match` on the node kind. Larger arms live in `engine/executor/nodes/` and in the `*_node.rs` files.
+2. Loop node by node. Each step checks cancellation, the time budget and the step allowance (`run_limit_reached`), then calls `run_node`, which first lets the test-effects layer answer with a fixture (`effects.rs`) and otherwise calls `run_node_live`, a `match` on the node kind. Both receive a `NodeCall`: the node plus what it borrows from the run. Larger arms live in `engine/executor/nodes/` and in the `*_node.rs` files.
 3. A node returns `NodeStepOutcome::Continue(port)` (follow the edge from that port) or `Finish(outcome, summary)`. A failing node with an `error` edge is rerouted there instead of ending the run (`reroute_failure`).
 4. Top-level runs write a checkpoint after every node (`runstore`), so `resume` can restart from it; the graph's fingerprint guards against resuming a changed graph.
 
@@ -68,6 +76,7 @@ Ports and resume policy per node kind are declared once in `src/types/workflow-c
 - `src/types/graph/`: node blueprints (display metadata), validation and the dispatcher; the contract file wins at load time.
 - `src/components/agent/`: Agent Mode. `useAgentWorkspaceState` composes the hooks (`useAgentEventStream` for the live event stream, `useAgentWorkspaceLayout` for panel sizes) and the components render it.
 - `src/components/inspector/`, `src/components/models/`: a state hook plus per-section components, loaded lazily.
+- `src/styles/`: plain CSS, one file per area, loaded in order by `src/index.css`; later files win. Colours and sizes are tokens (`src/styles/01-tokens.css`).
 - `src/translations/`: the interface texts. The code has them in English (`tr(locale, "Save")`, or `L("Save")` with `translator`), and `es/` has their Spanish; a text with no translation does not compile. `src/i18n.ts` keeps the older texts that go by key, and the names and guides of the nodes.
 
 ## Conventions the code follows
@@ -76,6 +85,19 @@ Ports and resume policy per node kind are declared once in `src/types/workflow-c
 - Long functions are split into a context struct with one method per phase plus small free helpers; early returns inside a phase become `Result<_, String>` with `?`. Prefer this to growing a function.
 - Security-sensitive modules (`windows_appcontainer.rs`, `broker_workspace/source.rs`) are changed only with a specific reason and a test; they are not refactored for style.
 - Anything outward goes through the guards in [manual chapter 12](manual/12-security-and-privacy.md): SSRF checks, allow-lists, redaction, the sandbox and the audit log.
+
+## Tests
+
+| Where | What | Run with |
+| :--- | :--- | :--- |
+| `src-tauri/src/**/tests.rs`, `tests/` and `mod tests` | Backend, next to the code it covers. External services are small local servers inside the test | `cargo test` |
+| `src-tauri/tests/cli_e2e.rs` | The `loors` program itself: commands, exit codes, the HTTP API | `cargo test --no-default-features --test cli_e2e` |
+| `tests/*.test.mjs` | Frontend logic without a DOM, translations, and the documentation | `npm run test:frontend` |
+| `tests/components/` | React components | `npm run test:components` |
+| `e2e/` | The interface in a real browser, with no backend | `npm run test:e2e` |
+| `evals/agent/` | The agent on small tasks with a real model. By hand, not in CI | `evals/agent/run.sh <model>` |
+
+Backend tests whose name starts with `e2e_browser` need a local Chromium; those marked `#[ignore]` say what they need. CI (`.github/workflows/ci.yml`) runs the rest on Linux, Windows and macOS.
 
 ## Browser tool (`src-tauri/src/tools/browser/`)
 

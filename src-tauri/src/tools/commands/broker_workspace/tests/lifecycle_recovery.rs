@@ -1,3 +1,5 @@
+//! Undoing creations, deletions and replacements.
+
 use super::*;
 
 #[cfg(windows)]

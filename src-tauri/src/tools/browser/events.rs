@@ -1,3 +1,5 @@
+//! What the browser sends to the panel, and what the panel asks of it.
+
 use super::*;
 
 #[derive(Debug, Clone, Serialize)]

@@ -1,3 +1,6 @@
+//! Sends a permitted tool call to whoever carries it out: built-in tool, MCP server, sub-agent
+//! or shell.
+
 use super::*;
 
 #[allow(clippy::too_many_arguments)]

@@ -1,3 +1,5 @@
+//! The Telegram trigger.
+
 use super::*;
 
 pub(super) struct TelegramFailure {
@@ -44,17 +46,14 @@ pub(super) async fn telegram_updates(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Asks Telegram for new messages and runs the workflow for each one from an allowed chat.
 pub(super) async fn run_telegram_loop(
     base_url: String,
     bot_token: String,
     allowed_chat_ids: Vec<String>,
-    runtime: Arc<ServiceRuntime>,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: EngineManager,
-    emit: TriggerEventSink,
+    service: Service,
 ) {
+    let runtime = &service.runtime;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(35))
         .build()
@@ -136,7 +135,7 @@ pub(super) async fn run_telegram_loop(
                 continue;
             }
 
-            let mut run_graph = graph.clone();
+            let mut run_graph = service.target.graph.clone();
             if let Some(trig) = run_graph
                 .nodes
                 .iter_mut()
@@ -191,9 +190,7 @@ pub(super) async fn run_telegram_loop(
                 }
             }
 
-            if let Err(err) =
-                dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit)
-            {
+            if let Err(err) = dispatch_keyed(&service, run_graph, None) {
                 // Telegram forgets what is behind the offset: this message is asked for again.
                 eprintln!(
                     "[trigger:{}] message left for the next poll: {err}",

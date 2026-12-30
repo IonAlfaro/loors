@@ -1,20 +1,23 @@
+//! The `custom` node: a user-defined command, web request or prompt.
+
 use super::model::{ConnectedModel, MODEL_CANCELLED};
 use super::*;
 use crate::engine::command_template::Dialect;
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::engine::executor) async fn run_custom_node(
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        node,
+        graph,
+        node_map,
+        cancel,
+        ..
+    } = call;
     match config_str(node, "runner", "shell").as_str() {
-        "prompt" => run_prompt(node, graph, node_map, backend, llama, ctx, cancel, log).await,
+        "prompt" => run_prompt(call, ctx, log).await,
         "http" => run_http(node, ctx, log).await,
         _ => run_command(node, graph, node_map, ctx, cancel, log).await,
     }
@@ -27,17 +30,20 @@ fn take_error_port(ctx: &mut ExecutionContext, why: String) -> NodeStepOutcome {
     NodeStepOutcome::Continue("error".to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_prompt(
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        node,
+        graph,
+        node_map,
+        backend,
+        llama,
+        cancel,
+        ..
+    } = call;
     let iter = ctx.iteration;
     let template = config_str(node, "promptTemplate", "{{current_prompt}}");
     let prompt = render_with_node_fields(&template, ctx, node);
@@ -355,17 +361,20 @@ mod http_tests {
             edges: vec![],
         };
         let mut ctx = ExecutionContext::default();
-        let outcome = run_custom_node(
-            &node,
-            &graph,
-            &HashMap::new(),
-            &RuntimeBackendKind::Cpu,
-            &LlamaCppManager::new(),
-            &mut ctx,
-            &Arc::new(AtomicBool::new(false)),
-            &|_, _, _| {},
-        )
-        .await;
+        let emit: EventEmitter = Arc::new(|_| {});
+        let call = NodeCall {
+            run_id: "test",
+            node: &node,
+            graph: &graph,
+            node_map: &HashMap::new(),
+            backend: &RuntimeBackendKind::Cpu,
+            llama: &LlamaCppManager::new(),
+            open_gates: &OpenGates::default(),
+            depth: 0,
+            cancel: &Arc::new(AtomicBool::new(false)),
+            emit: &emit,
+        };
+        let outcome = run_custom_node(call, &mut ctx, &|_, _, _| {}).await;
         match outcome {
             NodeStepOutcome::Continue(port) => (port, ctx),
             NodeStepOutcome::Finish(_, why) => panic!("{why}"),

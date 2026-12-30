@@ -1,0 +1,217 @@
+/* The menu of a conversation and the tabs of open workflows. */
+
+/* ── Conversation Row Three-Dots Menu, Pin & Inline Rename ── */
+.project-chat-pill {
+  position: relative;
+}
+
+.chat-more-btn {
+  display: none;
+  padding: 2px 3px;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+}
+
+.project-chat-pill:hover .chat-more-btn,
+.project-chat-pill:focus-within .chat-more-btn,
+.project-chat-pill.menu-open .chat-more-btn {
+  display: inline-flex;
+}
+
+.project-chat-pill:hover .project-chat-age,
+.project-chat-pill:focus-within .project-chat-age,
+.project-chat-pill.menu-open .project-chat-age {
+  display: none;
+}
+
+.chat-row-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  right: 4px;
+  z-index: 40;
+  min-width: 136px;
+  background: var(--panel-2);
+  border: 1px solid color-mix(in srgb, var(--overlay) 12%, transparent);
+  border-radius: var(--r-md);
+  padding: 4px;
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--shadow) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.chat-row-menu-item {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.chat-row-menu-item:hover {
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+}
+
+.chat-row-menu-item.danger {
+  color: var(--danger);
+}
+
+.chat-row-menu-item.danger:hover {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.chat-rename-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--accent) 65%, transparent);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  padding: 2px 6px;
+  outline: none;
+}
+
+/* ── Multi-Harness Tab Bar ── */
+.harness-tabbar {
+  height: 34px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  flex-shrink: 0;
+}
+
+.harness-tabs-scroll {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.harness-tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.harness-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  max-width: 210px;
+  min-width: 84px;
+  padding: 0 8px 0 9px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.harness-tab:hover {
+  background: color-mix(in srgb, var(--overlay) 5%, transparent);
+  color: var(--text);
+}
+
+.harness-tab.active {
+  background: var(--panel-2);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.harness-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--subtle);
+  flex-shrink: 0;
+}
+
+.harness-tab-dot.running {
+  background: var(--accent-fg);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 80%, transparent);
+  animation: browserAgentPulse 1.2s ease-in-out infinite;
+}
+
+.harness-tab-dot.gate {
+  background: var(--warning);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--warning) 70%, transparent);
+}
+
+.harness-tab-dot.done {
+  background: var(--success);
+}
+
+.harness-tab-dot.failed {
+  background: var(--danger);
+}
+
+.harness-tab-title {
+  min-width: 0;
+}
+
+.harness-tab-close {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 2px;
+  border-radius: var(--r-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  margin-left: auto;
+  opacity: 0.55;
+}
+
+.harness-tab-close:hover {
+  background: color-mix(in srgb, var(--overlay) 10%, transparent);
+  color: var(--text);
+  opacity: 1;
+}
+
+/* Enlarge the clickable area without changing the visual size. */
+.harness-tab-close {
+  position: relative;
+}
+.harness-tab-close::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+.harness-tab:hover .harness-tab-close,
+.harness-tab-close:focus-visible {
+  opacity: 1;
+}
+
+.harness-tab-add {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.harness-tab-add:hover {
+  background: color-mix(in srgb, var(--overlay) 8%, transparent);
+  color: var(--text);
+}

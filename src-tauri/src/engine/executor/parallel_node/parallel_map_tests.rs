@@ -1,3 +1,5 @@
+//! Parallel attempts and how the best one is selected.
+
 use super::*;
 use crate::engine::types::GraphNodeData;
 use serde_json::json;

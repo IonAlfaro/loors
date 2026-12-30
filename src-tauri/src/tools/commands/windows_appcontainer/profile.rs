@@ -1,3 +1,5 @@
+//! The AppContainer profile and its private folder.
+
 use super::*;
 
 pub(in crate::tools::commands) fn cleanup_idle_profiles() -> io::Result<usize> {

@@ -1,0 +1,176 @@
+/* Dialogs and the state colours of running nodes. */
+
+dialog.loors-dialog {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 12px;
+  box-sizing: border-box;
+  border: 0;
+  color: var(--text);
+  background: transparent;
+  overflow: hidden;
+}
+
+dialog.loors-dialog:not([open]) {
+  display: none;
+}
+
+dialog.loors-dialog::backdrop {
+  background: color-mix(in srgb, var(--shadow) 65%, transparent);
+}
+
+.loors-dialog.web-auth-dialog::backdrop {
+  background: var(--bg);
+}
+
+.workflow-library-dialog {
+  height: min(680px, 100%);
+  min-height: 0;
+}
+
+.modal-card {
+  width: 480px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  box-shadow: 0 24px 60px color-mix(in srgb, var(--shadow) 55%, transparent);
+}
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.modal-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: var(--fs-lg);
+}
+
+.modal-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.hw-box {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--fs-md);
+}
+
+.hw-note {
+  white-space: pre-wrap;
+  font-size: var(--fs-md);
+  color: var(--muted);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 10px 12px;
+}
+
+.pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--success) 18%, transparent);
+  color: var(--success);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.brand-icon.spin {
+  animation: loors-spin 1.4s linear infinite;
+}
+
+@keyframes loors-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.btn-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+  padding: 6px 11px;
+  background: var(--danger);
+  color: var(--text);
+}
+
+.btn-danger:hover {
+  background: var(--danger);
+}
+
+.loors-center {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+}
+
+.loors-canvas {
+  flex: 1;
+  min-height: 0;
+  container-type: inline-size;
+  container-name: studio-canvas;
+}
+
+.loors-node.status-running {
+  border-color: var(--accent-fg);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent), 0 0 18px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.loors-node.status-success {
+  border-color: var(--success);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--success) 30%, transparent);
+}
+
+.loors-node.status-error {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+.loors-node.status-paused {
+  border-color: var(--warning);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning) 30%, transparent);
+}

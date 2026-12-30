@@ -1,3 +1,6 @@
+//! What a command the agent ran really shows: whether it failed, hid its exit status or was
+//! refused before.
+
 use super::*;
 
 pub(super) fn permission_commands<'a>(

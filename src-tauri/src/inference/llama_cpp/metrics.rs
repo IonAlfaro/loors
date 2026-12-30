@@ -1,3 +1,5 @@
+//! Memory and speed of the loaded model.
+
 use super::*;
 
 #[derive(Debug, Clone, Serialize)]

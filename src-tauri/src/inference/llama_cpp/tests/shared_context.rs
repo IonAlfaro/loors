@@ -1,3 +1,5 @@
+//! Memory readings, the shared context and streamed answers.
+
 use super::*;
 
 #[test]

@@ -1,3 +1,5 @@
+/** Inspector section of the trigger node. */
+
 
 
 import type { InspectorCtx } from "../nodeView";

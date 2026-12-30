@@ -1,3 +1,5 @@
+//! Model files: finding them, downloading them and keeping track of the parts.
+
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::fs;

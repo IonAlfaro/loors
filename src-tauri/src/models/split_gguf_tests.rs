@@ -1,3 +1,5 @@
+//! Models in several files, partial downloads and catalogue filters.
+
 use super::*;
 
 #[test]

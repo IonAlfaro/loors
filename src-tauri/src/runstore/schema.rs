@@ -1,3 +1,5 @@
+//! The tables of the run history and its limits.
+
 use crate::engine::types::EngineEvent;
 use serde::Serialize;
 use serde_json::Value;

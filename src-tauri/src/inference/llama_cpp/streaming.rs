@@ -1,3 +1,5 @@
+//! Reads the local server's streamed answer and notices when it stops moving.
+
 use super::*;
 
 pub(super) const MAX_SSE_LINE_BYTES: usize = 2 * 1024 * 1024;

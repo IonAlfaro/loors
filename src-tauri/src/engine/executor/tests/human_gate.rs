@@ -1,3 +1,5 @@
+//! Human gates, also in branches and sub-workflows, and the ports of the nodes without a model.
+
 use super::*;
 use crate::engine::types::GraphNodeData;
 use serde_json::json;
@@ -328,17 +330,19 @@ pub(super) async fn deterministic_node_ports_and_state() {
         };
         for expected in ports {
             let result = run_node(
-                "node-ports",
-                node,
-                &graph,
-                &nodes,
-                &RuntimeBackendKind::Cpu,
-                &llama,
-                &gate,
-                0,
+                NodeCall {
+                    run_id: "node-ports",
+                    node,
+                    graph: &graph,
+                    node_map: &nodes,
+                    backend: &RuntimeBackendKind::Cpu,
+                    llama: &llama,
+                    open_gates: &gate,
+                    depth: 0,
+                    cancel: &cancel,
+                    emit: &emit,
+                },
                 &mut ctx,
-                &cancel,
-                &emit,
             )
             .await;
             let NodeStepOutcome::Continue(actual) = result else {
@@ -411,17 +415,19 @@ pub(super) async fn json_validator_rules_route_bad_values_to_invalid_and_keep_th
         let nodes = HashMap::from([(node.id.clone(), node)]);
         let mut ctx = ExecutionContext::default();
         let result = run_node(
-            "rules",
-            node,
-            &graph,
-            &nodes,
-            &RuntimeBackendKind::Cpu,
-            &llama,
-            &gate,
-            0,
+            NodeCall {
+                run_id: "rules",
+                node,
+                graph: &graph,
+                node_map: &nodes,
+                backend: &RuntimeBackendKind::Cpu,
+                llama: &llama,
+                open_gates: &gate,
+                depth: 0,
+                cancel: &cancel,
+                emit: &emit,
+            },
             &mut ctx,
-            &cancel,
-            &emit,
         )
         .await;
         let NodeStepOutcome::Continue(port) = result else {
@@ -463,17 +469,19 @@ pub(super) async fn json_validator_rules_route_bad_values_to_invalid_and_keep_th
     let nodes = HashMap::from([(node.id.clone(), node)]);
     let mut ctx = ExecutionContext::default();
     let result = run_node(
-        "rules",
-        node,
-        &graph,
-        &nodes,
-        &RuntimeBackendKind::Cpu,
-        &llama,
-        &gate,
-        0,
+        NodeCall {
+            run_id: "rules",
+            node,
+            graph: &graph,
+            node_map: &nodes,
+            backend: &RuntimeBackendKind::Cpu,
+            llama: &llama,
+            open_gates: &gate,
+            depth: 0,
+            cancel: &cancel,
+            emit: &emit,
+        },
         &mut ctx,
-        &cancel,
-        &emit,
     )
     .await;
     assert!(

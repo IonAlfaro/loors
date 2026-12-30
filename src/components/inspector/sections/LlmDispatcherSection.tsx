@@ -1,3 +1,5 @@
+/** Inspector section of the dispatcher node. */
+
 import { Plus, Trash2 } from "lucide-react";
 import {
   getDispatcherRoutes,

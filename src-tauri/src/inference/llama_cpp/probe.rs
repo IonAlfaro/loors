@@ -1,3 +1,5 @@
+//! What the installed `llama-server` supports, and waits that can be cancelled.
+
 use super::*;
 
 pub(super) async fn runtime_capabilities(binary: &str) -> RuntimeCapabilities {

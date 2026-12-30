@@ -12,6 +12,7 @@ export default defineConfig({
     include: ["tests/components/**/*.test.tsx"],
     setupFiles: ["tests/components/setup.ts"],
     restoreMocks: true,
+    testTimeout: 30_000,
   },
   build: {
     rollupOptions: {

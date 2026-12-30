@@ -1,3 +1,5 @@
+//! The `http_request` node, and the guarded request custom nodes share with it.
+
 use super::*;
 use crate::request_error::request_error;
 

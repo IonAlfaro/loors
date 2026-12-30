@@ -1,3 +1,5 @@
+//! What each role may do, approval links and artifacts.
+
 use super::*;
 
 #[test]

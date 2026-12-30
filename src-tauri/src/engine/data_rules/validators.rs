@@ -1,3 +1,5 @@
+//! The checks behind the rules: identity numbers, bank codes, dates, cards.
+
 use super::*;
 use serde_json::Value;
 

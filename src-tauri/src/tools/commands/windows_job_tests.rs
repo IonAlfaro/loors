@@ -1,3 +1,5 @@
+//! Limits of a job and the end of its processes.
+
 use super::*;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Duration;

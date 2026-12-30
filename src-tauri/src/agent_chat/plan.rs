@@ -1,3 +1,5 @@
+//! Plan mode: the to-do list, the plan waiting for approval and the phase a turn is in.
+
 use super::*;
 
 // A plan is the user's tool, not the harness's: Plan mode writes one for the user to approve,

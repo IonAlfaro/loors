@@ -1,3 +1,5 @@
+//! What starts a workflow without a person: schedules, webhooks, chat messages and e-mail.
+
 pub use self::config::*;
 use self::email_loops::*;
 pub use self::http::*;
@@ -18,7 +20,6 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Notify, Semaphore};
 
 mod config;
-mod constants;
 mod convenience;
 pub mod cron;
 mod email_loops;
@@ -30,5 +31,6 @@ mod slack;
 mod telegram;
 #[cfg(test)]
 mod tests;
-pub use self::constants::*;
+mod types;
 pub use self::manager::*;
+pub use self::types::*;

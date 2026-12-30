@@ -1,3 +1,5 @@
+/** Projects and conversations of Agent Mode. */
+
 import { PanelResizer } from "../PanelResizer";
 import { useContextMenu, type ContextMenuItem } from "../ContextMenu";
 import {

@@ -1,3 +1,5 @@
+//! Text turned into vectors for semantic search, with a cache per workspace.
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;

@@ -1,3 +1,5 @@
+/** Past runs of a workflow and their events. */
+
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { invoke } from "../lib/bridge";

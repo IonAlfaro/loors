@@ -1,3 +1,5 @@
+//! Routing, data transformation, compaction and the limits a run shares.
+
 use super::*;
 use crate::engine::types::GraphNodeData;
 use serde_json::json;

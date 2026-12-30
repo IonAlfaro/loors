@@ -1,3 +1,5 @@
+/** Agent Mode state, part 1: preferences, model, menus and refs the other parts build on. */
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, ListChecks, MessageSquare } from "lucide-react";
 import { invoke } from "../../../lib/bridge";

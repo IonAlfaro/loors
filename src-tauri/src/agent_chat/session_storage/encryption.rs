@@ -1,3 +1,5 @@
+//! Encryption of saved conversations and the key it uses on each system.
+
 use super::*;
 
 pub fn sessions_dir() -> PathBuf {

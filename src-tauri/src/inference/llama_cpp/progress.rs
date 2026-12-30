@@ -1,3 +1,5 @@
+//! Progress of a load, read from what the server prints.
+
 use super::*;
 
 #[derive(Debug, Clone, Serialize)]

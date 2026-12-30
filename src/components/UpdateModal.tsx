@@ -1,4 +1,6 @@
-﻿import { ModalBackdrop } from "./ModalBackdrop";
+/** A new version: its notes, download and installation. */
+
+import { ModalBackdrop } from "./ModalBackdrop";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,

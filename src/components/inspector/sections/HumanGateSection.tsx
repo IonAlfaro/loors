@@ -1,3 +1,5 @@
+/** Inspector section of the human gate node. */
+
 
 
 import { VarInserter } from "../helpers";

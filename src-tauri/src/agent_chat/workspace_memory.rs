@@ -1,3 +1,5 @@
+//! The notes an agent keeps in a project, read and cleared from the UI.
+
 use super::*;
 
 pub fn read_workspace_memory_files(workspace: &str) -> Vec<WorkspaceMemoryFileInfo> {
