@@ -71,7 +71,6 @@ pub use broker_entry::{
     run_appcontainer_broker_diagnostic, run_appcontainer_broker_pipe,
     run_appcontainer_broker_request,
 };
-#[cfg(windows)]
 pub use logging::init_logging;
 
 /// Stack of the async worker threads. A workflow nests deep futures (a Parallel Map attempt running
