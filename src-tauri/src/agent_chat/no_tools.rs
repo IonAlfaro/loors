@@ -35,8 +35,8 @@ where
         resp: &crate::inference::ChatResponse,
     ) -> Result<StepFlow<()>, String> {
         if resp.content.contains(LEGACY_TOOL_SUMMARY) {
-            if step < self.max_steps && !self.retried_tool_summary {
-                self.retried_tool_summary = true;
+            if step < self.max_steps && !self.so_far.retried_tool_summary {
+                self.so_far.retried_tool_summary = true;
                 self.push_chat_text("user", "Answer the original question directly with the results available. If they do not provide enough data, explain what is missing.".into());
                 return Ok(StepFlow::Continue);
             }
@@ -45,9 +45,9 @@ where
             ));
         }
         let truncated = output_truncated || resp.content.trim().is_empty();
-        if truncated && step < self.max_steps && self.repeat_count < 3 {
-            self.repeat_count += 1;
-            self.degenerate_retries += 1;
+        if truncated && step < self.max_steps && self.so_far.repeat_count < 3 {
+            self.so_far.repeat_count += 1;
+            self.so_far.degenerate_retries += 1;
             if !resp.content.trim().is_empty() {
                 self.push_chat_text("assistant", resp.content.clone());
             }
@@ -65,13 +65,13 @@ where
         // The model stopped calling tools, so the turn is over: a free loop, like a person at
         // the keyboard. The one thing worth a reminder is work it changed and never ran
         // successfully.
-        if self.work_mode == AgentWorkMode::Agent && self.unchecked_edits {
-            if !self.verify_reminded
+        if self.work_mode == AgentWorkMode::Agent && self.so_far.unchecked_edits {
+            if !self.so_far.verify_reminded
                 && step < self.max_steps
                 && self.state.inference_count.load(Ordering::SeqCst)
                     < self.state.budget.total_inferences
             {
-                self.verify_reminded = true;
+                self.so_far.verify_reminded = true;
                 if !resp.content.trim().is_empty() {
                     self.push_chat_text("assistant", resp.content.clone());
                 }
@@ -94,7 +94,7 @@ where
         {
             self.execution.finish(TurnOutcome::Unverified);
             self.final_summary = summary.into();
-        } else if self.wrapping_up {
+        } else if self.so_far.wrapping_up {
             // It answered because it was told to: the limit is still why the turn ends.
             self.execution.finish(TurnOutcome::StepLimit);
         } else {

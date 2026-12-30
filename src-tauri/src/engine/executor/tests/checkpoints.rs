@@ -8,6 +8,7 @@ use crate::inference::parse_inline_tool_calls;
 use crate::text::truncate;
 use serde_json::json;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 #[tokio::test]

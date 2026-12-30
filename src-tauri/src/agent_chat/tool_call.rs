@@ -79,7 +79,7 @@ where
         };
         let tool_name = tc.function.name.as_str();
         let commands = permission_commands(tool_name, &parsed_args);
-        let permission = self.rejected_commands.permission(
+        let permission = self.so_far.rejected_commands.permission(
             tool_name,
             commands.clone(),
             self.command_verification.edited,
@@ -241,7 +241,7 @@ where
             Some(format!(
                 "Permission denied: the session is in Read-only mode; '{tool_name}' is not allowed."
             ))
-        } else if self.isolated_command_selected
+        } else if self.so_far.isolated_command_selected
             && tool_name != "run_isolated_cmd"
             && !matches!(tool_name, "update_todo_list" | "ask_question")
         {
@@ -268,7 +268,7 @@ where
         parsed_args: &Value,
         record: &mut AgentToolCallRecord,
     ) -> String {
-        if let Some((output, done)) = self.prefetched.remove(call_id) {
+        if let Some((output, done)) = self.so_far.prefetched.remove(call_id) {
             *record = done;
             return output;
         }
@@ -434,7 +434,7 @@ where
             session_id: session.id.clone(),
             items: steps,
         });
-        self.plan_presented = true;
+        self.so_far.plan_presented = true;
         "The plan is shown to the user, who will approve it or ask for changes. Your turn is over."
             .into()
     }
@@ -517,8 +517,11 @@ where
         if response.as_ref().is_some_and(|decision| !decision.approved)
             && !self.cancel.load(Ordering::SeqCst)
         {
-            self.rejected_commands
-                .record_denial(tool_name, commands, &self.command_verification);
+            self.so_far.rejected_commands.record_denial(
+                tool_name,
+                commands,
+                &self.command_verification,
+            );
         }
         let decision = response.unwrap_or(PermissionDecision {
             request_id,
@@ -664,10 +667,10 @@ where
                 .await
                 {
                     Ok((output, pending, exit_code)) => {
-                        self.isolated_review_pending = pending;
+                        self.so_far.isolated_review_pending = pending;
                         // Only proposals awaiting review make other tools unsafe;
                         // a denied, cancelled or no-op run must not block the turn.
-                        self.isolated_command_selected |= pending;
+                        self.so_far.isolated_command_selected |= pending;
                         tool_output = (*record)
                             .apply_tool_result(ToolResult::command(Some(exit_code), output));
                         // Pending proposals are never treated as applied, even on exit 0.
@@ -682,7 +685,7 @@ where
                         } else {
                             // The broker deliberately hides failure details; keep the
                             // conservative denial/reapproval boundary.
-                            self.rejected_commands.record_denial(
+                            self.so_far.rejected_commands.record_denial(
                                 tool_name,
                                 commands,
                                 &self.command_verification,

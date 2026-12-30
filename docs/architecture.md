@@ -35,6 +35,8 @@ loors <command>  (src-tauri/src/cli_bin/) ───► loors_lib::headless
 | `kernel.rs`, `pyenv.rs`, `research_store.rs`, `data_rules.rs` | Shared by workflow nodes and agent tools: Python sessions, Python environments, the research notebook, data checks |
 | `workflow_library.rs`, `workspace_files.rs`, `paths.rs` | Saved workflows, the files the interface shows or receives, where Loors keeps its data |
 | `outbound.rs`, `random_token.rs`, `text.rs` | The guard every outgoing request to a chosen address goes through, unguessable identifiers, small text helpers |
+| `tool_rules.rs` | One table with every tool: what it does, when it asks for permission, who is offered it and whether the model sees it from the first step |
+| `logging.rs`, `diagnostics.rs`, `otlp.rs` | What Loors writes to standard error, the diagnostic log of the desktop app, and the export of runs as traces |
 | `secrets.rs`, `safe_write.rs`, `process_guard.rs`, `host_env.rs` | Stored secrets, atomic file writes, child processes that die with the app, a clean environment for host programs |
 | `models/`, `runtime/`, `hardware.rs`, `updater.rs` | Model files and downloads, runtime installation, hardware detection, signed updates |
 
@@ -48,7 +50,7 @@ Everything the app keeps is in one data directory (`--data-dir`, `LOORS_DATA_DIR
 
 ## The agent turn (`agent_chat/`)
 
-`run_agent_turn_with_retry` (in `mod.rs`) prepares a turn, then drives `TurnLoop` (`turn_loop.rs`), a struct that holds all the state of one turn. Each model call is one *round*:
+`run_agent_turn_with_retry` (in `mod.rs`) prepares a turn, then drives `TurnLoop` (`turn_loop.rs`), a struct with what the turn is given and, in `so_far` (`TurnProgress`), what has happened in it. Each model call is one *round*:
 
 1. `turn_setup.rs` builds the system prompt, the tool list (`tool_catalog.rs`: a few tools are always visible, the rest load on demand through `enable_tools`) and the history, compacted by `context.rs` when it nears the context window.
 2. `loop_steps.rs::run_round` checks cancellation, stagnation and the inference budget; `loop_inference.rs` builds the request, streams tokens to the UI (`TokenSink`) and handles a failed call.
@@ -61,14 +63,16 @@ In Plan mode the model explores read-only and ends with `present_plan`: the plan
 
 ## The workflow run (`engine/`)
 
-`executor.rs::execute_graph` runs a `WorkflowGraph`. `GraphRun` is all a run needs (graph, model server, open gates, cancellation, where events go), and `execute_graph_run` takes it; branches and sub-workflows build their own with one more level of `depth`.
+`executor.rs::execute_graph` runs a `WorkflowGraph`. `GraphRun` is all a run needs (graph, model server, open gates, cancellation, where events go), `execute_graph_run` takes it, and `executor/run_loop.rs` walks it; branches and sub-workflows build their own with one more level of `depth`.
 
 1. Validate connections (`validate_graph_connections`) and pick the start node (`pick_start_node`: the checkpoint's next node, a requested one, the trigger, the task input, or the first node).
 2. Loop node by node. Each step checks cancellation, the time budget and the step allowance (`run_limit_reached`), then calls `run_node`, which first lets the test-effects layer answer with a fixture (`effects.rs`) and otherwise calls `run_node_live`, a `match` on the node kind. Both receive a `NodeCall`: the node plus what it borrows from the run. Larger arms live in `engine/executor/nodes/` and in the `*_node.rs` files.
 3. A node returns `NodeStepOutcome::Continue(port)` (follow the edge from that port) or `Finish(outcome, summary)`. A failing node with an `error` edge is rerouted there instead of ending the run (`reroute_failure`).
 4. Top-level runs write a checkpoint after every node (`runstore`), so `resume` can restart from it; the graph's fingerprint guards against resuming a changed graph.
 
-The kinds of node are `NodeKind` (`engine/types/node_kind.rs`), a table with what each one declares to the engine: whether it reaches outside the run, whether it may run under strict isolation or be published without the full role, and which variable holds its output. Ports and resume policy per node kind are declared once in `src/types/workflow-contract.json`. The UI, the CLI validator, the executor and `engine/workflow_contract.rs` all read that file.
+The kinds of node are `NodeKind` (`engine/types/node_kind.rs`), a table with what each one declares to the engine: whether it reaches outside the run, whether it may run under strict isolation or be published without the full role, and which variable holds its output. A node reads its settings by type with the methods of `engine/types/settings.rs` (`node.number("retries", 3)`), and what the last step of each kind left is in `LastOutputs` (`engine/types/last_outputs.rs`).
+
+Ports and resume policy per node kind are declared once in `src/types/workflow-contract.json`. The UI, the CLI validator, the executor and `engine/workflow_contract.rs` all read that file.
 
 ## Local models (`inference/llama_cpp/`)
 
@@ -87,6 +91,10 @@ The kinds of node are `NodeKind` (`engine/types/node_kind.rs`), a table with wha
 ## Conventions the code follows
 
 - Backend text is English; Spanish belongs in `src/translations/es/` (exceptions: bilingual native dialogs and the reply words the app recognises).
+- A module names what it imports. `use super::*` is left for test modules, the registry of Tauri commands and the security modules below, whose names change with the platform.
+- Errors are plain English text for the person who reads them. When code has to tell one from another it is an enum (`ModelError`, `SwarmError`, `TokenError`), never a comparison with the message.
+- Warnings go through `log::warn!` and its siblings, never `eprintln!`: `LOORS_LOG_LEVEL` filters them and the desktop app keeps them. Only the commands of `cli_bin/` write to the terminal themselves.
+- State belongs to the value that uses it. A `static` is only for what the whole process shares: a compiled regex, a lock around a file, a cache, the one browser.
 - Long functions are split into a context struct with one method per phase plus small free helpers; early returns inside a phase become `Result<_, String>` with `?`. Prefer this to growing a function.
 - Security-sensitive modules (`windows_appcontainer.rs`, `broker_workspace/source.rs`) are changed only with a specific reason and a test; they are not refactored for style.
 - Anything outward goes through the guards in [manual chapter 12](manual/12-security-and-privacy.md): SSRF checks, allow-lists, redaction, the sandbox and the audit log.

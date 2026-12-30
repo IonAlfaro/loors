@@ -1,8 +1,5 @@
 /** Inspector section of the database node. */
 
-import {  } from "lucide-react";
-
-
 import type { InspectorCtx } from "../nodeView";
 
 export function DatabaseSection({ ctx }: { ctx: InspectorCtx }) {

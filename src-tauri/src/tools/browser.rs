@@ -4,7 +4,7 @@ use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::process::Child;
@@ -200,87 +200,57 @@ async fn run_handoff(workspace: &str, args: &Value) -> String {
     after.to_string()
 }
 
+/// Asks the browser for a tab at `url`. Old browsers only take the request as a `GET`.
+async fn request_new_tab(port: u16, url: &str) -> reqwest::Result<reqwest::Response> {
+    let client = http_client();
+    let endpoint = format!("http://127.0.0.1:{port}/json/new?{url}");
+    match client.put(&endpoint).send().await {
+        Ok(response) => Ok(response),
+        Err(_) => client.get(&endpoint).send().await,
+    }
+}
+
+/// Carries out one `browser_action` call and answers with JSON: `ok`, and `error` when it failed.
 pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
     if let Some(steps) = args.get("steps").and_then(Value::as_array) {
         return run_browser_batch(workspace, args, steps).await;
     }
     let action = args
         .get("action")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("snapshot");
-
     if action == "handoff" {
         return run_handoff(workspace, args).await;
     }
-
     if action == "close" {
         shutdown_browser().await;
         return json!({ "ok": true, "closed": true }).to_string();
     }
+    run_page_action(workspace, action, args)
+        .await
+        .unwrap_or_else(|error| json!({ "ok": false, "error": error }))
+        .to_string()
+}
 
-    // Always run headless so the browser stays embedded inside Loors's Live Browser panel
-    // instead of popping open external Edge/Chrome windows on the desktop.
-    let want_headless = true;
-    let selector = args.get("selector").and_then(|v| v.as_str()).unwrap_or("");
-    let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-    let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("");
-    let script = args.get("script").and_then(|v| v.as_str()).unwrap_or("");
-    let direction = args
-        .get("direction")
-        .and_then(|v| v.as_str())
-        .unwrap_or("down");
-    let screenshot_rel = args
-        .get("screenshotPath")
-        .and_then(Value::as_str)
-        .unwrap_or(".loors/screenshot.png");
-    let screenshot_path = match super::resolve_safe_path(workspace, screenshot_rel) {
-        Ok(path) => path,
-        Err(err) => return json!({ "ok": false, "error": err }).to_string(),
+/// An action on a tab or on the page it shows.
+async fn run_page_action(workspace: &str, action: &str, args: &Value) -> Result<Value, String> {
+    let text_or = |name: &str, default: &'static str| match args.get(name).and_then(Value::as_str) {
+        Some(text) => text.to_owned(),
+        None => default.to_owned(),
     };
-    let req_url = args
-        .get("url")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty());
-
-    let state_path = match super::resolve_safe_path(workspace, ".loors/browser_state.json") {
-        Ok(path) => path,
-        Err(err) => return json!({ "ok": false, "error": err }).to_string(),
-    };
+    let screenshot_path = super::resolve_safe_path(
+        workspace,
+        &text_or("screenshotPath", ".loors/screenshot.png"),
+    )?;
+    let state_path = super::resolve_safe_path(workspace, ".loors/browser_state.json")?;
 
     let mut guard = session_mutex().lock().await;
-
+    // The browser always runs headless: it lives in the panel, not in a window of its own.
     let needs_restart = match guard.as_mut() {
         None => true,
-        Some(b) => !b.is_alive().await || b.headless != want_headless,
+        Some(b) => !b.is_alive().await || !b.headless,
     };
-
-    let restored_url = if needs_restart && req_url.is_none() {
-        fs::read_to_string(&state_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|state| state.get("lastUrl")?.as_str().map(str::to_owned))
-    } else {
-        None
-    };
-    let req_url = req_url.or(restored_url.as_deref());
-    // A file of the workspace opens directly, so the agent can check a page it built; every
-    // other address still goes through the public-web navigation rules.
-    let resolved_url = match req_url {
-        Some(raw) => match workspace_file_url(workspace, raw) {
-            Some(Ok(url)) => Some(url),
-            Some(Err(error)) => return json!({ "ok": false, "error": error }).to_string(),
-            None => {
-                if let Err(error) = validate_agent_navigation(raw).await {
-                    return json!({ "ok": false, "error": error }).to_string();
-                }
-                Some(raw.to_owned())
-            }
-        },
-        None => None,
-    };
-    let req_url = resolved_url.as_deref();
-
+    let url = requested_url(workspace, args, needs_restart.then_some(&state_path)).await?;
     if needs_restart {
         if let Some(mut old) = guard.take() {
             old.terminate().await;
@@ -288,142 +258,161 @@ pub async fn run_browser_action(workspace: &str, args: &Value) -> String {
                 let _ = fs::remove_dir_all(&old.profile_dir);
             }
         }
-
-        if req_url.is_none() {
-            return json!({
-                "ok": false,
-                "error": "Provide 'url' on the first browser_action call (for example action='goto', url='https://...')."
-            })
-            .to_string();
+        if url.is_none() {
+            return Err("Provide 'url' on the first browser_action call (for example action='goto', url='https://...').".into());
         }
-
-        let (pref_w, pref_h, pref_dpr) = get_preferred_viewport();
-        let mut browser = match start_persistent_browser(pref_w, pref_h).await {
-            Ok(b) => b,
-            Err(err) => return json!({ "ok": false, "error": err }).to_string(),
-        };
-        browser.device_scale_factor = pref_dpr;
-
+        let (width, height, scale) = get_preferred_viewport();
+        let mut browser = start_persistent_browser(width, height).await?;
+        browser.device_scale_factor = scale;
         *guard = Some(browser);
     }
-
     let session = guard
         .as_mut()
         .expect("browser session was initialised above");
-    let agent_session_key = args
+
+    let session_key = args
         .get("__session_id")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("default");
-    if let Err(err) = ensure_session_tab(session, agent_session_key, true).await {
-        return json!({ "ok": false, "error": err }).to_string();
-    }
+    ensure_session_tab(session, session_key, true).await?;
     ensure_watcher(session).await;
-
-    // Tab management never touches the page itself; `new_tab` with a url and `switch_tab` go on to
-    // navigate or to show the page they landed on.
-    let mut action = action;
-    let tab_name = args
-        .get("tab")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|t| !t.is_empty());
-    match action {
-        "tabs" => {
-            adopt_pending_popups(session, agent_session_key).await;
-            let tabs = agent_tabs(session, agent_session_key).await;
-            return json!({ "ok": true, "tabs_status": tab_summary(&tabs), "tabs": tabs })
-                .to_string();
-        }
-        "new_tab" => {
-            if let Err(err) = agent_new_tab(session, agent_session_key).await {
-                return json!({ "ok": false, "error": err }).to_string();
-            }
-            if req_url.is_some() {
-                action = "goto";
-            } else {
-                let tabs = agent_tabs(session, agent_session_key).await;
-                return json!({ "ok": true, "action_note": "Opened a blank tab and switched to it.", "tabs_status": tab_summary(&tabs), "tabs": tabs }).to_string();
-            }
-        }
-        "switch_tab" => {
-            let Some(name) = tab_name else {
-                return json!({ "ok": false, "error": "switch_tab needs 'tab' (for example \"t2\"); action \"tabs\" lists them." }).to_string();
-            };
-            if let Err(err) = agent_switch_tab(session, agent_session_key, name).await {
-                return json!({ "ok": false, "error": err }).to_string();
-            }
-            action = "snapshot";
-        }
-        "close_tab" => {
-            return match agent_close_tab(session, agent_session_key, tab_name).await {
-                Ok(label) => {
-                    let tabs = agent_tabs(session, agent_session_key).await;
-                    json!({ "ok": true, "action_note": format!("Closed tab {label}."), "tabs_status": tab_summary(&tabs), "tabs": tabs }).to_string()
-                }
-                Err(err) => json!({ "ok": false, "error": err }).to_string(),
-            };
-        }
-        _ => {}
-    }
-
-    let coordinate = |name: &str| args.get(name).and_then(Value::as_f64);
-    let mut files = Vec::new();
-    for item in args
-        .get("files")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(rel) = item.as_str() else { continue };
-        match super::resolve_safe_path(workspace, rel) {
-            Ok(path) if path.is_file() => files.push(path),
-            Ok(_) => return json!({ "ok": false, "error": format!("File not found in the workspace: {rel}") }).to_string(),
-            Err(err) => return json!({ "ok": false, "error": err }).to_string(),
-        }
-    }
-    let extras = drive::ActionExtras {
-        until_url: args
-            .get("until_url")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        timeout_ms: args.get("timeout").and_then(Value::as_u64).unwrap_or(0),
-        state: args
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or("visible")
-            .to_string(),
-        to: args
-            .get("to")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        files,
-        point: coordinate("x").zip(coordinate("y")),
-        submit: args.get("submit").and_then(Value::as_bool).unwrap_or(false),
-        amount: coordinate("amount"),
+    let action = match manage_tabs(session, session_key, action, url.is_some(), args).await? {
+        TabStep::Done(answer) => return Ok(answer),
+        TabStep::Page(action) => action,
     };
+
     let request = drive::DriveRequest {
-        session_key: agent_session_key,
+        session_key,
         action,
-        url: req_url,
-        selector,
-        text,
-        key,
-        script,
-        direction,
-        extras,
+        url: url.as_deref(),
+        selector: &text_or("selector", ""),
+        text: &text_or("text", ""),
+        key: &text_or("key", ""),
+        script: &text_or("script", ""),
+        direction: &text_or("direction", "down"),
+        extras: action_extras(workspace, args)?,
         args,
         screenshot_path: &screenshot_path,
         state_path: &state_path,
     };
-    let res = drive_cdp_action(session, &request).await;
+    drive_cdp_action(session, &request).await
+}
 
-    match res {
-        Ok(val) => val.to_string(),
-        Err(err) => json!({ "ok": false, "error": err }).to_string(),
+/// The address to open, if any. A browser that has to start again goes back to the last page,
+/// which `state_path` remembers.
+async fn requested_url(
+    workspace: &str,
+    args: &Value,
+    state_path: Option<&PathBuf>,
+) -> Result<Option<String>, String> {
+    let asked = args
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let last_page = || {
+        let raw = fs::read_to_string(state_path?).ok()?;
+        let state: Value = serde_json::from_str(&raw).ok()?;
+        state.get("lastUrl")?.as_str().map(str::to_owned)
+    };
+    let Some(url) = asked.or_else(last_page) else {
+        return Ok(None);
+    };
+    // A file of the workspace opens directly, so the agent can check a page it built; every other
+    // address goes through the rules for navigating the public web.
+    match workspace_file_url(workspace, &url) {
+        Some(file_url) => file_url.map(Some),
+        None => {
+            validate_agent_navigation(&url).await?;
+            Ok(Some(url))
+        }
     }
+}
+
+/// What is left to do after looking at the tabs.
+enum TabStep<'a> {
+    Done(Value),
+    /// Go on with this action on the page of the current tab.
+    Page(&'a str),
+}
+
+/// The actions on tabs. They never touch the page itself; `new_tab` with an address and
+/// `switch_tab` go on to navigate, or to show the page they landed on.
+async fn manage_tabs<'a>(
+    session: &mut PersistentBrowser,
+    session_key: &str,
+    action: &'a str,
+    has_url: bool,
+    args: &Value,
+) -> Result<TabStep<'a>, String> {
+    let name = args
+        .get("tab")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let note = match action {
+        "tabs" => {
+            adopt_pending_popups(session, session_key).await;
+            None
+        }
+        "new_tab" => {
+            agent_new_tab(session, session_key).await?;
+            if has_url {
+                return Ok(TabStep::Page("goto"));
+            }
+            Some("Opened a blank tab and switched to it.".to_owned())
+        }
+        "switch_tab" => {
+            let name = name.ok_or(
+                "switch_tab needs 'tab' (for example \"t2\"); action \"tabs\" lists them.",
+            )?;
+            agent_switch_tab(session, session_key, name).await?;
+            return Ok(TabStep::Page("snapshot"));
+        }
+        "close_tab" => {
+            let label = agent_close_tab(session, session_key, name).await?;
+            Some(format!("Closed tab {label}."))
+        }
+        _ => return Ok(TabStep::Page(action)),
+    };
+    let tabs = agent_tabs(session, session_key).await;
+    let mut answer = json!({ "ok": true, "tabs_status": tab_summary(&tabs), "tabs": tabs });
+    if let Some(note) = note {
+        answer["action_note"] = note.into();
+    }
+    Ok(TabStep::Done(answer))
+}
+
+/// The parameters only some actions use, with the files to upload checked.
+fn action_extras(workspace: &str, args: &Value) -> Result<drive::ActionExtras, String> {
+    let text = |name: &str, default: &str| {
+        args.get(name)
+            .and_then(Value::as_str)
+            .unwrap_or(default)
+            .to_string()
+    };
+    let coordinate = |name: &str| args.get(name).and_then(Value::as_f64);
+    let mut files = Vec::new();
+    let asked = args.get("files").and_then(Value::as_array);
+    for rel in asked.into_iter().flatten().filter_map(Value::as_str) {
+        let path = super::resolve_safe_path(workspace, rel)?;
+        if !path.is_file() {
+            return Err(format!("File not found in the workspace: {rel}"));
+        }
+        files.push(path);
+    }
+    Ok(drive::ActionExtras {
+        until_url: text("until_url", ""),
+        timeout_ms: args.get("timeout").and_then(Value::as_u64).unwrap_or(0),
+        state: text("state", "visible"),
+        to: text("to", ""),
+        files,
+        point: coordinate("x").zip(coordinate("y")),
+        submit: args.get("submit").and_then(Value::as_bool).unwrap_or(false),
+        amount: coordinate("amount"),
+    })
 }
 
 async fn wait_for_page_target_checked(

@@ -1,5 +1,6 @@
 /** State of the Workflow Designer's conversation: messages, queue, attachments and proposals. */
 
+import { useCloseOnOutsideClick } from "../../lib/useCloseOnOutsideClick";
 import { isAuxiliaryModel, NODE_BLUEPRINTS, startingConfig, type LoorsNodeKind, type ReasoningEffort } from "../../types/graph";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "../../lib/bridge";
@@ -214,23 +215,7 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     firstCloudModel ||
     "";
 
-  useEffect(() => {
-    if (!modelMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
-        setModelMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setModelMenuOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [modelMenuOpen]);
+  useCloseOnOutsideClick(modelMenuOpen, modelMenuRef, setModelMenuOpen, "close");
 
   useEffect(() => {
     if (!open || !architectSeedPrompt) return;

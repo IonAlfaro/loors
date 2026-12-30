@@ -38,7 +38,8 @@ where
             &self.llm_messages,
             &session.messages,
             tool_bytes,
-            self.tightened_budget
+            self.so_far
+                .tightened_budget
                 .unwrap_or(self.effective_compact_budget),
             self.bounded_context,
             &ephemeral_state,
@@ -88,7 +89,7 @@ where
                     {
                         if tokens < measured {
                             request_messages = candidate;
-                            self.tightened_budget = Some(threshold);
+                            self.so_far.tightened_budget = Some(threshold);
                             measured_tokens = Some(tokens);
                         }
                     }
@@ -103,7 +104,7 @@ where
         let prompt_tokens = measured_tokens
             .map(|n| n as usize)
             .unwrap_or_else(|| chat_prompt_tokens(&request_messages, tool_bytes));
-        self.used_chars = request_messages
+        self.so_far.used_chars = request_messages
             .iter()
             .filter_map(|message| message.content.as_ref())
             .map(String::len)
@@ -241,26 +242,26 @@ where
             top_p: Some(self.profile.top_p),
             max_tokens: output_limit(
                 self.profile.max_tokens,
-                self.degenerate_retries,
+                self.so_far.degenerate_retries,
                 self.context_size,
                 prompt_tokens,
             ),
             min_p: Some(self.profile.min_p),
-            repeat_penalty: Some(if self.degenerate_retries > 0 {
-                self.profile.repeat_penalty.max(1.1) + 0.05 * self.degenerate_retries as f32
+            repeat_penalty: Some(if self.so_far.degenerate_retries > 0 {
+                self.profile.repeat_penalty.max(1.1) + 0.05 * self.so_far.degenerate_retries as f32
             } else {
                 self.profile.repeat_penalty
             }),
             seed: Some(if self.profile.seed >= 0 {
                 self.profile
                     .seed
-                    .wrapping_add(self.degenerate_retries as i64)
+                    .wrapping_add(self.so_far.degenerate_retries as i64)
             } else {
                 self.profile.seed
             }),
             reasoning_effort: step_down_reasoning(
                 session.reasoning_effort.as_deref(),
-                self.degenerate_retries,
+                self.so_far.degenerate_retries,
             ),
         }
     }
@@ -282,12 +283,13 @@ where
                 .is_some_and(|name| self.tool_catalog.reveal_rejected_tool(request_tools, name));
             if step < self.max_steps
                 && (loaded
-                    || self.rejected_tool_recoveries < self.state.budget.recovery_attempts.max(2))
+                    || self.so_far.rejected_tool_recoveries
+                        < self.state.budget.recovery_attempts.max(2))
                 && self.state.inference_count.load(Ordering::SeqCst)
                     < self.state.budget.total_inferences
             {
                 if !loaded {
-                    self.rejected_tool_recoveries += 1;
+                    self.so_far.rejected_tool_recoveries += 1;
                 }
                 let correction = if loaded {
                     "A tool call was rejected because its definition had not been loaded. The tool is now available in the next request. Reissue it using the provided schema if still needed. No tool from the rejected response was executed."
@@ -306,13 +308,13 @@ where
         }
         if matches!(err, ModelError::InvalidToolArguments(_))
             && step < self.max_steps
-            && self.rejected_tool_recoveries < self.state.budget.recovery_attempts.max(2)
+            && self.so_far.rejected_tool_recoveries < self.state.budget.recovery_attempts.max(2)
             && self.state.inference_count.load(Ordering::SeqCst)
                 < self.state.budget.total_inferences
         {
             // A call that breaks its own schema is the model's to correct, like any failed
             // tool call; nothing from that response ran.
-            self.rejected_tool_recoveries += 1;
+            self.so_far.rejected_tool_recoveries += 1;
             self.push_chat_text(
                 "user",
                 format!("{err}. No tool from that response was executed. Send the call again with arguments that follow the tool's schema."),
@@ -324,11 +326,11 @@ where
         if err.is_transient()
             && !self.cancel.load(Ordering::SeqCst)
             && step < self.max_steps
-            && self.transient_retries < MAX_TRANSIENT_RETRIES
+            && self.so_far.transient_retries < MAX_TRANSIENT_RETRIES
             && self.state.inference_count.load(Ordering::SeqCst)
                 < self.state.budget.total_inferences
         {
-            self.transient_retries += 1;
+            self.so_far.transient_retries += 1;
             if let Some(last) = session.messages.last_mut() {
                 let gap = if last.content.is_empty() { "" } else { "\n\n" };
                 let note = format!("{gap}[Connection to the model lost; repeating this step]");

@@ -8,10 +8,12 @@ import { type AgentChatMessage, type AgentSession } from "../../../types/graph";
 import { makeSessionId, summarizeSession } from "../agentHelpers";
 import { BG_NOTICE_MARKER, MAX_BG_WAKE_UPS, useBackgroundTasks } from "../backgroundTasks";
 import type { AgentWorkspaceCore } from "./workspaceCore";
+import type { AgentWorkspaceFiles } from "./workspaceFiles";
+import type { AgentWorkspaceModels } from "./workspaceModels";
 import type { AgentWorkspaceSessions } from "./workspaceSessions";
 import { tr } from "../../../translations/translate.ts";
 
-export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspaceSessions) {
+export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspaceModels & AgentWorkspaceSessions & AgentWorkspaceFiles) {
   const {
     locale,
     selectedBackend,

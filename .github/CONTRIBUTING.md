@@ -48,13 +48,14 @@ Read [docs/architecture.md](../docs/architecture.md) first: it maps the backend 
 **A new node kind**
 1. Declare its ports and resume policy in `src/types/workflow-contract.json`; the UI, CLI validation, executor and resume policy all read it.
 2. Add its display blueprint in `src/types/graph/blueprints.ts` and an Inspector section in `src/components/inspector/sections/`.
-3. Add its arm to `run_node_live` in `src-tauri/src/engine/executor.rs`, with the logic in its own file (see `engine/executor/nodes/` or the `*_node.rs` files). Return `NodeStepOutcome::Continue(port)` or `Finish(outcome, summary)`.
+3. Add its row to the table in `src-tauri/src/engine/types/node_kind.rs` (does it reach outside the run, may it run isolated, which variable holds its output) and its arm to `run_node_live` in `src-tauri/src/engine/executor.rs`, with the logic in its own file (see `engine/executor/nodes/` or the `*_node.rs` files). Return `NodeStepOutcome::Continue(port)` or `Finish(outcome, summary)`.
 4. Write the UI strings in English in the code and add their Spanish to `src/translations/es/` (the name and guide of the node go in `src/i18n.ts`), and document the node in `docs/manual/05-node-reference.md`; the Workflow Designer reads that chapter.
 5. Cover it with an engine test that runs a small graph (see `engine/executor/ingest_node.rs` for an example).
 
 **A new agent tool**
-1. Define it in `tools/catalog.rs` (`agent_chat/tool_catalog.rs` decides whether the model always sees it) and give it a handler under `src-tauri/src/tools/` (and `tools/dispatch.rs` if it needs routing).
-2. Decide whether it needs a permission prompt or a safety review (`agent_chat/tool_call.rs`, `tool_safety.rs`). Tools that touch the network or the shell go through the existing guards; do not bypass them.
+1. Add its row to `src-tauri/src/tool_rules.rs`: what it does, when it asks for permission, who is offered it and whether the model sees it from the first step.
+2. Define it in `tools/catalog.rs` and give it a handler under `src-tauri/src/tools/` (and `tools/dispatch.rs` if it needs routing).
+3. A tool that is `Reviewed` also needs its case in the safety review (`agent_chat/tool_safety.rs`), and one that asks every time goes in `ALWAYS_ASK_TOOLS` (`src/components/agent/agentHelpers.ts`); a test compares the two lists. Tools that touch the network or the shell go through the existing guards; do not bypass them.
 
 **A new command for the UI**
 Register it for the desktop in `src-tauri/src/desktop.rs` and for the server in the file of its topic under `src-tauri/src/headless/rpc_commands/`, and decide which roles may call it in `headless/rpc.rs`; the UI calls it through `invoke` in `src/lib/bridge.ts`, which reaches both.

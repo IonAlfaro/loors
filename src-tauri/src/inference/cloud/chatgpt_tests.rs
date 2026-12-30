@@ -86,7 +86,10 @@ fn the_callback_is_read_only_for_this_attempt() {
         "s1",
     )
     .unwrap_err();
-    assert!(denied.contains("cancelled"), "{denied}");
+    assert!(
+        matches!(&denied, CallbackError::Refused(why) if why.contains("cancelled")),
+        "{denied:?}"
+    );
     assert!(parse_callback("GET /auth/callback?state=s1 HTTP/1.1", "s1").is_err());
 }
 
@@ -386,7 +389,7 @@ fn earliest_refresh_at_is_read_as_seconds() {
 #[test]
 fn a_callback_for_another_attempt_is_told_apart() {
     let err = parse_callback("GET /auth/callback?code=x&state=old HTTP/1.1", "new").unwrap_err();
-    assert_eq!(err, STRAY_CALLBACK);
+    assert_eq!(err, CallbackError::Stray);
 }
 
 #[test]

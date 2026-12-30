@@ -335,6 +335,44 @@ pub(super) async fn the_provider_saying_wait_keeps_the_authorization_pending() {
     .await;
 }
 
+#[tokio::test]
+pub(super) async fn only_a_void_refresh_token_is_forgotten() {
+    let script: Script = Arc::new(|path, _, n| match (path, n) {
+        ("/device", _) => (
+            200,
+            json!({"device_code": "d", "user_code": "U", "verification_uri": "https://example.com/d"}),
+        ),
+        // Each token lives 1 s, inside the refresh margin: every call renews it.
+        ("/token", 1) => (
+            200,
+            json!({"access_token": "access-1", "expires_in": 1, "refresh_token": "refresh-1"}),
+        ),
+        ("/token", 2) => (503, json!({})),
+        ("/token", 3) => (200, json!({"access_token": "access-2", "expires_in": 1})),
+        _ => (400, json!({"error": "invalid_grant"})),
+    });
+    let (base, _, _) = token_server(script).await;
+    with_connection(connection(&base, "device_code"), || async {
+        let url = Url::parse("https://api.example.com/").unwrap();
+        authorize_start("test-conn").await.unwrap();
+        authorize_poll("test-conn").await.unwrap();
+
+        let down = authorization_for("test-conn", &url).await.unwrap_err();
+        assert!(down.contains("could not renew"), "{down}");
+        assert!(
+            authorization_for("test-conn", &url).await.is_ok(),
+            "the service is back and the permission is still there"
+        );
+        let revoked = authorization_for("test-conn", &url).await.unwrap_err();
+        assert!(revoked.contains("authorized again"), "{revoked}");
+        assert_eq!(
+            list_status().await.unwrap()[0].status,
+            "needs_authorization"
+        );
+    })
+    .await;
+}
+
 /// An API that accepts only the second token and records every Authorization header.
 pub(super) async fn api_server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

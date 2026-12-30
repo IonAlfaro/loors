@@ -5,12 +5,16 @@ import { invoke } from "../../../lib/bridge";
 import { type AgentChatMessage, type AgentSession, type PendingAgentQuestion } from "../../../types/graph";
 import { normWs, summarizeSession } from "../agentHelpers";
 import { useAgentContextMeter } from "../useAgentContextMeter";
+import { useCloseOnOutsideClick } from "../../../lib/useCloseOnOutsideClick";
 import type { AgentWorkspaceCore } from "./workspaceCore";
+import type { AgentWorkspaceFiles } from "./workspaceFiles";
+import type { AgentWorkspaceModels } from "./workspaceModels";
 import type { AgentWorkspaceSessions } from "./workspaceSessions";
+import type { AgentWorkspaceSetup } from "./workspaceSetup";
 import type { AgentWorkspaceTurns } from "./workspaceTurns";
 import { tr } from "../../../translations/translate.ts";
 
-export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceSessions & AgentWorkspaceTurns) {
+export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceModels & AgentWorkspaceSetup & AgentWorkspaceSessions & AgentWorkspaceFiles & AgentWorkspaceTurns) {
   const {
     locale,
     t,
@@ -206,16 +210,7 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     persistSession,
     locale,
   });
-  useEffect(() => {
-    if (!wsMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (wsMenuRef.current && !wsMenuRef.current.contains(e.target as Node)) {
-        setWsMenuOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [wsMenuOpen, setWsMenuOpen, wsMenuRef]);
+  useCloseOnOutsideClick(wsMenuOpen, wsMenuRef, setWsMenuOpen);
 
   useEffect(() => {
     if (!workModeMenuOpen) return;
@@ -236,23 +231,7 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     };
   }, [workModeMenuOpen, setWorkModeMenuOpen, workModeButtonRef, workModeMenuRef]);
 
-  useEffect(() => {
-    if (!permMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (permMenuRef.current && !permMenuRef.current.contains(e.target as Node)) {
-        setPermMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPermMenuOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [permMenuOpen, permMenuRef, setPermMenuOpen]);
+  useCloseOnOutsideClick(permMenuOpen, permMenuRef, setPermMenuOpen, "close");
 
   const projectLabels = useMemo(() => {
     const parts = projects.map((path) => path.split(/[\\/]/).filter(Boolean));
@@ -310,7 +289,6 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
   return {
     handlePermission,
     answerQuestion,
-    handleUndoToolCall,
     undoEdits,
     fileOpener,
     handleOpenRightTab,
@@ -344,9 +322,7 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     activeWsShort,
     sidebarSessions,
     orphanSessions,
-    retryUserMessageRef,
     retryUserMessage,
-    assistantActions,
     assistantCopy,
     assistantUndo,
     assistantToggleThinking,

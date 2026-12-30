@@ -6,7 +6,7 @@ use super::cdp::{ensure_actor, validate_cdp_endpoint, CdpActor, PersistentBrowse
 use super::events::{BrowserInteractRequest, BrowserInteractResponse};
 use super::launch::{normalize_browser_url, start_persistent_browser};
 use super::tabs::{ensure_session_tab, ensure_watcher, list_cdp_tabs, list_cdp_tabs_for_session};
-use super::{handoff, http_client, session_mutex, set_preferred_viewport};
+use super::{handoff, http_client, request_new_tab, session_mutex, set_preferred_viewport};
 use serde_json::{json, Value};
 use std::fs;
 use std::time::Duration;
@@ -272,18 +272,13 @@ async fn open_new_tab(
     session_key: &str,
     req: &BrowserInteractRequest,
 ) -> Result<(), String> {
-    let client = http_client();
     let target_url = req
         .url
         .as_deref()
         .map(normalize_browser_url)
         .unwrap_or_else(|| "about:blank".to_string());
-    let endpoint = format!("http://127.0.0.1:{}/json/new?{}", session.port, target_url);
-    let resp = client
-        .put(&endpoint)
-        .send()
+    let resp = request_new_tab(session.port, &target_url)
         .await
-        .or(client.get(&endpoint).send().await)
         .map_err(|e| format!("Failed to create tab: {e}"))?;
     if let Ok(tab_val) = resp.json::<Value>().await {
         if let (Some(id), Some(ws)) = (

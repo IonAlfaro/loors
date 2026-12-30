@@ -23,11 +23,11 @@ where
         &mut self,
         session: &mut AgentSession,
     ) -> Result<Option<()>, String> {
-        if self.stagnant {
+        if self.so_far.stagnant {
             if self.work_mode == AgentWorkMode::Agent
-                && self.replans < self.state.budget.recovery_attempts
+                && self.so_far.replans < self.state.budget.recovery_attempts
             {
-                self.replans += 1;
+                self.so_far.replans += 1;
                 (self.emit)(AgentChatEvent::HarnessProgress {
                     session_id: session.id.clone(),
                     phase: "recovering".into(),
@@ -35,14 +35,14 @@ where
                     inferences: self.state.inference_count.load(Ordering::SeqCst),
                     inference_limit: self.state.budget.total_inferences,
                 });
-                self.stagnant = false;
-                self.observed_results.clear();
-                self.last_call_sig.clear();
-                self.repeat_count = 0;
+                self.so_far.stagnant = false;
+                self.so_far.observed_results.clear();
+                self.so_far.last_call_sig.clear();
+                self.so_far.repeat_count = 0;
                 self.llm_messages.push(ChatMessage {
                         role: "user".into(),
                         content: Some(format!(
-                            "Loors detected repeated identical tool results. Recovery attempt {replans}/{}. Diagnose the blocker, inspect relevant evidence, and choose a materially different strategy. Keep the original objective and the work already done. Do not repeat the same failed operation without new evidence. If blocked, report failure.", self.state.budget.recovery_attempts, replans = self.replans
+                            "Loors detected repeated identical tool results. Recovery attempt {replans}/{}. Diagnose the blocker, inspect relevant evidence, and choose a materially different strategy. Keep the original objective and the work already done. Do not repeat the same failed operation without new evidence. If blocked, report failure.", self.state.budget.recovery_attempts, replans = self.so_far.replans
                         )),
                         tool_calls: None,
                         tool_call_id: None,
@@ -80,24 +80,24 @@ where
             .map(|c| format!("{}:{}", c.function.name, c.function.arguments))
             .collect::<Vec<_>>()
             .join("|");
-        if sig == self.last_call_sig {
-            self.repeat_count += 1;
+        if sig == self.so_far.last_call_sig {
+            self.so_far.repeat_count += 1;
         } else {
-            self.last_call_sig = sig;
-            self.repeat_count = 1;
+            self.so_far.last_call_sig = sig;
+            self.so_far.repeat_count = 1;
         }
     }
 
     /// What follows a round of tool calls: stop for a pending review or a presented plan, show
     /// the model the screenshots and warn it about repeating itself. `true` ends the turn.
     pub(super) fn settle_after_tools(&mut self, attach_shots: Vec<String>) -> bool {
-        if self.isolated_review_pending {
+        if self.so_far.isolated_review_pending {
             self.execution.finish(TurnOutcome::Incomplete);
             self.final_summary = "Isolated changes are waiting for user review. No proposed changes have been applied. Apply or reject them in the review panel before continuing.".into();
             return true;
         }
 
-        if self.plan_presented {
+        if self.so_far.plan_presented {
             // Plan mode ends once the plan is in front of the user.
             self.execution.finish(TurnOutcome::Completed);
             self.final_summary.clear();
@@ -113,7 +113,7 @@ where
             });
         }
 
-        if self.repeat_count >= 3 {
+        if self.so_far.repeat_count >= 3 {
             self.llm_messages.push(ChatMessage {
                 role: "user".to_string(),
                 content: Some(
@@ -124,7 +124,7 @@ where
                 tool_call_id: None,
                 image_paths: Vec::new(),
             });
-            self.repeat_count = 0;
+            self.so_far.repeat_count = 0;
         }
         false
     }
@@ -205,7 +205,7 @@ where
                     "iterationLimit": self.state.budget.iterations,
                     "inferences": self.state.inference_count.load(Ordering::SeqCst),
                     "inferenceLimit": self.state.budget.total_inferences,
-                    "recoveries": self.replans,
+                    "recoveries": self.so_far.replans,
                     "recoveryLimit": self.state.budget.recovery_attempts,
                 }),
             );
@@ -225,7 +225,7 @@ where
         (self.emit)(AgentChatEvent::TurnFinished {
             session_id: session.id.clone(),
             status: self.execution.outcome().as_str().to_string(),
-            context_used_chars: self.used_chars,
+            context_used_chars: self.so_far.used_chars,
             context_max_tokens: self.context_size,
             summary: self.final_summary,
         });
@@ -270,7 +270,7 @@ where
         let out_of_inferences =
             self.state.inference_count.load(Ordering::SeqCst) >= self.state.budget.total_inferences;
         if step > 1 && (step == self.max_steps || out_of_inferences) {
-            self.wrapping_up = true;
+            self.so_far.wrapping_up = true;
             if out_of_inferences {
                 self.final_summary = self.inferences_exhausted();
             }
@@ -322,7 +322,7 @@ where
             resp.tool_calls.clone()
         };
         if !output_truncated && !resp.content.trim().is_empty() || !tool_calls.is_empty() {
-            self.degenerate_retries = 0;
+            self.so_far.degenerate_retries = 0;
         }
         if !output_truncated && tool_calls.is_empty() && resp.content.contains("<tool_call>") {
             tool_calls = parse_inline_tool_calls(&resp.content);
@@ -399,7 +399,7 @@ where
             }
         }
 
-        self.prefetched.clear();
+        self.so_far.prefetched.clear();
         if self.settle_after_tools(attach_shots) {
             return Ok(StepFlow::Break);
         }
@@ -429,7 +429,7 @@ where
         {
             return;
         }
-        self.prefetched = read_together(
+        self.so_far.prefetched = read_together(
             &session.workspace,
             tool_calls,
             &self.rag_index,

@@ -1,6 +1,7 @@
 //! The `database` node and error edges.
 
 use crate::engine::types::GraphEdge;
+use crate::engine::types::NodeStatusKind;
 use serde_json::Value;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

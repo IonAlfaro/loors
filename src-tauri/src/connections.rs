@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const REFRESH_MARGIN_SECS: u64 = 60;
@@ -397,13 +397,13 @@ struct Slot {
     state: tokio::sync::Mutex<TokenState>,
 }
 
-static SLOTS: Mutex<Option<HashMap<String, Arc<Slot>>>> = Mutex::new(None);
-static PENDING_DEVICE: Mutex<Option<HashMap<String, PendingDevice>>> = Mutex::new(None);
+static SLOTS: LazyLock<Mutex<HashMap<String, Arc<Slot>>>> = LazyLock::new(Default::default);
+static PENDING_DEVICE: LazyLock<Mutex<HashMap<String, PendingDevice>>> =
+    LazyLock::new(Default::default);
 
 fn slot(id: &str) -> Arc<Slot> {
-    let mut guard = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
-    guard
-        .get_or_insert_with(HashMap::new)
+    let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    slots
         .entry(id.to_string())
         .or_insert_with(|| {
             Arc::new(Slot {
@@ -414,15 +414,11 @@ fn slot(id: &str) -> Arc<Slot> {
 }
 
 fn forget(id: &str) {
-    if let Ok(mut guard) = SLOTS.lock() {
-        if let Some(map) = guard.as_mut() {
-            map.remove(id);
-        }
+    if let Ok(mut slots) = SLOTS.lock() {
+        slots.remove(id);
     }
-    if let Ok(mut guard) = PENDING_DEVICE.lock() {
-        if let Some(map) = guard.as_mut() {
-            map.remove(id);
-        }
+    if let Ok(mut pending) = PENDING_DEVICE.lock() {
+        pending.remove(id);
     }
 }
 
@@ -454,27 +450,58 @@ async fn post_form(
         .map_err(|e| format!("{what} unreachable: {e}"))
 }
 
+/// Why a token endpoint gave no token.
+#[derive(Debug)]
+struct TokenError {
+    /// The OAuth code of the answer (`invalid_grant`); `None` when there was no answer at all.
+    code: Option<String>,
+    message: String,
+}
+
+impl TokenError {
+    fn is(&self, code: &str) -> bool {
+        self.code.as_deref() == Some(code)
+    }
+
+    /// The refresh token was revoked or has expired: only a new authorization helps.
+    fn refresh_token_is_void(&self) -> bool {
+        self.is("invalid_grant") || self.is("bad_refresh_token")
+    }
+}
+
+impl std::fmt::Display for TokenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 /// Posts a form to a token endpoint and returns the JSON answer. Errors never echo the form.
-async fn token_request(url: &str, form: &[(&str, String)]) -> Result<Value, String> {
-    let response = post_form("Token endpoint", url, form).await?;
+async fn token_request(url: &str, form: &[(&str, String)]) -> Result<Value, TokenError> {
+    let response = post_form("Token endpoint", url, form)
+        .await
+        .map_err(|message| TokenError {
+            code: None,
+            message,
+        })?;
     let status = response.status();
     let body: Value = response.json().await.unwrap_or(Value::Null);
     if status.is_success() && body.get("access_token").is_some() {
         return Ok(body);
     }
-    let error = body
-        .get("error")
-        .and_then(Value::as_str)
-        .unwrap_or("request failed");
+    let code = body.get("error").and_then(Value::as_str);
     let detail = body
         .get("error_description")
         .and_then(Value::as_str)
         .unwrap_or("");
-    Err(format!(
-        "{error}{}{}",
-        if detail.is_empty() { "" } else { ": " },
-        detail.lines().next().unwrap_or("")
-    ))
+    Err(TokenError {
+        code: code.map(str::to_owned),
+        message: format!(
+            "{}{}{}",
+            code.unwrap_or("request failed"),
+            if detail.is_empty() { "" } else { ": " },
+            detail.lines().next().unwrap_or("")
+        ),
+    })
 }
 
 fn apply_token(state: &mut TokenState, id: &str, body: &Value) {
@@ -529,9 +556,15 @@ async fn obtain(connection: &Connection, state: &mut TokenState) -> Result<(), S
                 apply_token(state, &connection.id, &body);
                 return Ok(());
             }
+            Err(err) if is_person_grant(&connection.grant) && !err.refresh_token_is_void() => {
+                return Err(format!(
+                    "Connection '{}' could not renew its access: {err}",
+                    connection.id
+                ));
+            }
             Err(err) if is_person_grant(&connection.grant) => {
-                // The refresh token was revoked or expired: only a new authorization helps.
                 state.refresh_token = None;
+                state.access_token.clear();
                 if let Err(e) = crate::secrets::store::discard(&connection.id) {
                     log::warn!("{e}");
                 }
@@ -701,7 +734,7 @@ pub async fn authorize_start(id: &str) -> Result<DeviceAuthorization, String> {
     let mut guard = PENDING_DEVICE
         .lock()
         .map_err(|_| "pending lock unavailable")?;
-    guard.get_or_insert_with(HashMap::new).insert(
+    guard.insert(
         id.to_string(),
         PendingDevice {
             device_code,
@@ -735,8 +768,7 @@ pub async fn authorize_poll(id: &str) -> Result<DevicePoll, String> {
             .lock()
             .map_err(|_| "pending lock unavailable")?;
         let pending = guard
-            .as_ref()
-            .and_then(|m| m.get(id))
+            .get(id)
             .ok_or("No authorization in progress: start one first")?;
         if pending.expires_at <= now_secs() {
             return Err("The code expired: start the authorization again".into());
@@ -752,19 +784,15 @@ pub async fn authorize_poll(id: &str) -> Result<DevicePoll, String> {
             let mut state = slot.state.lock().await;
             state.restored = true;
             apply_token(&mut state, id, &body);
-            if let Ok(mut guard) = PENDING_DEVICE.lock() {
-                if let Some(map) = guard.as_mut() {
-                    map.remove(id);
-                }
+            if let Ok(mut pending) = PENDING_DEVICE.lock() {
+                pending.remove(id);
             }
             Ok(DevicePoll::Authorized)
         }
-        Err(err) if err.starts_with("authorization_pending") => {
-            Ok(DevicePoll::Pending { interval })
-        }
-        Err(err) if err.starts_with("slow_down") => {
+        Err(err) if err.is("authorization_pending") => Ok(DevicePoll::Pending { interval }),
+        Err(err) if err.is("slow_down") => {
             if let Ok(mut guard) = PENDING_DEVICE.lock() {
-                if let Some(pending) = guard.as_mut().and_then(|m| m.get_mut(id)) {
+                if let Some(pending) = guard.get_mut(id) {
                     pending.interval = (pending.interval + 5).min(60);
                 }
             }

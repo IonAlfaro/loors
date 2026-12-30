@@ -1,6 +1,3 @@
-import {  } from "lucide-react";
-
-
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
 

@@ -26,38 +26,53 @@ where
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) command_verification: TurnCommandVerification,
     pub(super) context_size: u32,
-    pub(super) degenerate_retries: u32,
     pub(super) desktop_broker: bool,
     pub(super) dir: PathBuf,
     pub(super) effective_compact_budget: u32,
     pub(super) emit: F,
     pub(super) execution: ExecutionState,
-    pub(super) failed_commands: HashSet<(Option<String>, String)>,
-    pub(super) streamed_downloads: HashMap<String, u32>,
     pub(super) final_summary: String,
     pub(super) has_mmproj: bool,
     pub(super) has_workspace: bool,
     pub(super) is_cloud: bool,
-    pub(super) isolated_command_selected: bool,
-    pub(super) isolated_review_pending: bool,
-    pub(super) last_call_sig: String,
     pub(super) llama: &'a LlamaCppManager,
     pub(super) llm_messages: Vec<ChatMessage>,
     pub(super) max_steps: usize,
     pub(super) mcp_sessions: Vec<McpSession>,
     pub(super) mcp_tool_routes: HashMap<String, (usize, String)>,
-    pub(super) observed_results: HashMap<u64, usize>,
     pub(super) original_request_id: Option<String>,
     // Only the Windows isolated-command path reads it.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(super) owner_state: &'a AgentChatState,
-    /// Plan mode presented its plan: the turn ends after this round.
-    pub(super) plan_presented: bool,
     pub(super) port: Option<u16>,
-    /// Results of this round's reads, run together before the calls are taken one by one.
-    pub(super) prefetched: HashMap<String, (String, AgentToolCallRecord)>,
     pub(super) profile: crate::inference::ModelTuningProfile,
     pub(super) rag_index: Option<KnowledgeIndex>,
+    pub(super) state: &'a AgentTurnState,
+    pub(super) strict_isolation: bool,
+    pub(super) tool_catalog: tool_catalog::ToolCatalog,
+    pub(super) trimmed_prompt: String,
+    pub(super) work_mode: AgentWorkMode,
+    pub(super) so_far: TurnProgress,
+}
+
+/// What has happened in a turn up to now. It starts empty.
+#[derive(Default)]
+pub(super) struct TurnProgress {
+    /// Answers that ran out of tokens with no output (a reasoning loop), tried again with less
+    /// reasoning and a firmer repeat penalty.
+    pub(super) degenerate_retries: u32,
+    pub(super) failed_commands: HashSet<(Option<String>, String)>,
+    pub(super) streamed_downloads: HashMap<String, u32>,
+    /// The turn has run something isolated, so it never falls back to host tools. Only Windows
+    /// sets this one and the next.
+    pub(super) isolated_command_selected: bool,
+    pub(super) isolated_review_pending: bool,
+    pub(super) last_call_sig: String,
+    pub(super) observed_results: HashMap<u64, usize>,
+    /// Plan mode presented its plan: the turn ends after this round.
+    pub(super) plan_presented: bool,
+    /// Results of this round's reads, run together before the calls are taken one by one.
+    pub(super) prefetched: HashMap<String, (String, AgentToolCallRecord)>,
     pub(super) rejected_commands: RejectedCommands,
     pub(super) rejected_tool_recoveries: usize,
     pub(super) repeat_count: u32,
@@ -66,16 +81,11 @@ where
     pub(super) transient_retries: u32,
     pub(super) retried_tool_summary: bool,
     pub(super) stagnant: bool,
-    pub(super) state: &'a AgentTurnState,
-    pub(super) strict_isolation: bool,
-    pub(super) tool_catalog: tool_catalog::ToolCatalog,
-    pub(super) trimmed_prompt: String,
     /// A file was changed and nothing has run successfully since.
     pub(super) unchecked_edits: bool,
     pub(super) used_chars: usize,
     /// The model was reminded once to run what it changed.
     pub(super) verify_reminded: bool,
-    pub(super) work_mode: AgentWorkMode,
     /// The model was told that this is its last round.
     pub(super) wrapping_up: bool,
     /// A stricter threshold than the budget, once the tokenizer counted more than was estimated.

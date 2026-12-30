@@ -13,11 +13,6 @@ mod workspace;
 pub use self::manager::*;
 pub use self::run_state::*;
 pub use self::workspace::*;
-use helpers::{forget_node_output, record_node_output};
-use run_steps::{
-    finish_run, keep_branch_snapshot, open_live_queue, open_run_checkpoint, pick_start_node,
-    resumed_run_start, run_limit_reached, within_run_deadline,
-};
 
 mod nodes;
 use nodes::{
@@ -30,13 +25,13 @@ use nodes::{
 };
 
 use crate::engine::types::{
-    EngineEvent, ExecutionContext, GraphNode, LogStreamKind, NodeKind, NodeStatusKind,
-    RunCheckpoint, RunOutcomeKind, WorkflowGraph,
+    EngineEvent, ExecutionContext, GraphNode, LogStreamKind, NodeKind, RunCheckpoint,
+    RunOutcomeKind, WorkflowGraph,
 };
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::llama_cpp::LlamaCppManager;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 const MAX_SAFETY_STEPS: u32 = 50_000;
@@ -47,20 +42,15 @@ mod parsing;
 pub(crate) use self::parsing::parse_json_output;
 #[cfg(test)]
 use self::parsing::{parse_judge_json, parse_judge_verdict, sanitize_route_id};
-mod run_log;
-use self::run_log::write_checkpoint;
 mod graph_helpers;
 mod node_config;
-use self::graph_helpers::{find_next_node, validate_graph_connections};
+mod run_log;
+mod run_loop;
 pub(crate) use self::graph_helpers::{missing_required_settings, validate_workflow_graph};
 mod isolated_policy;
 use self::isolated_policy::isolated_workflow_node_policy;
 mod graph_run;
-use graph_run::{
-    artifact_collection_plan, failure_preview, initial_context, new_run_budget,
-    node_output_preview, remember_prompt, reroute_failure, run_research_store,
-    save_resume_snapshot, scope_run, StepReport,
-};
+use graph_run::{artifact_collection_plan, new_run_budget, run_research_store, scope_run};
 mod ingest_node;
 mod kernel_node;
 mod parallel_node;
@@ -125,231 +115,20 @@ struct GraphRun {
 
 /// Runs a graph node by node until it ends. Boxed because nodes run graphs of their own.
 fn execute_graph_run(
-    run: GraphRun,
+    mut run: GraphRun,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKind> + Send>> {
-    let GraphRun {
-        run_id,
-        graph,
-        backend,
-        llama,
-        open_gates,
-        cancel,
-        emit,
-        depth,
-        start_node_id,
-        resume_slot,
-        checkpoint,
-    } = run;
-    let root_budget = (depth == 0).then(|| new_run_budget(&graph, checkpoint.as_ref()));
-    let usage_run_id = run_id.clone();
+    let depth = run.depth;
+    let root_budget = (depth == 0).then(|| new_run_budget(&run.graph, run.checkpoint.as_ref()));
+    let usage_run_id = run.run_id.clone();
     // Files the run should keep (entry node `artifacts`), collected once it ends.
-    let keep_files = artifact_collection_plan(&graph, &run_id, depth);
+    let keep_files = artifact_collection_plan(&run.graph, &run.run_id, depth);
     // Shared research state (see `research_store`): one store per run or campaign, found by
     // every node and branch of the run, wherever its worktree is.
-    let research = run_research_store(&graph, &run_id, depth);
-    let (emit, alerts) = alerts::Watch::start(&graph, depth, emit);
-    let run_inner = async move {
-        let _live_guard = open_live_queue(&run_id, depth);
-        match &checkpoint {
-            Some(cp) => emit(EngineEvent::RunResumed {
-                run_id: run_id.clone(),
-                workflow_name: graph.name.clone(),
-                from_node: cp.next_node.clone(),
-                step: cp.steps,
-            }),
-            None => emit(EngineEvent::RunStarted {
-                run_id: run_id.clone(),
-                workflow_name: graph.name.clone(),
-            }),
-        }
-
-        let node_map: HashMap<String, &GraphNode> =
-            graph.nodes.iter().map(|n| (n.id.clone(), n)).collect();
-        if let Err(summary) = validate_graph_connections(&graph, &node_map) {
-            return finish_run(&emit, run_id, RunOutcomeKind::Failed, 0, summary);
-        }
-
-        let (requested_start, start) = match pick_start_node(
-            &graph,
-            &node_map,
-            start_node_id.as_deref(),
-            checkpoint.as_ref(),
-        ) {
-            Ok(found) => found,
-            Err(summary) => {
-                return finish_run(&emit, run_id, RunOutcomeKind::Failed, 0, summary);
-            }
-        };
-
-        let mut ctx = match initial_context(
-            &graph,
-            checkpoint.as_ref(),
-            requested_start,
-            resume_slot.as_ref(),
-        ) {
-            Ok(ctx) => ctx,
-            Err((total_iterations, summary)) => {
-                return finish_run(
-                    &emit,
-                    run_id,
-                    RunOutcomeKind::Failed,
-                    total_iterations,
-                    summary,
-                );
-            }
-        };
-
-        // A resumed run keeps counting the time it had already used, so a restart does not reset `maxRunSeconds`.
-        let run_started = resumed_run_start(checkpoint.as_ref());
-        let run_deadline = (ctx.max_run_secs > 0)
-            .then(|| run_started.checked_add(std::time::Duration::from_secs(ctx.max_run_secs)))
-            .flatten();
-        let mut current_id: Option<String> = Some(start.id.clone());
-        let mut safety_steps: u32 = checkpoint.as_ref().map_or(0, |cp| cp.steps);
-
-        // Only top-level runs are checkpointed: a sub-workflow or a worker re-runs with its parent.
-        let checkpoint_hash = (depth == 0)
-            .then(|| {
-                open_run_checkpoint(&graph, &run_id, &ctx, &start.id, safety_steps, run_started)
-            })
-            .flatten();
-
-        while let Some(node_id) = current_id {
-            if cancel.load(Ordering::SeqCst) {
-                return finish_run(
-                    &emit,
-                    run_id,
-                    RunOutcomeKind::Cancelled,
-                    ctx.iteration,
-                    "Run stopped by the user.".to_string(),
-                );
-            }
-
-            safety_steps += 1;
-            if let Some((outcome, summary)) =
-                run_limit_reached(ctx.max_run_secs, run_started, safety_steps)
-            {
-                return finish_run(&emit, run_id, outcome, ctx.iteration, summary);
-            }
-
-            let Some(node) = node_map.get(&node_id).copied() else {
-                return finish_run(
-                    &emit,
-                    run_id,
-                    RunOutcomeKind::Failed,
-                    ctx.iteration,
-                    format!("Node not found: {node_id}"),
-                );
-            };
-
-            emit(EngineEvent::NodeStatus {
-                run_id: run_id.clone(),
-                node_id: node.id.clone(),
-                status: NodeStatusKind::Running,
-                iteration: ctx.iteration,
-                message: None,
-            });
-
-            crate::runstore::set_current_node(&node.id);
-            if let Some(slot) = &resume_slot {
-                remember_prompt(slot, &node.id, &ctx.current_prompt);
-            }
-            let step_iteration = ctx.iteration;
-            let node_started = std::time::Instant::now();
-            let call = NodeCall {
-                run_id: &run_id,
-                node,
-                graph: &graph,
-                node_map: &node_map,
-                backend: &backend,
-                llama: &llama,
-                open_gates: &open_gates,
-                depth,
-                cancel: &cancel,
-                emit: &emit,
-            };
-            let step = run_node(call, &mut ctx);
-            let step_result =
-                within_run_deadline(step, run_deadline, &open_gates, &run_id, &emit).await;
-            let elapsed_label = format_duration_ms(node_started.elapsed().as_millis());
-
-            // A node that fails but has an `error` edge hands the failure to that branch, so one
-            // bad item in a loop does not end the whole run. Budget exhaustion and cancellation still end it.
-            let finished = matches!(step_result, NodeStepOutcome::Finish(..));
-            let step_result = reroute_failure(step_result, &graph, node, &mut ctx);
-            let failed = finished && matches!(step_result, NodeStepOutcome::Continue(_));
-
-            let report = StepReport {
-                emit: &emit,
-                run_id: &run_id,
-                node,
-                step_iteration,
-                step: safety_steps,
-            };
-            match step_result {
-                NodeStepOutcome::Continue(out_port) => {
-                    if failed {
-                        forget_node_output(&mut ctx, node);
-                    } else {
-                        record_node_output(&mut ctx, node);
-                    }
-                    let preview = if failed {
-                        failure_preview(&ctx)
-                    } else {
-                        node_output_preview(&ctx, node, &out_port)
-                    };
-                    report.continued(
-                        if failed {
-                            NodeStatusKind::Error
-                        } else {
-                            NodeStatusKind::Success
-                        },
-                        &ctx,
-                        &out_port,
-                        preview,
-                        elapsed_label,
-                    );
-                    if !cancel.load(Ordering::SeqCst) {
-                        if depth > 0 {
-                            keep_branch_snapshot(resume_slot.as_ref(), &ctx);
-                        } else if let Some(slot) = &resume_slot {
-                            save_resume_snapshot(slot, &ctx);
-                        }
-                    }
-                    current_id = find_next_node(&graph.edges, &node.id, &out_port);
-                    if let Some(hash) = &checkpoint_hash {
-                        write_checkpoint(
-                            &run_id,
-                            hash,
-                            &ctx,
-                            current_id.as_deref(),
-                            safety_steps,
-                            run_started,
-                        );
-                    }
-                }
-                NodeStepOutcome::Finish(outcome, summary) => {
-                    // An attempt of a parallel branch that stops here (a verifier that said `fail` with no
-                    // port wired, say) still tells its parent what it had, notably the verdict and score.
-                    if depth > 0 && !matches!(outcome, RunOutcomeKind::Cancelled) {
-                        keep_branch_snapshot(resume_slot.as_ref(), &ctx);
-                    }
-                    report.finished(&ctx, &outcome, &summary);
-                    return finish_run(&emit, run_id, outcome, ctx.iteration, summary);
-                }
-            }
-        }
-
-        finish_run(
-            &emit,
-            run_id,
-            RunOutcomeKind::Completed,
-            ctx.iteration,
-            format!("Flow finished in {} iteration(s).", ctx.iteration),
-        )
-    };
+    let research = run_research_store(&run.graph, &run.run_id, depth);
+    let (emit, alerts) = alerts::Watch::start(&run.graph, depth, run.emit);
+    run.emit = emit;
     // Boxed: nesting one run's state inside another overflows the stack of parallel branches.
-    let run_inner = Box::pin(run_inner);
+    let run_inner = Box::pin(run.run_to_the_end());
     let run_inner = async move {
         let outcome = run_inner.await;
         if let Some(alerts) = alerts {

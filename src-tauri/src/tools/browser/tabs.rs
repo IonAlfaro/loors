@@ -2,8 +2,8 @@
 
 use super::cdp::PersistentBrowser;
 use super::events::BrowserTabInfo;
-use super::http_client;
 use super::watcher::{PopupInfo, Watcher};
+use super::{http_client, request_new_tab};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -159,12 +159,8 @@ pub(super) async fn ensure_session_tab(
         return Ok(true);
     }
 
-    let endpoint = format!("http://127.0.0.1:{}/json/new?about:blank", session.port);
-    let resp = client
-        .put(&endpoint)
-        .send()
+    let resp = request_new_tab(session.port, "about:blank")
         .await
-        .or(client.get(&endpoint).send().await)
         .map_err(|e| format!("Failed to create conversation tab: {e}"))?;
     let tab_val: Value = resp
         .json()
@@ -347,13 +343,8 @@ pub(super) async fn agent_new_tab(
             "Tab limit reached ({MAX_TABS} open). Close tabs you no longer need with close_tab, or reuse one with switch_tab."
         ));
     }
-    let client = http_client();
-    let endpoint = format!("http://127.0.0.1:{}/json/new?about:blank", session.port);
-    let resp = client
-        .put(&endpoint)
-        .send()
+    let resp = request_new_tab(session.port, "about:blank")
         .await
-        .or(client.get(&endpoint).send().await)
         .map_err(|e| format!("Failed to open a tab: {e}"))?;
     let tab: Value = resp
         .json()

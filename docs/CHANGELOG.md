@@ -19,6 +19,7 @@ All notable changes to **Loors** are documented in this file.
 
 ### Fixed
 
+- A connection to another service (OAuth) no longer loses its permission when renewing it fails because the network or the service is down: only an answer saying that the permission was revoked asks for it again.
 - A Claude answer cut by a lost connection is asked again, like those of the other providers. The step or the turn ended in error instead.
 - A tool call with broken JSON goes back to the model to correct it, also when a local model wrote it. The turn ended in error instead.
 - Stopping the Workflow Designer while its model loads or answers says so. It could show an internal code instead.

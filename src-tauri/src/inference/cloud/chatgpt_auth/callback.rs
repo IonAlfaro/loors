@@ -9,21 +9,27 @@ pub(crate) struct Callback {
     pub client_id: Option<String>,
 }
 
-/// A request to the callback that is not the answer to this attempt (an old tab, another page).
-pub(crate) const STRAY_CALLBACK: &str = "The sign-in answer did not match this attempt; try again.";
+/// Why a request to the callback brings no authorization code.
+#[derive(Debug, PartialEq)]
+pub(crate) enum CallbackError {
+    /// It is not the answer to this attempt (an old tab, another page).
+    Stray,
+    /// It is, and OpenAI or the person said no.
+    Refused(String),
+}
 
 /// Reads the browser's request line (`GET /auth/callback?... HTTP/1.1`). `Ok(None)` means it
 /// was some other request (a favicon), to answer and keep waiting.
 pub(crate) fn parse_callback(
     request_line: &str,
     expected_state: &str,
-) -> Result<Option<Callback>, String> {
+) -> Result<Option<Callback>, CallbackError> {
     let target = request_line
         .strip_prefix("GET ")
         .and_then(|rest| rest.split(' ').next())
-        .ok_or("The browser sent an unexpected request.")?;
+        .ok_or(CallbackError::Stray)?;
     let url = reqwest::Url::parse(&format!("http://127.0.0.1{target}"))
-        .map_err(|_| "The browser sent an unexpected request.")?;
+        .map_err(|_| CallbackError::Stray)?;
     if url.path() != CALLBACK_PATH {
         return Ok(None);
     }
@@ -34,21 +40,21 @@ pub(crate) fn parse_callback(
     };
     // The state is checked first: anything else could come from another page.
     if get("state").as_deref() != Some(expected_state) {
-        return Err(STRAY_CALLBACK.into());
+        return Err(CallbackError::Stray);
     }
     if let Some(error) = get("error") {
-        return Err(if error == "access_denied" {
+        return Err(CallbackError::Refused(if error == "access_denied" {
             "Sign-in was cancelled in the browser.".into()
         } else {
             let detail = get("error_description").unwrap_or_default();
             format!("OpenAI refused the sign-in ({error}). {detail}")
                 .trim()
                 .to_string()
-        });
+        }));
     }
     let code = get("code")
         .filter(|c| !c.is_empty())
-        .ok_or("OpenAI sent no authorization code.")?;
+        .ok_or_else(|| CallbackError::Refused("OpenAI sent no authorization code.".into()))?;
     Ok(Some(Callback {
         code,
         scope: get("scope").unwrap_or_default(),
@@ -193,10 +199,8 @@ pub(super) async fn wait_for_callback(
             Ok(Some(callback)) => return Ok((stream, callback)),
             Ok(None) => answer(&mut stream, "404 Not Found", "").await,
             // Not this attempt's answer: refuse it and keep waiting for the real one.
-            Err(err) if err.starts_with("The browser sent") || err == STRAY_CALLBACK => {
-                answer(&mut stream, "400 Bad Request", "").await
-            }
-            Err(err) => {
+            Err(CallbackError::Stray) => answer(&mut stream, "400 Bad Request", "").await,
+            Err(CallbackError::Refused(err)) => {
                 answer(&mut stream, "200 OK", &result_page(Err(&err))).await;
                 return Err(err);
             }

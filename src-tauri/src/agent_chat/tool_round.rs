@@ -130,7 +130,9 @@ where
             image_paths: Vec::new(),
         });
 
-        if self.cancel.load(Ordering::SeqCst) || self.isolated_review_pending || self.plan_presented
+        if self.cancel.load(Ordering::SeqCst)
+            || self.so_far.isolated_review_pending
+            || self.so_far.plan_presented
         {
             return Ok(StepFlow::Break);
         }
@@ -274,13 +276,13 @@ where
     fn note_unchecked_edits(&mut self, record: &AgentToolCallRecord) {
         match record.name.as_str() {
             "edit_file" | "write_file" | "delete_file" if record.status == "success" => {
-                self.unchecked_edits = true;
+                self.so_far.unchecked_edits = true;
             }
             "run_cmd" | "run_isolated_cmd" | "docker_exec" if record.successful_command() => {
-                self.unchecked_edits = false;
+                self.so_far.unchecked_edits = false;
             }
             "run_bg_cmd" | "browser_action" if record.status == "success" => {
-                self.unchecked_edits = false;
+                self.so_far.unchecked_edits = false;
             }
             _ => {}
         }
@@ -296,7 +298,11 @@ where
             .to_owned();
         let mut note = None;
         for url in command_tracking::streamed_download_urls(&command) {
-            let count = self.streamed_downloads.entry(url.clone()).or_default();
+            let count = self
+                .so_far
+                .streamed_downloads
+                .entry(url.clone())
+                .or_default();
             *count += 1;
             if *count >= 3 && note.is_none() {
                 note = Some(format!(
@@ -313,9 +319,9 @@ where
         let check_recovered = if record.name == "run_cmd" {
             let key = (record.task_id.clone(), command_identity(&record.args_json));
             if record.successful_command() {
-                self.failed_commands.remove(&key)
+                self.so_far.failed_commands.remove(&key)
             } else {
-                self.failed_commands.insert(key);
+                self.so_far.failed_commands.insert(key);
                 false
             }
         } else {
@@ -331,8 +337,8 @@ where
                     || record.removed_lines > 0
                     || (record.name == "write_file" && !record.file_existed)))
         {
-            self.observed_results.clear();
-            self.stagnant = false;
+            self.so_far.observed_results.clear();
+            self.so_far.stagnant = false;
         }
         // Compare actual tool results within the current period of progress.
         if work_tool {
@@ -343,10 +349,14 @@ where
             stagnation_args(&record.name, &record.args_json).hash(&mut hash);
             record.status.hash(&mut hash);
             tool_output.hash(&mut hash);
-            let count = self.observed_results.entry(hash.finish()).or_default();
+            let count = self
+                .so_far
+                .observed_results
+                .entry(hash.finish())
+                .or_default();
             *count += 1;
             if *count >= self.state.budget.identical_results {
-                self.stagnant = true;
+                self.so_far.stagnant = true;
             }
         }
     }

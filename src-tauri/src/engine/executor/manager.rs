@@ -3,7 +3,7 @@
 use super::graph_helpers::validate_graph_connections;
 use super::run_log::{open_run_log_file, write_event_to_log};
 use super::run_state::{
-    graph_fingerprint, ActiveRun, EventEmitter, LastRunSnapshot, OpenGates, ResumeEntry,
+    graph_fingerprint, ActiveRun, EventEmitter, LastRunSnapshot, OpenGates, ResumeEntry, ResumeSlot,
 };
 use super::{execute_graph_run, GraphRun};
 use crate::engine::types::{EngineEvent, GraphNode, HumanDecision, RunCheckpoint, WorkflowGraph};
@@ -12,7 +12,7 @@ use crate::inference::llama_cpp::LlamaCppManager;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone)]
 pub struct EngineManager {
@@ -41,6 +41,94 @@ pub(super) struct RunStart {
     pub(super) resume: Option<(String, RunCheckpoint)>,
     /// The outputs a test of one step starts from.
     pub(super) seed: Option<LastRunSnapshot>,
+}
+
+/// How long a tab remembers its last run, and how many tabs do.
+const REMEMBER_RUN_FOR: Duration = Duration::from_secs(1800);
+const REMEMBERED_RUNS: usize = 16;
+
+/// Moves what the last run of the tab left to the new one, if the workflow is still the same.
+fn inherit_snapshot(
+    cache: &HashMap<String, ResumeEntry>,
+    tab_key: &str,
+    fingerprint: &[u8; 32],
+    slot: &ResumeSlot,
+) {
+    let Some(entry) = cache
+        .get(tab_key)
+        .filter(|entry| entry.fingerprint == *fingerprint)
+    else {
+        return;
+    };
+    if let (Ok(mut old), Ok(mut new)) = (entry.slot.lock(), slot.lock()) {
+        *new = old.take();
+    }
+}
+
+/// Makes `slot` what the tab remembers, forgetting the oldest run when there are too many.
+fn remember_run(
+    cache: &mut HashMap<String, ResumeEntry>,
+    tab_key: &str,
+    fingerprint: [u8; 32],
+    slot: &ResumeSlot,
+) {
+    if cache.len() >= REMEMBERED_RUNS && !cache.contains_key(tab_key) {
+        let oldest = cache.iter().min_by_key(|(_, entry)| entry.created);
+        if let Some(key) = oldest.map(|(key, _)| key.clone()) {
+            cache.remove(&key);
+        }
+    }
+    cache.insert(
+        tab_key.to_owned(),
+        ResumeEntry {
+            fingerprint,
+            created: std::time::Instant::now(),
+            slot: slot.clone(),
+        },
+    );
+}
+
+/// Takes the run out of its tab when it ends, unless another one has taken its place.
+struct RunGuard {
+    runs: Arc<Mutex<HashMap<String, ActiveRun>>>,
+    tab_key: String,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        if let Ok(mut runs) = self.runs.lock() {
+            let is_same = runs
+                .get(&self.tab_key)
+                .is_some_and(|run| Arc::ptr_eq(&run.cancel, &self.cancel));
+            if is_same {
+                runs.remove(&self.tab_key);
+            }
+        }
+    }
+}
+
+/// Runs the task in the background, also when nothing asynchronous is running yet.
+fn spawn_run(task: impl std::future::Future<Output = ()> + Send + 'static) {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(task);
+    } else {
+        #[cfg(feature = "desktop")]
+        {
+            tauri::async_runtime::spawn(task);
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    rt.block_on(task);
+                }
+            });
+        }
+    }
 }
 
 impl EngineManager {
@@ -157,62 +245,23 @@ impl EngineManager {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let open_gates: OpenGates = OpenGates::default();
 
-        {
-            let mut guard = self
-                .runs
-                .lock()
-                .map_err(|_| "Engine lock poisoned".to_string())?;
-            // Cancel only a previous run on this exact tab, leaving all other tabs running in parallel
-            let had_active_run = guard.contains_key(&tab_key);
-            if let Some(prev) = guard.remove(&tab_key) {
-                prev.cancel.store(true, Ordering::SeqCst);
-                if let Ok(mut open) = prev.open_gates.lock() {
-                    open.clear();
+        self.take_tab(
+            &tab_key,
+            ActiveRun {
+                cancel: cancel_flag.clone(),
+                open_gates: open_gates.clone(),
+            },
+            |cache, was_running| {
+                if seeded {
+                    return;
                 }
-            }
-            {
-                let mut cache = self.resume.lock().map_err(|_| "Resume cache poisoned")?;
-                cache.retain(|_, entry| entry.created.elapsed().as_secs() < 1800);
-                if start_node_id.is_some() && !had_active_run && !seeded {
-                    if let Some(entry) = cache
-                        .get(&tab_key)
-                        .filter(|entry| entry.fingerprint == fingerprint)
-                    {
-                        if let Ok(mut old) = entry.slot.lock() {
-                            if let Ok(mut new) = resume_slot.lock() {
-                                *new = old.take();
-                            }
-                        }
-                    }
+                // Running from a node goes on from what the last run of the tab left.
+                if start_node_id.is_some() && !was_running {
+                    inherit_snapshot(cache, &tab_key, &fingerprint, &resume_slot);
                 }
-                if !seeded {
-                    if cache.len() >= 16 && !cache.contains_key(&tab_key) {
-                        if let Some(key) = cache
-                            .iter()
-                            .min_by_key(|(_, e)| e.created)
-                            .map(|(k, _)| k.clone())
-                        {
-                            cache.remove(&key);
-                        }
-                    }
-                    cache.insert(
-                        tab_key.clone(),
-                        ResumeEntry {
-                            fingerprint,
-                            created: std::time::Instant::now(),
-                            slot: resume_slot.clone(),
-                        },
-                    );
-                }
-            }
-            guard.insert(
-                tab_key.clone(),
-                ActiveRun {
-                    cancel: cancel_flag.clone(),
-                    open_gates: open_gates.clone(),
-                },
-            );
-        }
+                remember_run(cache, &tab_key, fingerprint, &resume_slot);
+            },
+        )?;
 
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -238,28 +287,10 @@ impl EngineManager {
         let log_file = open_run_log_file(&run_id, checkpoint.is_some());
 
         let task = async move {
-            struct CleanupRun {
-                runs: Arc<Mutex<HashMap<String, ActiveRun>>>,
-                tab_key: String,
-                cancel: Arc<AtomicBool>,
-            }
-            impl Drop for CleanupRun {
-                fn drop(&mut self) {
-                    if let Ok(mut m) = self.runs.lock() {
-                        let is_same = m
-                            .get(&self.tab_key)
-                            .map(|r| Arc::ptr_eq(&r.cancel, &self.cancel))
-                            .unwrap_or(false);
-                        if is_same {
-                            m.remove(&self.tab_key);
-                        }
-                    }
-                }
-            }
             // Models this run uses are listed under its workflow's name.
             let _owner =
                 crate::inference::model_uses::name_owner(&cancel_flag, "harness", &workflow_name);
-            let _guard = CleanupRun {
+            let _guard = RunGuard {
                 runs: runs_map,
                 tab_key,
                 cancel: cancel_for_cleanup,
@@ -296,27 +327,32 @@ impl EngineManager {
                 }
             }
         };
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(task);
-        } else {
-            #[cfg(feature = "desktop")]
-            {
-                tauri::async_runtime::spawn(task);
-            }
-            #[cfg(not(feature = "desktop"))]
-            {
-                std::thread::spawn(move || {
-                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    {
-                        rt.block_on(task);
-                    }
-                });
-            }
-        }
+        spawn_run(task);
 
         Ok(run_id)
+    }
+
+    /// Registers `run` in the tab and stops the one it had: other tabs go on. `update` changes
+    /// what the tabs remember, knowing whether there was a run to stop.
+    fn take_tab(
+        &self,
+        tab_key: &str,
+        run: ActiveRun,
+        update: impl FnOnce(&mut HashMap<String, ResumeEntry>, bool),
+    ) -> Result<(), String> {
+        let mut runs = self.runs.lock().map_err(|_| "Engine lock poisoned")?;
+        let previous = runs.remove(tab_key);
+        if let Some(previous) = &previous {
+            previous.cancel.store(true, Ordering::SeqCst);
+            if let Ok(mut open) = previous.open_gates.lock() {
+                open.clear();
+            }
+        }
+        let mut cache = self.resume.lock().map_err(|_| "Resume cache poisoned")?;
+        cache.retain(|_, entry| entry.created.elapsed() < REMEMBER_RUN_FOR);
+        update(&mut cache, previous.is_some());
+        runs.insert(tab_key.to_owned(), run);
+        Ok(())
     }
 
     pub fn stop_run(&self) -> Result<(), String> {

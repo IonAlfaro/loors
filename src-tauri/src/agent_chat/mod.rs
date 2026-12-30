@@ -48,15 +48,15 @@ use crate::inference::ChatMessage;
 use crate::knowledge::KnowledgeIndex;
 use crate::mcp::McpSession;
 use crate::text::truncate;
-use command_tracking::{RejectedCommands, TurnCommandVerification};
+use command_tracking::TurnCommandVerification;
 use plan::ExecutionState;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use turn_loop::{StepFlow, TurnLoop};
+use turn_loop::{StepFlow, TurnLoop, TurnProgress};
 use turn_setup::{
     append_history_messages, append_policy_prompt, append_system_prompt_context,
     append_user_message, base_system_prompt, build_agent_tool_definitions,
@@ -312,61 +312,37 @@ where
     }
 
     let mut lp = TurnLoop {
-        prefetched: HashMap::new(),
-        transient_retries: 0,
         spanish,
         adaptive_tools,
         bounded_context,
         cancel,
         command_verification,
         context_size,
-        // A response that ran out of tokens without output (reasoning loop) is retried with
-        // less reasoning and a firmer repeat penalty.
-        degenerate_retries: 0,
         desktop_broker,
         dir,
         effective_compact_budget,
         emit,
         execution,
-        failed_commands: HashSet::new(),
-        streamed_downloads: HashMap::new(),
         final_summary,
         has_mmproj,
         has_workspace,
         is_cloud,
-        // Once the isolated execution boundary is selected, the turn never falls back to host
-        // tools. Only the Windows isolated-execution path sets these two.
-        isolated_command_selected: false,
-        isolated_review_pending: false,
-        last_call_sig: String::new(),
         llama,
         llm_messages,
         max_steps,
         mcp_sessions,
         mcp_tool_routes,
-        observed_results: HashMap::new(),
         original_request_id,
         owner_state,
-        plan_presented: false,
         port,
         profile,
-        unchecked_edits: false,
-        verify_reminded: false,
         rag_index,
-        rejected_commands: RejectedCommands::default(),
-        rejected_tool_recoveries: 0,
-        repeat_count: 0,
-        replans: 0,
-        retried_tool_summary: false,
-        stagnant: false,
         state,
         strict_isolation,
         tool_catalog,
         trimmed_prompt,
-        used_chars: 0,
         work_mode,
-        wrapping_up: false,
-        tightened_budget: None,
+        so_far: TurnProgress::default(),
     };
     for step in 1..=lp.max_steps {
         if let StepFlow::Break = lp.run_round(step, &assistant_msg_id, &mut session).await? {
