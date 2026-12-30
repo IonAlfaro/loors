@@ -286,7 +286,7 @@ export function CustomNodeModal({
                 </label>
               </div>
               <label className="field">
-                <span>Headers JSON</span>
+                <span>{L("Headers (JSON)")}</span>
                 <input
                   type="text"
                   value={httpHeaders}
@@ -294,7 +294,7 @@ export function CustomNodeModal({
                 />
               </label>
               <label className="field">
-                <span>Body JSON</span>
+                <span>{L("Body (JSON)")}</span>
                 <textarea
                   rows={3}
                   value={httpBody}
@@ -342,7 +342,7 @@ export function CustomNodeModal({
                 </select>
                 <input
                   type="text"
-                  placeholder="Default"
+                  placeholder={L("Default value")}
                   value={f.defaultValue}
                   onChange={(e) =>
                     updateField(idx, { defaultValue: e.target.value })

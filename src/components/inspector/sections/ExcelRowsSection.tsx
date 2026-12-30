@@ -19,7 +19,7 @@ export function ExcelRowsSection({ ctx }: { ctx: InspectorCtx }) {
             ? L("Link to the workbook in OneDrive or SharePoint, or to the Google Sheet")
             : L("Workbook (.xlsx that already exists)")}
         </span>
-        <input value={String(cfg.path ?? "")} placeholder={remote ? "https://…sharepoint.com/:x:/… · https://docs.google.com/spreadsheets/d/…" : "registro.xlsx"} onChange={(e) => set("path", e.target.value)} />
+        <input value={String(cfg.path ?? "")} placeholder={remote ? "https://…sharepoint.com/:x:/… · https://docs.google.com/spreadsheets/d/…" : L("log.xlsx")} onChange={(e) => set("path", e.target.value)} />
       </label>
       <label className="field">
         <span>{L("Rows (JSON object or list)")}</span>

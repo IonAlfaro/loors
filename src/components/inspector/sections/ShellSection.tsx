@@ -19,7 +19,7 @@ export function ShellSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>Docker Image (Sandbox opcional)</span>
+              <span>{L("Docker image (optional sandbox)")}</span>
               <input
                 type="text"
                 placeholder={L("Empty = local host · e.g. ubuntu:24.04 or rust:1.85")}
@@ -30,7 +30,7 @@ export function ShellSection({ ctx }: { ctx: InspectorCtx }) {
               />
             </label>
             <label className="field">
-              <span>Timeout (segundos)</span>
+              <span>{L("Timeout (seconds)")}</span>
               <input
                 type="number"
                 min="5"

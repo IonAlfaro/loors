@@ -121,6 +121,11 @@ All notable changes to **Loors** are documented in this file.
 - SQL Server: a query that finds nothing returns no rows instead of an error, and read-only mode refuses a second statement hidden after the query.
 - OneDrive, SharePoint and Google Drive files have 15 minutes to go up or down, instead of one.
 - Knowledge search keeps the index of each folder, so steps that search different folders no longer index everything again on every run.
+- New steps start in the language of the app: with Loors in English, the AI Judge, the router, the approval and other steps no longer began with Spanish instructions.
+- Labels, options and examples of many steps, the console, the local engine and the custom node window are shown in the chosen language, and so is the screen that appears when a workspace cannot be drawn.
+- Steps nobody has renamed show the same name everywhere: in the canvas, the run history, the test of a step and the list of data to insert.
+- The web panel of a server no longer offers what only the desktop app can do (other servers, publishing, exporting the history), and explains it where something is left.
+- The descriptions of providers and local engines can be read whole, and the audio part of a dictation model says what it is.
 
 ## [0.3.2] - 2026-12-24 — Faster long turns with local models
 

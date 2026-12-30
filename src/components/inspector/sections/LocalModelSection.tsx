@@ -29,7 +29,7 @@ export function LocalModelSection({ ctx }: { ctx: InspectorCtx }) {
               </div>
             </div>
 
-            {fieldWarning("modelPath", "Select a local GGUF or API model.")}
+            {fieldWarning("modelPath")}
             <div className="hw-note">
               {tr(locale, "Context size, KV cache, GPU layers, temperature, and compaction threshold are managed via the settings gear next to the model.")}
             </div>

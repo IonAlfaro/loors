@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { invoke } from "../lib/bridge";
 import { useGraphStore } from "../store/useGraphStore";
-import { useI18n } from "../i18n";
+import { getNodeTitle, useI18n } from "../i18n";
 import { AgentDiff } from "./AgentDiff";
 import { RunHistory } from "./RunHistory";
 import { hasTextSelection, useContextMenu } from "./ContextMenu";
@@ -204,7 +204,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
             <div className="console-outcome-row">
               <CircleAlert size={18} className="console-outcome-error" aria-hidden="true" />
               <div className="console-outcome-copy">
-                <strong>{failedNode.data.title}</strong>
+                <strong>{getNodeTitle(failedNode.data, locale)}</strong>
                 <span>{runSummary || L("Step failed")}</span>
               </div>
               <button type="button" className="console-outcome-action" onClick={() => onFocusNode(failedNode.id)}>
@@ -264,7 +264,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                 setConsoleOpen(true);
               }}
             >
-              <span>Logs</span>
+              <span>{L("Logs")}</span>
               {logs.length > 0 && <span className="console-tab-count">{logs.length}</span>}
             </button>
             {tab === "diff" && (
@@ -275,7 +275,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                 className={`console-tab ${tab === "diff" ? "active" : ""}`}
                 onClick={openDiffTab}
               >
-                <span>Diff</span>
+                <span>{L("Diff")}</span>
               </button>
             )}
             <button
@@ -301,7 +301,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
                   setConsoleOpen(true);
                 }}
               >
-                <span>Swarm</span>
+                <span>{L("Team")}</span>
                 {swarmMessages.length > 0 && (
                   <span className="console-tab-count">{swarmMessages.length}</span>
                 )}
@@ -341,7 +341,7 @@ export function ConsolePanel({ onFocusNode }: { onFocusNode: (id: string) => voi
               <option value="all">{L("All iterations")}</option>
               {iterations.map((it) => (
                 <option key={it} value={String(it)}>
-                  Iter #{it}
+                  {L("Iteration {number}", { number: it })}
                 </option>
               ))}
             </select>

@@ -7,7 +7,7 @@ import {
   type NodeChange,
 } from "@xyflow/react";
 import {
-  NODE_BLUEPRINTS,
+  startingConfig,
   isAuxiliaryModel,
   isDownloadInFlight,
   type LocalModelFile,
@@ -34,6 +34,7 @@ import { getVisibleNodePorts } from "../components/nodePorts";
 import type { SwarmLatestRunByTab, SwarmRunsByTab } from "./swarmRunState";
 import {
   readActiveModelPath,
+  readLocale,
   writePreference,
 } from "./uiPreferences";
 import { createUiPreferencesSlice } from "./uiPreferencesSlice";
@@ -58,7 +59,7 @@ const INITIAL_NODES: LoorsFlowNode[] = [
       kind: "task_input",
       title: "Task Input",
       status: "idle",
-      config: { ...NODE_BLUEPRINTS.task_input.defaultConfig },
+      config: startingConfig("task_input", readLocale()),
     },
   },
   {
@@ -69,7 +70,7 @@ const INITIAL_NODES: LoorsFlowNode[] = [
       kind: "local_model",
       title: "Model",
       status: "idle",
-      config: { ...NODE_BLUEPRINTS.local_model.defaultConfig },
+      config: startingConfig("local_model", readLocale()),
     },
   },
   {
@@ -80,7 +81,7 @@ const INITIAL_NODES: LoorsFlowNode[] = [
       kind: "agent",
       title: "Agent: Coder",
       status: "idle",
-      config: { ...NODE_BLUEPRINTS.agent.defaultConfig },
+      config: startingConfig("agent", readLocale()),
     },
   },
   {
@@ -91,7 +92,7 @@ const INITIAL_NODES: LoorsFlowNode[] = [
       kind: "shell",
       title: "Shell: Run Tests",
       status: "idle",
-      config: { ...NODE_BLUEPRINTS.shell.defaultConfig },
+      config: startingConfig("shell", readLocale()),
     },
   },
   {
@@ -102,7 +103,7 @@ const INITIAL_NODES: LoorsFlowNode[] = [
       kind: "condition",
       title: "Tests Pass?",
       status: "idle",
-      config: { ...NODE_BLUEPRINTS.condition.defaultConfig },
+      config: startingConfig("condition", readLocale()),
     },
   },
   {
@@ -113,7 +114,7 @@ const INITIAL_NODES: LoorsFlowNode[] = [
       kind: "loop_guard",
       title: "Loop Guard (max 5)",
       status: "idle",
-      config: { ...NODE_BLUEPRINTS.loop_guard.defaultConfig },
+      config: startingConfig("loop_guard", readLocale()),
     },
   },
   {
@@ -124,7 +125,7 @@ const INITIAL_NODES: LoorsFlowNode[] = [
       kind: "output",
       title: "Done",
       status: "idle",
-      config: { ...NODE_BLUEPRINTS.output.defaultConfig },
+      config: startingConfig("output", readLocale()),
     },
   },
 ];

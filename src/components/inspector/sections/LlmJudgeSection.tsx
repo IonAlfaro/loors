@@ -40,7 +40,7 @@ export function LlmJudgeSection({ ctx }: { ctx: InspectorCtx }) {
                   L={L}
                 />
                 <label className="field">
-                  <span>Contexto enviado al Judge</span>
+                  <span>{L("Context sent to the Judge")}</span>
                   <textarea
                     rows={4}
                     value={String(cfg.inputTemplate ?? "")}
@@ -57,10 +57,10 @@ export function LlmJudgeSection({ ctx }: { ctx: InspectorCtx }) {
                   />
                 </label>
                 <label className="field">
-                  <span>Imagen / Screenshot a evaluar (opcional, VLM)</span>
+                  <span>{L("Image or screenshot to review (optional, needs a vision model)")}</span>
                   <input
                     type="text"
-                    placeholder="Ej: .loors/screenshot.png"
+                    placeholder={L("e.g. .loors/screenshot.png")}
                     value={String(cfg.imagePath ?? "")}
                     onChange={(e) =>
                       updateNodeConfig(node.id, { imagePath: e.target.value })

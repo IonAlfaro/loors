@@ -5,7 +5,7 @@ import { FolderOpen } from "lucide-react";
 import { invoke } from "../../lib/bridge";
 import { isResourceKind } from "../../types/graph";
 import { useGraphStore } from "../../store/useGraphStore";
-import { useI18n } from "../../i18n";
+import { getNodeTitle, useI18n } from "../../i18n";
 import { DataPicker } from "./DataPicker";
 import { tr, type Text } from "../../translations/translate.ts";
 
@@ -64,7 +64,7 @@ export function VarInserter({
         </button>
       ))}
       {upstreamSteps.slice(0, 6).map((n) => {
-        const cleanTitle = n.data.title.replace(/\s*\([^)]*\)\s*/g, "").trim();
+        const cleanTitle = getNodeTitle(n.data, locale).replace(/\s*\([^)]*\)\s*/g, "").trim();
         const shortLabel =
           cleanTitle.length > 18 ? `${cleanTitle.slice(0, 17).trimEnd()}…` : cleanTitle;
         return (
@@ -73,7 +73,7 @@ export function VarInserter({
             type="button"
             className="var-chip var-chip-node"
             title={
-              tr(locale, "Insert output from \"{title}\" ({{node:{id}}})", { title: n.data.title, id: n.id })
+              tr(locale, "Insert output from \"{title}\" ({{node:{id}}})", { title: getNodeTitle(n.data, locale), id: n.id })
             }
             onClick={() => onInsert(`{{node:${n.id}}}`)}
           >

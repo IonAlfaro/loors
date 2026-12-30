@@ -258,11 +258,14 @@
 .cloud-tile-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .cloud-tile-name { font-size: var(--fs-md); font-weight: 500; }
 .cloud-tile-sub {
+  display: -webkit-box;
   overflow: hidden;
   color: var(--muted);
   font-size: var(--fs-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 .cloud-save-bar {
   display: flex;

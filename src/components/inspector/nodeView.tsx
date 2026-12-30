@@ -12,7 +12,7 @@ import {
   type CustomNodeDef,
 } from "../../types/graph";
 import { useGraphStore } from "../../store/useGraphStore";
-import { getNodeLabel } from "../../i18n";
+import { getNodeLabel, getNodeTitle } from "../../i18n";
 
 import { NodeIcon } from "../nodes/LoorsNode";
 import { getPortLabel, getVisibleNodePorts, PORT_COLORS } from "../nodePorts";
@@ -27,23 +27,19 @@ export function buildNodeView(state: InspectorState, node: LoorsFlowNode) {
   const createsDocument = createsTable || node.data.kind === "create_word" || node.data.kind === "create_pdf";
   const readsDocument = node.data.kind === "read_document";
   const typeLabel = getNodeLabel(node.data.kind, locale);
-  const nodeTitle = node.data.title === blueprint.label ? typeLabel : node.data.title;
+  const nodeTitle = getNodeTitle(node.data, locale);
   const requiresModel = node.data.kind === "agent" || node.data.kind === "llm_judge" || node.data.kind === "llm_dispatcher";
   const nodeEdges = edges.filter((edge) => edge.source === node.id || edge.target === node.id);
   const modelEdge = nodeEdges.find((edge) => edge.target === node.id && edge.targetHandle === "model_ref");
   const connectedModel = nodes.find((item) => item.id === modelEdge?.source);
   const nodeIssues = validateGraphBeforeRun(nodes, edges, locale).filter((issue) => issue.nodeId === node.id);
-  const fieldWarning = (
-    field: NonNullable<GraphValidationIssue["field"]>,
-    english: string
-  ) => {
+  const fieldWarning = (field: NonNullable<GraphValidationIssue["field"]>) => {
     const issue = nodeIssues.find((item) => item.field === field);
-    return issue && <small className="inspector-port-warning">{locale === "es" ? issue.message : english}</small>;
+    return issue && <small className="inspector-port-warning">{issue.message}</small>;
   };
   const previousId = navigation?.current === node.id ? navigation.previous[navigation.previous.length - 1] : undefined;
   const previousNode = nodes.find((item) => item.id === previousId);
-  const displayTitle = (item: LoorsFlowNode) => item.data.title === NODE_BLUEPRINTS[item.data.kind].label
-    ? getNodeLabel(item.data.kind, locale) : item.data.title;
+  const displayTitle = (item: LoorsFlowNode) => getNodeTitle(item.data, locale);
   const renderConnection = (peer: LoorsFlowNode, edgeId: string, incoming: boolean, peerPort?: PortSpec) => (
     <button key={edgeId} type="button" className="inspector-connection"
       onMouseEnter={() => onHighlightEdge(edgeId)}
@@ -95,9 +91,7 @@ export function buildNodeView(state: InspectorState, node: LoorsFlowNode) {
                     return renderConnection(peer, edge.id, incoming, peerPort);
                   })}
                   {!connections.length && !issue && <small className="inspector-port-empty">{L("Unconnected")}</small>}
-                  {issue && <small className="inspector-port-warning">{locale === "es"
-                    ? issue.message
-                    : node.data.kind === "loop_guard" ? "Connect this port back to close the loop." : "Connect this port to the next step."}</small>}
+                  {issue && <small className="inspector-port-warning">{issue.message}</small>}
                 </div>
               </li>
             );

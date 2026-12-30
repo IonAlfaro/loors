@@ -31,7 +31,7 @@ export function LoopGuardSection({ ctx }: { ctx: InspectorCtx }) {
                   className={`btn-mini ${Number(cfg.maxIterations ?? 0) === 0 ? "btn-active" : ""}`}
                   onClick={() => updateNodeConfig(node.id, { maxIterations: 0 })}
                 >
-                  Continuo (∞)
+                  {tr(locale, "Unlimited (∞)")}
                 </button>
                 <button
                   type="button"

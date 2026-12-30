@@ -1,6 +1,6 @@
 /** State of the Workflow Designer's conversation: messages, queue, attachments and proposals. */
 
-import { isAuxiliaryModel, NODE_BLUEPRINTS, type LoorsNodeKind, type ReasoningEffort } from "../../types/graph";
+import { isAuxiliaryModel, NODE_BLUEPRINTS, startingConfig, type LoorsNodeKind, type ReasoningEffort } from "../../types/graph";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "../../lib/bridge";
 import { listen } from "../../lib/bridge";
@@ -562,7 +562,7 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
       `${tr(locale, "guide")}: ${getNodeGuide(kind, locale) || "—"}`,
       `inputs: ${ports(bp.inputs)}`,
       `outputs: ${ports(bp.outputs)}`,
-      `defaultConfig: ${JSON.stringify(bp.defaultConfig)}`,
+      `defaultConfig: ${JSON.stringify(startingConfig(kind, locale))}`,
     ].join("\n");
     return tr(locale, "Explain the \"{label}\" node: what it is, what it's for, how to configure it, how its ports connect, and a short example of using it in a workflow. Don't modify the graph.\n\nNode reference:\n{reference}", { label, reference });
   };

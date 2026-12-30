@@ -1,6 +1,6 @@
 import { addEdge, applyEdgeChanges, applyNodeChanges } from "@xyflow/react";
 import type { StateCreator } from "zustand";
-import { getDispatcherRoutes, isResourceKind, NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
+import { getDispatcherRoutes, isResourceKind, NODE_BLUEPRINTS, startingConfig, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
 import { GraphDocumentHistory, type GraphDocumentSnapshot } from "./graphDocumentHistory.ts";
 import type { GraphStoreState } from "./useGraphStore";
 import { tr } from "../translations/translate.ts";
@@ -164,7 +164,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
         kind,
         title: bp.label,
         status: "idle",
-        config: { ...bp.defaultConfig },
+        config: startingConfig(kind, get().locale),
       },
     };
     editGraph({
@@ -210,7 +210,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
       id,
       type: "loorsNode",
       position: { x, y },
-      data: { kind, title: bp.label, status: "idle", config: { ...bp.defaultConfig } },
+      data: { kind, title: bp.label, status: "idle", config: startingConfig(kind, state.locale) },
     };
 
     const usedOutputs = new Set(state.edges
@@ -439,7 +439,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
 
     const bp = NODE_BLUEPRINTS[resourceKind];
     const id = newNodeId(resourceKind);
-    const config = { ...bp.defaultConfig };
+    const config = startingConfig(resourceKind, state.locale);
     if (resourceKind === "local_model" && state.activeModelPath) {
       config.modelPath = state.activeModelPath;
     }

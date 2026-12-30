@@ -14,9 +14,9 @@ import {
   Trash2,
 } from "lucide-react";
 import { getHarnessReadiness } from "../lib/harnessReadiness";
-import { isResourceKind } from "../types/graph";
+import { isResourceKind, startingConfig } from "../types/graph";
 import { TestStepButton } from "./inspector/TestStepButton";
-import { getNodeDescription, getNodeGuide } from "../i18n";
+import { getNodeDescription, getNodeGuide, getNodeTitle } from "../i18n";
 
 import { NodeIcon } from "./nodes/LoorsNode";
 import { getPortLabel } from "./nodePorts";
@@ -167,7 +167,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   <span>{L("Model")}</span>
                   {modelIssueNode && modelIssueNode.data.kind !== "local_model" ? (
                     <button type="button" className="btn-secondary" onClick={() => jumpToNode(modelIssueNode)}>
-                      {L("Connect a model to “{title}”", { title: modelIssueNode.data.title })}
+                      {L("Connect a model to “{title}”", { title: getNodeTitle(modelIssueNode.data, locale) })}
                       <ChevronRight size={14} />
                     </button>
                   ) : modelNode ? (
@@ -286,7 +286,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   }}>
                     <option value="" disabled>{L("Choose an existing model…")}</option>
                     {nodes.filter((item) => item.data.kind === "local_model").map((model) => (
-                      <option key={model.id} value={model.id}>{model.data.title} · {String(model.data.config.modelPath ?? "").split(/[\\/]/).pop() || L("Unconfigured")}</option>
+                      <option key={model.id} value={model.id}>{getNodeTitle(model.data, locale)} · {String(model.data.config.modelPath ?? "").split(/[\\/]/).pop() || L("Unconfigured")}</option>
                     ))}
                   </select>
                 )}
@@ -368,7 +368,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               <span>{readsDocument ? L("Document path") : L("Output path")}</span>
               <input
                 value={String(cfg.path ?? "")}
-                placeholder={readsDocument ? "informe.docx" : String(blueprint.defaultConfig.path)}
+                placeholder={readsDocument ? L("report.docx") : String(startingConfig(node.data.kind, locale).path)}
                 onChange={(e) => updateNodeConfig(node.id, { path: e.target.value })}
               />
             </label>
@@ -486,7 +486,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
                   <span>{L("Template (.docx / .xlsx in the project folder)")}</span>
                   <input
                     type="text"
-                    placeholder="plantillas/factura.docx"
+                    placeholder={L("templates/invoice.docx")}
                     value={String(cfg.templatePath ?? "")}
                     onChange={(e) => updateNodeConfig(node.id, { templatePath: e.target.value })}
                   />

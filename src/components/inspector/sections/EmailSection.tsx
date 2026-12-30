@@ -33,7 +33,7 @@ export function EmailSection({ ctx }: { ctx: InspectorCtx }) {
                         value={String(cfg.imapHost ?? "")}
                         onChange={(e) => updateNodeConfig(node.id, { imapHost: e.target.value })}
                       />
-                      {fieldWarning("imapHost", "Enter IMAP host or .eml path.")}
+                      {fieldWarning("imapHost")}
                     </label>
                     <label className="field">
                       <span>{L("Port")}</span>
@@ -51,7 +51,7 @@ export function EmailSection({ ctx }: { ctx: InspectorCtx }) {
                       <span>{L("IMAP User")}</span>
                       <input
                         type="text"
-                        placeholder="buzon@empresa.com"
+                        placeholder={L("inbox@company.com")}
                         value={String(cfg.imapUser ?? "")}
                         onChange={(e) => updateNodeConfig(node.id, { imapUser: e.target.value })}
                       />
@@ -142,7 +142,7 @@ export function EmailSection({ ctx }: { ctx: InspectorCtx }) {
                         value={String(cfg.smtpHost ?? "")}
                         onChange={(e) => updateNodeConfig(node.id, { smtpHost: e.target.value })}
                       />
-                      {fieldWarning("smtpHost", "Enter the SMTP server host.")}
+                      {fieldWarning("smtpHost")}
                     </label>
                     <label className="field">
                       <span>{L("Port")}</span>
@@ -161,7 +161,7 @@ export function EmailSection({ ctx }: { ctx: InspectorCtx }) {
                       value={String(cfg.smtpTlsMode ?? "starttls")}
                       onChange={(e) => updateNodeConfig(node.id, { smtpTlsMode: e.target.value })}
                     >
-                      <option value="starttls">STARTTLS (puerto 587)</option>
+                      <option value="starttls">{L("STARTTLS (port 587)")}</option>
                       <option value="implicit">{L("Implicit TLS (port 465)")}</option>
                       <option value="none">{L("Plain (localhost only)")}</option>
                     </select>
@@ -171,7 +171,7 @@ export function EmailSection({ ctx }: { ctx: InspectorCtx }) {
                       <span>{L("SMTP User")}</span>
                       <input
                         type="text"
-                        placeholder="rrhh@empresa.com"
+                        placeholder={L("hr@company.com")}
                         value={String(cfg.smtpUser ?? "")}
                         onChange={(e) => updateNodeConfig(node.id, { smtpUser: e.target.value })}
                       />
@@ -219,7 +219,7 @@ export function EmailSection({ ctx }: { ctx: InspectorCtx }) {
                       <span>{L("From")}</span>
                       <input
                         type="text"
-                        placeholder="soporte@empresa.com"
+                        placeholder={L("support@company.com")}
                         value={String(cfg.from ?? "")}
                         onChange={(e) => updateNodeConfig(node.id, { from: e.target.value })}
                       />
@@ -232,7 +232,7 @@ export function EmailSection({ ctx }: { ctx: InspectorCtx }) {
                         value={String(cfg.to ?? "")}
                         onChange={(e) => updateNodeConfig(node.id, { to: e.target.value })}
                       />
-                      {fieldWarning("emailTo", "Enter at least one recipient.")}
+                      {fieldWarning("emailTo")}
                     </label>
                   </div>
                   <div className="u-grid-2">

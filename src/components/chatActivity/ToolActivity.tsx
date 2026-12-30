@@ -334,7 +334,7 @@ export function ToolActivityRow({
           }
         }}
       >
-        <span className="activity-tool-status" title={call.exitCode == null ? statusLabel : `${statusLabel} · exit ${call.exitCode}`} aria-label={statusLabel}>
+        <span className="activity-tool-status" title={call.exitCode == null ? statusLabel : exitedWithCode ? statusLabel : `${statusLabel} · ${tr(locale, "Exit code {code}", { code: call.exitCode })}`} aria-label={statusLabel}>
           {isRunning && awaiting ? (
             <Shield size={12} className="activity-tool-awaiting" />
           ) : isRunning ? (
@@ -494,7 +494,7 @@ export function ToolActivityRow({
                     )}
                     {note && <div>{note}</div>}
                     <div style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                      {interactiveCount} {tr(locale, "interactive elements")} · JS: {jsErrs} err · {tr(locale, "Network")}: {netErrs} err
+                      {interactiveCount} {tr(locale, "interactive elements")} · JS: {tr(locale, "{count} errors", { count: jsErrs })} · {tr(locale, "Network")}: {tr(locale, "{count} errors", { count: netErrs })}
                     </div>
                   </div>
                 );

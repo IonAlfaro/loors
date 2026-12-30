@@ -25,10 +25,11 @@ export function useSmoothText(text: string, streaming: boolean): string {
       }, 120);
       return () => clearInterval(timer);
     }
-    let previous = performance.now();
+    // The first frame counts as one: its clock is the only one used, never another to compare with.
+    let previous: number | null = null;
     let cost = 0;
     let frame = requestAnimationFrame(function step(now) {
-      const elapsed = now - previous;
+      const elapsed = previous === null ? 16 : now - previous;
       // Long blocks take longer to draw: give them fewer, larger steps instead of dropped frames.
       if (elapsed >= Math.min(120, cost)) {
         previous = now;

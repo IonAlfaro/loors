@@ -2,6 +2,8 @@
 
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type Event, type UnlistenFn } from "@tauri-apps/api/event";
+import { readLocale } from "../store/uiPreferences";
+import { tr } from "../translations/translate.ts";
 
 const TOKEN_STORAGE_KEY = "loors_headless_token";
 
@@ -120,6 +122,10 @@ export async function invoke<T>(
 
   const json = await resp.json().catch(() => ({ ok: false, error: resp.statusText }));
   if (!resp.ok || !json.ok) {
+    // The panel of a server has no access to what only the app on a computer can do.
+    if (String(json?.error ?? "").startsWith("Unknown RPC command")) {
+      throw new Error(tr(readLocale(), "This is only available in the Loors desktop app."));
+    }
     throw new Error(json?.error || `RPC error (${resp.status})`);
   }
   return json.data as T;

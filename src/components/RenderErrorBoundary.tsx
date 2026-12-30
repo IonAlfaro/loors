@@ -1,6 +1,8 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { recordDiagnostic } from "../lib/bridge";
 import { TABS_STORAGE_KEY } from "../store/harnessPersistence";
+import { readLocale } from "../store/uiPreferences";
+import { translator } from "../translations/translate.ts";
 
 type State = { failed: boolean };
 
@@ -31,16 +33,17 @@ export class RenderErrorBoundary extends Component<{ children: ReactNode }, Stat
 
   render() {
     if (!this.state.failed) return this.props.children;
+    // Outside the hooks: the store itself may be what failed.
+    const L = translator(readLocale());
     return (
       <div role="alert" style={{ padding: 32, maxWidth: 560, margin: "10vh auto", fontFamily: "system-ui, sans-serif", color: "var(--text, #ddd)" }}>
-        <h1 style={{ fontSize: 20, marginBottom: 12 }}>Loors could not draw this workspace</h1>
+        <h1 style={{ fontSize: 20, marginBottom: 12 }}>{L("Loors could not draw this workspace")}</h1>
         <p style={{ opacity: 0.8, lineHeight: 1.5 }}>
-          The open workflows may use features from a newer version of Loors. Your saved workflows on disk are not touched.
-          Discarding the unsaved draft restores a clean workspace.
+          {L("The open workflows may use features from a newer version of Loors. Your saved workflows on disk are not touched. Discarding the unsaved draft restores a clean workspace.")}
         </p>
         <div style={{ display: "flex", gap: 8, marginTop: 20 }}>
-          <button type="button" onClick={() => window.location.reload()}>Try again</button>
-          <button type="button" onClick={this.resetDraft}>Discard draft and reload</button>
+          <button type="button" onClick={() => window.location.reload()}>{L("Try again")}</button>
+          <button type="button" onClick={this.resetDraft}>{L("Discard draft and reload")}</button>
         </div>
       </div>
     );

@@ -42,6 +42,7 @@ import { Inspector, ArchitectChat, edgeTypes, nodeTypes } from "./appShared";
 import type { StudioCtx } from "./useStudioState";
 import { tr } from "../translations/translate.ts";
 import { getNodeDescription, getNodeLabel } from "../i18n";
+import { isTauriDesktop } from "../lib/bridge";
 
 /** Below these widths the side panels float over the canvas instead of squeezing it. */
 const NARROW_PALETTE_PX = 1200;
@@ -206,7 +207,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
               {tr(locale, "A local draft copy could not be saved. Unsaved changes may be lost when Studio closes.")}
             </div>
           )}
-          <div className="harness-tabbar harness-header" role="tablist" aria-label="Workflow tabs">
+          <div className="harness-tabbar harness-header" role="tablist" aria-label={tr(locale, "Workflow tabs")}>
             <PanelToggle side="left" locale={locale} />
             <div className="harness-tabs-scroll">
               {harnessTabs.map((tab, tabIndex) => {
@@ -319,7 +320,7 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
                   {dirty && !justSaved && <span className="harness-save-dot" />}
                 </button>
               )}
-              {!noHarness && (
+              {!noHarness && isTauriDesktop() && (
                 <button
                   type="button"
                   className="icon-btn"

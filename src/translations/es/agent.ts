@@ -267,4 +267,9 @@ export const agent = {
   "Writing…": "Escribiendo…",
   "Yes, undo": "Sí, deshacer",
   "Your messages": "Tus mensajes",
+  "Prefill": "Lectura",
+  "Gen": "Generación",
+  "Runtime": "Motor",
+  "{count} errors": "{count} errores",
+  "Exit code {code}": "Código de salida {code}",
 };

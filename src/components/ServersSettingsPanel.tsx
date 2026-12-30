@@ -127,7 +127,7 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
               </select>
             </label>
           </div>
-          {field("url", L("Address"), "https://loors.empresa.com")}
+          {field("url", L("Address"), L("https://loors.company.com"))}
           {field("token", L("Pairing code (or an access token)"), "", "password")}
           <p className="mcp-settings-note">{L("On the server, run: loors server enroll --role deploy --name \"Your name\" (without --role deploy you cannot publish)")}</p>
           <div className="mcp-form-footer">

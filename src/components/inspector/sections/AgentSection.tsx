@@ -26,7 +26,7 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
           return (
           <>
             <label className="field">
-              <span>System Prompt</span>
+              <span>{L("System Prompt")}</span>
               <textarea
                 rows={5}
                 value={String(cfg.systemPrompt ?? "")}

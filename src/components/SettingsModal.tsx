@@ -207,11 +207,12 @@ export function SettingsModal({
       label: tr(locale, "Accounts"),
       icon: <KeyRound size={16} />,
     },
-    {
-      id: "servers",
+    // A server has no other servers of its own: they belong to the desktop app.
+    ...(isTauriDesktop() ? [{
+      id: "servers" as const,
       label: tr(locale, "Servers"),
       icon: <Server size={16} />,
-    },
+    }] : []),
     {
       id: "updates",
       label: tr(locale, "Updates"),
@@ -436,7 +437,8 @@ export function SettingsModal({
                   </div>
                 )}
 
-                <div className="settings-group settings-preference-row">
+                {/* Files are chosen with the system's dialogs, which a browser does not have. */}
+                {isTauriDesktop() && <div className="settings-group settings-preference-row">
                   <div id="settings-history-label" className="settings-group-title">
                     {tr(locale, "Conversation history")}
                   </div>
@@ -453,7 +455,7 @@ export function SettingsModal({
                   <small className="settings-pref-note">
                     {tr(locale, "Saved history is encrypted with this machine's keyring. Export a copy to keep it or move it to another machine; the exported file is not encrypted, so store it safely. Imported conversations are added as new ones without previously granted permissions.")}
                   </small>
-                </div>
+                </div>}
 
                 {showShellSetting && (
                   <div className="settings-group settings-preference-row">
@@ -573,7 +575,7 @@ export function SettingsModal({
 
             {tab === "accounts" && <AccountsSettingsPanel onNotice={onNotice} />}
 
-            {tab === "servers" && <ServersSettingsPanel onNotice={onNotice} />}
+            {tab === "servers" && isTauriDesktop() && <ServersSettingsPanel onNotice={onNotice} />}
 
             {tab === "runtime" && (
               <RuntimeModal open={open} embedded onClose={onClose} />

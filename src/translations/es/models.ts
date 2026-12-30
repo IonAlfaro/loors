@@ -310,7 +310,7 @@ export const models = {
     "Busca arriba un modelo para ver sus cuantizaciones GGUF.",
   "Search GGUF models on Hugging Face...": "Buscar modelos GGUF en Hugging Face...",
   "Search HF": "Buscar en HF",
-  "Search model, family, or quantization…": "Buscar modelo, familia o variante…",
+  "Search model, family, or quantization…": "Buscar modelo o familia…",
   "Searching…": "Buscando…",
   "Seed (-1 = random)": "Semilla (-1 = azar)",
   "Select": "Seleccionar",
@@ -415,4 +415,9 @@ export const models = {
   "Your ChatGPT Plus or Pro plan, no API key": "Tu plan Plus o Pro de ChatGPT, sin clave de API",
   "Your providers": "Tus proveedores",
   "Your saved tuning profile is unchanged.": "Tu perfil de configuración guardado no se ha modificado.",
+  "CPU only": "Solo CPU",
+  "OpenAI-compatible (/v1)": "Compatible con OpenAI (/v1)",
+  "Audio encoder": "Codificador de audio",
+  "Used with the model to understand speech.": "Se usa con el modelo para entender la voz.",
+  "ChatGPT (your plan)": "ChatGPT (tu plan)",
 };

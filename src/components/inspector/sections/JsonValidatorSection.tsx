@@ -32,9 +32,9 @@ export function JsonValidatorSection({ ctx }: { ctx: InspectorCtx }) {
                   updateNodeConfig(node.id, { expectType: e.target.value })
                 }
               >
-                <option value="object">Object {"{...}"}</option>
-                <option value="array">Array {"[...]"}</option>
-                <option value="any">Any valid JSON</option>
+                <option value="object">{tr(locale, "Object")} {"{...}"}</option>
+                <option value="array">{tr(locale, "Array")} {"[...]"}</option>
+                <option value="any">{tr(locale, "Any valid JSON")}</option>
               </select>
             </label>
             <label className="field">

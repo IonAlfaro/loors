@@ -32,9 +32,9 @@ const BACKENDS: Record<RuntimeBackendKind, { name: string; desc: Text }> = {
 };
 
 /** Trash icon that asks for a second click before deleting anything. */
-function TrashButton({ id, confirming, setConfirming, onConfirm, disabled, title, label, confirmLabel }: {
+function TrashButton({ id, confirming, setConfirming, onConfirm, disabled, title, label, confirmLabel, cancelLabel }: {
   id: string; confirming: string | null; setConfirming: (id: string | null) => void; onConfirm: () => void;
-  disabled?: boolean; title: string; label: string; confirmLabel: string;
+  disabled?: boolean; title: string; label: string; confirmLabel: string; cancelLabel: string;
 }) {
   if (confirming === id) {
     return (
@@ -42,7 +42,7 @@ function TrashButton({ id, confirming, setConfirming, onConfirm, disabled, title
         <button type="button" className="btn-danger rt-confirm-yes" disabled={disabled} onClick={() => { setConfirming(null); onConfirm(); }}>
           <Trash2 size={13} /> {confirmLabel}
         </button>
-        <button type="button" className="icon-btn" aria-label="Cancel" onClick={() => setConfirming(null)}><X size={13} /></button>
+        <button type="button" className="icon-btn" aria-label={cancelLabel} onClick={() => setConfirming(null)}><X size={13} /></button>
       </span>
     );
   }
@@ -242,11 +242,13 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
   };
 
   const L = translator(locale);
+  const backendName = (backend: RuntimeBackendKind) => backend === "auto" ? L("Automatic")
+    : backend === "cpu" ? L("CPU only") : BACKENDS[backend].name;
   const backendLabel = (backend: RuntimeBackendKind) => backend === "auto"
     ? status?.auto_backend
-      ? `${L("Automatic")} · ${BACKENDS[status.auto_backend].name}`
+      ? `${L("Automatic")} · ${backendName(status.auto_backend)}`
       : L("Automatic")
-    : BACKENDS[backend].name;
+    : backendName(backend);
   const backendDesc = (backend: RuntimeBackendKind) => L(BACKENDS[backend].desc);
   const deviceLine = hardware
     ? [
@@ -261,7 +263,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     : null;
   const installed = status?.installed ?? [];
   const installable = backends.filter((b) => b !== "auto" && !installed.some((r) => r.backend === b));
-  const shortBackend = (backend: RuntimeBackendKind) => BACKENDS[backend].name;
+  const shortBackend = (backend: RuntimeBackendKind) => backendName(backend);
   // Updates every runtime that has one; the loaded model is reloaded by the backend after each.
   const handleUpdateAll = async () => {
     for (const runtime of installed) {
@@ -346,11 +348,11 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                     <CheckCircle2 size={16} className="installed-ok" aria-hidden="true" />
                     <div className="rt-meta">
                       <strong>
-                        {BACKENDS[runtime.backend].name}
+                        {backendName(runtime.backend)}
                         {selected && <span className="runtime-badge">{L("In use")}</span>}
                         {updates[runtime.backend] && <span className="runtime-badge is-update">{L("Update available")}</span>}
                       </strong>
-                      <span className="runtime-installed-path truncate-text" title={runtime.binary_path}>
+                      <span className="runtime-installed-path" title={runtime.binary_path}>
                         {backendDesc(runtime.backend)}
                       </span>
                     </div>
@@ -370,8 +372,8 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                       )}
                       <TrashButton id={`rt:${runtime.backend}`} confirming={confirming} setConfirming={setConfirming}
                         disabled={downloading} title={L("Uninstall runtime")}
-                        label={`${L("Uninstall")} ${BACKENDS[runtime.backend].name}`}
-                        confirmLabel={L("Uninstall")}
+                        label={`${L("Uninstall")} ${backendName(runtime.backend)}`}
+                        confirmLabel={L("Uninstall")} cancelLabel={L("Cancel")}
                         onConfirm={() => void handleUninstall(runtime.backend)} />
                     </div>
                   </div>
@@ -393,7 +395,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                             <TrashButton id={`rtv:${old.backend}:${old.version}`} confirming={confirming} setConfirming={setConfirming}
                               disabled={downloading || switching} title={L("Delete this version")}
                               label={`${L("Delete version")} ${old.version}`}
-                              confirmLabel={L("Delete")}
+                              confirmLabel={L("Delete")} cancelLabel={L("Cancel")}
                               onConfirm={() => void handleDeleteVersion(old.backend, old.version)} />
                           </div>
                         </div>
@@ -417,7 +419,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
                     <Download size={16} className="rt-avail-icon" aria-hidden="true" />
                     <div className="rt-meta">
                       <strong>
-                        {BACKENDS[backend].name}
+                        {backendName(backend)}
                         {recommended && <span className="runtime-badge">{L("Recommended")}</span>}
                       </strong>
                       <span className="runtime-installed-path">{backendDesc(backend)}</span>

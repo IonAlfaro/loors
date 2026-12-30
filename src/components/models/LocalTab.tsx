@@ -175,6 +175,12 @@ export function LocalTab({ ctx }: { ctx: ModelsModalState }) {
                                 : <span aria-hidden="true" />}
                               <div className="local-model-row-info">
                                 {index === 0 && <strong className="truncate-text" title={group.baseName}>{group.baseName}</strong>}
+                                {index > 0 && meta.isMmproj && speech && (
+                                  <span className="local-model-subtitle truncate-text"
+                                    title={tr(locale, "Used with the model to understand speech.")}>
+                                    {tr(locale, "Audio encoder")}
+                                  </span>
+                                )}
                                 {index > 0 && meta.isMmproj && !speech && (
                                   <span className="local-model-subtitle truncate-text"
                                     title={tr(locale, "Used with the model to understand images.")}>
