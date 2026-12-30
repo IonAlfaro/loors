@@ -76,6 +76,11 @@ async fn render_with(
     {
         return Err("Only .pdf files can be rendered as page images".into());
     }
+    if last != 0 && last < first {
+        return Err(format!(
+            "The last page ({last}) comes before the first one ({first})"
+        ));
+    }
     let source = super::resolve_safe_path(workspace, pdf)?;
     let meta = std::fs::metadata(&source).map_err(|e| format!("Cannot open the PDF: {e}"))?;
     if !meta.is_file() || meta.len() > MAX_PDF_BYTES {
@@ -214,6 +219,10 @@ mod tests {
             .await
             .unwrap_err()
             .contains(".pdf"));
+        assert!(render_with("x", root, "a.pdf", "pages", 150, 5, 2)
+            .await
+            .unwrap_err()
+            .contains("comes before"));
         assert!(render_with("x", root, "../a.pdf", "pages", 150, 0, 0)
             .await
             .is_err());

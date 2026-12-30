@@ -5,6 +5,7 @@
 //! Parameters are typed from what the server infers for each `$n`.
 
 use super::policy::{redact, strip_statement};
+use super::request::unique_columns;
 use super::{DbRequest, DbResult, MAX_OUTPUT_BYTES, MAX_ROWS_HARD};
 use reqwest::Url;
 use serde_json::Value;
@@ -15,9 +16,12 @@ type BoxedParam = Box<dyn ToSql + Sync + Send>;
 
 fn num_i64(v: &Value) -> Option<i64> {
     match v {
-        Value::Number(n) => n
-            .as_i64()
-            .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)),
+        Value::Number(n) => n.as_i64().or_else(|| {
+            n.as_f64()
+                // Beyond this a float is not the whole number that was meant.
+                .filter(|f| f.fract() == 0.0 && f.abs() < 9e15)
+                .map(|f| f as i64)
+        }),
         Value::String(s) => s.trim().parse().ok(),
         Value::Bool(b) => Some(i64::from(*b)),
         _ => None,
@@ -115,6 +119,18 @@ pub(super) fn to_param(index: usize, ty: &Type, v: &Value) -> Result<BoxedParam,
     }
 }
 
+/// `WITH q("a", ...) AS (<sql>) SELECT row_to_json(q) FROM q LIMIT n`
+fn wrap_for_json(sql: &str, columns: &[String], limit: usize) -> String {
+    let names: Vec<String> = columns
+        .iter()
+        .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+        .collect();
+    format!(
+        "WITH q({}) AS (\n{sql}\n) SELECT row_to_json(q) FROM q LIMIT {limit}",
+        names.join(", ")
+    )
+}
+
 fn describe(e: &tokio_postgres::Error, url: &Url) -> String {
     let text = match e.as_db_error() {
         Some(db) => format!("{}: {}", db.severity(), db.message()),
@@ -199,17 +215,16 @@ async fn run_on(
         });
     }
 
-    let columns: Vec<String> = plain
-        .columns()
-        .iter()
-        .map(|c| c.name().to_string())
-        .collect();
+    let columns = unique_columns(
+        plain
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect(),
+    );
     // The statement is embedded as a CTE; the newlines keep a trailing `--` comment from
     // swallowing the closing parenthesis.
-    let wrapped_sql = format!(
-        "WITH q AS (\n{sql}\n) SELECT row_to_json(q) FROM q LIMIT {}",
-        max_rows + 1
-    );
+    let wrapped_sql = wrap_for_json(sql, &columns, max_rows + 1);
     let wrapped = tx
         .prepare(&wrapped_sql)
         .await
@@ -296,6 +311,15 @@ mod tests {
             .err()
             .unwrap();
         assert!(msg.contains("$1::text::timestamptz"), "{msg}");
+    }
+
+    #[test]
+    fn the_wrapper_names_every_column() {
+        assert_eq!(
+            wrap_for_json("SELECT 1", &["id".into(), "a\"b".into()], 11),
+            "WITH q(\"id\", \"a\"\"b\") AS (\nSELECT 1\n) SELECT row_to_json(q) FROM q LIMIT 11"
+        );
+        assert!(to_param(0, &Type::INT8, &json!(1e300)).is_err());
     }
 
     #[test]

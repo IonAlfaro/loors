@@ -61,15 +61,15 @@ pub fn build_or_update_index(
             continue;
         };
         let size = meta.len();
-        let mtime_secs = meta
+        let mtime_ms = meta
             .modified()
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
+            .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
 
         if let Some(prev) = cached.get(&rel) {
-            if prev.mtime_secs == mtime_secs && prev.size == size {
+            if prev.mtime_ms == mtime_ms && prev.size == size {
                 total_chunks += prev.chunks.len();
                 files.push(prev.clone());
                 continue;
@@ -87,10 +87,13 @@ pub fn build_or_update_index(
             };
             extracted
         } else {
-            let Ok(raw) = fs::read_to_string(&abs_path) else {
+            let Some(text) = fs::read(&abs_path)
+                .ok()
+                .and_then(|raw| crate::tools::docs::decode_text(raw).ok())
+            else {
                 continue;
             };
-            raw
+            text
         };
         if content.trim().is_empty() {
             continue;
@@ -101,14 +104,14 @@ pub fn build_or_update_index(
         reindexed_files += 1;
         files.push(IndexedFile {
             rel_path: rel,
-            mtime_secs,
+            mtime_ms,
             size,
             symbols,
             chunks,
         });
     }
 
-    let index = KnowledgeIndex {
+    let mut index = KnowledgeIndex {
         version: INDEX_VERSION,
         files,
     };
@@ -116,9 +119,18 @@ pub fn build_or_update_index(
         if let Some(parent) = cache_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
+        // What was indexed of other folders stays in the file, or two steps that search different
+        // folders would index everything again on every run.
+        let searched = index.files.len();
+        let elsewhere = cached.into_values().filter(|file| {
+            let path = ws_root.join(&file.rel_path);
+            !path.starts_with(&scan_root) && path.is_file()
+        });
+        index.files.extend(elsewhere);
         if let Ok(serialized) = serde_json::to_string(&index) {
-            let _ = fs::write(&cache_path, serialized);
+            let _ = crate::safe_write::replace_file(&cache_path, serialized.as_bytes());
         }
+        index.files.truncate(searched);
     }
 
     let stats = IndexStats {
@@ -154,12 +166,12 @@ pub(super) fn format_chunk_citation(f: &IndexedFile, c: &RagChunk, score: f64) -
     }
     if meta_parts.is_empty() {
         format!(
-            "### {}:{}-{} (relevancia={:.3})\n```\n{}\n```\n\n",
+            "### {}:{}-{} (relevance={:.3})\n```\n{}\n```\n\n",
             f.rel_path, c.start_line, c.end_line, score, c.text
         )
     } else {
         format!(
-            "### {}:{}-{} [{}] (relevancia={:.3})\n```\n{}\n```\n\n",
+            "### {}:{}-{} [{}] (relevance={:.3})\n```\n{}\n```\n\n",
             f.rel_path,
             c.start_line,
             c.end_line,

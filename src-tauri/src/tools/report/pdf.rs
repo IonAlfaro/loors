@@ -70,21 +70,37 @@ pub(super) async fn write_pdf(staged: &mut NamedTempFile, html: &str) -> Result<
         ));
     }
     // Some launchers (Edge on Windows) exit before the browser process they started has written
-    // the file, so wait for it to appear instead of trusting the exit.
+    // the file, so wait for the whole of it instead of trusting the exit.
     let deadline = std::time::Instant::now() + Duration::from_secs(45);
-    while !pdf.exists() && std::time::Instant::now() < deadline {
+    let bytes = loop {
+        let read = match tokio::fs::read(&pdf).await {
+            Ok(bytes) if is_whole_pdf(&bytes) => break bytes,
+            other => other,
+        };
+        if std::time::Instant::now() >= deadline {
+            return Err(match read {
+                Ok(_) => "The browser did not produce a valid PDF.".into(),
+                Err(error) => format!(
+                    "The browser did not produce the PDF ({status}): {error}. {}",
+                    diagnostic()
+                ),
+            });
+        }
         tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    // Let a still-running writer finish before reading.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let bytes = tokio::fs::read(&pdf).await.map_err(|error| {
-        format!(
-            "The browser did not produce the PDF ({status}): {error}. {}",
-            diagnostic()
-        )
-    })?;
-    if !bytes.starts_with(b"%PDF-") {
-        return Err("The browser did not produce a valid PDF.".into());
-    }
+    };
     staged.write_all(&bytes).map_err(|error| error.to_string())
+}
+
+/// A PDF ends with `%%EOF`; without it the browser is still writing.
+fn is_whole_pdf(bytes: &[u8]) -> bool {
+    let tail = &bytes[bytes.len().saturating_sub(1024)..];
+    bytes.starts_with(b"%PDF-") && tail.windows(5).any(|w| w == b"%%EOF")
+}
+
+#[cfg(test)]
+#[test]
+fn a_pdf_is_whole_once_it_has_its_end_mark() {
+    assert!(is_whole_pdf(b"%PDF-1.4 ... %%EOF\n"));
+    assert!(!is_whole_pdf(b"%PDF-1.4 ..."));
+    assert!(!is_whole_pdf(b""));
 }

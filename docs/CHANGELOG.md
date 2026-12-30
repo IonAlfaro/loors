@@ -105,6 +105,22 @@ All notable changes to **Loors** are documented in this file.
 - The live view of the web panel closes when that access is revoked or expires.
 - Listing custom nodes on a server needs the `full` role, because it reads the folder it is given.
 - Deleting a secret says so when it could not be removed from the system, instead of only hiding its name.
+- Updating Excel or Google Sheets rows by a long number, such as a bank account, no longer changes the row of another number that differs only in the last digits.
+- Google Sheets rows are found by a date column, instead of being added again on every run, and a date written over a date stays one.
+- CSV and text files saved by Excel or older Windows programs (Windows-1252 and UTF-16) are read and indexed with their accents.
+- Excel durations longer than a day, such as 37:30 hours, are read whole.
+- Rows of a Word table inside content controls, and lists and tables inside the cells of an ODT, are read.
+- A few old Word files and e-books that stopped the reading are read.
+- Scanned PDFs that keep their images in a shared list can be read by OCR on more computers.
+- Text in Excel cells that looks like `_x0041_` is no longer turned into another character, and an invalid time of day can no longer damage a workbook.
+- Dates are not written to workbooks that count from 1904, where they would be four years off: the step says so.
+- Two sheets whose names differ only in the case of an accented letter are refused, instead of making a workbook Excel calls damaged.
+- Values with `{{ }}` or invisible control characters in them no longer break Word and Excel templates, and long numbers keep all their digits.
+- Reports accept numbers in their tables, and a PDF is no longer saved before the browser has finished writing it.
+- Databases: two columns with the same name are both kept (`id`, `id_2`) in PostgreSQL and SQL Server.
+- SQL Server: a query that finds nothing returns no rows instead of an error, and read-only mode refuses a second statement hidden after the query.
+- OneDrive, SharePoint and Google Drive files have 15 minutes to go up or down, instead of one.
+- Knowledge search keeps the index of each folder, so steps that search different folders no longer index everything again on every run.
 
 ## [0.3.2] - 2026-12-24 — Faster long turns with local models
 

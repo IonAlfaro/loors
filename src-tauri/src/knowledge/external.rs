@@ -310,17 +310,21 @@ async fn post_json(
     if let Some((name, value)) = auth {
         request = request.header(name.as_str(), value.as_str());
     }
-    let response = request
+    let mut response = request
         .send()
         .await
         .map_err(|e| format!("The knowledge service did not answer: {e}"))?;
     let status = response.status();
-    let bytes = response
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|e| format!("The knowledge service's answer was cut: {e}"))?;
-    if bytes.len() > MAX_RESPONSE_BYTES {
-        return Err("The knowledge service's answer is too large".into());
+        .map_err(|e| format!("The knowledge service's answer was cut: {e}"))?
+    {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > MAX_RESPONSE_BYTES {
+            return Err("The knowledge service's answer is too large".into());
+        }
     }
     if !status.is_success() {
         let why: String = String::from_utf8_lossy(&bytes).chars().take(200).collect();

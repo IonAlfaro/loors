@@ -209,3 +209,40 @@ async fn rows_are_updated_and_added_in_the_named_tab() {
         json!([{}, {"userEnteredValue": {"stringValue": "b2"}}, {"userEnteredValue": {"numberValue": 1}}])
     );
 }
+
+#[test]
+fn a_date_finds_its_row_and_stays_a_date() {
+    let day = |n: f64| {
+        read_cell(&json!({
+            "userEnteredValue": {"numberValue": n},
+            "effectiveValue": {"numberValue": n},
+            "effectiveFormat": {"numberFormat": {"type": "DATE"}}
+        }))
+    };
+    let sheet = vec![
+        vec![json!("Day"), json!("Paid"), json!("Total")],
+        vec![day(46096.0), day(46097.0), json!(1)],
+        vec![json!("2026-03-20"), Value::Null, json!(2)],
+    ];
+    let plan = plan(
+        &sheet,
+        "Day",
+        &items(json!([
+            {"Day": "2026-03-15", "Paid": "2026-03-17", "Total": 5},
+            {"Day": "2026-03-20", "Total": 6},
+            {"Day": "2026-03-21", "Total": 7}
+        ])),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.cells,
+        vec![
+            (2, 0, json!(46096.0)),
+            (2, 1, json!(46098.0)),
+            (2, 2, json!(5)),
+            (3, 0, json!("2026-03-20")),
+            (3, 2, json!(6)),
+        ]
+    );
+    assert_eq!(plan.appended.len(), 1);
+}

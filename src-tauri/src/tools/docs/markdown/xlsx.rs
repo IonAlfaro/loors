@@ -8,6 +8,8 @@ pub(super) enum CellKind {
     Date,
     DateTime,
     Time,
+    /// A length of time, which can be longer than a day: `[h]:mm`.
+    Elapsed,
     Percent,
 }
 
@@ -15,7 +17,8 @@ fn kind_from_builtin(id: u32) -> CellKind {
     match id {
         9 | 10 => CellKind::Percent,
         14..=17 => CellKind::Date,
-        18..=21 | 45..=47 => CellKind::Time,
+        18..=21 | 45 | 47 => CellKind::Time,
+        46 => CellKind::Elapsed,
         22 => CellKind::DateTime,
         _ => CellKind::General,
     }
@@ -33,6 +36,12 @@ fn kind_from_code(code: &str) -> CellKind {
         "general" | "standard" | "estándar" | "normal" | "@"
     ) {
         return CellKind::General;
+    }
+    if ["[h]", "[hh]", "[m]", "[mm]", "[s]", "[ss]"]
+        .iter()
+        .any(|unit| lower.contains(unit))
+    {
+        return CellKind::Elapsed;
     }
     // Drop quoted literals, [color]/[locale] sections and escaped characters.
     let mut cleaned = String::new();
@@ -115,6 +124,16 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
 }
 
 pub(super) fn format_serial(serial: f64, kind: CellKind, date1904: bool) -> String {
+    if kind == CellKind::Elapsed && serial.is_finite() {
+        let secs = (serial.abs() * 86_400.0).round() as u64;
+        return format!(
+            "{}{:02}:{:02}:{:02}",
+            if serial < 0.0 { "-" } else { "" },
+            secs / 3600,
+            (secs % 3600) / 60,
+            secs % 60
+        );
+    }
     let mut whole = serial.floor();
     let mut secs = ((serial - whole) * 86_400.0).round() as i64;
     if secs >= 86_400 {
@@ -176,6 +195,35 @@ fn column_index(cell_ref: &str) -> Option<usize> {
     )
 }
 
+/// Excel writes some characters inside text as `_x000D_`, and `_x005F_` for an underscore that
+/// would read as the start of one.
+pub(crate) fn unescape_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("_x") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let code = rest
+            .get(2..6)
+            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .filter(|_| rest.as_bytes().get(6) == Some(&b'_'))
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .and_then(char::from_u32);
+        match code {
+            Some(ch) => {
+                out.push(ch);
+                rest = &rest[7..];
+            }
+            None => {
+                out.push_str("_x");
+                rest = &rest[2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn si_text(si: &Elem) -> String {
     let mut out = String::new();
     for c in si.children() {
@@ -189,7 +237,7 @@ fn si_text(si: &Elem) -> String {
             _ => {}
         }
     }
-    out
+    unescape_text(&out)
 }
 
 struct SheetRef {
@@ -275,7 +323,8 @@ fn read_sheet_rows(
                 .ok()
                 .and_then(|i| shared.get(i).cloned())
                 .unwrap_or_default(),
-            "inlineStr" | "str" | "e" | "d" => text,
+            "inlineStr" | "str" => unescape_text(&text),
+            "e" | "d" => text,
             "b" => if text.trim() == "1" { "TRUE" } else { "FALSE" }.to_string(),
             _ => {
                 let raw = text.trim();

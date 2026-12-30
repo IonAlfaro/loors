@@ -24,7 +24,15 @@ pub(super) fn each_re() -> &'static Regex {
 }
 
 pub(super) fn xml_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
+    // One character XML does not allow, such as those in text taken from a PDF, and Office calls
+    // the whole document damaged.
+    let allowed = |c: &char| {
+        matches!(c, '\t' | '\n' | '\r') || (*c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+    };
+    text.chars()
+        .filter(allowed)
+        .collect::<String>()
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -116,7 +124,8 @@ pub(super) fn render(
             }
             match evaluate(scope, &expr) {
                 Some(value) => {
-                    let escaped = xml_escape(&plain(&value));
+                    // A value with `{{…}}` in it is text to show, not one more placeholder.
+                    let escaped = xml_escape(&plain(&value)).replace("{{", "&#123;&#123;");
                     if breaks {
                         escaped
                             .replace("\r\n", "\n")
@@ -270,12 +279,13 @@ pub(super) fn shared_strings(xml: &str) -> Vec<String> {
     static SI: OnceLock<Regex> = OnceLock::new();
     static T: OnceLock<Regex> = OnceLock::new();
     let (si, t) = (
-        re(&SI, r"(?s)<si\b[^>]*>(.*?)</si>"),
+        // An empty `<si/>` counts too: cells name their text by position.
+        re(&SI, r"(?s)<si\b[^>]*?(?:/>|>(.*?)</si>)"),
         re(&T, r"(?s)<t(?:\s[^>]*)?>(.*?)</t>"),
     );
     si.captures_iter(xml)
         .map(|c| {
-            t.captures_iter(&c[1])
+            t.captures_iter(c.get(1).map_or("", |m| m.as_str()))
                 .map(|m| m[1].to_string())
                 .collect::<String>()
         })
@@ -331,6 +341,12 @@ pub fn fill_sheet_xml(
                 let expr = xml_unescape(&c[1]);
                 if let Some(value) = evaluate(root, &expr) {
                     let number = match &value {
+                        // Excel keeps 15 digits: longer identifiers stay text.
+                        Value::Number(n)
+                            if !n.is_f64() && n.to_string().trim_start_matches('-').len() > 15 =>
+                        {
+                            None
+                        }
                         Value::Number(n) => n.as_f64(),
                         Value::String(_)
                             if expr.split('|').skip(1).any(|f| f.trim() == "number") =>

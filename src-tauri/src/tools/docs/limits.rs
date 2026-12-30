@@ -79,8 +79,31 @@ pub(super) fn read_bounded_limit(
     Ok(())
 }
 
-pub(super) fn read_bounded(reader: impl Read, output: &mut String) -> std::io::Result<()> {
-    read_bounded_limit(reader, output, MAX_FILE_SIZE)
+/// A text file in the character set it was saved in: the one its first bytes announce, UTF-8, or
+/// Windows-1252, which is what Excel and older Windows programs write in western Europe.
+pub(crate) fn decode_text(bytes: Vec<u8>) -> Result<String, String> {
+    if encoding_rs::Encoding::for_bom(&bytes).is_some() {
+        return Ok(encoding_rs::UTF_8.decode(&bytes).0.into_owned());
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(text),
+        Err(error) if error.as_bytes().contains(&0) => Err("It is not a text file".into()),
+        Err(error) => Ok(encoding_rs::WINDOWS_1252
+            .decode(error.as_bytes())
+            .0
+            .into_owned()),
+    }
+}
+
+fn read_text_file(path: &Path, limit: u64) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("Error reading file: {e}"))?;
+    if bytes.len() as u64 > limit {
+        return Err("Error reading file: Document entry exceeds size limit".into());
+    }
+    decode_text(bytes).map_err(|e| format!("Error reading file: {e}"))
 }
 
 /// Synchronous version of `read_document_or_text` for use inside `spawn_blocking` and RAG indexing.
@@ -123,25 +146,13 @@ pub fn read_document_or_text_sync(path: &Path) -> Result<String, String> {
             let text = ocr_image_file(path)?;
             Ok(format!("--- [Image OCR] ---\n{}", text.trim()))
         }
-        "csv" => {
-            let mut text = String::new();
-            File::open(path)
-                .and_then(|f| read_bounded_limit(f, &mut text, MAX_ENTRY_TEXT_BYTES))
-                .map_err(|e| format!("Error reading file: {e}"))?;
-            Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
-        }
-        _ => {
-            let mut text = String::new();
-            File::open(path)
-                .and_then(|f| read_bounded(f, &mut text))
-                .map_err(|e| format!("Error reading file: {e}"))?;
-            Ok(text)
-        }
+        "csv" => read_text_file(path, MAX_ENTRY_TEXT_BYTES),
+        _ => read_text_file(path, MAX_FILE_SIZE),
     }
 }
 
 /// Extracts readable text/Markdown from document formats (.pdf, .docx, .xlsx, .pptx, .odt, .epub),
-/// OCR images (.png, .jpg, .webp, .bmp, .tiff), or reads plain UTF-8 text files directly.
+/// OCR images (.png, .jpg, .webp, .bmp, .tiff), or reads plain text files directly.
 pub async fn read_document_or_text(path: &Path) -> Result<String, String> {
     let owned = path.to_owned();
     tokio::task::spawn_blocking(move || read_document_or_text_sync(&owned))
@@ -208,7 +219,7 @@ pub fn slice_document_pages(
             "No pages found in range {}..{}.",
             min_p,
             if max_p == usize::MAX {
-                "fin".to_string()
+                "end".to_string()
             } else {
                 max_p.to_string()
             }

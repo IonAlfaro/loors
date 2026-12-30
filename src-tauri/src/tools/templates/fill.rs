@@ -282,6 +282,33 @@ mod tests {
     }
 
     #[test]
+    fn values_are_only_text_whatever_they_hold() {
+        let xml = format!(
+            "<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>",
+            para(&["{{#each lines}}{{item}}"])
+        );
+        let mut missing = BTreeSet::new();
+        let data = json!({"lines": ["use {{secret}} here", "page\u{c}break\u{0}"], "secret": "S"});
+        let out = fill_word_xml(&xml, &data, &mut missing).unwrap();
+        assert!(out.contains("use &#123;&#123;secret}} here"), "{out}");
+        assert!(out.contains("pagebreak"), "{out}");
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn long_numbers_and_empty_shared_texts_fill_the_right_cell() {
+        let shared = shared_strings("<sst><si/><si><t>{{account}}</t></si></sst>");
+        assert_eq!(shared, ["", "{{account}}"]);
+        let out = fill_sheet_xml(
+            r#"<c r="A1" t="s"><v>1</v></c>"#,
+            &shared,
+            &json!({"account": 1234567890123456789u64}),
+            &mut BTreeSet::new(),
+        );
+        assert!(out.contains(">1234567890123456789</t>"), "{out}");
+    }
+
+    #[test]
     fn workbooks_recalculate_on_open() {
         assert!(
             force_recalculation(r#"<workbook><sheets/><calcPr calcId="1"/></workbook>"#)

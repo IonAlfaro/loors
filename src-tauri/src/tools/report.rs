@@ -36,8 +36,8 @@ struct Section {
 
 #[derive(Deserialize)]
 struct Table {
-    headers: Vec<String>,
-    rows: Vec<Vec<String>>,
+    headers: Vec<Value>,
+    rows: Vec<Vec<Value>>,
 }
 
 fn text_inlines(text: &str) -> Inlines {
@@ -49,6 +49,15 @@ fn text_inlines(text: &str) -> Inlines {
         out.push(plain(line));
     }
     out
+}
+
+/// A cell as text. Models write amounts as numbers as often as in quotes.
+fn cell_inlines(cell: &Value) -> Inlines {
+    match cell {
+        Value::Null => text_inlines(""),
+        Value::String(text) => text_inlines(text),
+        other => text_inlines(&other.to_string()),
+    }
 }
 
 fn structured_doc(content: Value) -> Result<Doc, String> {
@@ -75,11 +84,11 @@ fn structured_doc(content: Value) -> Result<Doc, String> {
         if let Some(table) = &section.table {
             blocks.push(Block::Table {
                 aligns: vec![Align::None; table.headers.len()],
-                header: table.headers.iter().map(|h| text_inlines(h)).collect(),
+                header: table.headers.iter().map(cell_inlines).collect(),
                 rows: table
                     .rows
                     .iter()
-                    .map(|row| row.iter().map(|c| text_inlines(c)).collect())
+                    .map(|row| row.iter().map(cell_inlines).collect())
                     .collect(),
             });
         }
@@ -148,7 +157,7 @@ async fn write_doc(workspace: &str, path: &str, format: &str, doc: Doc) -> Resul
             .map_err(|error| format!("Could not generate Word: {error}"))?;
         }
         "pdf" => pdf::write_pdf(&mut staged, &html::render(&doc)).await?,
-        _ => return Err(format!("Formato de informe no admitido: {format}.")),
+        _ => return Err(format!("Unsupported report format: {format}.")),
     }
     staged
         .persist_noclobber(&target)

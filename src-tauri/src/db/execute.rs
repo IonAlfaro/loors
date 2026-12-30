@@ -110,22 +110,6 @@ mod sqlite {
         }
     }
 
-    fn unique_columns(names: Vec<String>) -> Vec<String> {
-        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        names
-            .into_iter()
-            .map(|n| {
-                let count = seen.entry(n.clone()).or_insert(0);
-                *count += 1;
-                if *count == 1 {
-                    n
-                } else {
-                    format!("{n}_{count}")
-                }
-            })
-            .collect()
-    }
-
     pub fn run(req: &DbRequest) -> Result<DbResult, String> {
         if req.query.trim().is_empty() {
             return Err("The SQL query is empty.".into());
@@ -274,6 +258,15 @@ mod tests {
         assert!(
             !outside.exists(),
             "no file may be created outside the database"
+        );
+    }
+
+    #[test]
+    fn columns_with_the_same_name_are_told_apart() {
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            unique_columns(names(&["id", "id", "id_2", "name", "id"])),
+            ["id", "id_3", "id_2", "name", "id_4"]
         );
     }
 
@@ -512,6 +505,8 @@ mod tests {
         .await
         .unwrap();
         assert!(evil.rows.is_empty());
+        let twice = run(false, "SELECT 1 AS id, 2 AS id", vec![]).await.unwrap();
+        assert_eq!(twice.rows[0], json!({"id": 1, "id_2": 2}));
 
         // Read mode: the server itself refuses every write.
         for q in [
@@ -696,6 +691,8 @@ mod tests {
         .await
         .unwrap();
         assert!(evil.rows.is_empty());
+        let twice = run(false, "SELECT 1 AS id, 2 AS id", vec![]).await.unwrap();
+        assert_eq!(twice.rows[0], json!({"id": 1, "id_2": 2}));
         run(true, "DROP TABLE loors_t", vec![]).await.unwrap();
     }
 

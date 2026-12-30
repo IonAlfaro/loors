@@ -143,6 +143,16 @@ fn edit_file(
     let book = part("xl/workbook.xml")?.ok_or("The file is not a valid workbook")?;
     let links = part("xl/_rels/workbook.xml.rels")?.ok_or("The file is not a valid workbook")?;
     let sheet_name = sheet_part(&book, &links, sheet)?;
+    let from_1904 = elements(&book, "workbookPr")?
+        .iter()
+        .any(|pr| matches!(pr.attr("date1904"), Some("1" | "true")));
+    let is_date = |v: &Value| {
+        v.as_str()
+            .is_some_and(|t| super::spreadsheet::parse_iso_date(t).is_some())
+    };
+    if from_1904 && items.iter().flat_map(Map::values).any(is_date) {
+        return Err("This workbook counts its dates from 1904, as old Excel for Mac did, and dates written to it would be four years off: turn that off in Excel (Options, Advanced) and run again".into());
+    }
     let xml = part(&sheet_name)?.ok_or("The sheet is missing from the file")?;
     let shared = match part("xl/sharedStrings.xml")? {
         Some(xml) => shared_strings(&xml)?,
@@ -261,7 +271,7 @@ fn read_rows(xml: &str, shared: &[String]) -> Result<BTreeMap<usize, Row>, Strin
                     .ok()
                     .and_then(|i| shared.get(i).cloned())
                     .unwrap_or_default(),
-                "inlineStr" => text_of(&raw, "t")?,
+                "inlineStr" => super::docs::unescape_text(&text_of(&raw, "t")?),
                 _ => text_of(&raw, "v")?,
             };
             // A rewritten row may gain cells, so every cell has to say where it is.
@@ -301,6 +311,12 @@ fn has_value(row: &Row) -> bool {
 /// How a key is compared: numbers by value, text without surrounding spaces.
 fn normal(value: &str) -> String {
     let text = value.trim();
+    // A bank account or a long invoice number: as a decimal number, those that differ only in the
+    // last digits would be the same.
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.trim_start_matches('0').len() > 15 && digits.bytes().all(|b| b.is_ascii_digit()) {
+        return text.to_string();
+    }
     match text.parse::<f64>() {
         Ok(number) if number.is_finite() => format!("{number}"),
         _ => text.to_string(),

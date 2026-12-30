@@ -92,6 +92,19 @@ struct Docx {
     used_notes: Vec<(String, String)>,
 }
 
+/// The rows of a table or the cells of a row, also those inside a content control.
+fn wrapped<'a>(parent: &'a Elem, name: &str) -> Vec<&'a Elem> {
+    let mut found = Vec::new();
+    for el in parent.children() {
+        match el.name.as_str() {
+            n if n == name => found.push(el),
+            "sdt" | "sdtContent" | "customXml" => found.extend(wrapped(el, name)),
+            _ => {}
+        }
+    }
+    found
+}
+
 fn parse_styles(root: &Elem) -> HashMap<String, StyleInfo> {
     let mut map = HashMap::new();
     for st in root.children().filter(|c| c.name == "style") {
@@ -479,10 +492,9 @@ impl Docx {
                     }
                 }
                 "tbl" => {
-                    for tr in el.children().filter(|c| c.name == "tr") {
-                        let cells: Vec<String> = tr
-                            .children()
-                            .filter(|c| c.name == "tc")
+                    for tr in wrapped(el, "tr") {
+                        let cells: Vec<String> = wrapped(tr, "tc")
+                            .into_iter()
                             .map(|tc| self.cell_text(tc))
                             .collect();
                         let line = cells.join(" / ");
@@ -502,10 +514,10 @@ impl Docx {
     }
 
     fn table(&mut self, tbl: &Elem, out: &mut Vec<Block>) {
-        let trs: Vec<&Elem> = tbl.children().filter(|c| c.name == "tr").collect();
+        let trs = wrapped(tbl, "tr");
         // A 1x1 table is layout (callout, boxed text): keep its content as normal blocks.
         if trs.len() == 1 {
-            let tcs: Vec<&Elem> = trs[0].children().filter(|c| c.name == "tc").collect();
+            let tcs = wrapped(trs[0], "tc");
             if tcs.len() == 1 {
                 self.blocks(tcs[0], out);
                 return;
@@ -514,7 +526,7 @@ impl Docx {
         let mut rows: Vec<Vec<String>> = Vec::new();
         for tr in trs {
             let mut row = Vec::new();
-            for tc in tr.children().filter(|c| c.name == "tc") {
+            for tc in wrapped(tr, "tc") {
                 let tcpr = tc.child("tcPr");
                 let continues_merge = tcpr
                     .and_then(|p| p.child("vMerge"))

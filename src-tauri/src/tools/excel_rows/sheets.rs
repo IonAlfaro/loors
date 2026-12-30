@@ -2,9 +2,10 @@
 //! worked out like in a local workbook, and only those cells are written back. Google keeps no
 //! version to guard against, so two runs on the same sheet at once can overwrite each other.
 
-use super::{column_letters, normal, plain, MAX_ITEMS};
+use super::{column_letters, date_key, normal, plain, written_date_key, MAX_ITEMS};
 use crate::tools::drive_files::{check, file_id, unreachable, Drive};
 use crate::tools::graph_files::encode;
+use crate::tools::spreadsheet::parse_iso_date;
 use reqwest::Method;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -22,9 +23,10 @@ pub(super) struct Plan {
     pub(super) updated: usize,
 }
 
-/// What a cell shows. A formula is held as `{"formula": result}`.
+/// What a cell holds. A formula is `{"formula": result}` and a date `{"date": day number}`.
 fn shown(value: &Value) -> String {
-    plain(value.get("formula").unwrap_or(value))
+    let inner = value.get("formula").or_else(|| value.get("date"));
+    plain(inner.unwrap_or(value))
 }
 
 fn is_formula(value: &Value) -> bool {
@@ -42,6 +44,12 @@ fn read_cell(cell: &Value) -> Value {
     let typed = &cell["userEnteredValue"];
     if typed.get("formulaValue").is_some() {
         json!({ "formula": inner(&cell["effectiveValue"]) })
+    } else if let (Some(day), Some("DATE" | "DATE_TIME")) = (
+        typed.get("numberValue"),
+        cell.pointer("/effectiveFormat/numberFormat/type")
+            .and_then(Value::as_str),
+    ) {
+        json!({ "date": day })
     } else if typed.is_object() {
         inner(typed)
     } else {
@@ -58,6 +66,18 @@ fn new_cell(value: &Value) -> Value {
         _ => "stringValue",
     };
     json!({ "userEnteredValue": { kind: value } })
+}
+
+/// The value for a cell that exists: a date goes into a date cell as one, or it would become text.
+fn rewritten(held: Option<&Value>, value: &Value) -> Value {
+    let serial = held
+        .filter(|cell| cell.get("date").is_some())
+        .and(value.as_str())
+        .and_then(|text| parse_iso_date(text.trim()));
+    match serial {
+        Some((serial, _)) => json!(serial),
+        None => written(value),
+    }
 }
 
 /// The value as the sheet takes it: text stays text, so `=A1` is never turned into a formula.
@@ -116,6 +136,14 @@ pub(super) fn plan(
         for (at, row) in values.iter().enumerate().skip(header_at + 1) {
             if let Some(cell) = row.get(column).filter(|c| !shown(c).trim().is_empty()) {
                 by_key.entry(normal(&shown(cell))).or_default().push(at);
+                // `2026-03-15` in the data, a day number in the sheet.
+                let day = match cell.get("date") {
+                    Some(serial) => serial.as_f64().map(date_key),
+                    None => written_date_key(&shown(cell)),
+                };
+                if let Some(day) = day {
+                    by_key.entry(day).or_default().push(at);
+                }
             }
         }
     }
@@ -135,7 +163,7 @@ pub(super) fn plan(
                     .find(|(c, ..)| *c == column)
                     .map(|(.., v)| plain(v))
                     .filter(|v| !v.trim().is_empty())
-                    .map(|v| normal(&v))
+                    .map(|v| written_date_key(&v).unwrap_or_else(|| normal(&v)))
                     .ok_or_else(|| format!("Every row needs a value for the key column '{key}'"))?,
             ),
             None => None,
@@ -153,7 +181,7 @@ pub(super) fn plan(
                             at + 1
                         ));
                     }
-                    plan.cells.push((*at + 1, *column, written(value)));
+                    plan.cells.push((*at + 1, *column, rewritten(held, value)));
                 }
             }
             Some(_) => {
@@ -247,7 +275,7 @@ pub(super) async fn write_rows(
     } else {
         titles
             .iter()
-            .find(|t| t.eq_ignore_ascii_case(wanted))
+            .find(|t| t.to_lowercase() == wanted.to_lowercase())
             .cloned()
     }
     .ok_or_else(|| {
@@ -272,7 +300,7 @@ pub(super) async fn write_rows(
     let range = encode(&quoted(&title));
     let read = send(
         Method::GET,
-        format!("{base}/v4/spreadsheets/{id}?ranges={range}&fields=sheets.data.rowData.values(userEnteredValue,effectiveValue)"),
+        format!("{base}/v4/spreadsheets/{id}?ranges={range}&fields=sheets.data.rowData.values(userEnteredValue,effectiveValue,effectiveFormat.numberFormat.type)"),
         None,
     )
     .await?;

@@ -207,10 +207,10 @@ fn stage_table(
     for sheet in &sheets {
         if matches!(format, TableFormat::Excel) {
             valid_sheet_name(&sheet.name)?;
-            if names.iter().any(|n| n.eq_ignore_ascii_case(&sheet.name)) {
+            if names.contains(&sheet.name.to_lowercase()) {
                 return Err(format!("Sheet name '{}' is repeated.", sheet.name));
             }
-            names.push(sheet.name.clone());
+            names.push(sheet.name.to_lowercase());
         }
         let (columns, rows) = resolve_sheet(&sheet.rows, &sheet.columns, format)?;
         resolved.push((sheet.name.as_str(), (columns, rows)));
@@ -359,10 +359,25 @@ pub(crate) fn parse_iso_date(text: &str) -> Option<(f64, bool)> {
         return None;
     }
     let time = text[11..].trim_end_matches('Z');
+    // Digits only: a number may also be read from `nan`, `-1` or `1e1`.
+    let whole = |part: &str| -> Option<f64> {
+        (!part.is_empty() && part.len() <= 2 && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse().ok())?
+    };
     let mut parts = time.split(':');
-    let hours: f64 = parts.next()?.parse().ok()?;
-    let minutes: f64 = parts.next()?.parse().ok()?;
-    let seconds: f64 = parts.next().map_or(Some(0.0), |s| s.parse().ok())?;
+    let hours = whole(parts.next()?)?;
+    let minutes = whole(parts.next()?)?;
+    let seconds = match parts.next() {
+        None => 0.0,
+        Some(text) => match text.split_once('.') {
+            None => whole(text)?,
+            Some((units, decimals)) => {
+                whole(units)?;
+                (!decimals.is_empty() && decimals.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| text.parse::<f64>().ok())??
+            }
+        },
+    };
     if parts.next().is_some() || hours >= 24.0 || minutes >= 60.0 || seconds >= 60.0 {
         return None;
     }

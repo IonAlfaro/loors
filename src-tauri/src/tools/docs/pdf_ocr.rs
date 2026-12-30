@@ -121,8 +121,21 @@ pub(super) fn resolve_xobject_dict(
     document: &lopdf::Document,
     page_id: lopdf::ObjectId,
 ) -> Option<&lopdf::Dictionary> {
-    let page_dict = document.get_dictionary(page_id).ok()?;
-    let resources_obj = page_dict.get(b"Resources").ok()?;
+    // A page without its own resources takes those of the group of pages it is in.
+    let mut dict = document.get_dictionary(page_id).ok()?;
+    let mut levels = 0;
+    let resources_obj = loop {
+        if let Ok(found) = dict.get(b"Resources") {
+            break found;
+        }
+        levels += 1;
+        if levels > 16 {
+            return None;
+        }
+        dict = document
+            .get_dictionary(dict.get(b"Parent").ok()?.as_reference().ok()?)
+            .ok()?;
+    };
     let resources_dict = match resources_obj {
         lopdf::Object::Dictionary(d) => d,
         lopdf::Object::Reference(id) => document.get_dictionary(*id).ok()?,
