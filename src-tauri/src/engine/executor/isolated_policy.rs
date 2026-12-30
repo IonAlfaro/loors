@@ -27,7 +27,7 @@ pub(super) fn isolated_workflow_node_policy(node: &GraphNode) -> Result<(), Stri
             node.data.kind
         ));
     }
-    if node.data.kind == NodeKind::Shell && !config_str(node, "dockerImage", "").trim().is_empty() {
+    if node.data.kind == NodeKind::Shell && !node.text("dockerImage", "").trim().is_empty() {
         return Err("Docker shell nodes are disabled by isolated tools policy".into());
     }
     Ok(())

@@ -25,11 +25,11 @@ pub(super) async fn http_request<F>(
 where
     F: Fn(u32, LogStreamKind, String),
 {
-    let method = config_str(node, "method", "GET").to_uppercase();
-    let raw_url = config_str(node, "url", "");
+    let method = node.text("method", "GET").to_uppercase();
+    let raw_url = node.text("url", "");
     let url = render_authored(ctx, &raw_url, |_| None);
-    let headers_raw = config_str(node, "headersJson", "{}");
-    let body_tpl = config_str(node, "bodyTemplate", "");
+    let headers_raw = node.text("headersJson", "{}");
+    let body_tpl = node.text("bodyTemplate", "");
     let iter = ctx.iteration;
 
     if url.trim().is_empty() {
@@ -54,7 +54,8 @@ where
         None
     };
     // A connection supplies the Authorization header (OAuth token kept server-side).
-    let connection = opt_config_str(node, "connection")
+    let connection = node
+        .optional("connection")
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty());
 
@@ -80,11 +81,9 @@ pub(super) async fn send_guarded(
     connection: Option<String>,
     body: Option<String>,
 ) -> HttpOutcome {
-    let outbound = Outbound::new(private_network_allowed(config_bool(
-        node,
-        "allowPrivateNetwork",
-        false,
-    )));
+    let outbound = Outbound::new(private_network_allowed(
+        node.flag("allowPrivateNetwork", false),
+    ));
     let initial_url = outbound
         .check(url)
         .await

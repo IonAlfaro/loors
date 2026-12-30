@@ -125,7 +125,7 @@ pub(super) fn slack_run_graph(
         .iter_mut()
         .filter(|n| n.data.kind == NodeKind::Notify)
     {
-        let is_slack = node.data.config.get("channel").and_then(Value::as_str) == Some("slack");
+        let is_slack = node.setting("channel").and_then(Value::as_str) == Some("slack");
         if !is_slack {
             continue;
         }

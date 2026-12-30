@@ -17,7 +17,7 @@ pub(in crate::engine::executor) async fn run_custom_node(
         cancel,
         ..
     } = call;
-    match config_str(node, "runner", "shell").as_str() {
+    match node.text("runner", "shell").as_str() {
         "prompt" => run_prompt(call, ctx, log).await,
         "http" => run_http(node, ctx, log).await,
         _ => run_command(node, graph, node_map, ctx, cancel, log).await,
@@ -46,7 +46,7 @@ async fn run_prompt(
         ..
     } = call;
     let iter = ctx.iteration;
-    let template = config_str(node, "promptTemplate", "{{current_prompt}}");
+    let template = node.text("promptTemplate", "{{current_prompt}}");
     let prompt = render_with_node_fields(&template, ctx, node);
     let model = match ConnectedModel::find(node, graph, node_map, backend) {
         Ok(model) => model,
@@ -56,7 +56,8 @@ async fn run_prompt(
             return take_error_port(ctx, msg);
         }
     };
-    let schema = opt_config_str(node, "outputSchema")
+    let schema = node
+        .optional("outputSchema")
         .filter(|raw| !raw.trim().is_empty())
         .map(|raw| serde_json::from_str::<Value>(&raw))
         .transpose();
@@ -119,7 +120,7 @@ async fn ask_until_valid(
         cancel,
         ..
     } = call;
-    let max_repairs = config_u64(node, "schemaRepairAttempts", 2).min(5) as usize;
+    let max_repairs = node.number("schemaRepairAttempts", 2).min(5) as usize;
     let first = match &schema {
         Some(schema) => format!(
             "{prompt}\n\nAnswer with only a JSON value that satisfies this JSON Schema, with no text around it:\n{schema}"
@@ -184,17 +185,17 @@ async fn run_http(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
-    let method = config_str(node, "httpMethod", "POST").to_uppercase();
+    let method = node.text("httpMethod", "POST").to_uppercase();
     let authored = |template: &str| render_authored(ctx, template, |name| node_field(node, name));
-    let url = authored(&config_str(node, "httpUrl", ""));
-    let headers_raw = authored(&config_str(node, "httpHeaders", "{}"));
-    let body = render_with_node_fields(&config_str(node, "httpBody", ""), ctx, node);
+    let url = authored(&node.text("httpUrl", ""));
+    let headers_raw = authored(&node.text("httpHeaders", "{}"));
+    let body = render_with_node_fields(&node.text("httpBody", ""), ctx, node);
     log(
         iter,
         LogStreamKind::System,
         format!(
             "Custom HTTP {method} {}",
-            render_with_node_fields(&config_str(node, "httpUrl", ""), ctx, node)
+            render_with_node_fields(&node.text("httpUrl", ""), ctx, node)
         ),
     );
 
@@ -231,8 +232,8 @@ async fn run_command(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
-    let branch_on_exit = config_bool(node, "branchOnExit", true);
-    let cmd_tpl = with_node_fields(&config_str(node, "commandTemplate", ""), node, ctx);
+    let branch_on_exit = node.flag("branchOnExit", true);
+    let cmd_tpl = with_node_fields(&node.text("commandTemplate", ""), node, ctx);
     let rendered = ctx.render_command(&cmd_tpl, Dialect::of(""), |_| None);
     let cmd_str = match rendered {
         Ok(command) => command,

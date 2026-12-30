@@ -9,10 +9,10 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
-    let raw_src = config_str(node, "sourceTemplate", "{{agent_output}}");
+    let raw_src = node.text("sourceTemplate", "{{agent_output}}");
     let rendered = ctx.render_template(&raw_src);
-    let expect_type = config_str(node, "expectType", "object");
-    let required_raw = config_str(node, "requiredKeys", "");
+    let expect_type = node.text("expectType", "object");
+    let required_raw = node.text("requiredKeys", "");
     let required_keys: Vec<String> = required_raw
         .split(',')
         .map(|s| s.trim().to_string())
@@ -20,7 +20,7 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
         .collect();
 
     // Deterministic checks on the values (tax ids, IBANs, totals...) run after the shape check.
-    let rules = match crate::data_rules::parse_rules(&config_str(node, "rules", "")) {
+    let rules = match crate::data_rules::parse_rules(&node.text("rules", "")) {
         Ok(rules) => rules,
         Err(err) => {
             return NodeStepOutcome::Finish(

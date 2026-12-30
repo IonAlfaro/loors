@@ -12,70 +12,12 @@ pub(super) async fn run_database_node(
     let iter = ctx.iteration;
     let workspace = effective_workspace(graph, node_map, node, ctx);
     let started = std::time::Instant::now();
-    let db_res: Result<crate::db::DbResult, String> = async {
-        let engine = crate::db::Engine::parse(&config_str(node, "engine", "sqlite"))?;
-        let query = config_str(node, "query", "");
-        if crate::db::query_has_template(&query) {
-            return Err(
-                "The query does not accept {{variables}}: use parameters (?) and paramsTemplate."
-                    .into(),
-            );
-        }
-        // Parse the parameter list first, then render each string on its own so
-        // a value can never change the JSON structure or reach the SQL text.
-        let raw_params = config_str(node, "paramsTemplate", "[]");
-        let parsed: Value = serde_json::from_str(raw_params.trim())
-            .map_err(|e| format!("paramsTemplate is not a valid JSON array: {e}"))?;
-        let Value::Array(items) = parsed else {
-            return Err(
-                "paramsTemplate must be a JSON array, e.g. [\"{{agent_output}}\", 5]".into(),
-            );
-        };
-        let params: Vec<Value> = items
-            .into_iter()
-            .enumerate()
-            .map(|(i, v)| db_param(ctx, i, v))
-            .collect::<Result<_, _>>()?;
-        let (path, url) = if engine == crate::db::Engine::Sqlite {
-            let rel = Some(config_str(node, "path", ""))
-                .map(|p| p.trim().to_string())
-                .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| ".loors/db/loors.sqlite".to_string());
-            (
-                crate::tools::resolve_safe_path(&workspace, &rel)?,
-                String::new(),
-            )
-        } else {
-            // Only ${ENV} is expanded: the URL (and its password) never goes through templates.
-            (
-                std::path::PathBuf::new(),
-                expand_env_vars(&config_str(node, "connectionUrl", ""))
-                    .trim()
-                    .to_string(),
-            )
-        };
-        let write = config_str(node, "mode", "read").eq_ignore_ascii_case("write");
-        crate::db::execute(crate::db::DbRequest {
-            engine,
-            url,
-            path,
-            write,
-            create_if_missing: node
-                .data
-                .config
-                .get("createIfMissing")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            schema_sql: config_str(node, "schemaSql", ""),
-            query,
-            params,
-            max_rows: config_u64(node, "maxRows", 200) as usize,
-            timeout: Duration::from_secs(config_u64(node, "timeoutSeconds", 30).clamp(1, 600)),
-        })
-        .await
-    }
-    .await;
-    match db_res {
+    let request = db_request(node, ctx, &workspace);
+    let answer = match request {
+        Ok(request) => crate::db::execute(request).await,
+        Err(err) => Err(err),
+    };
+    match answer {
         Ok(result) => {
             ctx.last.db.row_count = result.rows.len();
             ctx.last.db.result = result.to_json();
@@ -84,7 +26,7 @@ pub(super) async fn run_database_node(
                 LogStreamKind::System,
                 format!(
                     "Database ({}): {} row(s){}{} in {} ms.",
-                    config_str(node, "engine", "sqlite"),
+                    node.text("engine", "sqlite"),
                     result.rows.len(),
                     result
                         .affected_rows
@@ -103,4 +45,61 @@ pub(super) async fn run_database_node(
             NodeStepOutcome::Continue("error".to_string())
         }
     }
+}
+
+/// The query a node describes, with its parameters filled in.
+fn db_request(
+    node: &GraphNode,
+    ctx: &ExecutionContext,
+    workspace: &str,
+) -> Result<crate::db::DbRequest, String> {
+    let engine = crate::db::Engine::parse(&node.text("engine", "sqlite"))?;
+    let query = node.text("query", "");
+    if crate::db::query_has_template(&query) {
+        return Err(
+            "The query does not accept {{variables}}: use parameters (?) and paramsTemplate."
+                .into(),
+        );
+    }
+    let is_file = engine == crate::db::Engine::Sqlite;
+    Ok(crate::db::DbRequest {
+        engine,
+        // Only ${ENV} is expanded: the URL (and its password) never goes through templates.
+        url: if is_file {
+            String::new()
+        } else {
+            expand_env_vars(&node.text("connectionUrl", ""))
+                .trim()
+                .to_string()
+        },
+        path: if is_file {
+            let path = node.optional("path");
+            let path = path.as_deref().unwrap_or(".loors/db/loors.sqlite");
+            crate::tools::resolve_safe_path(workspace, path)?
+        } else {
+            std::path::PathBuf::new()
+        },
+        write: node.text("mode", "read").eq_ignore_ascii_case("write"),
+        create_if_missing: node.flag("createIfMissing", false),
+        schema_sql: node.text("schemaSql", ""),
+        query,
+        params: db_params(node, ctx)?,
+        max_rows: node.number("maxRows", 200) as usize,
+        timeout: Duration::from_secs(node.number("timeoutSeconds", 30).clamp(1, 600)),
+    })
+}
+
+/// The parameters of the query. The list is parsed first and each text filled in on its own, so a
+/// value can never change the JSON structure or reach the SQL text.
+fn db_params(node: &GraphNode, ctx: &ExecutionContext) -> Result<Vec<Value>, String> {
+    let parsed: Value = serde_json::from_str(node.text("paramsTemplate", "[]").trim())
+        .map_err(|e| format!("paramsTemplate is not a valid JSON array: {e}"))?;
+    let Value::Array(items) = parsed else {
+        return Err("paramsTemplate must be a JSON array, e.g. [\"{{agent_output}}\", 5]".into());
+    };
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| db_param(ctx, i, value))
+        .collect()
 }

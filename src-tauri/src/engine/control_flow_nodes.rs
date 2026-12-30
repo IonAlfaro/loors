@@ -34,10 +34,10 @@ pub(crate) enum LoopGuardProgress {
 /// Advances one `for_each` node invocation and updates the checkpointable execution context.
 pub(crate) fn advance_for_each(node: &GraphNode, ctx: &mut ExecutionContext) -> ForEachProgress {
     if !ctx.for_each_queues.contains_key(&node.id) {
-        let raw_src = config_str(node, "itemsSource", "{{agent_output}}");
+        let raw_src = node.trimmed("itemsSource", "{{agent_output}}");
         let rendered = ctx.render_template(&raw_src);
-        let split_mode = config_str(node, "splitMode", "auto");
-        let max_items = config_u64(node, "maxItems", 0) as usize;
+        let split_mode = node.trimmed("splitMode", "auto");
+        let max_items = node.number("maxItems", 0) as usize;
         let mut items = parse_items(&rendered, &split_mode);
         if max_items > 0 && items.len() > max_items {
             items.truncate(max_items);
@@ -112,7 +112,7 @@ pub(crate) fn restart_inner_loops(
 }
 
 pub(crate) fn condition_expression(node: &GraphNode) -> String {
-    current_form(&config_str(node, "expression", "exit_code == 0"))
+    current_form(&node.trimmed("expression", "exit_code == 0"))
 }
 
 /// Conditions saved in an older form, written as today's. `contains:PASS` was offered by the
@@ -234,13 +234,9 @@ pub(crate) fn advance_loop_guard(
     node: &GraphNode,
     ctx: &mut ExecutionContext,
 ) -> LoopGuardProgress {
-    let max_iterations = config_u64(node, "maxIterations", 0) as u32;
+    let max_iterations = node.number("maxIterations", 0) as u32;
     let infinite_loop = max_iterations == 0;
-    let template = config_str(
-        node,
-        "feedbackTemplate",
-        "Previous attempt failed:\n{{stderr}}",
-    );
+    let template = node.trimmed("feedbackTemplate", "Previous attempt failed:\n{{stderr}}");
 
     let count = ctx.loop_counts.entry(node.id.clone()).or_insert(0);
     *count += 1;
@@ -257,12 +253,10 @@ pub(crate) fn advance_loop_guard(
 
     // Stagnation (see `research_store::stagnation`): the verifier scores of this run or campaign
     // have stopped improving, so another cycle would only spend more budget.
-    let window = config_u64(node, "stagnationWindow", 0) as usize;
+    let window = node.number("stagnationWindow", 0) as usize;
     if window > 0 {
         let min_improvement = node
-            .data
-            .config
-            .get("minImprovement")
+            .setting("minImprovement")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
         let stalled = crate::research_store::current().and_then(|store| {
@@ -284,25 +278,6 @@ pub(crate) fn advance_loop_guard(
     } else {
         LoopGuardProgress::Exhausted { max_iterations }
     }
-}
-
-/// A text setting of a node, without the spaces around it.
-pub(super) fn config_str(node: &GraphNode, key: &str, default: &str) -> String {
-    node.data
-        .config
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or(default)
-        .trim()
-        .to_string()
-}
-
-pub(super) fn config_u64(node: &GraphNode, key: &str, default: u64) -> u64 {
-    node.data
-        .config
-        .get(key)
-        .and_then(Value::as_u64)
-        .unwrap_or(default)
 }
 
 fn parse_items(raw: &str, split_mode: &str) -> Vec<String> {

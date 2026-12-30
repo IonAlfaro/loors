@@ -70,8 +70,8 @@ impl<'a> ConnectedModel<'a> {
     ) -> Result<Self, MissingModel> {
         let model_node = find_connected_model_node(graph, node_map, &node.id)
             .ok_or(MissingModel::NotConnected)?;
-        let path = config_str(model_node, "modelPath", "");
-        let context_size = config_u64(model_node, "contextSize", 0) as u32;
+        let path = model_node.text("modelPath", "");
+        let context_size = model_node.number("contextSize", 0) as u32;
         if is_cloud_model(&path) {
             return Ok(Self {
                 node: model_node,
@@ -95,7 +95,7 @@ impl<'a> ConnectedModel<'a> {
             runtime.binary_path,
             &path,
             (context_size > 0).then_some(context_size),
-            opt_config_str(model_node, "mmprojPath"),
+            model_node.optional("mmprojPath"),
         );
         Ok(Self {
             node: model_node,
@@ -127,7 +127,7 @@ impl<'a> ConnectedModel<'a> {
 
     /// The output limit set in the Model node, or in the profile of a local model.
     pub(super) fn max_tokens(&self) -> Option<u32> {
-        let in_node = config_u64(self.node, "maxTokens", 0) as u32;
+        let in_node = self.node.number("maxTokens", 0) as u32;
         let limit = if in_node == 0 && !self.is_cloud() {
             self.profile.max_tokens
         } else {
@@ -142,8 +142,8 @@ impl<'a> ConnectedModel<'a> {
         ChatRequest {
             messages,
             tools: Vec::new(),
-            temperature: config_f32(self.node, "temperature", profile.temperature),
-            top_p: Some(config_f32(self.node, "topP", profile.top_p)),
+            temperature: self.node.decimal("temperature", profile.temperature),
+            top_p: Some(self.node.decimal("topP", profile.top_p)),
             max_tokens: None,
             min_p: Some(profile.min_p),
             repeat_penalty: Some(profile.repeat_penalty),
@@ -162,7 +162,8 @@ impl<'a> ConnectedModel<'a> {
         ChatRequest {
             temperature: 0.1,
             top_p: Some(self.profile.top_p),
-            reasoning_effort: opt_config_str(node, "reasoningEffort")
+            reasoning_effort: node
+                .optional("reasoningEffort")
                 .or_else(|| Some("low".to_string())),
             ..self.request(node, messages)
         }

@@ -28,7 +28,7 @@ pub(super) struct DispatcherRoute {
 }
 
 pub(super) fn email_port(node: &GraphNode, key: &str, default: u16) -> Result<u16, String> {
-    let port = config_u64(node, key, u64::from(default));
+    let port = node.number(key, u64::from(default));
     u16::try_from(port)
         .ok()
         .filter(|p| *p > 0)
@@ -39,11 +39,7 @@ pub(super) fn email_port(node: &GraphNode, key: &str, default: u16) -> Result<u1
 pub(super) fn gate_email_config(
     node: &GraphNode,
 ) -> Option<super::super::gate_channels::EmailGateConfig> {
-    let get = |key: &str| {
-        expand_env_vars(&config_str(node, key, ""))
-            .trim()
-            .to_string()
-    };
+    let get = |key: &str| expand_env_vars(&node.text(key, "")).trim().to_string();
     let to = parse_email_list(&get("emailTo"));
     let smtp_host = get("emailSmtpHost");
     let imap_host = get("emailImapHost");
@@ -51,15 +47,15 @@ pub(super) fn gate_email_config(
         return None;
     }
     let smtp_user = get("emailSmtpUser");
-    let smtp_password = expand_env_vars(&config_str(node, "emailSmtpPassword", ""));
+    let smtp_password = expand_env_vars(&node.text("emailSmtpPassword", ""));
     let imap_user = Some(get("emailImapUser"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| smtp_user.clone());
-    let imap_password = Some(expand_env_vars(&config_str(node, "emailImapPassword", "")))
+    let imap_password = Some(expand_env_vars(&node.text("emailImapPassword", "")))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| smtp_password.clone());
     let port = |key: &str, default: u16| {
-        u16::try_from(config_u64(node, key, u64::from(default)))
+        u16::try_from(node.number(key, u64::from(default)))
             .ok()
             .filter(|p| *p > 0)
             .unwrap_or(default)
@@ -71,7 +67,7 @@ pub(super) fn gate_email_config(
         smtp: crate::email::SmtpConfig {
             host: smtp_host,
             port: port("emailSmtpPort", 587),
-            tls_mode: Some(config_str(node, "emailSmtpTlsMode", "starttls"))
+            tls_mode: Some(node.text("emailSmtpTlsMode", "starttls"))
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "starttls".to_string()),
             username: smtp_user,
@@ -81,24 +77,14 @@ pub(super) fn gate_email_config(
         imap: crate::email::ImapConfig {
             host: imap_host,
             port: port("emailImapPort", 993),
-            tls: node
-                .data
-                .config
-                .get("emailImapTls")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
+            tls: node.flag("emailImapTls", true),
             username: imap_user,
             password: imap_password,
             connection: String::new(),
         },
         from,
         to,
-        include_diff: node
-            .data
-            .config
-            .get("includeDiffInMessage")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        include_diff: node.flag("includeDiffInMessage", false),
     })
 }
 
@@ -192,7 +178,7 @@ pub(super) fn render_with_node_fields(
 
 /// A custom node's own setting, usable as a variable in its templates.
 pub(super) fn node_field(node: &GraphNode, name: &str) -> Option<String> {
-    match node.data.config.get(name)? {
+    match node.setting(name)? {
         serde_json::Value::String(s) => Some(s.clone()),
         serde_json::Value::Number(n) => Some(n.to_string()),
         serde_json::Value::Bool(b) => Some(b.to_string()),
@@ -212,7 +198,7 @@ pub(super) fn record_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {
         MainOutput::DatabaseResult => &ctx.last.db.result,
         MainOutput::Custom => &ctx.last.custom_output,
         MainOutput::CurrentItem => &ctx.item.value,
-        MainOutput::GitDiff => match config_str(node, "mode", "diff").as_str() {
+        MainOutput::GitDiff => match node.text("mode", "diff").as_str() {
             // These keep what they did, not a diff.
             "delivery_branch" | "delivery_publish" => return,
             _ => &ctx.last.git_diff,

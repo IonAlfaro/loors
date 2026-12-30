@@ -13,7 +13,7 @@ pub(super) fn new_run_budget(
         .nodes
         .iter()
         .find(|node| node.data.kind.is_entry())
-        .map_or(0, |node| config_u64(node, "maxLlmCalls", 0) as usize);
+        .map_or(0, |node| node.number("maxLlmCalls", 0) as usize);
     let remaining = checkpoint
         .and_then(|cp| cp.llm_budget_remaining)
         .map_or(limit, |left| (left as usize).min(limit));
@@ -33,11 +33,11 @@ pub(super) fn artifact_collection_plan(
         return None;
     }
     let entry = graph.nodes.iter().find(|n| n.data.kind.is_entry())?;
-    let patterns = super::super::artifacts::parse_patterns(&config_str(entry, "artifacts", ""));
+    let patterns = super::super::artifacts::parse_patterns(&entry.text("artifacts", ""));
     (!patterns.is_empty()).then(|| {
         (
             patterns,
-            config_str(entry, "workspace", "."),
+            entry.text("workspace", "."),
             run_id.to_string(),
             std::time::SystemTime::now(),
         )
@@ -56,10 +56,10 @@ pub(super) fn run_research_store(
     }
     let entry = graph.nodes.iter().find(|n| n.data.kind.is_entry())?;
     let dir = crate::research_store::campaign_dir(
-        &config_str(entry, "workspace", "."),
+        &entry.text("workspace", "."),
         // The notebook belongs to the workflow, not to one run: pressing Run again continues
         // from what the previous runs recorded (claims, dead ends, scores, sources).
-        &config_str(entry, "researchCampaign", &graph.name),
+        &entry.text("researchCampaign", &graph.name),
         run_id,
     );
     Some(Arc::new(crate::research_store::Store::with_run(
@@ -95,20 +95,20 @@ pub(super) fn initial_context(
         .iter()
         .find(|n| n.data.kind.is_entry() && checkpoint.is_none())
     {
-        ctx.max_llm_calls = config_u64(entry_node, "maxLlmCalls", 0) as usize;
-        let explicit_secs = config_u64(entry_node, "maxRunSeconds", 0);
+        ctx.max_llm_calls = entry_node.number("maxLlmCalls", 0) as usize;
+        let explicit_secs = entry_node.number("maxRunSeconds", 0);
         ctx.max_run_secs = if explicit_secs > 0 {
             explicit_secs
         } else {
-            config_u64(entry_node, "maxRunMinutes", 0).saturating_mul(60)
+            entry_node.number("maxRunMinutes", 0).saturating_mul(60)
         };
         if requested_start.is_some() {
-            ctx.branch_index = config_u64(entry_node, "branchIndex", 0) as usize;
-            ctx.branch_total = config_u64(entry_node, "branchTotal", 0) as usize;
-            ctx.round = config_u64(entry_node, "round", 0) as u32;
-            ctx.variant = config_str(entry_node, "variant", "");
-            ctx.workspace = config_str(entry_node, "workspace", ".");
-            let p = config_str(entry_node, "prompt", "");
+            ctx.branch_index = entry_node.number("branchIndex", 0) as usize;
+            ctx.branch_total = entry_node.number("branchTotal", 0) as usize;
+            ctx.round = entry_node.number("round", 0) as u32;
+            ctx.variant = entry_node.text("variant", "");
+            ctx.workspace = entry_node.text("workspace", ".");
+            let p = entry_node.text("prompt", "");
             if !p.is_empty() {
                 ctx.initial_prompt = p.clone();
                 ctx.current_prompt = p;

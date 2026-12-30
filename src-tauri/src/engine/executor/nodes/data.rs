@@ -10,8 +10,8 @@ pub(in crate::engine::executor) async fn run_external_rag_node(
 ) -> NodeStepOutcome {
     // The company's own search service, declared by the administrator in rag-collections.json.
     let iter = ctx.iteration;
-    let name = config_str(node, "collection", "");
-    let query = ctx.render_template(&config_str(node, "queryTemplate", "{{current_prompt}}"));
+    let name = node.text("collection", "");
+    let query = ctx.render_template(&node.text("queryTemplate", "{{current_prompt}}"));
     let principal = crate::runstore::with_current(|store| store.run_starter(run_id))
         .and_then(Result::ok)
         .flatten()
@@ -22,8 +22,8 @@ pub(in crate::engine::executor) async fn run_external_rag_node(
                 &collection,
                 &principal,
                 &query,
-                config_u64(node, "topK", 5) as usize,
-                config_u64(node, "maxChars", 6000) as usize,
+                node.number("topK", 5) as usize,
+                node.number("maxChars", 6000) as usize,
             )
             .await
         }
@@ -58,16 +58,16 @@ pub(in crate::engine::executor) async fn run_rag_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let mode = config_str(node, "mode", "hybrid");
-    let subpath = config_str(node, "subpath", "");
-    let query_tpl = config_str(node, "queryTemplate", "{{current_prompt}}");
+    let mode = node.text("mode", "hybrid");
+    let subpath = node.text("subpath", "");
+    let query_tpl = node.text("queryTemplate", "{{current_prompt}}");
     let query = ctx.render_template(&query_tpl);
-    let top_k = config_u64(node, "topK", 5) as usize;
-    let max_chars = config_u64(node, "maxChars", 6000) as usize;
-    let mut embedding_model = config_str(node, "embeddingModel", "");
+    let top_k = node.number("topK", 5) as usize;
+    let max_chars = node.number("maxChars", 6000) as usize;
+    let mut embedding_model = node.text("embeddingModel", "");
     if embedding_model.trim().is_empty() {
         if let Some(model_node) = find_connected_model_node(graph, node_map, &node.id) {
-            embedding_model = config_str(model_node, "modelPath", "");
+            embedding_model = model_node.text("modelPath", "");
         }
     }
     let llama_bin = find_installed_binary(backend.clone()).map(|rt| PathBuf::from(rt.binary_path));
@@ -138,9 +138,9 @@ pub(in crate::engine::executor) async fn run_compare_documents_node(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let workspace = effective_workspace(graph, node_map, node, ctx);
-    let path_a = ctx.render_template(&config_str(node, "pathA", "").replace("{{run_id}}", run_id));
-    let path_b = ctx.render_template(&config_str(node, "pathB", "").replace("{{run_id}}", run_id));
-    let context_lines = config_u64(node, "contextLines", 3) as usize;
+    let path_a = ctx.render_template(&node.text("pathA", "").replace("{{run_id}}", run_id));
+    let path_b = ctx.render_template(&node.text("pathB", "").replace("{{run_id}}", run_id));
+    let context_lines = node.number("contextLines", 3) as usize;
     let iter = ctx.iteration;
     match crate::tools::docs::compare_documents_in_workspace(
         &workspace,
@@ -181,13 +181,9 @@ pub(in crate::engine::executor) fn run_data_transform_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let source = config_str(node, "sourceTemplate", "{{agent_output}}");
-    let root = config_str(node, "rootPointer", "");
-    match transform_json(
-        &ctx.render_template(&source),
-        &root,
-        node.data.config.get("fields"),
-    ) {
+    let source = node.text("sourceTemplate", "{{agent_output}}");
+    let root = node.text("rootPointer", "");
+    match transform_json(&ctx.render_template(&source), &root, node.setting("fields")) {
         Ok(output) => {
             ctx.node_outputs.insert(node.id.clone(), output.clone());
             ctx.node_outputs.insert(node.data.title.clone(), output);

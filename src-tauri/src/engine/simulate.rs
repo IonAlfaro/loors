@@ -38,9 +38,7 @@ pub struct Simulation {
 fn why_not(node: &GraphNode) -> Option<&'static str> {
     match &node.data.kind {
         NodeKind::Swarm => Some("its workers run on their own and cannot be rehearsed"),
-        NodeKind::KnowledgeRag
-            if node.data.config.get("mode").and_then(|v| v.as_str()) == Some("external") =>
-        {
+        NodeKind::KnowledgeRag if node.text("mode", "") == "external" => {
             Some("it searches an external service")
         }
         _ => None,
@@ -57,9 +55,7 @@ fn collect(graph: &WorkflowGraph, workspace: &str, depth: usize, found: &mut Vec
                 Some(Err(e)) => Err(e),
                 None => {
                     let path = node
-                        .data
-                        .config
-                        .get("workflowPath")
+                        .setting("workflowPath")
                         .and_then(|v| v.as_str())
                         .unwrap_or_default();
                     super::subflows::read(workspace, path)
@@ -98,7 +94,7 @@ pub fn unsimulated(graph: &WorkflowGraph) -> Vec<Unsimulated> {
         .nodes
         .iter()
         .find(|n| n.data.kind == NodeKind::TaskInput)
-        .and_then(|n| n.data.config.get("workspace"))
+        .and_then(|n| n.setting("workspace"))
         .and_then(|v| v.as_str())
         .unwrap_or(".");
     let mut found = Vec::new();

@@ -217,7 +217,7 @@ fn beyond_publisher(
     // Loopback and the company's network answer the server, not whoever publishes.
     let already_open = crate::outbound::private_network_allowed(false);
     if let Some(node) = nodes.iter().find(|node| {
-        let wanted = node.data.config.get("allowPrivateNetwork");
+        let wanted = node.setting("allowPrivateNetwork");
         !already_open && wanted.is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)))
     }) {
         return Err(format!(
@@ -243,7 +243,7 @@ fn beyond_publisher(
                 *kind == NodeKind::Email && (set("emlPath") || set("attachmentsTemplate"));
             // The files a run keeps can be downloaded, so they may only come from the project
             // the sandbox is limited to, never from the server's own folders.
-            let project = node.data.config.get("workspace").and_then(Value::as_str);
+            let project = node.setting("workspace").and_then(Value::as_str);
             let keeps_files = set("artifacts")
                 && !(sandboxed
                     && crate::tools::commands::authorize_workspace(Path::new(

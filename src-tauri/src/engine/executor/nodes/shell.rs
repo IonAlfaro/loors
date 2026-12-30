@@ -11,10 +11,10 @@ pub(in crate::engine::executor) async fn run_shell_node(
     cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let timeout_sec = config_u64(node, "timeoutSec", 120);
-    let docker_image = config_str(node, "dockerImage", "");
+    let timeout_sec = node.number("timeoutSec", 120);
+    let docker_image = node.text("dockerImage", "");
     let command_str = match ctx.render_command(
-        &config_str(node, "command", ""),
+        &node.text("command", ""),
         Dialect::of(&docker_image),
         |_| None,
     ) {

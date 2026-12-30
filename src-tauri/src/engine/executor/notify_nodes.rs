@@ -18,7 +18,7 @@ pub(super) async fn run_notify_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let msg_tpl = config_str(node, "messageTemplate", "{{agent_output}}");
+    let msg_tpl = node.text("messageTemplate", "{{agent_output}}");
     let rendered_msg = ctx.render_template(&msg_tpl);
     let message = if rendered_msg.trim().is_empty() {
         "Loors workflow run finished.".to_string()
@@ -37,7 +37,7 @@ pub(super) async fn deliver(
     iter: u32,
     log: &impl Fn(u32, LogStreamKind, String),
 ) {
-    let channel = config_str(node, "channel", "telegram");
+    let channel = node.text("channel", "telegram");
     let outbound = Outbound::new(private_network_allowed(false));
     let client = match outbound.client(
         reqwest::Client::builder()
@@ -61,9 +61,9 @@ pub(super) async fn deliver(
         client,
         message,
         iter,
-        bot_token: expand_env_vars(&config_str(node, "botToken", "")),
-        chat_id: expand_env_vars(&config_str(node, "chatId", "")),
-        webhook_url: expand_env_vars(&config_str(node, "webhookUrl", "")),
+        bot_token: expand_env_vars(&node.text("botToken", "")),
+        chat_id: expand_env_vars(&node.text("chatId", "")),
+        webhook_url: expand_env_vars(&node.text("webhookUrl", "")),
         log,
     };
     match channel.as_str() {
@@ -213,7 +213,7 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
     }
 
     async fn slack_bot_message(&self) {
-        let thread_ts = config_str(self.node, "threadTs", "");
+        let thread_ts = self.node.text("threadTs", "");
         let mut body = serde_json::json!({
             "channel": self.chat_id.trim(),
             "text": truncate(&self.message, 39_000)
@@ -303,11 +303,7 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
     }
 
     async fn send_email(&self) -> Result<String, String> {
-        let setting = |key: &str| {
-            expand_env_vars(&config_str(self.node, key, ""))
-                .trim()
-                .to_string()
-        };
+        let setting = |key: &str| expand_env_vars(&self.node.text(key, "")).trim().to_string();
         let to = parse_email_list(&setting("to"));
         let host = setting("smtpHost");
         if host.is_empty() || to.is_empty() {
@@ -335,10 +331,10 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
         let smtp = crate::email::SmtpConfig {
             host,
             port: email_port(self.node, "smtpPort", 587)?,
-            tls_mode: config_str(self.node, "smtpTlsMode", "starttls"),
+            tls_mode: self.node.text("smtpTlsMode", "starttls"),
             username,
-            password: expand_env_vars(&config_str(self.node, "smtpPassword", "")),
-            connection: config_str(self.node, "connection", "").trim().to_string(),
+            password: expand_env_vars(&self.node.text("smtpPassword", "")),
+            connection: self.node.text("connection", "").trim().to_string(),
         };
         crate::email::send_smtp_email(&smtp, &outbound, &raw).await?;
         Ok(to.join(", "))

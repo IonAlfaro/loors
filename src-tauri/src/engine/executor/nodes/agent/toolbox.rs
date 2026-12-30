@@ -49,15 +49,15 @@ impl AgentToolbox {
         };
         let mut on_demand_skills: HashMap<String, LoadedSkill> = HashMap::new();
         for sn in skill_nodes {
-            let mode = config_str(sn, "mode", "inject");
-            let skill_path = config_str(sn, "skillPath", "");
-            let inline_body = config_str(sn, "inlineInstructions", "");
+            let mode = sn.text("mode", "inject");
+            let skill_path = sn.text("skillPath", "");
+            let inline_body = sn.text("inlineInstructions", "");
             let loaded = if !skill_path.trim().is_empty() && Path::new(&skill_path).exists() {
                 load_skill_file(Path::new(&skill_path)).ok()
             } else if !inline_body.trim().is_empty() {
                 Some(LoadedSkill {
                     name: sn.data.title.clone(),
-                    description: config_str(sn, "description", "Skill inline"),
+                    description: sn.text("description", "Skill inline"),
                     body: inline_body,
                     path: "inline".to_string(),
                 })
@@ -128,11 +128,11 @@ impl AgentToolbox {
         let mut knowledge_embedding_model = String::new();
         if let Some(kn) = knowledge_nodes.first() {
             let k_ws = effective_workspace(graph, node_map, kn, ctx);
-            let k_sub = config_str(kn, "subpath", "");
-            knowledge_top_k = config_u64(kn, "topK", 5) as usize;
-            knowledge_max_chars = config_u64(kn, "maxChars", 6000) as usize;
+            let k_sub = kn.text("subpath", "");
+            knowledge_top_k = kn.number("topK", 5) as usize;
+            knowledge_max_chars = kn.number("maxChars", 6000) as usize;
             knowledge_ws = k_ws.clone();
-            knowledge_embedding_model = config_str(kn, "embeddingModel", "");
+            knowledge_embedding_model = kn.text("embeddingModel", "");
             match build_or_update_index(&k_ws, &k_sub) {
                 Ok((idx, stats)) => {
                     log(

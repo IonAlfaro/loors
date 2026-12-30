@@ -21,8 +21,7 @@ pub(in crate::engine::executor) async fn run_human_gate_node(
     emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let message = ctx.render_template(&config_str(
-        node,
+    let message = ctx.render_template(&node.text(
         "message",
         "Review the changes and decide whether to approve or request another iteration.",
     ));
@@ -79,7 +78,7 @@ pub(in crate::engine::executor) async fn run_human_gate_node(
 /// What the reviewer sees: the node's own preview, or the pending changes in Git, or, when there
 /// are none, the agent's last answer.
 async fn content_to_review(node: &GraphNode, ctx: &mut ExecutionContext) -> String {
-    let template = config_str(node, "previewTemplate", "");
+    let template = node.text("previewTemplate", "");
     if !template.trim().is_empty() {
         return ctx.render_template(&template);
     }
@@ -108,19 +107,16 @@ struct GateSettings {
 
 impl GateSettings {
     fn read(node: &GraphNode, ctx: &ExecutionContext) -> Result<Self, String> {
-        let expanded = |key: &str| expand_env_vars(&config_str(node, key, ""));
-        let form_schema = gate_form::parse_schema(&config_str(node, "formSchema", ""))?;
+        let expanded = |key: &str| expand_env_vars(&node.text(key, ""));
+        let form_schema = gate_form::parse_schema(&node.text("formSchema", ""))?;
         let form_initial = form_schema.as_ref().and_then(|_| {
-            gate_form::parse_initial(&ctx.render_template(&config_str(node, "formDefaults", "")))
+            gate_form::parse_initial(&ctx.render_template(&node.text("formDefaults", "")))
         });
-        let sla = GateSla::from_config(
-            |key| node.data.config.get(key).and_then(Value::as_f64),
-            expanded,
-        )?;
+        let sla = GateSla::from_config(|key| node.setting(key).and_then(Value::as_f64), expanded)?;
         let telegram = TelegramGateConfig::from_values(
             &expanded("telegramBotToken"),
             &expanded("telegramChatId"),
-            config_bool(node, "includeDiffInMessage", false),
+            node.flag("includeDiffInMessage", false),
         );
         let email = gate_email_config(node);
         let sla_email = email.clone();
@@ -132,10 +128,10 @@ impl GateSettings {
             configured => configured.to_string(),
         };
         Ok(Self {
-            timeout_mins: config_u64(node, "timeoutMinutes", 0),
+            timeout_mins: node.number("timeoutMinutes", 0),
             form_schema,
             form_initial,
-            four_eyes: config_bool(node, "fourEyes", false),
+            four_eyes: node.flag("fourEyes", false),
             sla,
             telegram: telegram.filter(|_| !form_replaces_channels),
             email: email.filter(|_| !form_replaces_channels),

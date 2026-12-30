@@ -17,14 +17,10 @@ pub(in crate::engine::executor) async fn run_llm_judge_node(
         cancel,
         ..
     } = call;
-    let rubric = config_str(
-                node,
-                "rubric",
+    let rubric = node.text("rubric",
                 "Evaluate whether the current change solves the goal without regressions. Reply with JSON: {\"decision\":\"pass\"|\"fail\",\"reason\":\"...\"}",
             );
-    let input_tpl = config_str(
-                node,
-                "inputTemplate",
+    let input_tpl = node.text("inputTemplate",
                 "Goal: {{prompt}}\nExit code: {{exit_code}}\nStderr:\n{{stderr}}\nDiff:\n{{git_diff}}\nMemory:\n{{memory}}",
             );
     let iter = ctx.iteration;
@@ -45,7 +41,7 @@ pub(in crate::engine::executor) async fn run_llm_judge_node(
         ));
     }
 
-    let strict_verdict = config_bool(node, "strictVerdict", true);
+    let strict_verdict = node.flag("strictVerdict", true);
     let model = match ConnectedModel::find(node, graph, node_map, backend) {
         Ok(model) => model,
         Err(missing) => return judge_unavailable(&missing.reason("judge")),
@@ -105,7 +101,7 @@ pub(in crate::engine::executor) async fn run_llm_judge_node(
 }
 
 fn judge_images(node: &GraphNode, ctx: &ExecutionContext) -> Vec<String> {
-    opt_config_str(node, "imagePath")
+    node.optional("imagePath")
         .map(|raw| ctx.render_template(&raw))
         .and_then(|path| {
             if crate::tools::commands::isolated_tools_required() {

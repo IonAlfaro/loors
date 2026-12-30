@@ -23,14 +23,12 @@ pub(in crate::engine::executor) async fn run_swarm_node(
     let node_ws = effective_workspace(graph, node_map, node, ctx);
     let connected_model = find_connected_model_node(graph, node_map, &node.id);
     let default_model_path = connected_model
-        .map(|m| config_str(m, "modelPath", ""))
+        .map(|m| m.text("modelPath", ""))
         .unwrap_or_default();
 
-    let raw_objective = config_str(node, "objectiveTemplate", "{{current_prompt}}");
+    let raw_objective = node.text("objectiveTemplate", "{{current_prompt}}");
     let rendered_objective = ctx.render_template(&raw_objective);
-    let raw_coord_prompt = config_str(
-                node,
-                "coordinatorPrompt",
+    let raw_coord_prompt = node.text("coordinatorPrompt",
                 "You are the swarm coordinator. Break the goal down, assign clear tasks with @worker, review their deliveries and call swarm_finish with the final synthesis.",
             );
     let rendered_coord_prompt = ctx.render_template(&raw_coord_prompt);
@@ -66,14 +64,14 @@ pub(in crate::engine::executor) async fn run_swarm_node(
     }
 
     let defaults = if let Some(m) = connected_model {
-        let raw_ctx = config_u64(m, "contextSize", 0) as u32;
-        let max_tok = config_u64(m, "maxTokens", 0) as u32;
+        let raw_ctx = m.number("contextSize", 0) as u32;
+        let max_tok = m.number("maxTokens", 0) as u32;
         crate::engine::swarm::SwarmModelDefaults {
             model_path: default_model_path.clone(),
             context_size: if raw_ctx > 0 { Some(raw_ctx) } else { None },
-            mmproj_path: opt_config_str(m, "mmprojPath"),
-            temperature: config_f32(m, "temperature", 0.35),
-            top_p: Some(config_f32(m, "topP", 0.95)),
+            mmproj_path: m.optional("mmprojPath"),
+            temperature: m.decimal("temperature", 0.35),
+            top_p: Some(m.decimal("topP", 0.95)),
             max_tokens: if max_tok > 0 { Some(max_tok) } else { None },
             repeat_penalty: Some(1.05),
             reasoning_effort: node_reasoning_effort(node),
@@ -100,8 +98,8 @@ pub(in crate::engine::executor) async fn run_swarm_node(
     let mut extra_parts = Vec::new();
     let skill_nodes = find_connected_nodes_by_handle(graph, node_map, &node.id, "skill_ref");
     for sn in skill_nodes {
-        let skill_path = config_str(sn, "skillPath", "");
-        let inline_body = config_str(sn, "inlineInstructions", "");
+        let skill_path = sn.text("skillPath", "");
+        let inline_body = sn.text("inlineInstructions", "");
         if !skill_path.trim().is_empty() && Path::new(&skill_path).exists() {
             if let Ok(sk) = load_skill_file(Path::new(&skill_path)) {
                 extra_parts.push(format!("### Skill: {}\n{}", sk.name, sk.body));

@@ -9,7 +9,7 @@ fn ending_at(mut graph: WorkflowGraph, node_id: &str) -> WorkflowGraph {
         .nodes
         .iter()
         .filter(|n| {
-            n.id != node_id && n.data.kind == NodeKind::Notify && config_bool(n, "onFailure", false)
+            n.id != node_id && n.data.kind == NodeKind::Notify && n.flag("onFailure", false)
         })
         .map(|n| n.id.clone())
         .collect();
@@ -27,7 +27,7 @@ fn seeded(graph: &WorkflowGraph, outputs: &HashMap<String, String>) -> LastRunSn
             .nodes
             .iter()
             .find(|n| n.data.kind.is_entry())
-            .map_or_else(|| ".".into(), |n| config_str(n, "workspace", ".")),
+            .map_or_else(|| ".".into(), |n| n.text("workspace", ".")),
         ..Default::default()
     };
     for node in &graph.nodes {

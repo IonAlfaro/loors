@@ -17,13 +17,11 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
         cancel,
         ..
     } = call;
-    let routes = parse_dispatcher_routes(node.data.config.get("routes"));
-    let instructions = ctx.render_template(&config_str(
-                node,
-                "instructions",
+    let routes = parse_dispatcher_routes(node.setting("routes"));
+    let instructions = ctx.render_template(&node.text("instructions",
                 "Classify the content into the most suitable route according to each destination's description.",
             ));
-    let input_tpl = config_str(node, "inputTemplate", "{{current_prompt}}");
+    let input_tpl = node.text("inputTemplate", "{{current_prompt}}");
     let iter = ctx.iteration;
     let mut eval_input = ctx.render_template(&input_tpl);
     if !input_tpl.contains("{{agent_output}}")

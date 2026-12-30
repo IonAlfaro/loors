@@ -144,7 +144,7 @@ pub(super) async fn run_ingest_node(
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
     let sources = crate::engine::verifier::lines_of(Some(&Value::String(
-        ctx.render_template(&config_str(node, "sources", "")),
+        ctx.render_template(&node.text("sources", "")),
     )));
     if sources.is_empty() {
         return NodeStepOutcome::Finish(
@@ -168,7 +168,7 @@ pub(super) async fn run_ingest_node(
             )
         }
     };
-    let folder = config_str(node, "folder", ".loors/sources");
+    let folder = node.text("folder", ".loors/sources");
     let folder_path = match crate::engine::verifier::resolve_inside(&root, folder.trim()) {
         Ok(path) => path,
         Err(why) => {
@@ -181,7 +181,7 @@ pub(super) async fn run_ingest_node(
     let site = IngestSite {
         root: &root,
         folder_path: &folder_path,
-        allow_private: private_network_allowed(config_bool(node, "allowPrivateNetwork", false)),
+        allow_private: private_network_allowed(node.flag("allowPrivateNetwork", false)),
         cancel,
     };
     let store = crate::research_store::current();
@@ -212,7 +212,7 @@ pub(super) async fn run_ingest_node(
             }
         }
     }
-    if config_bool(node, "index", true) && !done.is_empty() {
+    if node.flag("index", true) && !done.is_empty() {
         refresh_knowledge_index(&root, folder.trim(), iter, log).await;
     }
     ctx.last.custom_output = serde_json::json!({

@@ -455,13 +455,7 @@ pub(super) async fn run_fanout_node(
     }
 
     // A rehearsal writes nothing, so its branches get no worktree.
-    let use_worktrees = node
-        .data
-        .config
-        .get("useWorktrees")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true)
-        && !super::super::effects::rehearsing();
+    let use_worktrees = node.flag("useWorktrees", true) && !super::super::effects::rehearsing();
 
     let branch_a = find_next_node(&graph.edges, &node.id, "branch_a");
     let branch_b = find_next_node(&graph.edges, &node.id, "branch_b");
@@ -554,25 +548,18 @@ pub(super) async fn run_parallel_map_node(
         );
         return NodeStepOutcome::Continue("merged".to_string());
     };
-    let variants = crate::engine::verifier::lines_of(node.data.config.get("variants"));
+    let variants = crate::engine::verifier::lines_of(node.setting("variants"));
     let total = if variants.is_empty() {
-        config_u64(node, "count", 3).clamp(1, 16) as usize
+        node.number("count", 3).clamp(1, 16) as usize
     } else {
         variants.len().min(16)
     };
-    let concurrency = config_u64(node, "maxConcurrency", 2).clamp(1, 8) as usize;
+    let concurrency = node.number("maxConcurrency", 2).clamp(1, 8) as usize;
     // A rehearsal writes nothing, so its branches get no worktree.
-    let use_worktrees = node
-        .data
-        .config
-        .get("useWorktrees")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        && !super::super::effects::rehearsing();
-    let calls = config_u64(node, "branchMaxLlmCalls", 0);
-    let seconds = config_u64(node, "branchMaxSeconds", 0);
-    let template = config_str(
-        node,
+    let use_worktrees = node.flag("useWorktrees", false) && !super::super::effects::rehearsing();
+    let calls = node.number("branchMaxLlmCalls", 0);
+    let seconds = node.number("branchMaxSeconds", 0);
+    let template = node.text(
         "promptTemplate",
         if variants.is_empty() {
             "{{current_prompt}}"
@@ -639,7 +626,7 @@ pub(super) async fn run_parallel_map_node(
     // Every attempt has been judged: undo any tampering with the protected files, so it does not
     // spoil the next round.
     super::verifier_node::restore_protected_files(&|text| log(iter, LogStreamKind::System, text));
-    let result_template = config_str(node, "resultTemplate", "{{agent_output}}");
+    let result_template = node.text("resultTemplate", "{{agent_output}}");
     ctx.branch_results = finished
         .into_iter()
         .map(|(index, variant, branch)| summarise_branch(index, variant, &result_template, branch))
@@ -672,19 +659,9 @@ pub(super) fn run_select_node(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
-    let strategy = config_str(node, "strategy", "best_score");
-    let require_pass = node
-        .data
-        .config
-        .get("requirePass")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let dedupe = node
-        .data
-        .config
-        .get("dedupe")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let strategy = node.text("strategy", "best_score");
+    let require_pass = node.flag("requirePass", true);
+    let dedupe = node.flag("dedupe", true);
     let chosen = select_attempts(&ctx.branch_results, &strategy, require_pass, dedupe);
     ctx.last.custom_output = chosen.report.clone();
     match chosen.picked {

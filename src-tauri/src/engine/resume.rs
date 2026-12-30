@@ -64,9 +64,7 @@ pub enum RepeatSafety {
 }
 
 fn cfg_str(node: &GraphNode, key: &str, default: &str) -> String {
-    node.data
-        .config
-        .get(key)
+    node.setting(key)
         .and_then(Value::as_str)
         .unwrap_or(default)
         .trim()
@@ -78,7 +76,7 @@ fn cfg_str(node: &GraphNode, key: &str, default: &str) -> String {
 /// `resumeSafe: true|false` in a node's configuration overrides the classification.
 /// Unknown node kinds are treated as unsafe.
 pub fn repeat_safety(node: &GraphNode) -> RepeatSafety {
-    if let Some(forced) = node.data.config.get("resumeSafe").and_then(Value::as_bool) {
+    if let Some(forced) = node.setting("resumeSafe").and_then(Value::as_bool) {
         return if forced {
             RepeatSafety::Repeatable
         } else {

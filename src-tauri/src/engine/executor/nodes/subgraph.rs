@@ -26,7 +26,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
         return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
     }
 
-    let input_tpl = config_str(node, "inputTemplate", "{{current_prompt}}");
+    let input_tpl = node.text("inputTemplate", "{{current_prompt}}");
     let fail = |ctx: &mut ExecutionContext, msg: String| {
         log(iter, LogStreamKind::Stderr, msg.clone());
         forget_node_output(ctx, node);
@@ -35,7 +35,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     };
     // A published workflow carries its sub-workflows; on this machine they are files.
     let loaded = subflows::embedded(node).unwrap_or_else(|| {
-        let wf_path = config_str(node, "workflowPath", "");
+        let wf_path = node.text("workflowPath", "");
         if wf_path.trim().is_empty() {
             return Err("Sub-workflow has no .loors.json path configured.".into());
         }

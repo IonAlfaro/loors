@@ -100,16 +100,16 @@ pub(super) async fn run_kernel_node(
 ) -> NodeStepOutcome {
     use crate::kernel::{self, KernelError, Launch};
     let iter = ctx.iteration;
-    let code = ctx.render_template(&config_str(node, "code", ""));
+    let code = ctx.render_template(&node.text("code", ""));
     if code.trim().is_empty() {
         return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Kernel node has no code.".into());
     }
     let chosen = match resolve_environment(
-        &config_str(node, "environment", ""),
-        &config_str(node, "dockerImage", ""),
-        config_bool(node, "allowHost", false),
-        &config_str(node, "interpreter", ""),
-        &config_str(node, "venvName", ""),
+        &node.text("environment", ""),
+        &node.text("dockerImage", ""),
+        node.flag("allowHost", false),
+        &node.text("interpreter", ""),
+        &node.text("venvName", ""),
     ) {
         Ok(chosen) => chosen,
         Err(why) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, why),
@@ -120,24 +120,24 @@ pub(super) async fn run_kernel_node(
             "Kernel sessions are only available inside a run.".into(),
         );
     };
-    let session = config_str(node, "session", "default");
+    let session = node.text("session", "default");
     let launch = Launch {
         workspace: effective_workspace(graph, node_map, node, ctx),
         docker_image: chosen.docker_image,
-        network: config_bool(node, "network", false),
-        memory: config_str(node, "memory", "1g"),
-        cpus: config_str(node, "cpus", "2"),
+        network: node.flag("network", false),
+        memory: node.text("memory", "1g"),
+        cpus: node.text("cpus", "2"),
         interpreter: chosen.interpreter,
         env_root: chosen.env_root,
         // One requirement per line (or separated by spaces; a requirement has none inside).
         packages: ctx
-            .render_template(&config_str(node, "packages", ""))
+            .render_template(&node.text("packages", ""))
             .split_whitespace()
             .map(str::to_string)
             .collect(),
-        snapshot: config_bool(node, "snapshot", false),
+        snapshot: node.flag("snapshot", false),
     };
-    let timeout = Duration::from_secs(config_u64(node, "timeoutSec", 120).clamp(1, 3600));
+    let timeout = Duration::from_secs(node.number("timeoutSec", 120).clamp(1, 3600));
     log(
         iter,
         LogStreamKind::System,
@@ -152,7 +152,7 @@ pub(super) async fn run_kernel_node(
             &launch,
             &code,
             timeout,
-            config_bool(node, "reset", false),
+            node.flag("reset", false),
             cancel,
         )
         .await;

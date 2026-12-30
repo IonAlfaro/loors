@@ -9,7 +9,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let mode = config_str(node, "mode", "diff");
+    let mode = node.text("mode", "diff");
     let iter = ctx.iteration;
     let node_ws = effective_workspace(graph, node_map, node, ctx);
 
@@ -24,7 +24,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
                 Ok(plan) => plan,
                 Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err),
             };
-            let remote = config_str(node, "remote", "origin");
+            let remote = node.text("remote", "origin");
             match crate::engine::delivery::prepare(Path::new(&node_ws), plan, remote.trim()).await {
                 Ok(delivery) => {
                     ctx.workspace = delivery.workspace.to_string_lossy().into_owned();
@@ -42,7 +42,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
             }
         }
         "delivery_publish" => {
-            let branch_node = config_str(node, "branchNodeId", "");
+            let branch_node = node.text("branchNodeId", "");
             let delivery = ctx.node_outputs.get(&branch_node).and_then(|value| {
                 serde_json::from_str::<crate::engine::delivery::DeliveryBranch>(value).ok()
             });

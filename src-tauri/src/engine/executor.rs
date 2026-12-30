@@ -68,10 +68,7 @@ use self::parsing::{parse_judge_json, parse_judge_verdict, sanitize_route_id};
 mod run_log;
 use self::run_log::{open_run_log_file, write_checkpoint, write_event_to_log};
 mod node_config;
-use self::node_config::{
-    config_bool, config_f32, config_str, config_str_list, config_u64, effective_workspace,
-    mcp_config_from_node, node_reasoning_effort, opt_config_str,
-};
+use self::node_config::{effective_workspace, mcp_config_from_node, node_reasoning_effort};
 mod graph_helpers;
 use self::graph_helpers::{
     find_connected_model_node, find_connected_nodes_by_handle, find_next_node,
@@ -510,7 +507,7 @@ async fn run_node_live(call: NodeCall<'_>, ctx: &mut ExecutionContext) -> NodeSt
             run_human_gate_node(run_id, node, open_gates, ctx, cancel, emit, &log).await
         }
 
-        NodeKind::KnowledgeRag if config_str(node, "mode", "") == "external" => {
+        NodeKind::KnowledgeRag if node.text("mode", "") == "external" => {
             run_external_rag_node(run_id, node, ctx, &log).await
         }
 

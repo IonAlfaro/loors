@@ -150,11 +150,11 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         node_map: &HashMap<String, &GraphNode>,
         ctx: &mut ExecutionContext,
     ) -> Result<String, NodeStepOutcome> {
-        let mut system_prompt = ctx.render_template(&config_str(
-            self.node,
-            "systemPrompt",
-            "You are an expert software engineer.",
-        ));
+        let mut system_prompt = ctx.render_template(
+            &self
+                .node
+                .text("systemPrompt", "You are an expert software engineer."),
+        );
         let enabled_tools = self.enabled_tools()?;
         let mut toolbox = AgentToolbox::connect(
             Wiring {
@@ -180,7 +180,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
             },
         ];
 
-        let step_limit = config_u64(self.node, "maxSteps", 0) as usize;
+        let step_limit = self.node.number("maxSteps", 0) as usize;
         let max_steps = if step_limit == 0 {
             AUTO_MAX_STEPS
         } else {
@@ -301,7 +301,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
     /// The tools the node turns on; in isolated mode, only the ones allowed there, and only when
     /// the node works in the isolated workspace.
     fn enabled_tools(&self) -> Result<Vec<String>, NodeStepOutcome> {
-        let mut tools = config_str_list(self.node, "tools");
+        let mut tools = self.node.texts("tools");
         if self.isolated {
             self.check_isolated_workspace()
                 .map_err(|err| NodeStepOutcome::Finish(RunOutcomeKind::Failed, err))?;
@@ -366,7 +366,9 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
     }
 
     fn input_images(&self, ctx: &ExecutionContext) -> Vec<String> {
-        let image = opt_config_str(self.node, "imagePath")
+        let image = self
+            .node
+            .optional("imagePath")
             .map(|raw| ctx.render_template(&raw))
             .and_then(|path| {
                 if self.isolated {

@@ -45,11 +45,7 @@ pub(crate) fn read(workspace: &str, path: &str) -> std::io::Result<String> {
 
 /// The copy a step carries, if it carries one.
 pub(crate) fn embedded(node: &GraphNode) -> Option<Result<WorkflowGraph, String>> {
-    let value = node
-        .data
-        .config
-        .get("workflowGraph")
-        .filter(|v| v.is_object())?;
+    let value = node.setting("workflowGraph").filter(|v| v.is_object())?;
     Some(serde_json::from_value(value.clone()).map_err(|e| format!("Invalid sub-workflow: {e}")))
 }
 

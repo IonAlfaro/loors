@@ -164,7 +164,7 @@ pub(super) struct VerifierCheck<'a, L: Fn(u32, LogStreamKind, String)> {
 
 impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
     pub(super) fn config(&self, key: &str) -> Option<&Value> {
-        self.node.data.config.get(key)
+        self.node.setting(key)
     }
 
     pub(super) fn say(&self, stream: LogStreamKind, text: String) {
@@ -286,7 +286,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         ctx: &mut ExecutionContext,
         found: &mut Findings,
     ) -> Result<(), NodeStepOutcome> {
-        let runner = config_str(self.node, "runner", "command");
+        let runner = self.node.text("runner", "command");
         match runner.as_str() {
             "command" | "rerun" => self.run_commands(ctx, &runner, found).await,
             "citation" => self.check_citations(ctx, found).await,
@@ -305,10 +305,10 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
     ) -> Result<(), NodeStepOutcome> {
         use crate::engine::verifier as v;
         let node = self.node;
-        let image = config_str(node, "dockerImage", "");
+        let image = node.text("dockerImage", "");
         let command = ctx
             .render_command(
-                &config_str(node, "command", ""),
+                &node.text("command", ""),
                 crate::engine::command_template::Dialect::of(&image),
                 |_| None,
             )
@@ -317,11 +317,11 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
             return Err(failed("The verifier has no command to run.".into()));
         }
         let times = if runner == "rerun" {
-            config_u64(node, "repeat", 3).clamp(2, 10)
+            node.number("repeat", 3).clamp(2, 10)
         } else {
             1
         };
-        let seed = config_u64(node, "seed", 1);
+        let seed = node.number("seed", 1);
         // Running the tests refills these, and a planted one must not stand in for a test.
         v::clear_caches(&self.root, &self.protected);
         for n in 0..times {
@@ -336,7 +336,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
             let result = run_shell_command(
                 &to_run,
                 &self.ws,
-                config_u64(node, "timeoutSec", 120),
+                node.number("timeoutSec", 120),
                 self.cancel,
                 |s, l| (self.log)(self.iter, s, l),
             )
@@ -362,11 +362,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         found: &mut Findings,
     ) -> Result<(), NodeStepOutcome> {
         use crate::engine::verifier as v;
-        let source = ctx.render_template(&config_str(
-            self.node,
-            "citationsSource",
-            "{{agent_output}}",
-        ));
+        let source = ctx.render_template(&self.node.text("citationsSource", "{{agent_output}}"));
         let items = match v::parse_citations(&source) {
             Ok(items) => items,
             Err(why) => {
@@ -400,11 +396,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         found: &mut Findings,
     ) -> Result<(), NodeStepOutcome> {
         use crate::engine::verifier as v;
-        let subject = ctx.render_template(&config_str(
-            self.node,
-            "subjectTemplate",
-            "{{agent_output}}",
-        ));
+        let subject = ctx.render_template(&self.node.text("subjectTemplate", "{{agent_output}}"));
         found
             .violations
             .extend(v::find_forbidden(&subject, "the agent's output", patterns));
@@ -496,7 +488,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
                         .and_then(Value::as_str)
                         .and_then(|s| s.trim().parse().ok())
                 }),
-            agree: &config_str(node, "agree", "stdout"),
+            agree: &node.text("agree", "stdout"),
             violations: found.violations,
             extra_diagnostics: found.extra,
         });

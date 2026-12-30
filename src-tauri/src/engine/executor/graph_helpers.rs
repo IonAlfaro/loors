@@ -12,9 +12,9 @@ pub(crate) fn validate_workflow_graph(graph: &WorkflowGraph) -> Result<(), Strin
 /// such a failure can be caught by an `error` edge, so only `loors validate` and Studio block it.
 pub(crate) fn missing_required_settings(graph: &WorkflowGraph) -> Result<(), String> {
     for node in &graph.nodes {
-        if let Some(key) = workflow_contract::missing_config(node.data.kind.as_str(), |key| {
-            node.data.config.get(key)
-        }) {
+        if let Some(key) =
+            workflow_contract::missing_config(node.data.kind.as_str(), |key| node.setting(key))
+        {
             return Err(format!(
                 "Node '{}' is missing the required setting '{key}'.",
                 node.data.title
@@ -35,7 +35,7 @@ pub(super) fn contract_port_exists(
     }
     if direction == "outputs" && workflow_contract::has_dynamic_dispatcher_outputs(kind) {
         return port == "fallback"
-            || parse_dispatcher_routes(node.data.config.get("routes"))
+            || parse_dispatcher_routes(node.setting("routes"))
                 .iter()
                 .any(|route| route.id == port);
     }
@@ -68,7 +68,7 @@ pub(super) fn validate_graph_connections(
             }
         }
         if node.data.kind == NodeKind::Database
-            && crate::db::query_has_template(&config_str(node, "query", ""))
+            && crate::db::query_has_template(&node.text("query", ""))
         {
             return Err(format!(
                 "Node '{}' uses {{{{variables}}}} inside the SQL query: use parameters (?) and paramsTemplate.",

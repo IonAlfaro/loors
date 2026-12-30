@@ -100,14 +100,14 @@ pub(super) fn resolve_trigger_workspace(graph: &WorkflowGraph) -> PathBuf {
         .nodes
         .iter()
         .find(|n| n.data.kind == NodeKind::Trigger)
-        .and_then(|n| n.data.config.get("workspace").and_then(Value::as_str))
+        .and_then(|n| n.setting("workspace").and_then(Value::as_str))
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
             graph
                 .nodes
                 .iter()
                 .find(|n| n.data.kind == NodeKind::TaskInput)
-                .and_then(|n| n.data.config.get("workspace").and_then(Value::as_str))
+                .and_then(|n| n.setting("workspace").and_then(Value::as_str))
                 .filter(|s| !s.trim().is_empty())
         })
         .unwrap_or(".");

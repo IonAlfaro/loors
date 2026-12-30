@@ -43,7 +43,7 @@ pub(super) fn graph_uses_local_model(graph: &WorkflowGraph) -> bool {
     for node in &graph.nodes {
         match node.data.kind {
             NodeKind::LocalModel => {
-                if let Some(path) = node.data.config.get("modelPath").and_then(Value::as_str) {
+                if let Some(path) = node.setting("modelPath").and_then(Value::as_str) {
                     let trimmed = path.trim();
                     if !trimmed.is_empty() && !inference::cloud::is_cloud_model(trimmed) {
                         return true;
@@ -51,7 +51,7 @@ pub(super) fn graph_uses_local_model(graph: &WorkflowGraph) -> bool {
                 }
             }
             NodeKind::Swarm => {
-                let workers = match node.data.config.get("workers") {
+                let workers = match node.setting("workers") {
                     Some(Value::Array(arr)) => arr.clone(),
                     Some(Value::String(raw)) => {
                         serde_json::from_str::<Vec<Value>>(raw).unwrap_or_default()

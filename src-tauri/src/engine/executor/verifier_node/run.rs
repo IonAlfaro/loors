@@ -23,12 +23,12 @@ pub(in super::super) async fn run_verifier_node(
     } else {
         ws.as_str()
     });
-    let group = Some(config_str(node, "baselineGroup", "default"))
+    let group = Some(node.text("baselineGroup", "default"))
         .filter(|g| !g.trim().is_empty())
         .unwrap_or_else(|| "default".into());
     let check = VerifierCheck {
         node,
-        protected: v::paths_of(node.data.config.get("protectedPaths")),
+        protected: v::paths_of(node.setting("protectedPaths")),
         baseline_key: format!("baseline:{}", group.trim()),
         group,
         store: crate::research_store::current(),
@@ -39,7 +39,7 @@ pub(in super::super) async fn run_verifier_node(
         root,
     };
 
-    if config_str(node, "phase", "check") == "baseline" {
+    if node.text("phase", "check") == "baseline" {
         return check.record_baseline();
     }
 

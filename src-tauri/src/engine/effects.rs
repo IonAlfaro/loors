@@ -132,8 +132,7 @@ pub fn mocks_from_cassette(cassette: &Value) -> Result<Map<String, Value>, Strin
 fn is_effect(node: &GraphNode) -> bool {
     node.data.kind.has_effects()
         || super::document_nodes::renders_pages(node)
-        || (node.data.kind == NodeKind::KnowledgeRag
-            && node.data.config.get("mode").and_then(Value::as_str) == Some("external"))
+        || (node.data.kind == NodeKind::KnowledgeRag && node.text("mode", "") == "external")
 }
 
 fn current() -> Option<Arc<EffectPolicy>> {
@@ -225,7 +224,7 @@ fn summarise(node: &GraphNode, ctx: &ExecutionContext) -> Map<String, Value> {
     SUMMARY_KEYS
         .iter()
         .filter_map(|key| {
-            let value = node.data.config.get(*key)?.as_str()?;
+            let value = node.setting(*key)?.as_str()?;
             let rendered: String = ctx.render_template(value).chars().take(300).collect();
             (!rendered.trim().is_empty()).then(|| (key.to_string(), Value::String(rendered)))
         })

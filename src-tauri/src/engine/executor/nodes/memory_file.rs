@@ -20,10 +20,9 @@ pub(in crate::engine::executor) async fn run_memory_file_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let mode = config_str(node, "mode", "read");
-    let rel_path = ctx.render_template(&config_str(node, "filePath", ".loors/BACKLOG.md"));
-    let template = config_str(
-        node,
+    let mode = node.text("mode", "read");
+    let rel_path = ctx.render_template(&node.text("filePath", ".loors/BACKLOG.md"));
+    let template = node.text(
         "template",
         "## Iteration {{iteration}}\n- Result: {{agent_output}}\n- Evaluation: {{judge_reason}}\n",
     );

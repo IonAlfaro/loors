@@ -1,6 +1,14 @@
-//! The `email` node: a draft on disk, or a message sent.
+//! The `email` node: reads a mailbox, leaves a draft or sends a message.
 
 use super::*;
+use crate::email::{ImapConfig, OutboundEmail, SmtpConfig};
+
+/// The node and what it needs to know of the run.
+struct EmailStep<'a> {
+    run_id: &'a str,
+    node: &'a GraphNode,
+    workspace: String,
+}
 
 pub(super) async fn run_email_node(
     run_id: &str,
@@ -10,176 +18,197 @@ pub(super) async fn run_email_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let action = config_str(node, "action", "send").to_ascii_lowercase();
-    let iter = ctx.iteration;
-    let workspace = effective_workspace(graph, node_map, node, ctx);
-
-    let email_res: Result<NodeStepOutcome, String> = async {
-                match action.as_str() {
-                    "fetch" => {
-                        let imap = crate::email::ImapConfig {
-                            host: expand_env_vars(&config_str(node, "imapHost", "")).trim().to_string(),
-                            port: email_port(node, "imapPort", 993)?,
-                            tls: node.data.config.get("imapTls").and_then(Value::as_bool).unwrap_or(true),
-                            username: expand_env_vars(&config_str(node, "imapUser", "")).trim().to_string(),
-                            password: expand_env_vars(&config_str(node, "imapPassword", "")),
-                            connection: config_str(node, "connection", "").trim().to_string(),
-                        };
-                        let mailbox = config_str(node, "mailbox", "INBOX");
-                        let search_query = ctx.render_template(&config_str(node, "searchQuery", "UNSEEN"));
-                        let max_msgs = config_u64(node, "maxMessages", 10) as usize;
-                        let mark_seen = node.data.config.get("markSeen").and_then(Value::as_bool).unwrap_or(false);
-                        let attach_dir = Path::new(&workspace).join(".loors").join("email").join(run_id);
-
-                        let messages = crate::email::fetch_imap_messages(
-&imap,
-crate::email::ImapFetch {
-mailbox: &mailbox,
-search_query: &search_query,
-max_messages: max_msgs,
-mark_seen,
-attachment_dir: &attach_dir,
-workspace_root: Path::new(&workspace),
-},
-None,
-                            |_, _| true,
-                        ).await?;
-                        ctx.last.email.from.clear();
-                        ctx.last.email.subject.clear();
-                        ctx.last.email.message_id.clear();
-                        ctx.last.email.attachments = "[]".into();
-                        if let Some(first) = messages.first() {
-                            ctx.last.email.from = first.from.clone();
-                            ctx.last.email.subject = first.subject.clone();
-                            ctx.last.email.message_id = first.message_id.clone();
-                            ctx.last.email.attachments = serde_json::to_string(&first.attachments)
-                                .unwrap_or_else(|_| "[]".to_string());
-                        }
-                        let json_out = serde_json::to_string(&messages).unwrap_or_else(|_| "[]".to_string());
-                        ctx.last.email.output = json_out.clone();
-                        ctx.node_outputs.insert(node.id.clone(), json_out.clone());
-                        ctx.node_outputs.insert(node.data.title.clone(), json_out);
-                        log(
-                            iter,
-                            LogStreamKind::System,
-                            format!("Email Fetch: {} message(s) read from '{}'.", messages.len(), mailbox),
-                        );
-                        Ok(NodeStepOutcome::Continue("ok".to_string()))
-                    }
-                    "draft" | "send" => {
-                        let from = ctx.render_template(&expand_env_vars(&config_str(node, "from", ""))).trim().to_string();
-                        let to = parse_email_list(&ctx.render_template(&expand_env_vars(&config_str(node, "to", ""))));
-                        let cc = parse_email_list(&ctx.render_template(&expand_env_vars(&config_str(node, "cc", ""))));
-                        let subject = ctx.render_template(&config_str(node, "subject", "(no subject)"));
-                        let body = ctx.render_template(&config_str(node, "bodyTemplate", "{{agent_output}}"));
-                        let html = node.data.config.get("html").and_then(Value::as_bool).unwrap_or(false);
-                        let in_reply_to = {
-                            let r = ctx.render_template(&config_str(node, "inReplyTo", ""));
-                            if r.trim().is_empty() { None } else { Some(r.trim().to_string()) }
-                        };
-                        let att_raw = ctx.render_template(&config_str(node, "attachmentsTemplate", ""));
-                        let attachment_paths = parse_attachment_paths(&att_raw, &workspace)?;
-
-                        let outbound = crate::email::OutboundEmail {
-                            from: if from.is_empty() {
-                                expand_env_vars(&config_str(node, "smtpUser", &config_str(node, "imapUser", "loors@localhost")))
-                            } else {
-                                from
-                            },
-                            to: to.clone(),
-                            cc,
-                            subject: subject.clone(),
-                            body,
-                            html,
-                            in_reply_to,
-                            attachment_paths: attachment_paths.clone(),
-                        };
-                        let raw_rfc5322 = crate::email::build_rfc5322_email(&outbound)?;
-
-                        if action == "send" {
-                            let smtp = crate::email::SmtpConfig {
-                                host: expand_env_vars(&config_str(node, "smtpHost", "")).trim().to_string(),
-                                port: email_port(node, "smtpPort", 587)?,
-                                tls_mode: config_str(node, "smtpTlsMode", "starttls"),
-                                username: expand_env_vars(&config_str(node, "smtpUser", "")).trim().to_string(),
-                                password: expand_env_vars(&config_str(node, "smtpPassword", "")),
-                                connection: config_str(node, "connection", "").trim().to_string(),
-                            };
-                            let smtp_resp = crate::email::send_smtp_email(&smtp, &outbound, &raw_rfc5322).await?;
-                            let out = serde_json::json!({
-                                "status": "sent",
-                                "to": to,
-                                "subject": subject,
-                                "attachments": attachment_paths.len(),
-                                "server": smtp_resp,
-                            }).to_string();
-                            ctx.last.email.output = out.clone();
-                            ctx.node_outputs.insert(node.id.clone(), out.clone());
-                            ctx.node_outputs.insert(node.data.title.clone(), out);
-                            log(iter, LogStreamKind::System, format!("Email sent to {}", to.join(", ")));
-                            Ok(NodeStepOutcome::Continue("ok".to_string()))
-                        } else {
-                            let imap_host = expand_env_vars(&config_str(node, "imapHost", "")).trim().to_string();
-                            let eml_rel = config_str(node, "emlPath", "").replace("{{run_id}}", run_id);
-                            let eml_rel = ctx.render_template(&eml_rel).trim().to_string();
-                            if imap_host.is_empty() && eml_rel.is_empty() {
-                                return Err("Draft mode requires configuring IMAP (Drafts) or an .eml path in the workspace.".into());
-                            }
-                            let mut saved_eml: Option<String> = None;
-                            if !eml_rel.is_empty() {
-                                let target = crate::tools::resolve_safe_path(&workspace, &eml_rel)?;
-                                if let Some(parent) = target.parent() {
-                                    let _ = std::fs::create_dir_all(parent);
-                                }
-                                std::fs::write(&target, &raw_rfc5322)
-                                    .map_err(|e| format!("Could not save the .eml draft: {e}"))?;
-                                saved_eml = Some(eml_rel.clone());
-                            }
-                            let drafts_mailbox = config_str(node, "draftsMailbox", "Drafts");
-                            if !imap_host.is_empty() {
-                                let imap = crate::email::ImapConfig {
-                                    host: imap_host,
-                                    port: email_port(node, "imapPort", 993)?,
-                                    tls: node.data.config.get("imapTls").and_then(Value::as_bool).unwrap_or(true),
-                                    username: expand_env_vars(&config_str(node, "imapUser", "")).trim().to_string(),
-                                    password: expand_env_vars(&config_str(node, "imapPassword", "")),
-                                    connection: config_str(node, "connection", "").trim().to_string(),
-                                };
-                                crate::email::append_imap_draft(&imap, &drafts_mailbox, &raw_rfc5322).await?;
-                            }
-                            let out = serde_json::json!({
-                                "status": "draft",
-                                "to": to,
-                                "subject": subject,
-                                "mailbox": drafts_mailbox,
-                                "eml_path": saved_eml,
-                            }).to_string();
-                            ctx.last.email.output = out.clone();
-                            ctx.node_outputs.insert(node.id.clone(), out.clone());
-                            ctx.node_outputs.insert(node.data.title.clone(), out);
-                            log(
-                                iter,
-                                LogStreamKind::System,
-                                format!("Draft saved (mailbox='{}', eml={:?}).", drafts_mailbox, saved_eml),
-                            );
-                            Ok(NodeStepOutcome::Continue("ok".to_string()))
-                        }
-                    }
-                    other => Err(format!("Unsupported email action: '{other}' (use fetch, send or draft).")),
-                }
-            }.await;
-
-    match email_res {
-        Ok(outcome) => outcome,
+    let step = EmailStep {
+        run_id,
+        node,
+        workspace: effective_workspace(graph, node_map, node, ctx),
+    };
+    let done = match node.text("action", "send").to_ascii_lowercase().as_str() {
+        "fetch" => step.fetch(ctx).await,
+        "draft" => step.draft(ctx).await,
+        "send" => step.send(ctx).await,
+        other => Err(format!(
+            "Unsupported email action: '{other}' (use fetch, send or draft)."
+        )),
+    };
+    match done {
+        Ok((output, note)) => {
+            ctx.node_outputs.insert(node.id.clone(), output.clone());
+            ctx.node_outputs
+                .insert(node.data.title.clone(), output.clone());
+            ctx.last.email.output = output;
+            log(ctx.iteration, LogStreamKind::System, note);
+            NodeStepOutcome::Continue("ok".to_string())
+        }
         Err(msg) => {
             ctx.last.email.output = msg.clone();
             ctx.last.stderr = msg.clone();
-            log(iter, LogStreamKind::Stderr, msg.clone());
+            log(ctx.iteration, LogStreamKind::Stderr, msg.clone());
             if find_next_node(&graph.edges, &node.id, "error").is_some() {
                 NodeStepOutcome::Continue("error".to_string())
             } else {
                 NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg)
             }
         }
+    }
+}
+
+/// The step's output and what the log says about it.
+type Done = Result<(String, String), String>;
+
+impl EmailStep<'_> {
+    /// A setting that may name an environment variable.
+    fn from_env(&self, key: &str) -> String {
+        expand_env_vars(&self.node.text(key, "")).trim().to_string()
+    }
+
+    /// A setting that may name an environment variable, with the run's `{{variables}}`.
+    fn written(&self, key: &str, ctx: &ExecutionContext) -> String {
+        ctx.render_template(&expand_env_vars(&self.node.text(key, "")))
+    }
+
+    fn imap(&self) -> Result<ImapConfig, String> {
+        Ok(ImapConfig {
+            host: self.from_env("imapHost"),
+            port: email_port(self.node, "imapPort", 993)?,
+            tls: self.node.flag("imapTls", true),
+            username: self.from_env("imapUser"),
+            // A password may start or end with a space.
+            password: expand_env_vars(&self.node.text("imapPassword", "")),
+            connection: self.node.trimmed("connection", ""),
+        })
+    }
+
+    fn smtp(&self) -> Result<SmtpConfig, String> {
+        Ok(SmtpConfig {
+            host: self.from_env("smtpHost"),
+            port: email_port(self.node, "smtpPort", 587)?,
+            tls_mode: self.node.text("smtpTlsMode", "starttls"),
+            username: self.from_env("smtpUser"),
+            password: expand_env_vars(&self.node.text("smtpPassword", "")),
+            connection: self.node.trimmed("connection", ""),
+        })
+    }
+
+    async fn fetch(&self, ctx: &mut ExecutionContext) -> Done {
+        let imap = self.imap()?;
+        let mailbox = self.node.text("mailbox", "INBOX");
+        let workspace = Path::new(&self.workspace);
+        let messages = crate::email::fetch_imap_messages(
+            &imap,
+            crate::email::ImapFetch {
+                mailbox: &mailbox,
+                search_query: &ctx.render_template(&self.node.text("searchQuery", "UNSEEN")),
+                max_messages: self.node.number("maxMessages", 10) as usize,
+                mark_seen: self.node.flag("markSeen", false),
+                attachment_dir: &workspace.join(".loors").join("email").join(self.run_id),
+                workspace_root: workspace,
+            },
+            None,
+            |_, _| true,
+        )
+        .await?;
+        let email = &mut ctx.last.email;
+        email.from.clear();
+        email.subject.clear();
+        email.message_id.clear();
+        email.attachments = "[]".into();
+        if let Some(first) = messages.first() {
+            email.from.clone_from(&first.from);
+            email.subject.clone_from(&first.subject);
+            email.message_id.clone_from(&first.message_id);
+            email.attachments =
+                serde_json::to_string(&first.attachments).unwrap_or_else(|_| "[]".into());
+        }
+        Ok((
+            serde_json::to_string(&messages).unwrap_or_else(|_| "[]".into()),
+            format!(
+                "Email Fetch: {} message(s) read from '{mailbox}'.",
+                messages.len()
+            ),
+        ))
+    }
+
+    /// The message a draft or a sending step writes, and its text as it travels.
+    fn message(&self, ctx: &ExecutionContext) -> Result<(OutboundEmail, Vec<u8>), String> {
+        let from = self.written("from", ctx).trim().to_string();
+        let account = self
+            .node
+            .text("smtpUser", &self.node.text("imapUser", "loors@localhost"));
+        let in_reply_to = ctx.render_template(&self.node.text("inReplyTo", ""));
+        let in_reply_to = Some(in_reply_to.trim().to_string()).filter(|id| !id.is_empty());
+        let attachments = ctx.render_template(&self.node.text("attachmentsTemplate", ""));
+        let message = OutboundEmail {
+            from: if from.is_empty() {
+                expand_env_vars(&account)
+            } else {
+                from
+            },
+            to: parse_email_list(&self.written("to", ctx)),
+            cc: parse_email_list(&self.written("cc", ctx)),
+            subject: ctx.render_template(&self.node.text("subject", "(no subject)")),
+            body: ctx.render_template(&self.node.text("bodyTemplate", "{{agent_output}}")),
+            html: self.node.flag("html", false),
+            in_reply_to,
+            attachment_paths: parse_attachment_paths(&attachments, &self.workspace)?,
+        };
+        let raw = crate::email::build_rfc5322_email(&message)?;
+        Ok((message, raw))
+    }
+
+    async fn send(&self, ctx: &ExecutionContext) -> Done {
+        let (message, raw) = self.message(ctx)?;
+        let answer = crate::email::send_smtp_email(&self.smtp()?, &message, &raw).await?;
+        let output = serde_json::json!({
+            "status": "sent",
+            "to": message.to,
+            "subject": message.subject,
+            "attachments": message.attachment_paths.len(),
+            "server": answer,
+        });
+        Ok((
+            output.to_string(),
+            format!("Email sent to {}", message.to.join(", ")),
+        ))
+    }
+
+    /// Leaves the message in the mailbox's drafts, in a file of the workspace, or in both.
+    async fn draft(&self, ctx: &ExecutionContext) -> Done {
+        let (message, raw) = self.message(ctx)?;
+        let mailbox = self.node.text("draftsMailbox", "Drafts");
+        let in_mailbox = !self.from_env("imapHost").is_empty();
+        let path = self
+            .node
+            .text("emlPath", "")
+            .replace("{{run_id}}", self.run_id);
+        let path = Some(ctx.render_template(&path).trim().to_string()).filter(|p| !p.is_empty());
+        if !in_mailbox && path.is_none() {
+            return Err(
+                "Draft mode requires configuring IMAP (Drafts) or an .eml path in the workspace."
+                    .into(),
+            );
+        }
+        if let Some(path) = &path {
+            let target = crate::tools::resolve_safe_path(&self.workspace, path)?;
+            if let Some(parent) = target.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(&target, &raw)
+                .map_err(|e| format!("Could not save the .eml draft: {e}"))?;
+        }
+        if in_mailbox {
+            crate::email::append_imap_draft(&self.imap()?, &mailbox, &raw).await?;
+        }
+        let output = serde_json::json!({
+            "status": "draft",
+            "to": message.to,
+            "subject": message.subject,
+            "mailbox": mailbox,
+            "eml_path": path,
+        });
+        Ok((
+            output.to_string(),
+            format!("Draft saved (mailbox='{mailbox}', eml={path:?})."),
+        ))
     }
 }

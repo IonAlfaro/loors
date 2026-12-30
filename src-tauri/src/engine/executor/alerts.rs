@@ -18,13 +18,7 @@ const DEFAULT_MESSAGE: &str =
     "Loors: '{{workflow_name}}' failed at '{{failed_step}}': {{error}}\nRun {{run_id}}";
 
 pub(super) fn is_alert(node: &GraphNode) -> bool {
-    node.data.kind == NodeKind::Notify
-        && node
-            .data
-            .config
-            .get("onFailure")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+    node.data.kind == NodeKind::Notify && node.flag("onFailure", false)
 }
 
 /// What the run's events say about how it ended.
@@ -130,7 +124,7 @@ impl Watch {
                 );
                 continue;
             };
-            let template = config_str(node, "messageTemplate", "");
+            let template = node.text("messageTemplate", "");
             let template = match template.trim() {
                 "" | "{{agent_output}}" => DEFAULT_MESSAGE,
                 custom => custom,
