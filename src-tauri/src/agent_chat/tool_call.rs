@@ -250,20 +250,26 @@ where
             return output;
         }
         let call = dispatch_agent_tool(
-            self.state,
-            call_id,
-            &session.id,
-            &session.workspace,
-            &session.model_path,
-            self.llama,
-            self.port,
-            &tc.function.name,
-            parsed_args,
+            ToolContext {
+                state: self.state,
+                session_id: &session.id,
+                workspace: &session.workspace,
+                model_path: &session.model_path,
+                llama: self.llama,
+                port: self.port,
+                rag_index: &self.rag_index,
+                cancel: &self.cancel,
+            },
+            McpTools {
+                sessions: &mut self.mcp_sessions,
+                routes: &self.mcp_tool_routes,
+            },
+            RequestedTool {
+                call_id,
+                name: &tc.function.name,
+                args: parsed_args,
+            },
             record,
-            &self.rag_index,
-            &mut self.mcp_sessions,
-            &self.mcp_tool_routes,
-            &self.cancel,
             &self.emit,
         );
         if tc.function.name != "run_cmd" {
@@ -533,24 +539,8 @@ where
             {
                 session.allowed_session_tools.push(tc.function.name.clone());
             }
-            dispatch_agent_tool(
-                self.state,
-                call_id,
-                &session.id,
-                &session.workspace,
-                &session.model_path,
-                self.llama,
-                self.port,
-                &tc.function.name,
-                parsed_args,
-                &mut (*record),
-                &self.rag_index,
-                &mut self.mcp_sessions,
-                &self.mcp_tool_routes,
-                &self.cancel,
-                &self.emit,
-            )
-            .await
+            self.dispatch_call(call_id, session, tc, parsed_args, record)
+                .await
         };
         tool_output
     }
@@ -646,7 +636,7 @@ where
                     &session.workspace,
                     parsed_args,
                     &self.cancel,
-                    self._spanish,
+                    self.spanish,
                 )
                 .await
                 {

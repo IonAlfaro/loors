@@ -75,7 +75,7 @@ pub(super) async fn delete_agent_session(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // they are the arguments of the command
 pub(super) async fn run_agent_turn(
     app: AppHandle,
     engine: State<'_, EngineManager>,
@@ -149,12 +149,14 @@ pub(super) async fn run_agent_turn(
         &engine.llama,
         binary_path,
         &agent_state,
-        session,
-        user_prompt,
-        override_ctx,
-        attachments.unwrap_or_default(),
-        retry_message_id,
-        locale.as_deref() == Some("es"),
+        crate::agent_chat::AgentTurnRequest {
+            session,
+            user_prompt,
+            attachments: attachments.unwrap_or_default(),
+            override_ctx,
+            retry_message_id,
+            spanish: locale.as_deref() == Some("es"),
+        },
         move |ev| {
             if let crate::agent_chat::AgentChatEvent::TurnFinished {
                 status, summary, ..

@@ -233,17 +233,10 @@ pub(super) async fn tool_generate_image(
     };
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn tool_spawn_parallel_subagents(
-    state: &AgentTurnState,
-    workspace: &str,
-    model_path: &str,
-    llama: &LlamaCppManager,
-    port: Option<u16>,
+    ctx: ToolContext<'_>,
     parsed_args: &Value,
     record: &mut AgentToolCallRecord,
-    rag_index: &Option<KnowledgeIndex>,
-    cancel: &Arc<AtomicBool>,
 ) -> String {
     let tasks = parsed_args
         .get("tasks")
@@ -263,7 +256,7 @@ pub(super) async fn tool_spawn_parallel_subagents(
         record.status = "error".to_string();
         return "Every parallel subagent requires a non-empty task; no tasks started.".into();
     }
-    if cancel.load(Ordering::Acquire) {
+    if ctx.cancelled() {
         record.status = "cancelled".into();
         return "Parallel subagents cancelled before dispatch.".into();
     }
@@ -284,28 +277,10 @@ pub(super) async fn tool_spawn_parallel_subagents(
             .and_then(|v| v.as_u64())
             .unwrap_or(15)
             .clamp(2, 30) as usize;
-        let ws = workspace.to_string();
-        let mp = model_path.to_string();
-        let llama_clone = llama.clone();
-        let rag_ref = rag_index.clone();
-        let cancel_clone = cancel.clone();
-        futs.push(async move {
-            run_subagent_loop(
-                &ws,
-                &mp,
-                &llama_clone,
-                port,
-                &role,
-                &task_str,
-                max_steps,
-                &rag_ref,
-                &cancel_clone,
-                state,
-            )
-            .await
-        });
+        futs.push(async move { run_subagent_loop(ctx, &role, &task_str, max_steps).await });
     }
-    let parallelism = state
+    let parallelism = ctx
+        .state
         .subagent_parallelism
         .load(Ordering::Acquire)
         .clamp(1, 4);
@@ -314,7 +289,7 @@ pub(super) async fn tool_spawn_parallel_subagents(
         .buffered(parallelism)
         .collect()
         .await;
-    if cancel.load(Ordering::Acquire) {
+    if ctx.cancelled() {
         record.status = "cancelled".into();
     } else if reports.iter().any(|report| !report.completed) {
         record.status = "error".into();
@@ -350,17 +325,10 @@ where
     format!("Todo list updated ({count} items).")
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn tool_spawn_subagent(
-    state: &AgentTurnState,
-    workspace: &str,
-    model_path: &str,
-    llama: &LlamaCppManager,
-    port: Option<u16>,
+    ctx: ToolContext<'_>,
     parsed_args: &Value,
     record: &mut AgentToolCallRecord,
-    rag_index: &Option<KnowledgeIndex>,
-    cancel: &Arc<AtomicBool>,
 ) -> String {
     let role = parsed_args
         .get("role")
@@ -379,11 +347,8 @@ pub(super) async fn tool_spawn_subagent(
         record.status = "error".to_string();
         return "spawn_subagent requires a non-empty 'task'.".to_string();
     }
-    let report = run_subagent_loop(
-        workspace, model_path, llama, port, role, task, max_steps, rag_index, cancel, state,
-    )
-    .await;
-    if cancel.load(Ordering::Acquire) {
+    let report = run_subagent_loop(ctx, role, task, max_steps).await;
+    if ctx.cancelled() {
         record.status = "cancelled".into();
     } else if !report.completed {
         record.status = "error".into();

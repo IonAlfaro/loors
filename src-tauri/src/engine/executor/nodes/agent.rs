@@ -11,7 +11,7 @@ mod toolbox;
 
 use self::synthesis::final_synthesis;
 use self::token_sink::TokenSink;
-use self::toolbox::AgentToolbox;
+use self::toolbox::{AgentToolbox, Wiring};
 
 /// How many times one agent node hands a schema-breaking tool call back to the model before failing.
 const MAX_INVALID_TOOL_ARGS_RETRIES: u32 = 3;
@@ -157,9 +157,11 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         ));
         let enabled_tools = self.enabled_tools()?;
         let mut toolbox = AgentToolbox::connect(
-            self.node,
-            graph,
-            node_map,
+            Wiring {
+                node: self.node,
+                graph,
+                node_map,
+            },
             ctx,
             self.node_ws,
             &enabled_tools,
@@ -610,9 +612,8 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                         args,
                         self.node_ws,
                         self.backend,
-                        self.model.sees_images,
                         self.cancel,
-                        screenshot,
+                        self.model.sees_images.then_some(screenshot),
                     )
                     .await
             }

@@ -194,12 +194,14 @@ async fn run_turn(
         &state.engine.llama,
         binary_path,
         &state.agent,
-        session,
-        user_prompt,
-        override_ctx,
-        attachments,
-        retry_message_id,
-        locale_es,
+        crate::agent_chat::AgentTurnRequest {
+            session,
+            user_prompt,
+            attachments,
+            override_ctx,
+            retry_message_id,
+            spanish: locale_es,
+        },
         move |ev| {
             if let Ok(event) = serde_json::to_value(ev) {
                 live.record(event, |event| {

@@ -32,14 +32,16 @@ pub(super) async fn run_email_node(
                         let attach_dir = Path::new(&workspace).join(".loors").join("email").join(run_id);
 
                         let messages = crate::email::fetch_imap_messages(
-                            &imap,
-                            &mailbox,
-                            &search_query,
-                            max_msgs,
-                            mark_seen,
-                            &attach_dir,
-                            Path::new(&workspace),
-                            None,
+&imap,
+crate::email::ImapFetch {
+mailbox: &mailbox,
+search_query: &search_query,
+max_messages: max_msgs,
+mark_seen,
+attachment_dir: &attach_dir,
+workspace_root: Path::new(&workspace),
+},
+None,
                             |_, _| true,
                         ).await?;
                         ctx.last_email_from.clear();

@@ -5,8 +5,8 @@ use crate::engine::executor::EventEmitter;
 #[cfg(test)]
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::parse_inline_tool_calls;
-pub use node::run_swarm_node;
-use turn::run_single_swarm_agent_turn;
+pub use node::{run_swarm_node, SwarmRequest};
+use turn::{run_single_swarm_agent_turn, TurnSpec};
 
 mod config;
 mod node;

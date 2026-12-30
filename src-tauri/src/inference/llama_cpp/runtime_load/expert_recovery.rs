@@ -12,6 +12,14 @@ pub(super) struct ExpertRecovery<'a> {
     pub(super) preventive_moe: Option<MoeOffload>,
 }
 
+/// Another way to load the same model.
+pub(super) struct Retry<'a> {
+    pub(super) config: ModelLoadConfig,
+    pub(super) attempt: LoadAttempt<'a>,
+    /// What the error says before the reason when this one fails too.
+    pub(super) failure: &'a str,
+}
+
 impl LlamaCppManager {
     // The caller must hold admission and the exclusive lease. Both explicit
     // reloads and agent-driven switches use this transaction. Never return the
@@ -144,13 +152,15 @@ impl LlamaCppManager {
             );
             if let Some(port) = self
                 .retry_load(
-                    config.clone(),
+                    Retry {
+                        config: config.clone(),
+                        attempt: LoadAttempt::new(true, MoeOffload::None),
+                        failure: "Normal placement retry failed",
+                    },
                     slots,
                     cancel,
-                    LoadAttempt::new(true, MoeOffload::None),
                     &mut outcome,
                     &mut error,
-                    "Normal placement retry failed",
                 )
                 .await?
             {
@@ -167,13 +177,15 @@ impl LlamaCppManager {
             );
             if let Some(port) = self
                 .retry_load(
-                    config.clone(),
+                    Retry {
+                        config: config.clone(),
+                        attempt: LoadAttempt::new(false, MoeOffload::None),
+                        failure: "Non-MTP retry failed",
+                    },
                     slots,
                     cancel,
-                    LoadAttempt::new(false, MoeOffload::None),
                     &mut outcome,
                     &mut error,
-                    "Non-MTP retry failed",
                 )
                 .await?
             {
@@ -195,13 +207,15 @@ impl LlamaCppManager {
             );
             if let Some(port) = self
                 .retry_load(
-                    retry,
+                    Retry {
+                        config: retry,
+                        attempt: LoadAttempt::new(false, MoeOffload::None),
+                        failure: "Reduced-microbatch retry failed",
+                    },
                     slots,
                     cancel,
-                    LoadAttempt::new(false, MoeOffload::None),
                     &mut outcome,
                     &mut error,
-                    "Reduced-microbatch retry failed",
                 )
                 .await?
             {
@@ -230,17 +244,19 @@ impl LlamaCppManager {
 
     /// One recovery attempt: `Ok(Some(port))` when it loads, `Ok(None)` after noting why it
     /// failed in `error`, `Err` when the load was cancelled.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn retry_load(
         &self,
-        config: ModelLoadConfig,
+        retry: Retry<'_>,
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
-        attempt: LoadAttempt<'_>,
         outcome: &mut LoadOutcome,
         error: &mut String,
-        failure: &str,
     ) -> Result<Option<u16>, String> {
+        let Retry {
+            config,
+            attempt,
+            failure,
+        } = retry;
         match self
             .load_runtime(config, slots, cancel, attempt, outcome)
             .await

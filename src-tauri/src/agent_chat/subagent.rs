@@ -74,14 +74,8 @@ fn plain_message(role: &str, content: String) -> ChatMessage {
 
 /// One subagent's setup: what it may use and how much room it has.
 struct Subagent<'a> {
-    workspace: &'a str,
-    model_path: &'a str,
-    llama: &'a LlamaCppManager,
-    port: Option<u16>,
+    ctx: ToolContext<'a>,
     role: &'a str,
-    rag_index: &'a Option<KnowledgeIndex>,
-    cancel: &'a Arc<AtomicBool>,
-    state: &'a AgentTurnState,
     strict_isolation: bool,
     tools: Vec<Value>,
     tool_bytes: usize,
@@ -91,10 +85,6 @@ struct Subagent<'a> {
 }
 
 impl Subagent<'_> {
-    fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
-    }
-
     /// The request for the next step: the history trimmed to fit, and how many tokens the
     /// answer may take. `Err` is the report to give when nothing more fits.
     async fn next_request(
@@ -114,15 +104,16 @@ impl Subagent<'_> {
                 target as usize,
             );
             compact_local_agent_messages(&mut projected, self.tool_bytes, target);
-            let counted = match self.port {
+            let counted = match self.ctx.port {
                 Some(port) => self
+                    .ctx
                     .llama
                     .count_chat_prompt(
                         port,
                         &projected,
                         &self.tools,
                         self.reasoning.as_deref(),
-                        Some(self.cancel),
+                        Some(self.ctx.cancel),
                     )
                     .await
                     .ok()
@@ -150,15 +141,16 @@ impl Subagent<'_> {
     }
 
     async fn ask(&self, req: ChatRequest) -> Result<crate::inference::ChatResponse, String> {
-        if let Some(p) = self.port {
-            self.llama
-                .chat_stream(p, req, Some(self.cancel), |_, _| {})
+        if let Some(p) = self.ctx.port {
+            self.ctx
+                .llama
+                .chat_stream(p, req, Some(self.ctx.cancel), |_, _| {})
                 .await
         } else {
             crate::inference::cloud::chat_stream_cloud(
-                self.model_path,
+                self.ctx.model_path,
                 req,
-                Some(self.cancel),
+                Some(self.ctx.cancel),
                 |_, _| {},
             )
             .await
@@ -178,6 +170,7 @@ impl Subagent<'_> {
             .flatten()
             .filter(|host| {
                 !self
+                    .ctx
                     .state
                     .sites
                     .lock()
@@ -195,12 +188,12 @@ impl Subagent<'_> {
         } else {
             let mut record = super::tool_round::new_call_record(&tc);
             let out = run_single_tool(
-                self.workspace,
+                self.ctx.workspace,
                 &tc.function.name,
                 &parsed,
                 &mut record,
-                self.rag_index,
-                self.cancel,
+                self.ctx.rag_index,
+                self.ctx.cancel,
             )
             .await;
             plain_message(
@@ -221,18 +214,11 @@ impl Subagent<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_subagent_loop(
-    workspace: &str,
-    model_path: &str,
-    llama: &LlamaCppManager,
-    port: Option<u16>,
+    ctx: ToolContext<'_>,
     role: &str,
     task: &str,
     max_steps: usize,
-    rag_index: &Option<KnowledgeIndex>,
-    cancel: &Arc<AtomicBool>,
-    state: &AgentTurnState,
 ) -> SubagentReport {
     let strict_isolation = crate::tools::commands::isolated_tools_required();
     if strict_isolation && !cfg!(target_os = "linux") {
@@ -241,9 +227,10 @@ pub(super) async fn run_subagent_loop(
             "Independent workspace verification unavailable under strict isolation on this platform.",
         );
     }
-    let tools = subagent_tools(role, rag_index.is_some(), strict_isolation);
-    let capacity = state.context_capacity.load(Ordering::Relaxed);
-    let reasoning = match state
+    let tools = subagent_tools(role, ctx.rag_index.is_some(), strict_isolation);
+    let capacity = ctx.state.context_capacity.load(Ordering::Relaxed);
+    let reasoning = match ctx
+        .state
         .reasoning_effort
         .lock()
         .ok()
@@ -253,18 +240,12 @@ pub(super) async fn run_subagent_loop(
         .as_deref()
     {
         Some("off" | "none") => Some("off".to_string()),
-        _ if port.is_some() => Some("low".to_string()),
+        _ if ctx.port.is_some() => Some("low".to_string()),
         _ => None,
     };
     let agent = Subagent {
-        workspace,
-        model_path,
-        llama,
-        port,
+        ctx,
         role,
-        rag_index,
-        cancel,
-        state,
         strict_isolation,
         tool_bytes: chat_tool_bytes(&tools),
         tools,
@@ -284,8 +265,9 @@ pub(super) async fn run_subagent_loop(
         plain_message(
             "system",
             format!(
-                "You are an isolated read-only subagent working in workspace '{workspace}'. \
-                 Use your tools to investigate thoroughly and return a concise, factual report with exact file paths and line numbers."
+                "You are an isolated read-only subagent working in workspace '{}'. \
+                 Use your tools to investigate thoroughly and return a concise, factual report with exact file paths and line numbers.",
+                ctx.workspace
             ),
         ),
         plain_message("user", format!("Your role: {role}\n\nTask:\n{task}")),
@@ -294,10 +276,10 @@ pub(super) async fn run_subagent_loop(
     let mut final_reply = String::new();
     let mut problem = String::new();
     for _step in 0..max_steps {
-        if agent.cancelled() {
+        if ctx.cancelled() {
             return stopped(role, "Cancelled.");
         }
-        if !agent.state.reserve_inference() {
+        if !ctx.state.reserve_inference() {
             return stopped(role, "Global inference budget exhausted.");
         }
         let req = match agent.next_request(&messages, agent.output_limit).await {
@@ -306,7 +288,7 @@ pub(super) async fn run_subagent_loop(
         };
         let res = agent.ask(req).await;
 
-        if agent.cancelled() {
+        if ctx.cancelled() {
             return stopped(role, "Cancelled.");
         }
         let resp = match res {
@@ -338,7 +320,7 @@ pub(super) async fn run_subagent_loop(
         // Every tool a subagent has only reads, so the calls of one reply run together.
         let results =
             futures_util::future::join_all(tcs.into_iter().map(|tc| agent.run_tool(tc))).await;
-        if agent.cancelled() {
+        if ctx.cancelled() {
             return stopped(role, "Cancelled.");
         }
         messages.extend(results);
@@ -348,8 +330,8 @@ pub(super) async fn run_subagent_loop(
     // beats discarding all of it, so ask once more, without tools, for the final answer.
     if final_reply.trim().is_empty()
         && !messages.is_empty()
-        && !agent.cancelled()
-        && agent.state.reserve_inference()
+        && !ctx.cancelled()
+        && ctx.state.reserve_inference()
     {
         messages.push(plain_message(
             "user",

@@ -130,14 +130,16 @@ pub(in crate::engine::executor) async fn run_swarm_node(
     );
 
     match crate::engine::swarm::run_swarm_node(
-        run_id,
-        &node.id,
-        &node.data.title,
-        iter,
-        &node_ws,
-        swarm_cfg,
-        defaults,
-        &extra_context,
+        crate::engine::swarm::SwarmRequest {
+            run_id,
+            node_id: &node.id,
+            node_title: &node.data.title,
+            iteration: iter,
+            workspace: &node_ws,
+            cfg: swarm_cfg,
+            defaults,
+            extra_context: &extra_context,
+        },
         backend.clone(),
         llama.clone(),
         cancel.clone(),

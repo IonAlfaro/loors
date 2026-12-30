@@ -489,35 +489,37 @@ pub(super) fn prepare_model_destination(
     Ok(final_path)
 }
 
-// `model_lock_held`: the caller already holds this model's exclusive use lock
-// (a sharded download holds it across all shards), so do not take it again.
-#[allow(clippy::too_many_arguments)]
+/// One file of a repository, and what is known of it beforehand.
+#[derive(Clone, Copy)]
+pub(super) struct ModelFileRequest<'a> {
+    pub(super) repo_id: &'a str,
+    pub(super) revision: &'a str,
+    pub(super) filename: &'a str,
+    pub(super) expected_size: Option<u64>,
+    pub(super) expected_hash: Option<&'a str>,
+    /// The caller already holds this model's exclusive use lock (a sharded download holds it
+    /// across all shards), so it is not taken again.
+    pub(super) model_lock_held: bool,
+}
+
+/// Downloads one file, resuming where an earlier attempt stopped, and returns its path.
 pub(super) async fn download_single_gguf<F>(
-    repo_id: &str,
-    revision: &str,
-    filename: &str,
-    expected_size: Option<u64>,
-    expected_hash: Option<&str>,
+    file: ModelFileRequest<'_>,
     cancel: Arc<AtomicBool>,
     pause: Arc<AtomicBool>,
-    model_lock_held: bool,
     on_progress: F,
 ) -> Result<String, String>
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
-    let result = download_single_gguf_inner(
+    let ModelFileRequest {
         repo_id,
         revision,
         filename,
-        expected_size,
         expected_hash,
-        cancel.clone(),
-        pause,
-        model_lock_held,
-        on_progress,
-    )
-    .await;
+        ..
+    } = file;
+    let result = download_single_gguf_inner(file, cancel.clone(), pause, on_progress).await;
     // Cancelling discards the partial file; pausing (or a failure) keeps it for resumption.
     if result.is_err() && cancel.load(Ordering::SeqCst) {
         if let Some(hash) =

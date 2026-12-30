@@ -65,16 +65,16 @@ async fn builds_tree_and_bm25_search_on_temp_repo() {
     )
     .unwrap();
 
-    let (tree_and_rag, stats) = query_knowledge_with_embeddings(
-        &dir.to_string_lossy(),
-        "",
-        "hybrid",
-        "verify jwt token",
-        3,
-        4000,
-        None,
-        None,
-    )
+    let (tree_and_rag, stats) = query_knowledge_with_embeddings(KnowledgeQuery {
+        workspace: &dir.to_string_lossy(),
+        subpath: "",
+        mode: "hybrid",
+        query: "verify jwt token",
+        top_k: 3,
+        max_chars: 4000,
+        embedding_model: None,
+        llama_bin: None,
+    })
     .await
     .unwrap();
 
@@ -109,16 +109,16 @@ async fn indexes_docx_and_cites_pages_and_clauses_with_diacritic_folding() {
         )
         .unwrap();
 
-    let (out, stats) = query_knowledge_with_embeddings(
-        dir.path().to_str().unwrap(),
-        "",
-        "hybrid",
-        "articulo 15 confidencialidad cinco anos",
-        3,
-        5000,
-        None,
-        None,
-    )
+    let (out, stats) = query_knowledge_with_embeddings(KnowledgeQuery {
+        workspace: dir.path().to_str().unwrap(),
+        subpath: "",
+        mode: "hybrid",
+        query: "articulo 15 confidencialidad cinco anos",
+        top_k: 3,
+        max_chars: 5000,
+        embedding_model: None,
+        llama_bin: None,
+    })
     .await
     .unwrap();
 

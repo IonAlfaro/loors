@@ -82,12 +82,14 @@ pub(super) async fn imap_authenticates_with_xoauth2_and_reports_a_refused_token(
         let dir = tempfile::tempdir().unwrap();
         let got = crate::email::fetch_imap_messages(
             &imap(port),
-            "INBOX",
-            "UNSEEN",
-            5,
-            false,
-            dir.path(),
-            dir.path(),
+            crate::email::ImapFetch {
+                mailbox: "INBOX",
+                search_query: "UNSEEN",
+                max_messages: 5,
+                mark_seen: false,
+                attachment_dir: dir.path(),
+                workspace_root: dir.path(),
+            },
             None,
             |_, _| true,
         )
@@ -120,12 +122,14 @@ pub(super) async fn imap_authenticates_with_xoauth2_and_reports_a_refused_token(
         .await;
         let err = crate::email::fetch_imap_messages(
             &imap(port),
-            "INBOX",
-            "UNSEEN",
-            5,
-            false,
-            dir.path(),
-            dir.path(),
+            crate::email::ImapFetch {
+                mailbox: "INBOX",
+                search_query: "UNSEEN",
+                max_messages: 5,
+                mark_seen: false,
+                attachment_dir: dir.path(),
+                workspace_root: dir.path(),
+            },
             None,
             |_, _| true,
         )

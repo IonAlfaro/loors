@@ -70,7 +70,7 @@ async fn run_prompt(
     let answer = match model.lease(llama, cancel).await {
         Ok(lease) => {
             let port = lease.as_ref().map(|lease| lease.port);
-            ask_until_valid(node, &model, llama, port, prompt, schema, ctx, cancel, log).await
+            ask_until_valid(call, &model, port, prompt, schema, ctx, log).await
         }
         Err(err) => Err(PromptFailure::Error(err)),
     };
@@ -101,18 +101,21 @@ enum PromptFailure {
 
 /// The model's answer; with a schema, the JSON value in it, sent back to be repaired until it
 /// satisfies the schema or the attempts run out.
-#[allow(clippy::too_many_arguments)]
 async fn ask_until_valid(
-    node: &GraphNode,
+    call: NodeCall<'_>,
     model: &ConnectedModel<'_>,
-    llama: &LlamaCppManager,
     port: Option<u16>,
     prompt: String,
     schema: Option<Value>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> Result<String, PromptFailure> {
+    let NodeCall {
+        node,
+        llama,
+        cancel,
+        ..
+    } = call;
     let max_repairs = config_u64(node, "schemaRepairAttempts", 2).min(5) as usize;
     let first = match &schema {
         Some(schema) => format!(

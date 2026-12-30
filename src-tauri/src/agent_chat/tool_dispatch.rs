@@ -3,27 +3,63 @@
 
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
+/// What the tools of a turn work with: the conversation, its project and its model.
+#[derive(Clone, Copy)]
+pub(super) struct ToolContext<'a> {
+    pub(super) state: &'a AgentTurnState,
+    pub(super) session_id: &'a str,
+    pub(super) workspace: &'a str,
+    pub(super) model_path: &'a str,
+    pub(super) llama: &'a LlamaCppManager,
+    /// Where the local model listens; `None` for a hosted one.
+    pub(super) port: Option<u16>,
+    pub(super) rag_index: &'a Option<KnowledgeIndex>,
+    pub(super) cancel: &'a Arc<AtomicBool>,
+}
+
+impl ToolContext<'_> {
+    pub(super) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+}
+
+/// The connected MCP servers, and which one serves each of their tools.
+pub(super) struct McpTools<'a> {
+    pub(super) sessions: &'a mut [McpSession],
+    pub(super) routes: &'a HashMap<String, (usize, String)>,
+}
+
+/// One call the model asked for.
+#[derive(Clone, Copy)]
+pub(super) struct RequestedTool<'a> {
+    pub(super) call_id: &'a str,
+    pub(super) name: &'a str,
+    pub(super) args: &'a Value,
+}
+
 pub(super) async fn dispatch_agent_tool<F>(
-    state: &AgentTurnState,
-    call_id: &str,
-    session_id: &str,
-    workspace: &str,
-    model_path: &str,
-    llama: &LlamaCppManager,
-    port: Option<u16>,
-    name: &str,
-    parsed_args: &Value,
+    ctx: ToolContext<'_>,
+    mcp: McpTools<'_>,
+    call: RequestedTool<'_>,
     record: &mut AgentToolCallRecord,
-    rag_index: &Option<KnowledgeIndex>,
-    mcp_sessions: &mut [McpSession],
-    mcp_tool_routes: &std::collections::HashMap<String, (usize, String)>,
-    cancel: &Arc<AtomicBool>,
     emit: &F,
 ) -> String
 where
     F: Fn(AgentChatEvent) + Send + Sync,
 {
+    let ToolContext {
+        state,
+        session_id,
+        workspace,
+        rag_index,
+        cancel,
+        ..
+    } = ctx;
+    let RequestedTool {
+        call_id,
+        name,
+        args: parsed_args,
+    } = call;
     // Defense in depth for callers that reach this dispatcher directly.
     // The Windows broker has a dedicated authorization path in the turn.
     if crate::tools::commands::isolated_tools_required()
@@ -58,18 +94,7 @@ where
     }
 
     if name == "spawn_parallel_subagents" {
-        return tool_spawn_parallel_subagents(
-            state,
-            workspace,
-            model_path,
-            llama,
-            port,
-            parsed_args,
-            record,
-            rag_index,
-            cancel,
-        )
-        .await;
+        return tool_spawn_parallel_subagents(ctx, parsed_args, record).await;
     }
 
     if name == "update_todo_list" {
@@ -82,8 +107,8 @@ where
         return output;
     }
 
-    if let Some((idx, real_tool)) = mcp_tool_routes.get(name) {
-        if let Some(sess) = mcp_sessions.get_mut(*idx) {
+    if let Some((idx, real_tool)) = mcp.routes.get(name) {
+        if let Some(sess) = mcp.sessions.get_mut(*idx) {
             return dispatch_mcp_tool(sess, real_tool, name, parsed_args, record, cancel).await;
         }
         record.status = "error".to_string();
@@ -91,18 +116,7 @@ where
     }
 
     if name == "spawn_subagent" {
-        return tool_spawn_subagent(
-            state,
-            workspace,
-            model_path,
-            llama,
-            port,
-            parsed_args,
-            record,
-            rag_index,
-            cancel,
-        )
-        .await;
+        return tool_spawn_subagent(ctx, parsed_args, record).await;
     }
 
     let browser_args_owned;

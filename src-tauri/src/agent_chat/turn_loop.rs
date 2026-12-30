@@ -6,7 +6,9 @@ pub(super) struct TurnLoop<'a, F>
 where
     F: Fn(AgentChatEvent) + Send + Sync,
 {
-    pub(super) _spanish: bool,
+    /// The language of the native confirmation of an isolated run, which only Windows shows.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(super) spanish: bool,
     pub(super) adaptive_tools: bool,
     pub(super) bounded_context: bool,
     pub(super) cancel: Arc<AtomicBool>,

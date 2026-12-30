@@ -119,7 +119,7 @@ pub(super) fn get_architect_skill_info_blocking(workspace: Option<String>) -> Ar
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // they are the arguments of the command
 pub(super) async fn architect_chat(
     app: AppHandle,
     engine: State<'_, EngineManager>,
@@ -201,10 +201,12 @@ pub(super) async fn architect_chat(
         &engine.llama,
         cloud_model_opt,
         port,
-        has_mmproj,
-        reasoning_effort,
-        messages,
-        current_graph_json,
+        crate::architect::ArchitectRequest {
+            messages,
+            current_graph_json,
+            reasoning_effort,
+            has_mmproj,
+        },
         Some(cancel),
         move |ev| {
             let _ = app_stream.emit("loors://architect-event", ev);

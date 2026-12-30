@@ -19,6 +19,18 @@ impl Default for EngineManager {
     }
 }
 
+/// How a run begins.
+pub(super) struct RunStart {
+    pub(super) tab_id: Option<String>,
+    pub(super) graph: WorkflowGraph,
+    pub(super) backend: RuntimeBackendKind,
+    pub(super) start_node_id: Option<String>,
+    /// The interrupted run to continue, and where it was.
+    pub(super) resume: Option<(String, RunCheckpoint)>,
+    /// The outputs a test of one step starts from.
+    pub(super) seed: Option<LastRunSnapshot>,
+}
+
 impl EngineManager {
     pub fn is_running(&self) -> bool {
         self.runs.lock().map(|m| !m.is_empty()).unwrap_or(false)
@@ -60,7 +72,17 @@ impl EngineManager {
     where
         F: Fn(EngineEvent) + Send + Sync + 'static,
     {
-        self.start_run_inner(tab_id, graph, backend, start_node_id, None, None, emit)
+        self.start_run_inner(
+            RunStart {
+                tab_id,
+                graph,
+                backend,
+                start_node_id,
+                resume: None,
+                seed: None,
+            },
+            emit,
+        )
     }
 
     /// Continues an interrupted run from its checkpoint in its own tab slot, keeping `run_id`.
@@ -78,30 +100,30 @@ impl EngineManager {
         F: Fn(EngineEvent) + Send + Sync + 'static,
     {
         self.start_run_inner(
-            tab_id,
-            graph,
-            backend,
-            None,
-            Some((run_id, checkpoint)),
-            None,
+            RunStart {
+                tab_id,
+                graph,
+                backend,
+                start_node_id: None,
+                resume: Some((run_id, checkpoint)),
+                seed: None,
+            },
             emit,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn start_run_inner<F>(
-        &self,
-        tab_id: Option<String>,
-        graph: WorkflowGraph,
-        backend: RuntimeBackendKind,
-        start_node_id: Option<String>,
-        resume: Option<(String, RunCheckpoint)>,
-        seed: Option<LastRunSnapshot>,
-        emit: F,
-    ) -> Result<String, String>
+    pub(super) fn start_run_inner<F>(&self, start: RunStart, emit: F) -> Result<String, String>
     where
         F: Fn(EngineEvent) + Send + Sync + 'static,
     {
+        let RunStart {
+            tab_id,
+            graph,
+            backend,
+            start_node_id,
+            resume,
+            seed,
+        } = start;
         let tab_key = tab_id
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())

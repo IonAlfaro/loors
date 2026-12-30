@@ -569,21 +569,34 @@ pub(super) fn repair_prompt(is_patch: bool, validation_err: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The conversation with the Workflow Designer, and the workflow on the canvas.
+pub struct ArchitectRequest {
+    pub messages: Vec<ArchitectMessageInput>,
+    pub current_graph_json: String,
+    pub reasoning_effort: Option<String>,
+    /// Whether the model can look at the attached pictures.
+    pub has_mmproj: bool,
+}
+
+/// Answers the last message, letting the model look things up and correct a workflow that does
+/// not validate.
 pub async fn run_architect_chat<F>(
     llama: &LlamaCppManager,
     cloud_model: Option<&str>,
     port: u16,
-    has_mmproj: bool,
-    reasoning_effort: Option<String>,
-    messages: Vec<ArchitectMessageInput>,
-    current_graph_json: String,
+    request: ArchitectRequest,
     cancel: Option<&Arc<AtomicBool>>,
     mut on_event: F,
 ) -> Result<String, String>
 where
     F: FnMut(ArchitectStreamEvent),
 {
+    let ArchitectRequest {
+        messages,
+        current_graph_json,
+        reasoning_effort,
+        has_mmproj,
+    } = request;
     let run_started = Instant::now();
     let workspace = extract_workspace_from_graph(&current_graph_json);
     let (skill_body, skill_info) = ensure_and_load_architect_skill(&workspace);

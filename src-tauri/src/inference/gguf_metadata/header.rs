@@ -167,19 +167,29 @@ pub(super) fn tensor_storage_checks_quantization_and_dimensions() {
     assert_eq!(tensor_storage_bytes(0, &[32, 0]), None);
 }
 
-// Optional descriptor scan. Unknown expert formats invalidate the estimate,
-// but do not prevent ordinary metadata discovery.
-#[allow(clippy::too_many_arguments)]
+/// The dimensions the expert tensors of a model must have.
+pub(super) struct ExpertShape {
+    pub(super) experts: u64,
+    pub(super) embedding: u64,
+    pub(super) hidden: u64,
+    pub(super) blocks: u64,
+}
+
+/// Optional descriptor scan: which expert tensors each layer has (a bit for each) and their size.
+/// Unknown expert formats invalidate the estimate, but do not prevent ordinary metadata discovery.
 pub(super) fn read_expert_descriptors(
     header: &mut Header,
     count: u64,
-    experts: u64,
-    embedding: u64,
-    hidden: u64,
-    blocks: u64,
+    shape: ExpertShape,
     alignment: u64,
     file_len: u64,
 ) -> Option<HashMap<u64, (u8, u64)>> {
+    let ExpertShape {
+        experts,
+        embedding,
+        hidden,
+        blocks,
+    } = shape;
     if count == 0 || count > 262_144 {
         return None;
     }

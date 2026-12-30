@@ -82,21 +82,23 @@ struct Download<'a, F> {
     url: reqwest::Url,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn download_single_gguf_inner<F>(
-    repo_id: &str,
-    revision: &str,
-    filename: &str,
-    expected_size: Option<u64>,
-    expected_hash: Option<&str>,
+    file: ModelFileRequest<'_>,
     cancel: Arc<AtomicBool>,
     pause: Arc<AtomicBool>,
-    model_lock_held: bool,
     on_progress: F,
 ) -> Result<String, String>
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
+    let ModelFileRequest {
+        repo_id,
+        revision,
+        filename,
+        expected_size,
+        expected_hash,
+        model_lock_held,
+    } = file;
     let final_path = prepare_model_destination(repo_id, revision, filename)?;
     let dest_dir = final_path.parent().ok_or("Invalid GGUF destination")?;
     let url = hf_download_url(repo_id, revision, filename)?;

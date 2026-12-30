@@ -204,12 +204,14 @@ pub(super) async fn run_email_imap_loop(
     while !runtime.stop_flag.load(Ordering::SeqCst) {
         let fetch_fut = crate::email::fetch_imap_messages(
             &source.imap,
-            &source.mailbox,
-            &source.search_query,
-            25,
-            source.mark_seen,
-            &attach_dir,
-            &ws,
+            crate::email::ImapFetch {
+                mailbox: &source.mailbox,
+                search_query: &source.search_query,
+                max_messages: 25,
+                mark_seen: source.mark_seen,
+                attachment_dir: &attach_dir,
+                workspace_root: &ws,
+            },
             Some(&mut poll_cursor),
             |from, id| {
                 sender_allowed(from, &allowed_senders)

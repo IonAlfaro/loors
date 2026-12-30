@@ -144,22 +144,38 @@ fn build_ephemeral_turn_state(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What a person sent, and how to answer it.
+pub struct AgentTurnRequest {
+    pub session: AgentSession,
+    pub user_prompt: String,
+    pub attachments: Vec<String>,
+    /// A context size for this turn instead of the one the model is configured with.
+    pub override_ctx: Option<u32>,
+    /// The message to answer again, when it is a retry.
+    pub retry_message_id: Option<String>,
+    pub spanish: bool,
+}
+
+/// Answers one message: prepares the turn, then goes round by round until the model is done.
+/// `binary_path` is the llama.cpp server, empty for a hosted model.
 pub async fn run_agent_turn_with_retry<F>(
     llama: &LlamaCppManager,
     binary_path: String,
     state: &AgentChatState,
-    mut session: AgentSession,
-    user_prompt: String,
-    override_ctx: Option<u32>,
-    attachments: Vec<String>,
-    retry_message_id: Option<String>,
-    _spanish: bool,
+    request: AgentTurnRequest,
     emit: F,
 ) -> Result<AgentSession, String>
 where
     F: Fn(AgentChatEvent) + Send + Sync + 'static,
 {
+    let AgentTurnRequest {
+        mut session,
+        user_prompt,
+        attachments,
+        override_ctx,
+        retry_message_id,
+        spanish,
+    } = request;
     let TurnStart {
         _guard,
         turn,
@@ -230,15 +246,17 @@ where
 
     append_system_prompt_context(
         &mut system_prompt,
-        &session,
-        &turn,
-        work_mode,
-        has_workspace,
-        strict_isolation,
-        resume_requested,
-        bounded_context,
-        context_size,
-        &isolated_references,
+        PromptInputs {
+            session: &session,
+            turn: &turn,
+            work_mode,
+            has_workspace,
+            strict_isolation,
+            resume_requested,
+            bounded_context,
+            context_size,
+            isolated_references: &isolated_references,
+        },
         &mut rag_index,
     )
     .await?;
@@ -305,7 +323,7 @@ where
     let mut lp = TurnLoop {
         prefetched: HashMap::new(),
         transient_retries: 0,
-        _spanish,
+        spanish,
         adaptive_tools,
         bounded_context,
         cancel,
@@ -591,7 +609,7 @@ async fn prepare_tools(input: ToolSetupInput<'_>) -> ToolSetup {
 #[cfg(test)]
 mod command_evidence_tests;
 mod tool_dispatch;
-use tool_dispatch::{dispatch_agent_tool, run_single_tool};
+use tool_dispatch::{dispatch_agent_tool, run_single_tool, McpTools, RequestedTool, ToolContext};
 
 #[cfg(test)]
 mod tests;

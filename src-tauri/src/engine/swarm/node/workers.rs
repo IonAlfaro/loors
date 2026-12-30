@@ -3,7 +3,7 @@
 use super::super::{
     compute_hardware_concurrency, create_worker_checkout, integrate_worker_checkout, run_git_cmd,
     run_single_swarm_agent_turn, unfit_claimed_files, EventEmitter, FileFormat, SwarmBoard,
-    SwarmConfig, SwarmModelDefaults, SwarmRunResult, SwarmWorkerSpec,
+    SwarmConfig, SwarmModelDefaults, SwarmRunResult, SwarmWorkerSpec, TurnSpec,
 };
 use crate::engine::executor::{LLM_BUDGET_EXHAUSTED, RUN_LLM_BUDGET};
 use crate::engine::types::EngineEvent;
@@ -141,33 +141,35 @@ impl WorkerJob {
         let mut attempt = 0;
         loop {
             let res = run_single_swarm_agent_turn(
-                &self.run_id,
-                &self.node_id,
-                &self.node_title,
-                self.iteration,
-                &self.worker.id,
-                &self.worker.name,
-                &self.worker.role,
-                false,
-                false,
-                false,
+                TurnSpec {
+                    run_id: &self.run_id,
+                    node_id: &self.node_id,
+                    node_title: &self.node_title,
+                    iteration: self.iteration,
+                    agent_id: &self.worker.id,
+                    agent_name: &self.worker.name,
+                    agent_role: &self.worker.role,
+                    is_coordinator: false,
+                    allow_spawn: false,
+                    can_finish: false,
+                    workspace,
+                    model_path,
+                    defaults: &self.defaults,
+                    enabled_tools: &self.worker.tools,
+                    max_steps: self.worker.max_steps,
+                    required_files: &self.required_files,
+                    file_format: self.file_format.as_ref(),
+                    limit_mentions: self.limit_mentions,
+                    roster: &self.roster,
+                    board: &self.board,
+                    backend: &self.backend,
+                    llama: &self.llama,
+                    gpu_semaphore: &self.gpu_semaphore,
+                    cancel: &self.cancel,
+                    emit: &self.emit,
+                },
                 system_prompt,
                 &attempt_prompt,
-                workspace,
-                model_path,
-                &self.defaults,
-                &self.worker.tools,
-                self.worker.max_steps,
-                &self.required_files,
-                self.file_format.as_ref(),
-                self.limit_mentions,
-                &self.roster,
-                &self.board,
-                &self.backend,
-                &self.llama,
-                &self.gpu_semaphore,
-                &self.cancel,
-                &self.emit,
             )
             .await;
             if res.is_err() || self.required_files.is_empty() {
@@ -308,21 +310,37 @@ pub(super) struct SwarmRun<'a> {
     pub(super) failed_workers: HashSet<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What a swarm node asks for.
+pub struct SwarmRequest<'a> {
+    pub run_id: &'a str,
+    pub node_id: &'a str,
+    pub node_title: &'a str,
+    pub iteration: u32,
+    pub workspace: &'a str,
+    pub cfg: SwarmConfig,
+    pub defaults: SwarmModelDefaults,
+    /// What the connected skills, knowledge and memory add to the goal.
+    pub extra_context: &'a str,
+}
+
+/// Runs the team until the coordinator closes the work or the rounds run out.
 pub async fn run_swarm_node(
-    run_id: &str,
-    node_id: &str,
-    node_title: &str,
-    iteration: u32,
-    workspace: &str,
-    cfg: SwarmConfig,
-    defaults: SwarmModelDefaults,
-    extra_context: &str,
+    request: SwarmRequest<'_>,
     backend: RuntimeBackendKind,
     llama: LlamaCppManager,
     cancel: Arc<AtomicBool>,
     emit: EventEmitter,
 ) -> Result<SwarmRunResult, String> {
+    let SwarmRequest {
+        run_id,
+        node_id,
+        node_title,
+        iteration,
+        workspace,
+        cfg,
+        defaults,
+        extra_context,
+    } = request;
     let hw = detect_hardware_profile();
     let (hw_slots, hw_note) =
         compute_hardware_concurrency(&hw, &defaults.model_path, cfg.use_worktrees);

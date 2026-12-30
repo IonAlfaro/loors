@@ -74,9 +74,11 @@ impl Cdp {
             &mut self.next_id,
             url,
             action,
-            label,
-            cursor.0,
-            cursor.1,
+            Pointer {
+                label,
+                x: cursor.0,
+                y: cursor.1,
+            },
         )
         .await;
     }
@@ -355,9 +357,11 @@ pub(super) async fn drive_cdp_action(
         &mut cdp.next_id,
         req.screenshot_path,
         action,
-        outcome.target_label.clone(),
-        outcome.cursor_x,
-        outcome.cursor_y,
+        Pointer {
+            label: outcome.target_label.clone(),
+            x: outcome.cursor_x,
+            y: outcome.cursor_y,
+        },
     )
     .await;
 

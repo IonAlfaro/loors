@@ -1,6 +1,6 @@
 //! The coordinator's side of a swarm: gives out work, follows it and decides when it is done.
 
-use super::super::{run_single_swarm_agent_turn, SwarmRunResult, SwarmWorkerSpec};
+use super::super::{run_single_swarm_agent_turn, SwarmRunResult, SwarmWorkerSpec, TurnSpec};
 use super::*;
 use crate::engine::executor::LLM_BUDGET_EXHAUSTED;
 use crate::engine::types::{EngineEvent, LogStreamKind};
@@ -241,35 +241,38 @@ impl SwarmRun<'_> {
             .map(String::from)
             .collect();
         let (_, mentions) = run_single_swarm_agent_turn(
-            self.run_id,
-            self.node_id,
-            self.node_title,
-            self.iteration,
-            "coordinator",
-            "Coordinator",
-            self.coordinator_role(),
-            true,
-            self.allow_spawn,
-            can_finish,
+            TurnSpec {
+                run_id: self.run_id,
+                node_id: self.node_id,
+                node_title: self.node_title,
+                iteration: self.iteration,
+                agent_id: "coordinator",
+                agent_name: "Coordinator",
+                agent_role: self.coordinator_role(),
+                is_coordinator: true,
+                allow_spawn: self.allow_spawn,
+                can_finish,
+                workspace: self.workspace,
+                model_path: &self.defaults.model_path,
+                defaults: self.defaults,
+                enabled_tools: &tools,
+                max_steps: 6,
+                required_files: &[],
+                file_format: None,
+                // The coordinator may always wake a worker: once everyone has reported it is told
+                // to close if the goal is met, but work that is still missing must be able to go
+                // out.
+                limit_mentions: false,
+                roster: &self.roster,
+                board: &self.board,
+                backend: self.backend,
+                llama: self.llama,
+                gpu_semaphore: &self.gpu_semaphore,
+                cancel: self.cancel,
+                emit: self.emit,
+            },
             system_prompt,
             turn_prompt,
-            self.workspace,
-            &self.defaults.model_path,
-            self.defaults,
-            &tools,
-            6,
-            &[],
-            None,
-            // The coordinator may always wake a worker: once everyone has reported it is told to
-            // close if the goal is met, but work that is still missing must be able to go out.
-            false,
-            &self.roster,
-            &self.board,
-            self.backend,
-            self.llama,
-            &self.gpu_semaphore,
-            self.cancel,
-            self.emit,
         )
         .await?;
         Ok(mentions)

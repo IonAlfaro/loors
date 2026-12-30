@@ -237,10 +237,12 @@ pub(super) async fn dispatch(
                 &state.engine.llama,
                 cloud_opt,
                 port,
-                has_mmproj,
-                reasoning_effort,
-                messages,
-                current_graph_json,
+                crate::architect::ArchitectRequest {
+                    messages,
+                    current_graph_json,
+                    reasoning_effort,
+                    has_mmproj,
+                },
                 Some(cancel),
                 move |ev| {
                     st.emit_event("loors://architect-event", ev);

@@ -328,10 +328,12 @@ pub(super) fn read_metadata_inner(
         read_expert_descriptors(
             &mut header,
             tensor_count,
-            get("expert_count")?,
-            get("embedding_length")?,
-            get("expert_feed_forward_length")?,
-            get("block_count")?,
+            ExpertShape {
+                experts: get("expert_count")?,
+                embedding: get("embedding_length")?,
+                hidden: get("expert_feed_forward_length")?,
+                blocks: get("block_count")?,
+            },
             alignment?,
             len,
         )

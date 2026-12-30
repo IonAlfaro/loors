@@ -406,18 +406,34 @@ async fn fetch_imap_part<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(literals.into_iter().next())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Which messages to read, and where their attachments go.
+pub struct ImapFetch<'a> {
+    pub mailbox: &'a str,
+    /// An IMAP search, such as `UNSEEN`.
+    pub search_query: &'a str,
+    pub max_messages: usize,
+    pub mark_seen: bool,
+    pub attachment_dir: &'a Path,
+    /// The folder the attachments may not leave.
+    pub workspace_root: &'a Path,
+}
+
+/// Reads messages. With `poll_cursor`, only those after it, and it moves on past the ones seen.
+/// `accept` gets the sender and the message id: what it refuses is not downloaded.
 pub async fn fetch_imap_messages(
     cfg: &ImapConfig,
-    mailbox: &str,
-    search_query: &str,
-    max_messages: usize,
-    mark_seen: bool,
-    attachment_dir: &Path,
-    workspace_root: &Path,
+    fetch: ImapFetch<'_>,
     poll_cursor: Option<&mut u32>,
     accept: impl Fn(&str, &str) -> bool,
 ) -> Result<Vec<InboundEmail>, String> {
+    let ImapFetch {
+        mailbox,
+        search_query,
+        max_messages,
+        mark_seen,
+        attachment_dir,
+        workspace_root,
+    } = fetch;
     check_imap_config(cfg)?;
     validate_no_crlf(mailbox, "IMAP mailbox")?;
     validate_no_crlf(search_query, "IMAP search query")?;

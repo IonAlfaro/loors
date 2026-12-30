@@ -374,12 +374,14 @@ impl<L: Fn(u32, LogStreamKind, String)> GateView<'_, L> {
         let sent = gate_channels::notify_email(
             config,
             self.open_gates.clone(),
-            &gate.request_id,
-            &gate.node.data.title,
+            gate_channels::GateNotice {
+                request_id: &gate.request_id,
+                title: &gate.node.data.title,
+                message: &gate.message,
+                links: gate.links().as_ref(),
+            },
             gate.iter,
-            &gate.message,
             &gate.preview,
-            gate.links().as_ref(),
         )
         .await;
         self.say_notified(
@@ -500,12 +502,14 @@ impl<L: Fn(u32, LogStreamKind, String)> GateView<'_, L> {
         let sent = gate_channels::notify_sla_email(
             config,
             to,
-            &gate.request_id,
-            &gate.node.data.title,
+            gate_channels::GateNotice {
+                request_id: &gate.request_id,
+                title: &gate.node.data.title,
+                message: &gate.message,
+                links: gate.links().as_ref(),
+            },
             escalated,
-            &gate.message,
             waited_mins,
-            gate.links().as_ref(),
         )
         .await;
         if let Err(err) = sent {

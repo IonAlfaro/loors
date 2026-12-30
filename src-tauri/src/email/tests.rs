@@ -163,12 +163,14 @@ async fn loopback_imap_fetch_and_draft_append_roundtrip() {
     };
     let msgs = fetch_imap_messages(
         &cfg,
-        "INBOX",
-        "UNSEEN",
-        10,
-        false,
-        &ws.path().join(".loors/inbox"),
-        ws.path(),
+        ImapFetch {
+            mailbox: "INBOX",
+            search_query: "UNSEEN",
+            max_messages: 10,
+            mark_seen: false,
+            attachment_dir: &ws.path().join(".loors/inbox"),
+            workspace_root: ws.path(),
+        },
         None,
         |_, _| true,
     )
@@ -379,12 +381,14 @@ async fn a_message_that_cannot_be_read_does_not_hold_back_the_next_and_strangers
     let mut poll = async || {
         fetch_imap_messages(
             &cfg,
-            "INBOX",
-            "UNSEEN",
-            25,
-            true,
-            &ws.path().join("in"),
-            ws.path(),
+            ImapFetch {
+                mailbox: "INBOX",
+                search_query: "UNSEEN",
+                max_messages: 25,
+                mark_seen: true,
+                attachment_dir: &ws.path().join("in"),
+                workspace_root: ws.path(),
+            },
             Some(&mut cursor),
             |from, _| from.contains("ana@"),
         )

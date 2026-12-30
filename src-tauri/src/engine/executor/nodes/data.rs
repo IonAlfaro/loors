@@ -74,16 +74,16 @@ pub(in crate::engine::executor) async fn run_rag_node(
     let node_ws = effective_workspace(graph, node_map, node, ctx);
     let iter = ctx.iteration;
 
-    match crate::knowledge::query_knowledge_with_embeddings(
-        &node_ws,
-        &subpath,
-        &mode,
-        &query,
+    match crate::knowledge::query_knowledge_with_embeddings(crate::knowledge::KnowledgeQuery {
+        workspace: &node_ws,
+        subpath: &subpath,
+        mode: &mode,
+        query: &query,
         top_k,
         max_chars,
-        (!embedding_model.trim().is_empty()).then_some(embedding_model.trim()),
-        llama_bin.as_deref(),
-    )
+        embedding_model: (!embedding_model.trim().is_empty()).then_some(embedding_model.trim()),
+        llama_bin: llama_bin.as_deref(),
+    })
     .await
     {
         Ok((content, stats)) => {

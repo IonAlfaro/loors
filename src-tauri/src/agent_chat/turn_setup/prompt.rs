@@ -2,7 +2,8 @@
 
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
+/// The model's context size, whether it sees images, its settings and, for a local one, the
+/// running server.
 pub(in super::super) async fn resolve_turn_runtime<'a>(
     llama: &'a LlamaCppManager,
     binary_path: String,
@@ -57,20 +58,37 @@ pub(in super::super) async fn resolve_turn_runtime<'a>(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What the system prompt of a turn depends on.
+pub(in super::super) struct PromptInputs<'a> {
+    pub(in super::super) session: &'a AgentSession,
+    pub(in super::super) turn: &'a AgentTurnState,
+    pub(in super::super) work_mode: AgentWorkMode,
+    pub(in super::super) has_workspace: bool,
+    pub(in super::super) strict_isolation: bool,
+    pub(in super::super) resume_requested: bool,
+    pub(in super::super) bounded_context: bool,
+    pub(in super::super) context_size: u32,
+    pub(in super::super) isolated_references: &'a HashMap<String, String>,
+}
+
+/// Adds the rules of the work mode and what is known of the project. `rag_index` receives the
+/// index of the repository when one is built.
 pub(in super::super) async fn append_system_prompt_context(
     system_prompt: &mut String,
-    session: &AgentSession,
-    turn: &AgentTurnState,
-    work_mode: AgentWorkMode,
-    has_workspace: bool,
-    strict_isolation: bool,
-    resume_requested: bool,
-    bounded_context: bool,
-    context_size: u32,
-    isolated_references: &HashMap<String, String>,
+    inputs: PromptInputs<'_>,
     rag_index: &mut Option<KnowledgeIndex>,
 ) -> Result<(), String> {
+    let PromptInputs {
+        session,
+        turn,
+        work_mode,
+        has_workspace,
+        strict_isolation,
+        resume_requested,
+        bounded_context,
+        context_size,
+        isolated_references,
+    } = inputs;
     #[cfg(windows)]
     append_isolated_receipt(system_prompt, session, turn)?;
     if resume_requested {

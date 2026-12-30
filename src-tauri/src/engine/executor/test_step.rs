@@ -72,12 +72,14 @@ impl EngineManager {
         let graph = ending_at(graph, &node_id);
         let seed = seeded(&graph, &outputs);
         self.start_run_inner(
-            tab_id,
-            graph,
-            backend,
-            Some(node_id),
-            None,
-            Some(seed),
+            RunStart {
+                tab_id,
+                graph,
+                backend,
+                start_node_id: Some(node_id),
+                resume: None,
+                seed: Some(seed),
+            },
             emit,
         )
     }

@@ -16,14 +16,18 @@ pub(super) struct AgentToolbox {
     knowledge_embedding_model: String,
 }
 
+/// The agent node and the workflow it is connected in.
+pub(super) struct Wiring<'a> {
+    pub(super) node: &'a GraphNode,
+    pub(super) graph: &'a WorkflowGraph,
+    pub(super) node_map: &'a HashMap<String, &'a GraphNode>,
+}
+
 impl AgentToolbox {
     /// Connects the skill, knowledge and MCP nodes wired to the agent and
     /// extends the system prompt and tool list accordingly.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn connect(
-        node: &GraphNode,
-        graph: &WorkflowGraph,
-        node_map: &HashMap<String, &GraphNode>,
+        wiring: Wiring<'_>,
         ctx: &ExecutionContext,
         node_ws: &str,
         enabled_tools: &[String],
@@ -31,6 +35,11 @@ impl AgentToolbox {
         system_prompt: &mut String,
         log: &impl Fn(u32, LogStreamKind, String),
     ) -> Self {
+        let Wiring {
+            node,
+            graph,
+            node_map,
+        } = wiring;
         let iter = ctx.iteration;
         // 1. Load connected Skill nodes (inject vs on_demand)
         let skill_nodes = if isolated_mode {
@@ -251,16 +260,16 @@ impl AgentToolbox {
     }
 
     /// Runs one tool call that was already parsed into a JSON object.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// A picture the model can look at is left in `screenshot`, when it is given.
     pub(super) async fn call(
         &mut self,
         name: &str,
         parsed_args: serde_json::Value,
         node_ws: &str,
         backend: &RuntimeBackendKind,
-        has_mmproj: bool,
         cancel: &Arc<AtomicBool>,
-        screenshot_to_attach: &mut Option<String>,
+        screenshot: Option<&mut Option<String>>,
     ) -> ToolResult {
         if name == "load_skill" {
             let name = parsed_args
@@ -322,13 +331,14 @@ impl AgentToolbox {
         } else {
             let out =
                 execute_tool_result_cancellable(node_ws, name, &parsed_args, Some(cancel)).await;
-            if name == "browser_action" && has_mmproj && out.status == ToolStatus::Success {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out.output) {
-                    if let Some(shot) = v.get("screenshot").and_then(|s| s.as_str()) {
-                        if Path::new(shot).exists() {
-                            *screenshot_to_attach = Some(shot.to_string());
-                        }
-                    }
+            if let Some(screenshot) =
+                screenshot.filter(|_| name == "browser_action" && out.status == ToolStatus::Success)
+            {
+                let taken = serde_json::from_str::<serde_json::Value>(&out.output)
+                    .ok()
+                    .and_then(|v| v.get("screenshot")?.as_str().map(str::to_owned));
+                if let Some(shot) = taken.filter(|shot| Path::new(shot).exists()) {
+                    *screenshot = Some(shot);
                 }
             }
             out

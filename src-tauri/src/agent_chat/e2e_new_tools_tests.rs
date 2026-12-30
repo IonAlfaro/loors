@@ -15,7 +15,6 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
     let state = Arc::new(AgentTurnState::default());
     let llama = LlamaCppManager::new();
     let cancel = Arc::new(AtomicBool::new(false));
-    let mut mcp_sessions = Vec::new();
     let mcp_routes = std::collections::HashMap::new();
     let events = Arc::new(Mutex::new(Vec::<AgentChatEvent>::new()));
     let ev_clone = events.clone();
@@ -45,28 +44,36 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
         undone: false,
     };
 
+    let ctx = ToolContext {
+        state: &state,
+        session_id: "sess-1",
+        workspace: &ws_str,
+        model_path: "",
+        llama: &llama,
+        port: None,
+        rag_index: &None,
+        cancel: &cancel,
+    };
+
     // 1. Live Todo List
     let mut r1 = make_rec("update_todo_list");
     let out1 = dispatch_agent_tool(
-        &state,
-        "c1",
-        "sess-1",
-        &ws_str,
-        "",
-        &llama,
-        None,
-        "update_todo_list",
-        &json!({
-            "items": [
-                { "title": "Inspect repo", "status": "done" },
-                { "title": "Build feature", "status": "in_progress" }
-            ]
-        }),
+        ctx,
+        McpTools {
+            sessions: &mut [],
+            routes: &mcp_routes,
+        },
+        RequestedTool {
+            call_id: "c1",
+            name: "update_todo_list",
+            args: &json!({
+                "items": [
+                    { "title": "Inspect repo", "status": "done" },
+                    { "title": "Build feature", "status": "in_progress" }
+                ]
+            }),
+        },
         &mut r1,
-        &None,
-        &mut mcp_sessions,
-        &mcp_routes,
-        &cancel,
         &emit,
     )
     .await;
@@ -75,24 +82,21 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
     // 2. Persistent Artifacts (Markdown + HTML)
     let mut r2 = make_rec("write_artifact");
     let out2 = dispatch_agent_tool(
-        &state,
-        "c2",
-        "sess-1",
-        &ws_str,
-        "",
-        &llama,
-        None,
-        "write_artifact",
-        &json!({
-            "filename": "report.md",
-            "title": "Audit Report",
-            "content": "# OK\nAll checks passed."
-        }),
+        ctx,
+        McpTools {
+            sessions: &mut [],
+            routes: &mcp_routes,
+        },
+        RequestedTool {
+            call_id: "c2",
+            name: "write_artifact",
+            args: &json!({
+                "filename": "report.md",
+                "title": "Audit Report",
+                "content": "# OK\nAll checks passed."
+            }),
+        },
         &mut r2,
-        &None,
-        &mut mcp_sessions,
-        &mcp_routes,
-        &cancel,
         &emit,
     )
     .await;
@@ -101,44 +105,38 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
 
     let mut r2b = make_rec("write_artifact");
     let _ = dispatch_agent_tool(
-        &state,
-        "c2b",
-        "sess-1",
-        &ws_str,
-        "",
-        &llama,
-        None,
-        "write_artifact",
-        &json!({
-            "filename": "widget.html",
-            "title": "Widget",
-            "content": "<h1>Hello</h1>"
-        }),
+        ctx,
+        McpTools {
+            sessions: &mut [],
+            routes: &mcp_routes,
+        },
+        RequestedTool {
+            call_id: "c2b",
+            name: "write_artifact",
+            args: &json!({
+                "filename": "widget.html",
+                "title": "Widget",
+                "content": "<h1>Hello</h1>"
+            }),
+        },
         &mut r2b,
-        &None,
-        &mut mcp_sessions,
-        &mcp_routes,
-        &cancel,
         &emit,
     )
     .await;
 
     let mut r3 = make_rec("list_artifacts");
     let out3 = dispatch_agent_tool(
-        &state,
-        "c3",
-        "sess-1",
-        &ws_str,
-        "",
-        &llama,
-        None,
-        "list_artifacts",
-        &json!({}),
+        ctx,
+        McpTools {
+            sessions: &mut [],
+            routes: &mcp_routes,
+        },
+        RequestedTool {
+            call_id: "c3",
+            name: "list_artifacts",
+            args: &json!({}),
+        },
         &mut r3,
-        &None,
-        &mut mcp_sessions,
-        &mcp_routes,
-        &cancel,
         &emit,
     )
     .await;
@@ -167,24 +165,21 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
     });
     let mut r4 = make_rec("ask_question");
     let out4 = dispatch_agent_tool(
-        &state,
-        "c4",
-        "sess-1",
-        &ws_str,
-        "",
-        &llama,
-        None,
-        "ask_question",
-        &json!({
-            "question": "Pick database?",
-            "options": ["Option A", "Option B"],
-            "allow_multiple": false
-        }),
+        ctx,
+        McpTools {
+            sessions: &mut [],
+            routes: &mcp_routes,
+        },
+        RequestedTool {
+            call_id: "c4",
+            name: "ask_question",
+            args: &json!({
+                "question": "Pick database?",
+                "options": ["Option A", "Option B"],
+                "allow_multiple": false
+            }),
+        },
         &mut r4,
-        &None,
-        &mut mcp_sessions,
-        &mcp_routes,
-        &cancel,
         &emit,
     )
     .await;
