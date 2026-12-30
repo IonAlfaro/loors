@@ -222,7 +222,15 @@ impl LastRunSnapshot {
     }
 }
 
-pub(in crate::engine) const LLM_BUDGET_EXHAUSTED: &str = "Global model call limit reached.";
+/// The run has made all the model calls it was allowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) struct LlmBudgetExhausted;
+
+impl std::fmt::Display for LlmBudgetExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Global model call limit reached.")
+    }
+}
 
 pub(in crate::engine) struct RunLlmBudget {
     pub(in crate::engine) limit: usize,
@@ -233,18 +241,17 @@ tokio::task_local! {
     pub(in crate::engine) static RUN_LLM_BUDGET: Arc<RunLlmBudget>;
 }
 
-pub(in crate::engine) fn reserve_run_llm_call() -> Result<(), String> {
+pub(in crate::engine) fn reserve_run_llm_call() -> Result<(), LlmBudgetExhausted> {
     RUN_LLM_BUDGET
         .try_with(|budget| {
             if budget.limit == 0 {
                 return Ok(());
             }
-            let mut remaining = budget.remaining.lock().map_err(|_| LLM_BUDGET_EXHAUSTED)?;
-            *remaining = remaining.checked_sub(1).ok_or(LLM_BUDGET_EXHAUSTED)?;
+            let mut remaining = budget.remaining.lock().map_err(|_| LlmBudgetExhausted)?;
+            *remaining = remaining.checked_sub(1).ok_or(LlmBudgetExhausted)?;
             Ok(())
         })
         .unwrap_or(Ok(()))
-        .map_err(str::to_string)
 }
 
 /// Calls left in the run-wide model call budget; `None` when the run has no such limit
@@ -281,8 +288,9 @@ pub(super) fn reserve_llm_call(ctx: &mut ExecutionContext) -> Result<(), NodeSte
             ),
         ));
     }
-    reserve_run_llm_call()
-        .map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
+    reserve_run_llm_call().map_err(|exhausted| {
+        NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, exhausted.to_string())
+    })?;
     crate::runstore::check_budgets()
         .map_err(|message| NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, message))?;
     ctx.llm_call_count += 1;

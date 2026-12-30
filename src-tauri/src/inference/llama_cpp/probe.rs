@@ -83,9 +83,9 @@ pub(super) async fn probe_runtime_capabilities(binary: &str) -> Option<RuntimeCa
     Some(parse_runtime_capabilities(&format!("{stdout}\n{stderr}")))
 }
 
-pub(super) fn check_load_cancel(cancel: Option<&Arc<AtomicBool>>) -> Result<(), String> {
+pub(super) fn check_load_cancel(cancel: Option<&Arc<AtomicBool>>) -> Result<(), ModelError> {
     if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-        Err("__CANCELLED__".into())
+        Err(ModelError::Cancelled)
     } else {
         Ok(())
     }
@@ -96,11 +96,11 @@ pub(super) fn check_load_cancel(cancel: Option<&Arc<AtomicBool>>) -> Result<(), 
 pub(super) async fn wait_or_cancel<T>(
     future: impl std::future::Future<Output = T>,
     cancel: Option<&Arc<AtomicBool>>,
-) -> Result<T, String> {
+) -> Result<T, ModelError> {
     if let Some(flag) = cancel {
         tokio::select! {
             biased;
-            _ = wait_until_cancelled(flag) => Err("__CANCELLED__".into()),
+            _ = wait_until_cancelled(flag) => Err(ModelError::Cancelled),
             value = future => Ok(value),
         }
     } else {

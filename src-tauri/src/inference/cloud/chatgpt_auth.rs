@@ -9,6 +9,7 @@
 #![cfg_attr(not(feature = "desktop"), allow(dead_code))]
 
 use super::*;
+use crate::inference::ModelError;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -295,8 +296,23 @@ fn auth_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("Could not create the HTTP client: {e}"))
 }
 
-/// The OAuth error code of a failed token request (`invalid_grant`...), if it has one.
-async fn token_error(response: reqwest::Response) -> (u16, String) {
+/// Why a token request gave no token.
+enum TokenFailure {
+    /// OpenAI could not be reached.
+    Unreachable(String),
+    /// OpenAI said no: the HTTP status and its OAuth error code (`invalid_grant`...), if any.
+    Refused { status: u16, code: String },
+    /// The answer could not be used.
+    Failed(String),
+}
+
+impl From<String> for TokenFailure {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+async fn token_error(response: reqwest::Response) -> TokenFailure {
     let status = response.status().as_u16();
     let body = bounded_provider_json(response, 64 * 1024).await.ok();
     let code = body
@@ -308,24 +324,23 @@ async fn token_error(response: reqwest::Response) -> (u16, String) {
                 .or_else(|| e.get("code").and_then(Value::as_str).map(str::to_string))
         })
         .unwrap_or_default();
-    (status, code)
+    TokenFailure::Refused { status, code }
 }
 
-async fn post_token(form: &[(&str, &str)]) -> Result<TokenResponse, (u16, String)> {
-    let client = auth_client().map_err(|e| (0, e))?;
+async fn post_token(form: &[(&str, &str)]) -> Result<TokenResponse, TokenFailure> {
+    let client = auth_client()?;
     let response = client
         .post(TOKEN_URL)
         .form(form)
         .send()
         .await
-        .map_err(|e| (0, format!("Could not reach OpenAI: {e}")))?;
+        .map_err(|e| TokenFailure::Unreachable(format!("Could not reach OpenAI: {e}")))?;
     if !response.status().is_success() {
         return Err(token_error(response).await);
     }
-    let value = bounded_provider_json(response, 256 * 1024)
-        .await
-        .map_err(|e| (0, e))?;
-    serde_json::from_value(value).map_err(|_| (0, "OpenAI sent an invalid token response.".into()))
+    let value = bounded_provider_json(response, 256 * 1024).await?;
+    serde_json::from_value(value)
+        .map_err(|_| "OpenAI sent an invalid token response.".to_string().into())
 }
 
 fn store_refresh_token(client_id: &str, token: &str) -> Result<String, String> {
@@ -479,10 +494,9 @@ async fn finish_sign_in(
         ("resource", RESOURCE),
     ])
     .await
-    .map_err(|(status, code)| {
-        if code.starts_with("Could not") || code.starts_with("OpenAI sent") {
-            code
-        } else {
+    .map_err(|failure| match failure {
+        TokenFailure::Unreachable(message) | TokenFailure::Failed(message) => message,
+        TokenFailure::Refused { status, code } => {
             format!("OpenAI did not accept the sign-in (HTTP {status} {code}); try again.")
         }
     })?;
@@ -534,7 +548,7 @@ async fn finish_sign_in(
 }
 
 /// A valid access token, refreshed when it is about to expire.
-pub async fn chatgpt_access_token() -> Result<String, String> {
+pub async fn chatgpt_access_token() -> Result<String, ModelError> {
     let fresh = |cached: &Option<CachedToken>| {
         cached
             .as_ref()
@@ -583,7 +597,7 @@ pub async fn chatgpt_access_token() -> Result<String, String> {
     .await
     {
         Ok(token) => token,
-        Err((_, code)) if is_dead_refresh(&code) => {
+        Err(TokenFailure::Refused { code, .. }) if is_dead_refresh(&code) => {
             // The user disconnected Loors in ChatGPT, or the sign-in expired. The registration
             // (client id and host id) is kept for the next sign-in.
             forget_refresh_token(&account.refresh_ref);
@@ -593,12 +607,13 @@ pub async fn chatgpt_access_token() -> Result<String, String> {
             clear_access();
             return Err("The ChatGPT sign-in is no longer valid (expired or disconnected in ChatGPT). Sign in again under Models -> APIs / Cloud -> ChatGPT.".into());
         }
-        Err((_, code)) if code.starts_with("Could not") || code.starts_with("OpenAI sent") => {
-            return Err(code);
-        }
-        Err((status, code)) => {
-            return Err(format!(
-                "Could not renew the ChatGPT sign-in (HTTP {status} {code})."
+        Err(TokenFailure::Unreachable(message)) => return Err(ModelError::Unavailable(message)),
+        Err(TokenFailure::Failed(message)) => return Err(message.into()),
+        Err(TokenFailure::Refused { status, code }) => {
+            return Err(ModelError::from_status(
+                status,
+                format!("Could not renew the ChatGPT sign-in (HTTP {status} {code})."),
+                None,
             ))
         }
     };

@@ -1,6 +1,7 @@
 //! The Anthropic Messages API.
 
 use super::*;
+use crate::inference::ModelError;
 
 pub(super) fn build_anthropic_messages(
     messages: &[ChatMessage],
@@ -201,7 +202,7 @@ pub(super) struct AnthropicStreamState {
 
 impl AnthropicStreamState {
     /// Applies one SSE event. `Ok(true)` means the message is complete.
-    fn apply_event<F>(&mut self, parsed: &Value, on_token: &mut F) -> Result<bool, String>
+    fn apply_event<F>(&mut self, parsed: &Value, on_token: &mut F) -> Result<bool, ModelError>
     where
         F: FnMut(bool, &str),
     {
@@ -351,7 +352,7 @@ impl AnthropicStreamState {
     }
 
     /// Checks the stream ended cleanly, records usage and builds the response.
-    fn finish(mut self, base_url: &str, model_id: &str) -> Result<ChatResponse, String> {
+    fn finish(mut self, base_url: &str, model_id: &str) -> Result<ChatResponse, ModelError> {
         if self.finish_reason.as_deref() == Some("max_tokens") {
             self.finish_reason = Some("length".into());
             self.open_tool_blocks.clear();
@@ -401,7 +402,7 @@ pub(super) async fn stream_anthropic<F>(
     request: ChatRequest,
     cancel: Option<&Arc<AtomicBool>>,
     mut on_token: F,
-) -> Result<ChatResponse, String>
+) -> Result<ChatResponse, ModelError>
 where
     F: FnMut(bool, &str),
 {
@@ -425,13 +426,14 @@ where
         cancel,
     )
     .await?
-    .map_err(|e| format!("Could not connect to Anthropic ({url}): {e}"))?;
+    .map_err(|e| ModelError::Unavailable(format!("Could not connect to Anthropic ({url}): {e}")))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(format!(
-            "Anthropic API error {status} ({model_id}){}",
-            retry_after_note(resp.headers())
+        return Err(ModelError::from_status(
+            status.as_u16(),
+            format!("Anthropic API error {status} ({model_id})"),
+            retry_after(resp.headers()),
         ));
     }
     super::usage::record_rate_limits(resp.headers());

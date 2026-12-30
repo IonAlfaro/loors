@@ -181,7 +181,8 @@ pub(super) async fn architect_chat(
         let lease = engine
             .llama
             .lease_for_request(load_cfg, Some(cancel))
-            .await?;
+            .await
+            .map_err(|error| error.to_string())?;
         let port = lease.port;
 
         let _ = app.emit(

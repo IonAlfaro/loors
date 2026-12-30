@@ -306,8 +306,9 @@ mod tests {
         let report = diagnostics_for_file(&ws_path, &main).await.expect("main");
         assert!(report.contains("no errors"), "{report}");
 
-        // Changed without the agent's edit tools.
-        std::fs::write(&header, "#define OTHER 1\n").unwrap();
+        // Changed without the agent's edit tools. The size changes too: clangd tells a new header
+        // by its size and its date in whole seconds, and this may be the same second.
+        std::fs::write(&header, "#define RENAMED 1\n").unwrap();
         std::fs::write(
             &main,
             "#include \"value.h\"\nint main(void) { return VALUE ; }\n",

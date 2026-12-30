@@ -35,10 +35,13 @@ pub(super) async fn final_synthesis(
             RunOutcomeKind::Failed,
             "Final synthesis is invalid or empty.".into(),
         )),
-        Err(err) if err == MODEL_CANCELLED => Err(NodeStepOutcome::Finish(
+        Err(ModelError::Cancelled) => Err(NodeStepOutcome::Finish(
             RunOutcomeKind::Cancelled,
             "Final synthesis cancelled.".into(),
         )),
-        Err(err) => Err(NodeStepOutcome::Finish(RunOutcomeKind::Failed, err)),
+        Err(err) => Err(NodeStepOutcome::Finish(
+            RunOutcomeKind::Failed,
+            err.to_string(),
+        )),
     }
 }

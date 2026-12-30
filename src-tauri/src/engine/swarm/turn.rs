@@ -4,12 +4,13 @@
 use super::{
     compact_tool_history, default_worker_tools, extract_mentions, parse_inline_tool_calls,
     reserve_run_llm_call, sanitize_worker_spec, swarm_tool_definitions, unfit_claimed_files,
-    validate_file_format, EventEmitter, FileFormat, SwarmBoard, SwarmBoardEntry,
+    validate_file_format, EventEmitter, FileFormat, SwarmBoard, SwarmBoardEntry, SwarmError,
     SwarmModelDefaults, SwarmWorkerSpec,
 };
 use crate::engine::types::{EngineEvent, LogStreamKind};
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::llama_cpp::LlamaCppManager;
+use crate::inference::ModelError;
 use crate::inference::{
     resolve_load_config_with_profile, ChatMessage, ChatRequest, ChatResponse, ModelLoadConfig,
     ToolCall,
@@ -27,7 +28,6 @@ use tokio::sync::Semaphore;
 const TURN_MAX_TOKENS: u32 = 32_768;
 /// Output limit of the forced report after an agent spent all its steps.
 const WRAP_UP_MAX_TOKENS: u32 = 8_192;
-const CANCELLED: &str = "__CANCELLED__";
 const DEFAULT_SPAWN_PROMPT: &str =
     "Execute your assigned task accurately and report back to @coordinator.";
 
@@ -144,7 +144,7 @@ pub(super) async fn run_single_swarm_agent_turn(
     spec: TurnSpec<'_>,
     system_prompt: &str,
     turn_prompt: &str,
-) -> Result<(String, Vec<String>), String> {
+) -> Result<(String, Vec<String>), SwarmError> {
     let mut turn = AgentTurn {
         is_cloud: crate::inference::cloud::is_cloud_model(spec.model_path),
         spec,
@@ -162,7 +162,7 @@ pub(super) async fn run_single_swarm_agent_turn(
 }
 
 impl AgentTurn<'_> {
-    async fn run(&mut self) -> Result<(), String> {
+    async fn run(&mut self) -> Result<(), SwarmError> {
         self.emit_status("working", "Working on its turn...");
         self.resolve_local_config()?;
 
@@ -175,7 +175,7 @@ impl AgentTurn<'_> {
         for step in 1..=self.spec.max_steps.max(1) {
             if self.cancelled() {
                 self.emit_status("waiting", "Stopped");
-                return Err(CANCELLED.into());
+                return Err(SwarmError::Cancelled);
             }
             if !self.run_step(step, &all_tool_defs).await? {
                 break;
@@ -282,7 +282,7 @@ impl AgentTurn<'_> {
 
     /// Sends one request. The outer error is a setup failure (budget, cancel, lease); the inner
     /// one is what the model call itself returned.
-    async fn infer(&self, req: ChatRequest) -> Result<Result<ChatResponse, String>, String> {
+    async fn infer(&self, req: ChatRequest) -> Result<ChatResponse, SwarmError> {
         if self.is_cloud {
             reserve_run_llm_call()?;
             return Ok(crate::inference::cloud::chat_stream_cloud(
@@ -291,7 +291,7 @@ impl AgentTurn<'_> {
                 Some(self.spec.cancel),
                 |_, _| {},
             )
-            .await);
+            .await?);
         }
         let _permit = tokio::select! {
             permit = self.spec.gpu_semaphore.acquire() => permit.map_err(|_| "Semaphore closed".to_string())?,
@@ -299,7 +299,7 @@ impl AgentTurn<'_> {
                 while !self.cancelled() {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
-            } => return Err(CANCELLED.into()),
+            } => return Err(SwarmError::Cancelled),
         };
         let cfg = self
             .local_config
@@ -309,17 +309,21 @@ impl AgentTurn<'_> {
             .spec
             .llama
             .lease_for_request(cfg.clone(), Some(self.spec.cancel))
-            .await?;
+            .await
+            .map_err(|error| match error {
+                ModelError::Cancelled => SwarmError::Cancelled,
+                error => SwarmError::Failed(error.to_string()),
+            })?;
         reserve_run_llm_call()?;
         Ok(self
             .spec
             .llama
             .chat_stream(lease.port, req, Some(self.spec.cancel), |_, _| {})
-            .await)
+            .await?)
     }
 
     /// One inference round plus the tool calls it asks for. `false` ends the turn.
-    async fn run_step(&mut self, step: usize, tool_defs: &[Value]) -> Result<bool, String> {
+    async fn run_step(&mut self, step: usize, tool_defs: &[Value]) -> Result<bool, SwarmError> {
         // Local models have a fixed window: shrink old tool output before it overflows.
         if !self.is_cloud {
             compact_tool_history(
@@ -328,14 +332,14 @@ impl AgentTurn<'_> {
             );
         }
         let req = self.build_request(tool_defs.to_vec());
-        let resp = match self.infer(req).await? {
+        let resp = match self.infer(req).await {
             Ok(r) => r,
-            Err(e) if e == CANCELLED => {
+            Err(SwarmError::Cancelled) => {
                 self.emit_status("waiting", "Stopped");
-                return Err(CANCELLED.into());
+                return Err(SwarmError::Cancelled);
             }
             Err(e) => {
-                self.emit_status("error", &e);
+                self.emit_status("error", &e.to_string());
                 return Err(e);
             }
         };
@@ -369,7 +373,7 @@ impl AgentTurn<'_> {
 
         for call in &calls {
             if self.cancelled() {
-                return Err(CANCELLED.into());
+                return Err(SwarmError::Cancelled);
             }
             let result_text = self.run_tool_call(call, step).await;
             self.messages
@@ -655,7 +659,7 @@ impl AgentTurn<'_> {
     }
 
     /// Forces one reporting turn with ONLY swarm coordination tools so the board never stays silent.
-    async fn wrap_up(&mut self) -> Result<(), String> {
+    async fn wrap_up(&mut self) -> Result<(), SwarmError> {
         self.emit_status("working", "Writing the final delivery...");
         self.messages.push(text_message(
             "user",
@@ -677,8 +681,10 @@ impl AgentTurn<'_> {
                     .map_or(WRAP_UP_MAX_TOKENS, |n| n.min(WRAP_UP_MAX_TOKENS)),
             );
         }
-        let Ok(resp) = self.infer(req).await? else {
-            return Ok(());
+        let resp = match self.infer(req).await {
+            // What it already found stands without this report.
+            Err(SwarmError::Model(_)) => return Ok(()),
+            answer => answer?,
         };
         if !resp.content.trim().is_empty() {
             self.final_text = resp.content.trim().to_string();

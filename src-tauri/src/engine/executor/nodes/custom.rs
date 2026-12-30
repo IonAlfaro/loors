@@ -1,8 +1,9 @@
 //! The `custom` node: a user-defined command, web request or prompt.
 
-use super::model::{ConnectedModel, MODEL_CANCELLED};
+use super::model::ConnectedModel;
 use super::*;
 use crate::engine::command_template::Dialect;
+use crate::inference::ModelError;
 
 pub(in crate::engine::executor) async fn run_custom_node(
     call: NodeCall<'_>,
@@ -72,7 +73,7 @@ async fn run_prompt(
             let port = lease.as_ref().map(|lease| lease.port);
             ask_until_valid(call, &model, port, prompt, schema, ctx, log).await
         }
-        Err(err) => Err(PromptFailure::Error(err)),
+        Err(err) => Err(PromptFailure::Model(err)),
     };
     match answer {
         Ok(text) => {
@@ -82,11 +83,12 @@ async fn run_prompt(
             NodeStepOutcome::Continue("ok".to_string())
         }
         Err(PromptFailure::Stop(outcome)) => outcome,
-        Err(PromptFailure::Error(err)) if err == MODEL_CANCELLED => NodeStepOutcome::Finish(
+        Err(PromptFailure::Model(ModelError::Cancelled)) => NodeStepOutcome::Finish(
             RunOutcomeKind::Cancelled,
             "Custom Prompt stopped by the user.".to_string(),
         ),
-        Err(PromptFailure::Error(err)) => {
+        Err(PromptFailure::Model(err)) => {
+            let err = err.to_string();
             log(iter, LogStreamKind::Stderr, err.clone());
             take_error_port(ctx, err)
         }
@@ -96,7 +98,8 @@ async fn run_prompt(
 enum PromptFailure {
     /// The run ends here.
     Stop(NodeStepOutcome),
-    Error(String),
+    /// The model gave no usable answer.
+    Model(ModelError),
 }
 
 /// The model's answer; with a schema, the JSON value in it, sent back to be repaired until it
@@ -131,7 +134,7 @@ async fn ask_until_valid(
         let answer = model
             .ask(llama, port, request, cancel, |_, _| {})
             .await
-            .map_err(PromptFailure::Error)?
+            .map_err(PromptFailure::Model)?
             .content;
         let Some(schema) = &schema else {
             return Ok(answer);
@@ -147,10 +150,13 @@ async fn ask_until_valid(
             }
         };
         if repairs >= max_repairs {
-            return Err(PromptFailure::Error(format!(
-                "Structured output still invalid after {repairs} repair attempt(s): {}",
-                problems.join("; ")
-            )));
+            return Err(PromptFailure::Model(
+                format!(
+                    "Structured output still invalid after {repairs} repair attempt(s): {}",
+                    problems.join("; ")
+                )
+                .into(),
+            ));
         }
         repairs += 1;
         log(

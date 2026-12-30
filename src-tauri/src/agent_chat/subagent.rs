@@ -140,7 +140,10 @@ impl Subagent<'_> {
         })
     }
 
-    async fn ask(&self, req: ChatRequest) -> Result<crate::inference::ChatResponse, String> {
+    async fn ask(
+        &self,
+        req: ChatRequest,
+    ) -> Result<crate::inference::ChatResponse, crate::inference::ModelError> {
         if let Some(p) = self.ctx.port {
             self.ctx
                 .llama
@@ -348,7 +351,7 @@ pub(super) async fn run_subagent_loop(
                 match agent.ask(req).await {
                     Ok(resp) if resp.tool_calls.is_empty() => final_reply = resp.content,
                     Ok(_) => problem = "it kept calling tools".into(),
-                    Err(error) => problem = error,
+                    Err(error) => problem = error.to_string(),
                 }
             }
             Err(report) => problem = report.text,

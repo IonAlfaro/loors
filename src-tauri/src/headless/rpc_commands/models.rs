@@ -224,7 +224,7 @@ pub(super) async fn dispatch(
                     cloud: false,
                 },
             );
-            result?;
+            result.map_err(|error| error.to_string())?;
             inference::save_model_profile(&model_path, &normalized)
                 .map_err(|e| format!("Model loaded, but profile was not saved: {e}"))?;
             Ok(json!(null))

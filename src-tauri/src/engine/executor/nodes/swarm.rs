@@ -1,6 +1,7 @@
 //! The `swarm` node: prepares a team of agents and hands over to `engine::swarm`.
 
 use super::*;
+use crate::engine::swarm::SwarmError;
 
 pub(in crate::engine::executor) async fn run_swarm_node(
     call: NodeCall<'_>,
@@ -169,14 +170,15 @@ pub(in crate::engine::executor) async fn run_swarm_node(
                 NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, ctx.last_swarm_output.clone())
             }
         }
-        Err(err) if err == LLM_BUDGET_EXHAUSTED => {
-            NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, err)
+        Err(err @ SwarmError::BudgetExhausted) => {
+            NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, err.to_string())
         }
-        Err(err) if err == "__CANCELLED__" => NodeStepOutcome::Finish(
+        Err(SwarmError::Cancelled) => NodeStepOutcome::Finish(
             RunOutcomeKind::Cancelled,
             "Run stopped immediately by the user.".to_string(),
         ),
         Err(err) => {
+            let err = err.to_string();
             log(iter, LogStreamKind::Stderr, format!("Swarm error: {err}"));
             ctx.last_swarm_output = err.clone();
             if find_next_node(&graph.edges, &node.id, "error").is_some() {

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::inference::llama_cpp::LlamaCppManager;
+use crate::inference::ModelError;
 use crate::inference::{ChatMessage, ChatRequest};
 use crate::skills::load_skill_file;
 use crate::tools;
@@ -473,7 +474,7 @@ impl ArchitectBackend<'_> {
         &self,
         req: ChatRequest,
         on_event: &mut impl FnMut(ArchitectStreamEvent),
-    ) -> Result<crate::inference::ChatResponse, String> {
+    ) -> Result<crate::inference::ChatResponse, ModelError> {
         let on_token = |is_thinking: bool, tok: &str| {
             on_event(ArchitectStreamEvent::Token {
                 is_thinking,
@@ -650,7 +651,13 @@ where
             seed: None,
             reasoning_effort: reasoning_effort.clone(),
         };
-        let resp = backend.chat(req, &mut on_event).await?;
+        let resp = backend
+            .chat(req, &mut on_event)
+            .await
+            .map_err(|error| match error {
+                ModelError::Cancelled => stopped_by_user(),
+                error => error.to_string(),
+            })?;
 
         if is_cancelled(cancel) {
             return Err(stopped_by_user());

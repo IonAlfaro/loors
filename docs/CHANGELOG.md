@@ -19,6 +19,9 @@ All notable changes to **Loors** are documented in this file.
 
 ### Fixed
 
+- A Claude answer cut by a lost connection is asked again, like those of the other providers. The step or the turn ended in error instead.
+- A tool call with broken JSON goes back to the model to correct it, also when a local model wrote it. The turn ended in error instead.
+- Stopping the Workflow Designer while its model loads or answers says so. It could show an internal code instead.
 - Agent Mode shows the output of a command while it runs also when you approved that command by hand. Only the ones that needed no approval did.
 - A rehearsal (dry run) goes on after a custom node. It answered for the node with a port it does not have, so the steps after it were never rehearsed.
 - Parallel branches can each wait for an approval at the same time. The second one used to fail with "Another Human Gate is already pending". The Studio asks for them one after the other, and a branch that runs out of time no longer closes the approvals of the others.

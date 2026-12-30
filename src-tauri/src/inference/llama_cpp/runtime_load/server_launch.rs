@@ -11,7 +11,7 @@ pub(super) async fn estimate_storage_pressure(
     capabilities: &RuntimeCapabilities,
     can_suggest_experts: bool,
     cancel: Option<&Arc<AtomicBool>>,
-) -> Result<Option<(bool, Option<u64>)>, String> {
+) -> Result<Option<(bool, Option<u64>)>, ModelError> {
     let path = std::path::PathBuf::from(model_file);
     let projector = config.mmproj_path.clone();
     let context_tokens = u64::from(config.context_size);
@@ -117,7 +117,7 @@ pub(super) async fn expert_weight_bytes(
     cpu_moe_retry: MoeOffload,
     requested: Option<u64>,
     cancel: Option<&Arc<AtomicBool>>,
-) -> Result<Option<u64>, String> {
+) -> Result<Option<u64>, ModelError> {
     let path = std::path::PathBuf::from(model_file);
     let full = cpu_moe_retry == MoeOffload::Full;
     wait_or_cancel(
@@ -494,7 +494,7 @@ impl StartupWatch<'_> {
         stderr_reader: &mut Option<tokio::task::JoinHandle<()>>,
         model_id: &mut String,
         outcome: &mut LoadOutcome,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, ModelError> {
         let StartupWatch {
             client,
             port,
@@ -541,7 +541,8 @@ impl StartupWatch<'_> {
                 return Err(format!(
                     "llama-server exited unexpectedly while loading the model (code {:?}).\n{clean_tail}",
                     status.code()
-                ));
+                )
+                .into());
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -612,7 +613,7 @@ impl StartupWatch<'_> {
         ready: bool,
         child: &mut tokio::process::Child,
         stderr_reader: &mut Option<tokio::task::JoinHandle<()>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), ModelError> {
         let StartupWatch {
             cancel,
             target_name,
@@ -630,7 +631,7 @@ impl StartupWatch<'_> {
                 None,
                 format!("Cancelled loading {target_name}"),
             );
-            return Err("__CANCELLED__".into());
+            return Err(ModelError::Cancelled);
         }
         if !ready {
             let _ = child.kill().await;
@@ -652,7 +653,8 @@ impl StartupWatch<'_> {
             );
             return Err(format!(
                 "Timeout waiting for llama-server to load the GGUF model.\n{tail}"
-            ));
+            )
+            .into());
         }
 
         Ok(())

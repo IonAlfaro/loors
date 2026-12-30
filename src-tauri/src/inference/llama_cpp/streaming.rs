@@ -23,7 +23,7 @@ impl GenerationWatchdog {
         self.deadline = now + GENERATION_IDLE_TIMEOUT;
     }
 
-    pub(super) fn check(&self, now: tokio::time::Instant) -> Result<(), String> {
+    pub(super) fn check(&self, now: tokio::time::Instant) -> Result<(), ModelError> {
         if now >= self.deadline {
             Err("llama-server produced no generation progress for 300 seconds. The request was interrupted; try a shorter context or check the runtime.".into())
         } else {
@@ -35,7 +35,7 @@ impl GenerationWatchdog {
         &self,
         future: impl std::future::Future<Output = T>,
         cancel: Option<&Arc<AtomicBool>>,
-    ) -> Result<T, String> {
+    ) -> Result<T, ModelError> {
         check_load_cancel(cancel)?;
         self.check(tokio::time::Instant::now())?;
         let result = wait_or_cancel(tokio::time::timeout_at(self.deadline, future), cancel).await?;
@@ -81,39 +81,11 @@ pub(super) struct ToolCallParts {
     pub(super) arguments: String,
 }
 
-pub(super) const UNADVERTISED_TOOL_ERROR: &str =
-    "llama-server requested a function not offered for this turn";
-
-pub(crate) fn unadvertised_tool_error(name: &str) -> String {
-    // Only expose bounded identifier characters; arbitrary model text must not
-    // become a recovery instruction or an error containing control characters.
-    if !name.is_empty()
-        && name.len() <= 256
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-    {
-        format!("{UNADVERTISED_TOOL_ERROR}: {name}")
-    } else {
-        UNADVERTISED_TOOL_ERROR.into()
-    }
-}
-
-pub(crate) fn rejected_tool_name(error: &str) -> Option<Option<&str>> {
-    if error == UNADVERTISED_TOOL_ERROR {
-        return Some(None);
-    }
-    error
-        .strip_prefix(UNADVERTISED_TOOL_ERROR)
-        .and_then(|suffix| suffix.strip_prefix(": "))
-        .map(Some)
-}
-
 pub(super) fn finalize_tool_calls(
     parts: BTreeMap<usize, ToolCallParts>,
     finish_reason: Option<&str>,
     offered_tools: Option<&Value>,
-) -> Result<Vec<ToolCall>, String> {
+) -> Result<Vec<ToolCall>, ModelError> {
     if parts.is_empty() {
         if finish_reason == Some("tool_calls") {
             return Err("llama-server reported tool_calls without any complete calls".into());
@@ -130,7 +102,8 @@ pub(super) fn finalize_tool_calls(
         return Err(format!(
             "llama-server returned tool calls with unexpected finish reason: {}",
             finish_reason.unwrap_or("none")
-        ));
+        )
+        .into());
     }
     let mut ids = std::collections::HashSet::new();
     let mut calls = Vec::with_capacity(parts.len());
@@ -148,12 +121,16 @@ pub(super) fn finalize_tool_calls(
                 })
             })
         {
-            return Err(unadvertised_tool_error(&part.name));
+            return Err(ModelError::unoffered_tool(&part.name));
         }
-        let arguments: Value = serde_json::from_str(&part.arguments)
-            .map_err(|_| "Invalid JSON in llama-server tool arguments")?;
+        let arguments: Value = serde_json::from_str(&part.arguments).map_err(|_| {
+            ModelError::invalid_arguments(&part.name, "the arguments are not valid JSON")
+        })?;
         if !arguments.is_object() {
-            return Err("llama-server tool arguments must be a JSON object".into());
+            return Err(ModelError::invalid_arguments(
+                &part.name,
+                "the arguments must be a JSON object",
+            ));
         }
         let id = part.id.unwrap_or_else(|| format!("call_{index}"));
         if !ids.insert(id.clone()) {

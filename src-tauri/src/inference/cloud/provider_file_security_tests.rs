@@ -1,6 +1,7 @@
 //! Provider files, addresses and answers that try to break the rules.
 
 use super::*;
+use crate::inference::ModelError;
 use std::os::unix::fs::{symlink, PermissionsExt};
 #[test]
 fn private_config_and_symlink_rejection() {
@@ -105,5 +106,5 @@ async fn cloud_cancellation_interrupts_pending_reads() {
     )
     .await
     .unwrap();
-    assert_eq!(result.unwrap_err(), "__CANCELLED__");
+    assert_eq!(result.unwrap_err(), ModelError::Cancelled);
 }

@@ -1,7 +1,7 @@
 //! Reading a provider's streamed answer, within limits and counting its use.
 
 use super::*;
-use crate::inference::ToolCall;
+use crate::inference::{ModelError, ToolCall};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ pub(super) const MAX_CLOUD_TOOL_CALLS: usize = 64;
 pub(super) async fn cloud_wait<T>(
     future: impl std::future::Future<Output = T>,
     cancel: Option<&Arc<AtomicBool>>,
-) -> Result<T, String> {
+) -> Result<T, ModelError> {
     if let Some(flag) = cancel {
         let cancelled = async {
             while !flag.load(Ordering::SeqCst) {
@@ -25,7 +25,7 @@ pub(super) async fn cloud_wait<T>(
         };
         tokio::select! {
             biased;
-            _ = cancelled => Err("__CANCELLED__".into()),
+            _ = cancelled => Err(ModelError::Cancelled),
             output = future => Ok(output),
         }
     } else {
@@ -47,16 +47,18 @@ pub(super) async fn read_sse(
     response: reqwest::Response,
     cancel: Option<&Arc<AtomicBool>>,
     source: &str,
-    mut on_data: impl FnMut(&str) -> Result<bool, String>,
-) -> Result<bool, String> {
+    mut on_data: impl FnMut(&str) -> Result<bool, ModelError>,
+) -> Result<bool, ModelError> {
     let mut stream = response.bytes_stream();
     let mut line_buf = Vec::new();
     let mut received_bytes = 0usize;
     while let Some(chunk) = cloud_wait(stream.next(), cancel).await? {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err("__CANCELLED__".to_string());
+            return Err(ModelError::Cancelled);
         }
-        let chunk = chunk.map_err(|e| format!("Could not read the {source} stream: {e}"))?;
+        let chunk = chunk.map_err(|e| {
+            ModelError::Unavailable(format!("Could not read the {source} stream: {e}"))
+        })?;
         received_bytes = received_bytes
             .checked_add(chunk.len())
             .ok_or("Provider stream size overflow")?;
@@ -273,7 +275,7 @@ pub(super) async fn provider_api_key(provider: &CloudProviderConfig) -> Result<S
 
 pub(super) fn validate_completed_tool_calls(
     calls: &BTreeMap<usize, ToolCall>,
-) -> Result<(), String> {
+) -> Result<(), ModelError> {
     let mut ids = std::collections::HashSet::new();
     for call in calls.values() {
         if call.id.is_empty()
@@ -287,7 +289,10 @@ pub(super) fn validate_completed_tool_calls(
         if !serde_json::from_str::<Value>(&call.function.arguments)
             .is_ok_and(|value| value.is_object())
         {
-            return Err("Tool arguments must be a valid JSON object".into());
+            return Err(ModelError::invalid_arguments(
+                &call.function.name,
+                "the arguments must be a JSON object",
+            ));
         }
     }
     Ok(())

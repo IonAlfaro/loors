@@ -1,67 +1,20 @@
 //! Which provider failures are worth another attempt, how long to wait and what to fall back to.
 
 use super::*;
-use crate::inference::{ChatMessage, ChatRequest, ChatResponse};
+use crate::inference::{ChatMessage, ChatRequest, ChatResponse, ModelError};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Seconds the provider asked us to wait, carried in the error text as `[retry-after=N]`.
-pub(super) fn retry_after_note(headers: &reqwest::header::HeaderMap) -> String {
+/// Seconds the provider asked us to wait.
+pub(super) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
     headers
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(|secs| format!(" [retry-after={secs}]"))
-        .unwrap_or_default()
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Failure {
-    /// Rate limited: wait and try the same model again.
-    RateLimited(Option<u64>),
-    /// The provider is failing or unreachable: another model may answer.
-    Unavailable,
-    /// Anything else (bad request, auth, cancel, policy): do not hide it behind another model.
-    Fatal,
-}
-
-pub(super) fn classify_failure(err: &str) -> Failure {
-    if err == "__CANCELLED__" {
-        return Failure::Fatal;
-    }
-    if err.contains("error 429") {
-        let wait = err
-            .split("[retry-after=")
-            .nth(1)
-            .and_then(|rest| rest.split(']').next())
-            .and_then(|n| n.parse().ok());
-        return Failure::RateLimited(wait);
-    }
-    let server_error = [
-        "error 500",
-        "error 502",
-        "error 503",
-        "error 504",
-        "error 529",
-    ]
-    .iter()
-    .any(|code| err.contains(code));
-    if server_error
-        || err.starts_with("Could not connect")
-        || err.starts_with("Could not reach")
-        || err.starts_with("Could not read the API stream")
-        || err.contains("timed out")
-    {
-        return Failure::Unavailable;
-    }
-    Failure::Fatal
-}
-
-/// A failure that may well not happen again: a dropped connection, an overloaded provider or a
-/// rate limit. The agent repeats its step instead of ending the turn on one of these.
-pub fn is_transient_failure(err: &str) -> bool {
-    !matches!(classify_failure(err), Failure::Fatal)
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// `LOORS_MODEL_FALLBACKS="cloud::a::big>cloud::b::backup>cloud::c::last;other>..."`: for each
@@ -96,7 +49,7 @@ pub async fn chat_stream_cloud<F>(
     request: ChatRequest,
     cancel: Option<&Arc<AtomicBool>>,
     mut on_token: F,
-) -> Result<ChatResponse, String>
+) -> Result<ChatResponse, ModelError>
 where
     F: FnMut(bool, &str),
 {
@@ -110,7 +63,7 @@ where
         .map(|(provider, model)| format!("{provider}/{model}"))
         .unwrap_or_else(|| model_path.to_string());
     let _in_use = crate::inference::model_uses::begin(&shown, true, cancel);
-    let mut last_err = String::new();
+    let mut last_err = ModelError::Failed(String::new());
     for (position, model) in models.iter().enumerate() {
         let mut rate_limit_retries = 0;
         let mut unavailable_retries = 0;
@@ -135,25 +88,28 @@ where
             if emitted {
                 return Err(err);
             }
-            match classify_failure(&err) {
-                Failure::Fatal => return Err(err),
-                Failure::RateLimited(wait) if rate_limit_retries < MAX_RATE_LIMIT_RETRIES => {
-                    rate_limit_retries += 1;
-                    let secs = wait
-                        .unwrap_or(1u64 << rate_limit_retries)
-                        .clamp(1, MAX_RATE_LIMIT_WAIT_SECS);
-                    cloud_wait(tokio::time::sleep(Duration::from_secs(secs)), cancel).await?;
+            // Anything that is not a passing failure (a bad request, a refused key, the user's
+            // stop, the policy) is not hidden behind another model.
+            let (tries, most, wait) = match &err {
+                ModelError::RateLimited { retry_after, .. } => (
+                    &mut rate_limit_retries,
+                    MAX_RATE_LIMIT_RETRIES,
+                    *retry_after,
+                ),
+                ModelError::Unavailable(_) => {
+                    (&mut unavailable_retries, MAX_UNAVAILABLE_RETRIES, None)
                 }
-                Failure::Unavailable if unavailable_retries < MAX_UNAVAILABLE_RETRIES => {
-                    unavailable_retries += 1;
-                    let secs = 1u64 << unavailable_retries;
-                    cloud_wait(tokio::time::sleep(Duration::from_secs(secs)), cancel).await?;
-                }
-                Failure::RateLimited(_) | Failure::Unavailable => {
-                    last_err = err;
-                    break;
-                }
+                _ => return Err(err),
+            };
+            if *tries >= most {
+                last_err = err;
+                break;
             }
+            *tries += 1;
+            let secs = wait
+                .unwrap_or(1u64 << *tries)
+                .clamp(1, MAX_RATE_LIMIT_WAIT_SECS);
+            cloud_wait(tokio::time::sleep(Duration::from_secs(secs)), cancel).await?;
         }
     }
     Err(last_err)
@@ -164,7 +120,7 @@ pub(super) async fn chat_stream_cloud_once<F>(
     request: ChatRequest,
     cancel: Option<&Arc<AtomicBool>>,
     on_token: F,
-) -> Result<ChatResponse, String>
+) -> Result<ChatResponse, ModelError>
 where
     F: FnMut(bool, &str),
 {
@@ -181,10 +137,7 @@ where
 
     let base_url = provider.base_url.trim().trim_end_matches('/').to_string();
     if base_url.is_empty() {
-        return Err(format!(
-            "Provider '{}' has no Base URL configured.",
-            provider.name
-        ));
+        return Err(format!("Provider '{}' has no Base URL configured.", provider.name).into());
     }
 
     let parsed_base = parsed_provider_url(&base_url)?;
@@ -200,7 +153,8 @@ where
         return Err(format!(
             "Missing API key for '{}'. Configure it in Models -> APIs / Cloud.",
             provider.name
-        ));
+        )
+        .into());
     }
 
     let offered = request.tools.clone();
@@ -256,8 +210,8 @@ where
         match super::usage::with_provider(&provider.id, call).await {
             Ok(response) => response,
             Err(error) => {
-                if super::usage::is_limit_error(&error) {
-                    super::usage::record_limit_reached(&provider.id, &error);
+                if error.is_limit() {
+                    super::usage::record_limit_reached(&provider.id, &error.to_string());
                 }
                 return Err(error);
             }
@@ -362,44 +316,6 @@ mod fallback_tests {
     use super::*;
 
     #[test]
-    fn failures_are_told_apart() {
-        assert_eq!(
-            classify_failure("API error 429 Too Many Requests (m) [retry-after=7]"),
-            Failure::RateLimited(Some(7))
-        );
-        assert_eq!(
-            classify_failure("Anthropic API error 429 Too Many Requests (m)"),
-            Failure::RateLimited(None)
-        );
-        assert_eq!(
-            classify_failure("API error 503 Service Unavailable (m)"),
-            Failure::Unavailable
-        );
-        assert_eq!(
-            classify_failure("Could not connect to the API (http://x): timeout"),
-            Failure::Unavailable
-        );
-        assert_eq!(
-            classify_failure("API error 401 Unauthorized (m)"),
-            Failure::Fatal
-        );
-        assert_eq!(
-            classify_failure("API error 400 Bad Request (m)"),
-            Failure::Fatal
-        );
-        assert_eq!(classify_failure("__CANCELLED__"), Failure::Fatal);
-        assert_eq!(
-            classify_failure("Could not read the API stream: error decoding response body"),
-            Failure::Unavailable
-        );
-        assert!(is_transient_failure(
-            "Could not read the API stream: error decoding response body"
-        ));
-        assert!(!is_transient_failure("API error 401 Unauthorized (m)"));
-        assert!(is_transient_failure("Could not reach OpenAI: error sending request for url (https://auth.openai.com/api/accounts/oauth/token)"));
-    }
-
-    #[test]
     fn the_fallback_chain_belongs_to_one_model() {
         let spec = "cloud::a::big>cloud::b::backup>cloud::c::last; cloud::x::y>cloud::z::w";
         assert_eq!(
@@ -415,7 +331,7 @@ mod fallback_tests {
     fn retry_after_is_carried_in_the_error_text() {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(reqwest::header::RETRY_AFTER, "12".parse().unwrap());
-        assert_eq!(retry_after_note(&headers), " [retry-after=12]");
-        assert_eq!(retry_after_note(&reqwest::header::HeaderMap::new()), "");
+        assert_eq!(retry_after(&headers), Some(12));
+        assert_eq!(retry_after(&reqwest::header::HeaderMap::new()), None);
     }
 }

@@ -156,7 +156,7 @@ async fn reload_model(llama: &LlamaCppManager, config: ModelLoadConfig, emit: &E
     emit_model_state(emit, llama.active_model().await);
     match result {
         Ok(_) => tell("loaded", None),
-        Err(error) => tell("failed", Some(error)),
+        Err(error) => tell("failed", Some(error.to_string())),
     }
 }
 

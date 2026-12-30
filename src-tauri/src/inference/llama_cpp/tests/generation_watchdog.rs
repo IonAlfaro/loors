@@ -238,7 +238,7 @@ pub(super) async fn generation_watchdog_interrupts_pending_reads_and_respects_ca
             .next(std::future::ready(()), Some(&cancel))
             .await
             .unwrap_err(),
-        "__CANCELLED__"
+        ModelError::Cancelled
     );
 }
 
@@ -366,12 +366,7 @@ pub(super) fn unadvertised_tool_is_rejected_with_safe_recovery_identifier() {
         Some(&tools),
     )
     .unwrap_err();
-    assert_eq!(rejected_tool_name(&error), Some(Some("mcp__news")));
-    assert_eq!(
-        rejected_tool_name(&unadvertised_tool_error("bad\nname")),
-        Some(None)
-    );
-    assert_eq!(rejected_tool_name("other transport failure"), None);
+    assert_eq!(error, ModelError::UnofferedTool(Some("mcp__news".into())));
 }
 
 #[test]

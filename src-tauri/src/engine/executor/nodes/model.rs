@@ -3,24 +3,21 @@
 use super::*;
 use crate::inference::cloud::{chat_stream_cloud, is_cloud_model, parse_cloud_model};
 use crate::inference::llama_cpp::RuntimeLease;
-use crate::inference::{ChatResponse, ModelLoadConfig, ModelTuningProfile};
+use crate::inference::{ChatResponse, ModelError, ModelLoadConfig, ModelTuningProfile};
 
 /// Context assumed for a cloud model whose node does not say one.
 const CLOUD_CONTEXT_SIZE: u32 = 128_000;
 
-/// How a cancelled model call reports itself.
-pub(super) const MODEL_CANCELLED: &str = "__CANCELLED__";
-
 /// How a step that needs a decision ends when its model gave none: cancelled if the run was
 /// stopped, also while the model was loading.
-pub(super) fn no_decision(err: &str, step: &str) -> NodeStepOutcome {
-    if err == MODEL_CANCELLED {
+pub(super) fn no_decision(err: &ModelError, step: &str) -> NodeStepOutcome {
+    if *err == ModelError::Cancelled {
         return NodeStepOutcome::Finish(
             RunOutcomeKind::Cancelled,
             format!("Run stopped during {step}."),
         );
     }
-    judge_unavailable(err)
+    judge_unavailable(&err.to_string())
 }
 
 pub(super) enum MissingModel {
@@ -176,7 +173,7 @@ impl<'a> ConnectedModel<'a> {
         &self,
         llama: &'l LlamaCppManager,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<Option<RuntimeLease<'l>>, String> {
+    ) -> Result<Option<RuntimeLease<'l>>, ModelError> {
         match &self.load {
             Some(load) => llama
                 .lease_for_request(load.clone(), Some(cancel))
@@ -194,7 +191,7 @@ impl<'a> ConnectedModel<'a> {
         request: ChatRequest,
         cancel: &Arc<AtomicBool>,
         on_token: impl FnMut(bool, &str),
-    ) -> Result<ChatResponse, String> {
+    ) -> Result<ChatResponse, ModelError> {
         match port {
             Some(port) => {
                 llama
@@ -212,14 +209,14 @@ mod tests {
 
     #[test]
     fn a_decision_stopped_while_the_model_loads_is_cancelled_not_failed() {
-        let ends = |err: &str| match no_decision(err, "LLM Judge") {
+        let ends = |err: ModelError| match no_decision(&err, "LLM Judge") {
             NodeStepOutcome::Finish(outcome, summary) => (outcome, summary),
             _ => panic!("it must end the run"),
         };
-        let (outcome, summary) = ends(MODEL_CANCELLED);
+        let (outcome, summary) = ends(ModelError::Cancelled);
         assert!(matches!(outcome, RunOutcomeKind::Cancelled));
         assert_eq!(summary, "Run stopped during LLM Judge.");
-        let (outcome, summary) = ends("no memory left");
+        let (outcome, summary) = ends("no memory left".into());
         assert!(matches!(outcome, RunOutcomeKind::Failed));
         assert!(summary.contains("no memory left"));
     }

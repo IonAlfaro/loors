@@ -1,6 +1,7 @@
 //! The OpenAI chat API and the many services compatible with it.
 
 use super::*;
+use crate::inference::ModelError;
 
 pub(super) fn openai_chat_url(base_url: &str) -> String {
     if base_url.ends_with("/chat/completions") {
@@ -189,7 +190,7 @@ impl OpenAiStreamState {
         model_id: &str,
         received_done: bool,
         has_partial_line: bool,
-    ) -> Result<ChatResponse, String> {
+    ) -> Result<ChatResponse, ModelError> {
         if !received_done && (self.finish_reason.is_none() || has_partial_line) {
             return Err("Cloud stream ended before completion".into());
         }
@@ -227,7 +228,7 @@ pub(super) async fn stream_openai_compat<F>(
     request: ChatRequest,
     cancel: Option<&Arc<AtomicBool>>,
     mut on_token: F,
-) -> Result<ChatResponse, String>
+) -> Result<ChatResponse, ModelError>
 where
     F: FnMut(bool, &str),
 {
@@ -251,13 +252,16 @@ where
 
     let resp = cloud_wait(req_builder.json(&body).send(), cancel)
         .await?
-        .map_err(|e| format!("Could not connect to the API ({url}): {e}"))?;
+        .map_err(|e| {
+            ModelError::Unavailable(format!("Could not connect to the API ({url}): {e}"))
+        })?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(format!(
-            "API error {status} ({model_id}){}",
-            retry_after_note(resp.headers())
+        return Err(ModelError::from_status(
+            status.as_u16(),
+            format!("API error {status} ({model_id})"),
+            retry_after(resp.headers()),
         ));
     }
     super::usage::record_rate_limits(resp.headers());

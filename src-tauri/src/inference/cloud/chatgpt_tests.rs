@@ -3,6 +3,7 @@
 use super::chatgpt_auth::*;
 use super::responses::*;
 use super::*;
+use crate::inference::ModelError;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 fn jwt(claims: Value) -> String {
@@ -224,7 +225,7 @@ fn the_request_follows_the_plan_route_rules() {
     assert_eq!(body["reasoning"]["effort"], "high");
 }
 
-fn run(events: &[Value]) -> (Result<ChatResponse, String>, String) {
+fn run(events: &[Value]) -> (Result<ChatResponse, ModelError>, String) {
     let mut state = ResponsesStreamState::default();
     let mut seen = String::new();
     let mut on_token = |_: bool, t: &str| seen.push_str(t);
@@ -259,11 +260,20 @@ fn a_stream_without_completion_or_with_a_failure_is_an_error() {
         json!({"type": "response.failed", "response": {"error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "x"}}}),
     ]);
     let err = failed.unwrap_err();
-    assert!(err.contains("chatgpt.com/settings/usage"), "{err}");
+    assert!(
+        err.to_string().contains("chatgpt.com/settings/usage"),
+        "{err}"
+    );
     // Waiting a few seconds does not lift a plan limit: it must not look retryable.
-    assert_eq!(classify_failure(&err), Failure::Fatal);
-    let unavailable = plan_error(Some(503), "subscription_sharing_usage_unavailable", "", "");
-    assert_eq!(classify_failure(&unavailable), Failure::Unavailable);
+    assert!(matches!(err, ModelError::UsageLimit(_)));
+    let unavailable = plan_error(
+        Some(503),
+        "subscription_sharing_usage_unavailable",
+        "",
+        "",
+        None,
+    );
+    assert!(unavailable.is_transient());
     let (cut, _) = run(&[
         json!({"type": "response.incomplete", "response": {"incomplete_details": {"reason": "max_output_tokens"}}}),
     ]);

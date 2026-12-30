@@ -228,7 +228,8 @@ pub(super) async fn dispatch(
                     .engine
                     .llama
                     .lease_for_request(cfg, Some(cancel))
-                    .await?;
+                    .await
+                    .map_err(|error| error.to_string())?;
                 (lease.port, has_mm, None, Some(lease))
             };
 

@@ -1,8 +1,9 @@
 //! The coordinator's side of a swarm: gives out work, follows it and decides when it is done.
 
-use super::super::{run_single_swarm_agent_turn, SwarmRunResult, SwarmWorkerSpec, TurnSpec};
+use super::super::{
+    run_single_swarm_agent_turn, SwarmError, SwarmRunResult, SwarmWorkerSpec, TurnSpec,
+};
 use super::*;
-use crate::engine::executor::LLM_BUDGET_EXHAUSTED;
 use crate::engine::types::{EngineEvent, LogStreamKind};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -10,13 +11,13 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 impl SwarmRun<'_> {
-    pub(super) async fn execute(&mut self) -> Result<SwarmRunResult, String> {
+    pub(super) async fn execute(&mut self) -> Result<SwarmRunResult, SwarmError> {
         self.announce_roster();
         let coord_system = self.coordinator_system_prompt();
 
         for round in 1..=self.cfg.max_rounds {
             if self.cancelled() {
-                return Err(CANCELLED.into());
+                return Err(SwarmError::Cancelled);
             }
             if self.all_desks_resolved(round) {
                 break;
@@ -232,7 +233,7 @@ impl SwarmRun<'_> {
         round: usize,
         system_prompt: &str,
         turn_prompt: &str,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, SwarmError> {
         let can_finish = self.pending_workers.is_empty()
             && self.failed_workers.is_empty()
             && (round > 1 || self.cfg.workers.is_empty());
@@ -363,7 +364,7 @@ impl SwarmRun<'_> {
         &mut self,
         mut join_set: JoinSet<WorkerOutcome>,
         current_roster: &[SwarmWorkerSpec],
-    ) -> Result<(), String> {
+    ) -> Result<(), SwarmError> {
         let mut cancelled = false;
         while let Some(joined) = join_set.join_next().await {
             let (worker, error) = match joined {
@@ -373,18 +374,18 @@ impl SwarmRun<'_> {
                         .extend(mentions.into_iter().filter(|id| id != "coordinator"));
                     continue;
                 }
-                Ok((_, Err(error))) if error == CANCELLED => {
+                Ok((_, Err(SwarmError::Cancelled))) => {
                     cancelled = true;
                     continue;
                 }
-                Ok((_, Err(error))) if error == LLM_BUDGET_EXHAUSTED => return Err(error),
-                Ok((worker, Err(error))) => (worker, error),
+                Ok((_, Err(error @ SwarmError::BudgetExhausted))) => return Err(error),
+                Ok((worker, Err(error))) => (worker, error.to_string()),
                 Err(error) => ("runtime".into(), error.to_string()),
             };
             self.report_failure(worker, error, current_roster);
         }
         if cancelled || self.cancelled() {
-            return Err(CANCELLED.into());
+            return Err(SwarmError::Cancelled);
         }
         Ok(())
     }

@@ -1,9 +1,9 @@
 //! The `agent` node: a model that works with tools until it has an answer.
 
-use super::model::{ConnectedModel, MODEL_CANCELLED};
+use super::model::ConnectedModel;
 use super::*;
 use crate::inference::llama_cpp::RuntimeLease;
-use crate::inference::{ChatResponse, INVALID_TOOL_ARGUMENTS};
+use crate::inference::{ChatResponse, ModelError};
 
 mod synthesis;
 mod token_sink;
@@ -88,7 +88,7 @@ struct AgentStep<'a, L: Fn(u32, LogStreamKind, String)> {
 enum AskFailure {
     /// The node ends here.
     Stop(NodeStepOutcome),
-    Error(String),
+    Model(ModelError),
 }
 
 /// Shortens a conversation that does not fit in the budget; says whether it changed anything.
@@ -208,10 +208,8 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 // A call that breaks its own schema is the model's to correct, like any failed
                 // tool call; nothing from that response ran. Failing the whole run here would
                 // throw away every step already spent.
-                Err(AskFailure::Error(err))
-                    if err.starts_with(INVALID_TOOL_ARGUMENTS)
-                        && step < max_steps
-                        && invalid_args_retries < MAX_INVALID_TOOL_ARGS_RETRIES =>
+                Err(AskFailure::Model(err @ ModelError::InvalidToolArguments(_)))
+                    if step < max_steps && invalid_args_retries < MAX_INVALID_TOOL_ARGS_RETRIES =>
                 {
                     invalid_args_retries += 1;
                     self.say(
@@ -224,7 +222,8 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                     ));
                     continue;
                 }
-                Err(AskFailure::Error(err)) => {
+                Err(AskFailure::Model(err)) => {
+                    let err = err.to_string();
                     self.say(LogStreamKind::Stderr, err.clone());
                     return Err(NodeStepOutcome::Finish(RunOutcomeKind::Failed, err));
                 }
@@ -345,11 +344,12 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 self.show_model_ready(&name);
                 Ok(lease)
             }
-            Err(err) if err == MODEL_CANCELLED => Err(NodeStepOutcome::Finish(
+            Err(ModelError::Cancelled) => Err(NodeStepOutcome::Finish(
                 RunOutcomeKind::Cancelled,
                 RUN_STOPPED.to_string(),
             )),
             Err(err) => {
+                let err = err.to_string();
                 self.say(LogStreamKind::Stderr, err.clone());
                 Err(NodeStepOutcome::Finish(RunOutcomeKind::Failed, err))
             }
@@ -476,8 +476,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 |thinking, token| sink.push(thinking, token),
             )
             .await;
-        let looped = |err: &String| err.contains("Failed to parse tool call arguments as JSON");
-        if port.is_some() && answer.as_ref().is_err_and(looped) {
+        if matches!(answer, Err(ModelError::UnreadableToolCall(_))) {
             let repeat_penalty = (request.repeat_penalty.unwrap_or(1.0) + 0.10).clamp(1.08, 1.18);
             let temperature = request.temperature.max(0.55);
             self.say(
@@ -498,13 +497,13 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 .await;
         }
         match answer {
-            Err(err) if err == MODEL_CANCELLED => Err(AskFailure::Stop(NodeStepOutcome::Finish(
+            Err(ModelError::Cancelled) => Err(AskFailure::Stop(NodeStepOutcome::Finish(
                 RunOutcomeKind::Cancelled,
                 RUN_STOPPED.to_string(),
             ))),
             answer => {
                 sink.finish();
-                answer.map_err(AskFailure::Error)
+                answer.map_err(AskFailure::Model)
             }
         }
     }

@@ -348,7 +348,7 @@ pub(super) async fn reload_model_with_profile(
     );
     let result = engine.llama.reload(load_cfg).await;
     announce_active_model(&app, &engine).await;
-    result?;
+    result.map_err(|error| error.to_string())?;
     // Persist only a configuration that actually loaded.
     inference::save_model_profile(&model_path, &normalized)
         .map_err(|e| format!("Model loaded, but profile was not saved: {e}"))

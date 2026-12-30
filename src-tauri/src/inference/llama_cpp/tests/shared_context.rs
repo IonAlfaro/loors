@@ -311,12 +311,14 @@ pub(super) async fn failed_implicit_switch_reports_failed_rollback_without_servi
     let cancel = Arc::new(AtomicBool::new(true));
     assert!(
         matches!(manager.lease_for_agent(next.clone(), 1, &cancel).await,
-            Err(error) if error == "__CANCELLED__")
+            Err(error) if error == ModelError::Cancelled)
     );
     assert!(manager.active.lock().await.is_some());
     cancel.store(false, Ordering::SeqCst);
     let result = manager.lease_for_agent(next, 1, &cancel).await;
-    assert!(matches!(result, Err(error) if error.contains("Could not restore previous model:")));
+    assert!(
+        matches!(result, Err(error) if error.to_string().contains("Could not restore previous model:"))
+    );
     assert!(manager.active.lock().await.is_none());
 }
 
@@ -382,7 +384,7 @@ pub(super) async fn compatible_agent_turns_share_runtime_until_both_leases_drop(
     let mut cancelled_switch = Box::pin(manager.lease_for_agent(config.clone(), 1, &cancel_waiter));
     assert!(futures_util::poll!(cancelled_switch.as_mut()).is_pending());
     cancel_waiter.store(true, Ordering::SeqCst);
-    assert!(matches!(cancelled_switch.await, Err(err) if err == "__CANCELLED__"));
+    assert!(matches!(cancelled_switch.await, Err(err) if err == ModelError::Cancelled));
 
     let mut switch = Box::pin(manager.lease_for_agent(config, 1, &cancel));
     assert!(futures_util::poll!(switch.as_mut()).is_pending());

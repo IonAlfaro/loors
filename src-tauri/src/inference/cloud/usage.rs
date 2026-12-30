@@ -221,16 +221,6 @@ pub(crate) fn record_limit_reached(provider_id: &str, message: &str) {
     });
 }
 
-/// Whether a failed call's error is a usage or rate limit rather than another failure.
-pub(crate) fn is_limit_error(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    lower.contains("plan limit")
-        || lower.contains("usage_limit")
-        || lower.contains("rate limit")
-        || lower.contains(" 429")
-        || lower.contains("quota")
-}
-
 /// Everything recorded, one entry per provider.
 pub fn provider_usage() -> Vec<ProviderUsage> {
     let Ok(map) = store().lock() else {
@@ -312,15 +302,6 @@ mod tests {
         assert_eq!(read.tokens_reset.as_deref(), Some("2026-12-13T10:00:30Z"));
 
         assert!(rate_limits_from(&HeaderMap::new()).is_none());
-    }
-
-    #[test]
-    fn limit_errors_are_told_apart_from_other_failures() {
-        assert!(is_limit_error(
-            "The ChatGPT plan limit for Loors has been reached"
-        ));
-        assert!(is_limit_error("API error 429 Too Many Requests (gpt-x)"));
-        assert!(!is_limit_error("Could not connect to the API"));
     }
 
     #[tokio::test]
