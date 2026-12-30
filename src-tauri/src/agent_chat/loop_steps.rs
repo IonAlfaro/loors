@@ -1,7 +1,19 @@
 //! One round of the agent loop: limits, stagnation, the model's answer and what follows from it.
 
 use super::no_tools::LAST_ROUND_NOTICE;
-use super::*;
+use super::permissions::AgentWorkMode;
+use super::plan::{current_todo, TurnOutcome};
+use super::session_storage::save_session_in;
+use super::turn_loop::{StepFlow, TurnLoop};
+use super::turn_setup::new_assistant_message;
+use super::types::{AgentChatEvent, AgentChatMessage, AgentSession, AgentToolCallRecord};
+use super::{now_epoch_secs, tool_dispatch, tool_round};
+use crate::inference::{parse_inline_tool_calls, ChatMessage};
+use crate::knowledge::KnowledgeIndex;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 impl<'a, F> TurnLoop<'a, F>
 where

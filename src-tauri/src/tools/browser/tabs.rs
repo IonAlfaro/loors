@@ -1,6 +1,12 @@
 //! The tabs of a conversation: opening, finding, limiting and describing them.
 
-use super::*;
+use super::cdp::PersistentBrowser;
+use super::events::BrowserTabInfo;
+use super::http_client;
+use super::watcher::{PopupInfo, Watcher};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 pub(super) async fn list_cdp_tabs(port: u16, active_id: &str) -> Vec<BrowserTabInfo> {
     let client = http_client();

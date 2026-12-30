@@ -1,6 +1,8 @@
 //! Commands to review and recover file changes made by isolated Windows commands.
 
-use super::*;
+use crate::agent_chat::AgentChatState;
+use crate::tools;
+use tauri::{AppHandle, Manager, State};
 
 // Counts only. The frontend can query after startup if it missed the
 // event. No caller-supplied path, no plaintext and no restoration.

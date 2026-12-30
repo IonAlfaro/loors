@@ -1,7 +1,9 @@
 //! End-to-end tests of the agent-facing browser actions, run against a real local Chromium.
 
 use super::*;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

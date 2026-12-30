@@ -1,7 +1,33 @@
 //! One tool call from start to end: deny it, ask for permission, or run it and show its output.
 
-use super::*;
+use super::command_tracking::{permission_commands, RejectedCommandPermission};
+#[cfg(windows)]
+use super::isolated::run_isolated_agent_command;
+use super::permissions::{
+    auto_review_may_decide, fetch_host, isolated_agent_tool_allowed, requires_explicit_approval,
+    session_allowable, site_allowance, tool_requires_permission, SitePolicy,
+};
+use super::plan::{parse_todo_items, plan_checkpoint, plan_steps_from_markdown};
+use super::tool_dispatch::{dispatch_agent_tool, McpTools, RequestedTool, ToolContext};
+use super::tool_safety::llm_check_tool_safety;
+use super::turn_loop::TurnLoop;
+use super::types::{
+    AgentChatEvent, AgentSession, AgentToolCallRecord, PermissionDecision, PermissionMode,
+};
+use crate::text::truncate;
 use crate::tool_rules::{self, Effect};
+use crate::tools::capture_file_state;
+#[cfg(windows)]
+use crate::tools::ToolResult;
+#[cfg(all(test, unix))]
+use serde_json::json;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+#[cfg(all(test, unix))]
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio::sync::oneshot;
 
 /// Per-call inputs of `TurnLoop::run_tool_call`.
 pub(super) struct ToolCallInput<'a> {

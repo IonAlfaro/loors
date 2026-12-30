@@ -1,6 +1,6 @@
 //! Verdicts from reports, repeated runs and citations.
 
-use super::*;
+use super::files::{Verdict, MAX_CITATIONS, MAX_PAGE_BYTES, MAX_REDIRECTS, MIN_QUOTE_CHARS};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashMap;

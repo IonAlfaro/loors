@@ -1,7 +1,16 @@
 //! Human-driven side of the live browser pane: tab lifecycle, input events and the frame that
 //! goes back to the UI, all on the same CDP session the agent uses.
 
-use super::*;
+use super::capture::{cdp_call, check_navigation};
+use super::cdp::{ensure_actor, validate_cdp_endpoint, CdpActor, PersistentBrowser};
+use super::events::{BrowserInteractRequest, BrowserInteractResponse};
+use super::launch::{normalize_browser_url, start_persistent_browser};
+use super::tabs::{ensure_session_tab, ensure_watcher, list_cdp_tabs, list_cdp_tabs_for_session};
+use super::{handoff, http_client, session_mutex, set_preferred_viewport};
+use serde_json::{json, Value};
+use std::fs;
+use std::time::Duration;
+use tokio_tungstenite::connect_async;
 
 fn inactive_response(width: u32, height: u32) -> BrowserInteractResponse {
     BrowserInteractResponse {

@@ -1,6 +1,12 @@
 //! A session with an MCP server: connecting, listing its tools and calling them.
 
-use super::*;
+use super::settings::{resolve_mcp_arguments, resolve_mcp_env, validate_mcp_env};
+#[cfg(unix)]
+use super::types::McpProcessGroup;
+use super::types::{
+    HttpTransport, McpServerConfig, McpSession, McpToolInfo, StdioTransport, Transport,
+    MCP_HTTP_MAX_RESPONSE, MCP_PROTOCOL_VERSION,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::process::Stdio;

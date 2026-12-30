@@ -4,8 +4,11 @@
 
 use super::docx::hyperlink_target;
 use super::xlsx::{format_serial, trim_float, without_empty_columns, CellKind};
-use super::*;
+use super::{cap_output, finish_inline, join_blocks, md_table, Block, BREAK, MAX_OUTPUT_BYTES};
+use crate::tools::docs::read::MAX_ENTRY_TEXT_BYTES;
+use std::fs::File;
 use std::io::Read;
+use std::path::Path;
 
 fn u16_at(b: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?))

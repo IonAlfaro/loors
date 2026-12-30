@@ -1,6 +1,6 @@
 //! Detects the hardware and picks the runtime that suits it.
 
-use super::*;
+use super::gpu_memory::{detect_gpus, largest_nvidia_free_vram};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use sysinfo::System;

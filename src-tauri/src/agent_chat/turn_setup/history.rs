@@ -1,6 +1,19 @@
 //! The messages of earlier turns, as the next model call receives them.
 
-use super::*;
+use crate::agent_chat::history::{
+    historical_assistant_text, historical_user_text, is_image_attachment,
+};
+use crate::agent_chat::now_epoch_secs;
+use crate::agent_chat::plan::{plan_checkpoint, saved_plan};
+use crate::agent_chat::session_storage::{read_session_file, session_file_path, sessions_dir};
+use crate::agent_chat::types::{AgentChatMessage, AgentSession, AgentTurnState};
+use crate::inference::ChatMessage;
+use crate::text::truncate;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(in super::super) async fn append_history_messages(
     session: &AgentSession,

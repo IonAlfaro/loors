@@ -1,6 +1,11 @@
 //! Looks inside binary files: format, sections, strings.
 
-use super::*;
+use super::commands;
+use super::execution::typed_read;
+use super::status::{resolve_safe_path, ToolResult};
+use std::fs;
+use std::path::{Path, PathBuf};
+use tokio::process::Command;
 
 fn shannon_entropy(data: &[u8]) -> f64 {
     if data.is_empty() {

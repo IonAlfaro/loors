@@ -1,6 +1,6 @@
 //! The variables of a run and the `{{templates}}` that read them.
 
-use super::*;
+use super::graph::ExecutionContext;
 
 impl ExecutionContext {
     /// Fills in the `{{name}}` variables of a template written by the workflow's author.
@@ -279,6 +279,13 @@ mod section_tests {
 #[cfg(test)]
 mod checkpoint_tests {
     use super::*;
+    use crate::engine::types::graph::{
+        BranchSummary, RunCheckpoint, RunCheckpointRef, CHECKPOINT_SCHEMA_VERSION,
+    };
+    use crate::engine::types::last_outputs::{
+        DbAnswer, DispatchAnswer, EmailAnswer, GateAnswer, HttpAnswer, SwarmAnswer,
+    };
+    use crate::engine::types::{CurrentItem, LastOutputs};
     use std::collections::HashMap;
 
     /// Lists every field on purpose (no `..Default::default()`): adding a field to
@@ -547,6 +554,7 @@ mod research_template_tests {
 #[cfg(test)]
 mod template_tests {
     use super::*;
+    use crate::engine::types::LastOutputs;
 
     #[test]
     fn inserted_values_are_never_read_as_variables() {

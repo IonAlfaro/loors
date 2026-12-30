@@ -1,6 +1,12 @@
 //! The tools a turn offers, including those of the connected MCP servers.
 
-use super::*;
+use super::tool_definitions;
+use crate::agent_chat::permissions::{enabled_tools_for_mode, AgentWorkMode};
+use crate::agent_chat::types::{AgentChatState, AgentSession, PermissionMode};
+use crate::mcp::{load_saved_mcp_servers, mcp_prefixed_tool_name, McpSession};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 pub(in super::super) async fn connect_mcp_servers(
     session: &AgentSession,

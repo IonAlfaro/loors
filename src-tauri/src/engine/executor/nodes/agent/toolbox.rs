@@ -1,7 +1,19 @@
 //! What an agent node can call besides the built-in tools: MCP servers, skills and sub-workflows.
 
-use super::*;
+use crate::engine::executor::graph_helpers::find_connected_nodes_by_handle;
+use crate::engine::executor::node_config::{effective_workspace, mcp_config_from_node};
+use crate::engine::types::{ExecutionContext, GraphNode, LogStreamKind, WorkflowGraph};
+use crate::hardware::RuntimeBackendKind;
+use crate::knowledge::{build_knowledge_tree, build_or_update_index, KnowledgeIndex};
+use crate::mcp::{mcp_prefixed_tool_name, McpSession};
+use crate::runtime::find_installed_binary;
+use crate::skills::{load_skill_file, LoadedSkill};
 use crate::tool_rules::definition;
+use crate::tools::{execute_tool_result_cancellable, tool_definitions, ToolResult, ToolStatus};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 /// Everything an agent node can call besides the built-in workspace tools:
 /// on-demand skills, the RAG index and the connected MCP servers.

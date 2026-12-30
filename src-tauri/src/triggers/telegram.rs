@@ -1,7 +1,12 @@
 //! The Telegram trigger.
 
-use super::*;
+use super::manager::{dispatch_keyed, Service};
+use super::types::{load_checkpoint, save_checkpoint};
 use crate::engine::types::NodeKind;
+use crate::request_error::request_error;
+use serde_json::Value;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 pub(super) struct TelegramFailure {
     pub(super) reason: String,

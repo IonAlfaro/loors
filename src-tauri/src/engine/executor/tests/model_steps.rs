@@ -2,6 +2,7 @@
 
 use super::git_changes::{graph, node, run};
 use super::*;
+use crate::engine::types::GraphEdge;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

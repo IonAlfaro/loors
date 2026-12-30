@@ -1,6 +1,11 @@
 //! Files of the workspace and the shared browser.
 
-use super::*;
+use crate::engine::capture_git_diff;
+use crate::headless::rpc::get_str;
+use crate::headless::HeadlessState;
+use crate::tools::{browser_interact, BrowserInteractRequest};
+use serde_json::{json, Value};
+use std::sync::Arc;
 
 pub(super) async fn dispatch(
     _state: &Arc<HeadlessState>,

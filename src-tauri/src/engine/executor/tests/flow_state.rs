@@ -3,6 +3,7 @@
 use super::git_changes::{graph, node, run};
 use super::*;
 use serde_json::json;
+use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]

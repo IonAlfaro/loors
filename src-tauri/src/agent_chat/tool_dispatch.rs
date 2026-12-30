@@ -1,7 +1,27 @@
 //! Sends a permitted tool call to whoever carries it out: built-in tool, MCP server, sub-agent
 //! or shell.
 
-use super::*;
+use super::permissions::isolated_agent_tool_allowed;
+use super::tool_handlers::{
+    tool_ask_question, tool_generate_image, tool_list_artifacts, tool_schedule_task,
+    tool_spawn_parallel_subagents, tool_spawn_subagent, tool_update_todo_list, tool_write_artifact,
+};
+use super::types::{AgentChatEvent, AgentToolCallRecord, AgentTurnState};
+use crate::inference::llama_cpp::LlamaCppManager;
+use crate::knowledge::{build_knowledge_tree, search_bm25, KnowledgeIndex};
+use crate::mcp::McpSession;
+use crate::tools::{
+    cancel_scheduled_task, capture_file_state, compute_compact_diff,
+    execute_tool_result_cancellable, get_bg_task_status, kill_bg_task, list_scheduled_tasks,
+    start_bg_task, ToolResult,
+};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// What the tools of a turn work with: the conversation, its project and its model.
 #[derive(Clone, Copy)]

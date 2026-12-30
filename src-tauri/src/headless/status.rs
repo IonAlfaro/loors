@@ -1,6 +1,11 @@
 //! What the server tells about itself: workflows, models and providers, without secrets.
 
-use super::*;
+use crate::hardware::detect_hardware_profile;
+use crate::inference;
+use crate::mcp::SavedMcpServer;
+use crate::runtime::get_runtime_status;
+use serde_json::{json, Value};
+use std::path::PathBuf;
 
 pub fn resolve_dist_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
     if let Some(p) = explicit {

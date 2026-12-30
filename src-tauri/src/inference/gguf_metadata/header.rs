@@ -1,6 +1,6 @@
 //! The low-level reader of a GGUF header, with a limit on everything it reads.
 
-use super::*;
+use super::parse::{read_metadata_inner, same_expert_layout};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};

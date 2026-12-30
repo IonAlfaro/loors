@@ -2,8 +2,16 @@
 //! it: closing or reloading the panel does not stop it, and a panel that comes back receives what
 //! it missed and goes on from there.
 
-use super::*;
+use super::rpc::{get_opt_str, get_str, parse_backend};
+use super::HeadlessState;
+use crate::agent_chat::{load_session_in, run_agent_turn_with_retry, sessions_dir, AgentSession};
+use crate::engine::types::EngineEvent;
+use crate::inference;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::watch;
 
@@ -272,6 +280,7 @@ pub(super) async fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
 
     fn live(turn_id: &str) -> Arc<LiveTurn> {
         Arc::new(LiveTurn {

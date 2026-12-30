@@ -1,6 +1,10 @@
 //! Taking conversations to another machine with export and import.
 
 use super::*;
+use crate::agent_chat::types::{AgentSession, PermissionMode};
+use crate::agent_chat::TestRoot;
+use serde_json::json;
+use std::fs;
 
 fn session(id: &str, title: &str) -> AgentSession {
     serde_json::from_value(json!({

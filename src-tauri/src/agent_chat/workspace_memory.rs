@@ -1,6 +1,9 @@
 //! The notes an agent keeps in a project, read and cleared from the UI.
 
-use super::*;
+use super::types::WorkspaceMemoryFileInfo;
+use crate::tools::capture_file_state;
+use std::fs;
+use std::path::PathBuf;
 
 pub fn read_workspace_memory_files(workspace: &str) -> Vec<WorkspaceMemoryFileInfo> {
     if crate::tools::commands::isolated_tools_required() {

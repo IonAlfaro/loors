@@ -1,7 +1,17 @@
 //! The `email` node: reads a mailbox, leaves a draft or sends a message.
 
-use super::*;
+use super::graph_helpers::find_next_node;
+use super::helpers::email_port;
+use super::node_config::effective_workspace;
+use super::parsing::{parse_attachment_paths, parse_email_list};
+use super::NodeStepOutcome;
 use crate::email::{ImapConfig, OutboundEmail, SmtpConfig};
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use crate::secrets::expand_env_vars;
+use std::collections::HashMap;
+use std::path::Path;
 
 /// The node and what it needs to know of the run.
 struct EmailStep<'a> {

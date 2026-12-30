@@ -1,6 +1,6 @@
 //! Reading the research notebook: searches, summaries for a prompt and detection of a plateau.
 
-use super::*;
+use super::events::{Entry, Event, Kind, Recorded, State, Store, WRITE_LOCK};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::future::Future;

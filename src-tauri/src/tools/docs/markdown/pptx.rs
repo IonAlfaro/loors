@@ -1,6 +1,12 @@
 //! PPTX to Markdown: slides in presentation order, titles, bullets, tables, charts, notes.
 
-use super::*;
+use super::{
+    cap_output, chart_to_markdown, finish_inline, join_blocks, md_table, open_archive, plain_seg,
+    read_rels, read_xml, render_segs, resolve_part, safe_link, Archive, Block, Elem, Fmt, Rel, Seg,
+    BREAK, MAX_OUTPUT_BYTES,
+};
+use std::collections::HashMap;
+use std::path::Path;
 
 fn shape_pos(el: &Elem) -> Option<(i64, i64)> {
     let xfrm = el

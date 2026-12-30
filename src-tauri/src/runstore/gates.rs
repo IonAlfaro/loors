@@ -1,6 +1,9 @@
 //! Human gates in the run history: who decided what, and single-use links.
 
-use super::*;
+use super::queries::{clip, db_err, gate_row, open_ro, open_rw, GATE_SELECT};
+use super::schema::{now_ms, GateRow, NewGate, RunStore};
+use rusqlite::{params, OptionalExtension};
+use serde_json::Value;
 
 impl RunStore {
     /// Registers a gate before anybody is told about it. If the same node of the same run already

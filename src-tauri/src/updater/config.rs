@@ -1,6 +1,8 @@
 //! Which release is newer, which file suits this system and whether to trust it.
 
-use super::*;
+use super::install::{
+    compute_sha256, safe_installer_name, stream_to_file, update_public_key, verify_update_signature,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;

@@ -1,7 +1,10 @@
 //! Puts an event's data into the workflow it starts.
 
-use super::*;
+use super::types::{TriggerCheckpoint, MAX_SEEN_EMAIL_IDS};
 use crate::engine::types::NodeKind;
+use crate::engine::WorkflowGraph;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 pub(super) fn merge_trigger_template(existing: &str, header: &str, payload: &str) -> String {
     let trimmed = existing.trim();

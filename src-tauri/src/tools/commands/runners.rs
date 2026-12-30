@@ -1,6 +1,11 @@
 //! The tools that run something: crash debugging, differential tests, SQL and Docker.
 
-use super::*;
+use super::bounded_output_tools::{bounded_known_tool_output, bounded_shell_output};
+use super::sandbox_env::restrict_shell_environment;
+use super::shell_runner::shell_command;
+use crate::tools::status::{resolve_safe_path, workspace_root};
+use serde_json::json;
+use tokio::process::Command;
 
 /// Runs a debug command with crash detection.
 pub async fn run_debug_crash(

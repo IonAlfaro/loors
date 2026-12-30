@@ -1,7 +1,11 @@
 //! The queue of model downloads: start, pause, resume, cancel.
 
+use super::download_transfer::wait_for_download_cancel;
+use super::hub_search::{
+    download_hf_model_at_revision, is_gguf_projector, list_hf_raw_gguf_files, projectors_for,
+    resolve_hf_revision, split_gguf_name,
+};
 use super::pending_downloads::{PendingDownloads, ProgressNotes};
-use super::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;

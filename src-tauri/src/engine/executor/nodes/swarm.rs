@@ -1,7 +1,14 @@
 //! The `swarm` node: prepares a team of agents and hands over to `engine::swarm`.
 
-use super::*;
+use crate::engine::executor::graph_helpers::{
+    find_connected_model_node, find_connected_nodes_by_handle, find_next_node,
+};
+use crate::engine::executor::node_config::{effective_workspace, node_reasoning_effort};
+use crate::engine::executor::{NodeCall, NodeStepOutcome};
 use crate::engine::swarm::SwarmError;
+use crate::engine::types::{ExecutionContext, LogStreamKind, RunOutcomeKind};
+use crate::skills::load_skill_file;
+use std::path::Path;
 
 pub(in crate::engine::executor) async fn run_swarm_node(
     call: NodeCall<'_>,

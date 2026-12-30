@@ -1,6 +1,30 @@
 //! Starts a trigger service: its listener or loop, its queue and its schedule.
 
-use super::*;
+use super::config::parse_trigger_config;
+use super::cron;
+use super::email_loops::{
+    email_webhook_endpoint, run_email_imap_loop, run_email_poll_loop, ImapSource,
+};
+use super::http::{run_endpoint_listener, webhook_endpoint, Endpoint};
+use super::manager::{
+    dispatch_keyed, run_event_dispatcher, spawn_async, start_run_tracked, RunTarget, Service,
+    TriggerManager,
+};
+use super::slack::run_slack_loop;
+use super::telegram::run_telegram_loop;
+use super::types::{
+    load_checkpoint, now_epoch_secs, save_checkpoint, trigger_max_attempts, ConcurrencyPolicy,
+    ServiceOverrides, ServiceRuntime, TriggerEventSink, TriggerServiceStatus, TriggerSpec,
+    SERVICE_QUEUE_CAPACITY,
+};
+use crate::engine::executor::validate_workflow_graph;
+use crate::engine::{EngineManager, WorkflowGraph};
+use crate::hardware::RuntimeBackendKind;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, Notify, Semaphore};
 
 impl TriggerManager {
     /// Starts a workflow's embedded `trigger` node as an independent managed service.

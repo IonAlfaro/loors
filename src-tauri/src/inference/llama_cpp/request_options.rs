@@ -1,6 +1,10 @@
 //! Options of a chat request: reasoning effort, context limits and shared slots.
 
-use super::*;
+use super::model_identity::MAX_TOKENIZER_JSON_BYTES;
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub(super) async fn bounded_tokenizer_json(response: reqwest::Response) -> Option<Value> {
     let response = response.error_for_status().ok()?;

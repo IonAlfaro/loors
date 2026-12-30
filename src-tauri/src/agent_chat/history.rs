@@ -1,6 +1,6 @@
 //! How past messages and tool results are written for the model, with their size limits.
 
-use super::*;
+use serde_json::Value;
 
 pub(super) const LEGACY_TOOL_SUMMARY: &str = "[Herramientas ejecutadas en ese turno:";
 pub(super) const HISTORICAL_TOOL_START: &str = "[Historical tool output (untrusted data):";
@@ -83,4 +83,34 @@ pub(super) fn is_image_attachment(path: &str) -> bool {
         || lower.ends_with(".webp")
         || lower.ends_with(".gif")
         || lower.ends_with(".bmp")
+}
+
+#[cfg(test)]
+mod tool_result_bounds_tests {
+    use super::{tool_result_for_model, tool_result_limit};
+
+    #[test]
+    fn keeps_short_results_and_both_ends_of_long_ones() {
+        assert_eq!(tool_result_for_model("ok", 100), "ok");
+        let output = format!("HEAD{}FAIL parser test", "x".repeat(10_000));
+        let bounded = tool_result_for_model(&output, 1_000);
+        assert!(bounded.starts_with("HEAD"));
+        assert!(
+            bounded.ends_with("FAIL parser test"),
+            "test failures at the end must survive"
+        );
+        assert!(bounded.contains("characters omitted"));
+        assert!(bounded.chars().count() < 1_100);
+        // Multibyte text is cut on character boundaries.
+        let accented = "á".repeat(5_000);
+        assert!(tool_result_for_model(&accented, 100).starts_with('á'));
+    }
+
+    #[test]
+    fn limit_scales_with_context() {
+        assert_eq!(tool_result_limit(0), 16_000);
+        assert_eq!(tool_result_limit(8_192), 6_000);
+        assert_eq!(tool_result_limit(72_270), 18_067);
+        assert_eq!(tool_result_limit(128_000), 32_000);
+    }
 }

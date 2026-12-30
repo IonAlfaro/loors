@@ -1,7 +1,18 @@
 //! The tools that belong to the conversation itself: questions, artifacts, to-do list, sub-
 //! agents, images.
 
-use super::*;
+use super::plan::parse_todo_items;
+use super::subagent::{run_subagent_loop, SubagentReport};
+use super::tool_dispatch::ToolContext;
+use super::types::{AgentChatEvent, AgentToolCallRecord, AgentTurnState, QuestionDecision};
+use crate::tools::{schedule_task, ToolResult};
+use serde_json::Value;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::oneshot;
 
 pub(super) async fn tool_ask_question<F>(
     state: &AgentTurnState,

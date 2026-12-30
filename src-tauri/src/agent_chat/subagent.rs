@@ -1,7 +1,18 @@
 //! The loop of a sub-agent: a helper with its own short conversation that returns a report.
 
-use super::*;
+use super::context;
+use super::history::tool_result_for_model;
+use super::permissions::{fetch_host, isolated_subagent_tool_allowed};
+use super::tool_dispatch::{run_single_tool, ToolContext};
+use crate::inference::context_window::{
+    chat_prompt_tokens, chat_tool_bytes, compact_local_agent_messages, deduplicate_file_reads,
+};
+use crate::inference::{parse_inline_tool_calls, ChatMessage, ChatRequest};
+use crate::text::truncate;
 use crate::tool_rules::{self, definition};
+use crate::tools::tool_definitions;
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 
 pub(super) struct SubagentReport {
     pub(super) completed: bool,

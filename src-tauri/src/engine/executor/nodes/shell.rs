@@ -1,7 +1,15 @@
 //! The `shell` node: runs a command and keeps its output and exit code.
 
-use super::*;
 use crate::engine::command_template::Dialect;
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::shell::{run_shell_command, sandboxed_command, ShellRunError};
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub(in crate::engine::executor) async fn run_shell_node(
     node: &GraphNode,

@@ -1,6 +1,7 @@
 //! Reads a file as text whatever its format, with limits against oversized or hostile ones.
 
-use super::*;
+use super::compare_html::html_to_clean_markdown;
+use super::pdf_ocr::{extract_pdf_sync, ocr_image_file};
 use regex::Regex;
 use std::fs::{self, File};
 use std::io::Read;

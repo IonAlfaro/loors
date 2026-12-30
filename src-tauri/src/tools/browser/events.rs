@@ -1,6 +1,7 @@
 //! What the browser sends to the panel, and what the panel asks of it.
 
-use super::*;
+use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BrowserFrameEvent {

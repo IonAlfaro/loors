@@ -4,8 +4,12 @@
 //! attached frames...) and stops waiting when a modal JavaScript dialog opens, because a page with an
 //! open dialog answers nothing until the dialog is closed.
 
-use super::*;
+use super::watcher::{DialogInfo, WatchView, DIALOG_OPEN};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
 use std::collections::VecDeque;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
 
 pub(super) type CdpWs =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;

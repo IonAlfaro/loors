@@ -1,6 +1,9 @@
 //! The git tools: diff and log.
 
-use super::*;
+use crate::tools::commands;
+use crate::tools::status::{resolve_safe_path, workspace_root, ToolResult};
+use serde_json::Value;
+use tokio::process::Command;
 
 pub(super) async fn git_diff(workspace: &str, args: &Value) -> ToolResult {
     let target = args.get("path").and_then(|v| v.as_str());

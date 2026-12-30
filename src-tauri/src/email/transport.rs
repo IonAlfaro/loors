@@ -1,6 +1,8 @@
 //! The IMAP and SMTP conversations, with their limits and timeouts.
 
-use super::*;
+use super::mime::{
+    decode_rfc2047, inbound_message_id, parse_headers, parse_rfc5322_email, split_headers_and_body,
+};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};

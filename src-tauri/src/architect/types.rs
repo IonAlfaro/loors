@@ -1,6 +1,6 @@
 //! Messages, events and state of the Workflow Designer, and the skill text it starts from.
 
-use super::*;
+use super::proposal_checks::{patch_problems, workflow_problems};
 use crate::custom_nodes::list_custom_nodes;
 use crate::ignored::LogFailure;
 use crate::skills::{discover_skills, global_skills_dir, load_skill_file, parse_skill_md};

@@ -5,7 +5,6 @@
 //! in the sheet updates that row; the rest go after the last row. A table or filter that ends at
 //! the data grows with it. Formulas of the row above are not copied into new rows.
 
-use quick_xml::events::{BytesStart, Event};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};

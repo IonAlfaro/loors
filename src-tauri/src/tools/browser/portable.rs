@@ -1,6 +1,10 @@
 //! Finds an installed browser, or downloads a portable one.
 
-use super::*;
+use serde_json::Value;
+use std::fs;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub(in crate::tools) fn portable_browser_dir() -> PathBuf {
     dirs::data_local_dir()

@@ -12,38 +12,24 @@ mod request_options;
 mod streaming;
 mod validation;
 use self::load_plan::*;
-use self::local_api::*;
 pub use self::metrics::*;
 use self::model_identity::*;
 use self::probe::*;
 pub use self::progress::*;
 use self::request_options::*;
-use self::streaming::*;
 pub(crate) use self::validation::*;
 
 mod chat;
 mod runtime_load;
 mod runtime_monitor;
 
-use crate::inference::{
-    ChatRequest, ChatResponse, ModelError, ModelLoadConfig, PromptProgress, ToolCall,
-    ToolCallFunction,
-};
-use futures_util::StreamExt;
-use serde::Serialize;
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
-use std::net::TcpListener;
-use std::path::Path;
-use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
-use tokio::process::{Child, Command};
+use crate::inference::{ModelError, ModelLoadConfig};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use tokio::process::Child;
 use tokio::sync::{
-    Mutex, OwnedMutexGuard, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, RwLockReadGuard,
-    RwLockWriteGuard, Semaphore,
+    Mutex, OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+    Semaphore,
 };
 
 struct ActiveRuntime {

@@ -1,6 +1,7 @@
 //! Moving the bytes of a model file: resuming, retrying and checking what is already there.
 
-use super::*;
+use super::downloads::{hf_destination, lock_model_operations, models_dir, ModelDownloadEvent};
+use super::gguf_download;
 use gguf_download::download_single_gguf_inner;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

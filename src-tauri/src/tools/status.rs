@@ -1,6 +1,6 @@
 //! How a tool call ended, and its result.
 
-use super::*;
+use super::commands;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;

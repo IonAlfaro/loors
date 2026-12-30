@@ -1,6 +1,13 @@
 //! XLSX to Markdown: one GFM table per sheet with typed cells (dates, percentages, booleans).
 
-use super::*;
+use super::{
+    chart_to_markdown, local, md_table, open_archive, read_entry, read_rels, read_xml,
+    resolve_part, Archive, Elem, MAX_OUTPUT_BYTES,
+};
+use quick_xml::events::Event;
+use quick_xml::Reader;
+use std::collections::HashMap;
+use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum CellKind {

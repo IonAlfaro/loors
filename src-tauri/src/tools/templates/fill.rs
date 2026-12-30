@@ -1,6 +1,9 @@
 //! Fills a Word or Excel template with data.
 
-use super::*;
+use super::patterns::{
+    fill_sheet_xml, fill_word_xml, force_recalculation, is_word_part, read_entry, shared_strings,
+    Kind, MAX_ENTRIES, MAX_PART_BYTES, MAX_TEMPLATE_BYTES,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -153,6 +156,7 @@ pub(crate) async fn fill_template(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::templates::patterns::merge_split_placeholders;
     use serde_json::json;
     use std::io::Read;
 

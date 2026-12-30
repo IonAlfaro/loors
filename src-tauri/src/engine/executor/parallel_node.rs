@@ -1,7 +1,21 @@
 //! The nodes that run several attempts of part of a graph side by side (`parallel_fanout`,
 //! `parallel_map`) and the one that picks among them (`select`).
 
-use super::*;
+use super::graph_helpers::find_next_node;
+use super::helpers::concerns_the_parent;
+use super::run_state::{EventEmitter, LastRunSnapshot, ResumeSlot};
+use super::workspace::{remove_worktree, run_git, try_git, worktree_changes};
+use super::{execute_graph_run, GraphRun, NodeCall, NodeStepOutcome};
+use crate::engine::types::{
+    BranchSummary, EngineEvent, ExecutionContext, GraphEdge, GraphNode, LogStreamKind,
+    RunOutcomeKind, WorkflowGraph,
+};
+use crate::text::truncate;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One attempt at running part of a graph on its own: a `parallel_fanout` branch or an attempt of a
 /// `parallel_map`. The branch gets its own context and, optionally, its own git worktree; what it

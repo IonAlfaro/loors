@@ -1,7 +1,9 @@
 //! Runs commands in a Windows AppContainer and holds their file changes for review.
 
 #[cfg(windows)]
-use super::*;
+use super::broker_workspace;
+#[cfg(windows)]
+use super::windows_appcontainer;
 
 #[cfg(windows)]
 pub(crate) fn export_appcontainer_recovery(

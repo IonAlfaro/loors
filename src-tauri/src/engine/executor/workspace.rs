@@ -1,6 +1,7 @@
 //! The run's folder and its git state: diffs, worktrees and safe paths.
 
-use super::*;
+use std::path::Path;
+use tokio::process::Command;
 
 pub async fn capture_git_diff(workspace: &str) -> String {
     // Outside a repository git prints its usage text; that is noise, not a diff.

@@ -1,7 +1,17 @@
 //! The `knowledge_ingest` node: brings documents and pages into the knowledge folder.
 
-use super::*;
+use super::node_config::effective_workspace;
+use super::NodeStepOutcome;
 use crate::engine::ingest::{self, Ingested};
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use crate::outbound::private_network_allowed;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// One source read successfully: where it was saved, its title, text and whether it changed.
 struct Fetched {
@@ -327,8 +337,13 @@ async fn refresh_knowledge_index(
 #[cfg(test)]
 mod ingest_node_tests {
     use super::*;
+    use crate::engine::executor::execute_graph;
     use crate::engine::types::GraphNodeData;
+    use crate::engine::types::{EngineEvent, GraphEdge};
+    use crate::hardware::RuntimeBackendKind;
+    use crate::inference::llama_cpp::LlamaCppManager;
     use serde_json::json;
+    use std::sync::Mutex;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
         GraphNode {

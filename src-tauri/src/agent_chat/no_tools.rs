@@ -1,6 +1,12 @@
 //! How a turn ends when the model answers without calling any tool.
 
-use super::*;
+use super::history::LEGACY_TOOL_SUMMARY;
+use super::permissions::AgentWorkMode;
+use super::plan::TurnOutcome;
+use super::turn_loop::{StepFlow, TurnLoop};
+use super::types::AgentChatEvent;
+use crate::inference::ChatMessage;
+use std::sync::atomic::Ordering;
 
 impl<'a, F> TurnLoop<'a, F>
 where

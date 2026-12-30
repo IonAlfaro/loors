@@ -1,6 +1,6 @@
 //! What the database node asks for, what it gets back and the limits of both.
 
-use super::*;
+use super::policy::Engine;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;

@@ -1,6 +1,10 @@
 //! Sends a tool call to the function that carries it out.
 
-use super::*;
+use super::execution::{typed_json_result, typed_read};
+use super::status::{resolve_safe_path, workspace_root, ToolResult};
+use super::{binary, browser, commands, docs, files, python, report, research, spreadsheet, web};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 mod code_search;
 mod repository;
 
@@ -195,8 +199,9 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
 
 #[cfg(test)]
 mod contract_tests {
-    use super::*;
     use crate::tool_rules;
+    use crate::tools::catalog;
+    use crate::tools::catalog::tool_definitions;
 
     #[test]
     fn every_defined_tool_has_a_rule_and_a_handler() {

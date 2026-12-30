@@ -1,6 +1,19 @@
 //! The agent's commands and file references when strict isolation is on.
 
-use super::*;
+#[cfg(windows)]
+use super::types::{AgentChatState, AgentTurnState};
+use crate::text::truncate;
+#[cfg(windows)]
+use serde::Deserialize;
+#[cfg(windows)]
+use serde_json::Value;
+#[cfg(all(test, target_os = "linux"))]
+use std::fs;
+use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
+use std::sync::Arc;
 
 // Read project references once, using the restricted descriptor reader.
 // Never pass an isolated attachment path to a parser or vision provider that

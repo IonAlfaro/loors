@@ -1,6 +1,8 @@
 //! Human gates by e-mail: the request, its approval links and reading the reply.
 
-use super::*;
+use super::telegram::{
+    gate_is_waiting, parse_reply, resolve_slot, short_code, GateReply, EMAIL_POLL_SECS,
+};
 use crate::engine::executor::OpenGates;
 use crate::text::truncate;
 use std::time::Duration;
@@ -284,6 +286,9 @@ pub async fn notify_email(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::gate_channels::telegram::{
+        build_message, TelegramGateConfig, TELEGRAM_MAX_CHARS,
+    };
     use crate::engine::HumanDecision;
     use std::sync::Arc;
     use std::sync::Mutex;

@@ -1,6 +1,8 @@
 //! Damaged, replaced, rolled back or redirected conversation files.
 
 use super::*;
+use std::fs;
+use std::path::Path;
 #[test]
 fn unavailable_native_anchor_is_not_treated_as_corruption() {
     let mut cache = SessionReadKey::default();

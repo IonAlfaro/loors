@@ -22,12 +22,6 @@ pub(crate) use files::{
 };
 pub(crate) use scheduler::cancel_session_scheduled_tasks;
 pub use scheduler::{cancel_scheduled_task, list_scheduled_tasks, schedule_task};
-use serde_json::{json, Value};
-use std::fs;
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_imports))]
-use std::path::Component;
-use std::path::{Path, PathBuf};
-use tokio::process::Command;
 #[cfg_attr(not(feature = "desktop"), allow(unused_imports))]
 // Public settings API is consumed by the desktop feature.
 pub use web::{load_web_fetch_settings, save_web_fetch_settings, WebFetchSettings};

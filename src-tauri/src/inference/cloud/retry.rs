@@ -1,6 +1,13 @@
 //! Which provider failures are worth another attempt, how long to wait and what to fall back to.
 
-use super::*;
+use super::anthropic::stream_anthropic;
+use super::chatgpt_auth::chatgpt_access_token;
+use super::openai::stream_openai_compat;
+use super::providers::{load_cloud_providers, CHATGPT_PLAN_KIND};
+use super::responses::stream_chatgpt_plan;
+use super::stream::{
+    cloud_wait, is_loopback_provider, parse_cloud_model, parsed_provider_url, provider_api_key,
+};
 use crate::inference::{ChatMessage, ChatRequest, ChatResponse, ModelError};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -266,7 +273,7 @@ pub(super) fn apply_pii_policy(
 
 #[cfg(test)]
 mod credential_redaction_tests {
-    use super::*;
+    use crate::inference::cloud::providers::default_providers;
     #[test]
     fn debug_does_not_expose_api_key() {
         let mut provider = default_providers().remove(0);

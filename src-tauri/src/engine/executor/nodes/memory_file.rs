@@ -1,7 +1,14 @@
 //! The `memory_file` node: notes that outlive the run.
 
-use super::*;
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::workspace::resolve_workspace_file;
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use std::collections::HashMap;
 use std::io::Write;
+use std::path::Path;
 
 /// The text of a memory file; one that does not exist yet is empty.
 fn read_memory(path: &Path) -> Result<String, String> {

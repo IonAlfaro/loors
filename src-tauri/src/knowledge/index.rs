@@ -1,6 +1,11 @@
 //! Building the index of a folder and searching it, by words and by meaning.
 
-use super::*;
+#[cfg(target_os = "linux")]
+use super::corpus::build_isolated_index;
+use super::corpus::{
+    chunk_text, collect_files, extract_symbols, fold_diacritics, resolve_base, tokenize,
+    IndexStats, IndexedFile, KnowledgeIndex, RagChunk, DOCUMENT_EXTENSIONS, INDEX_VERSION,
+};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;

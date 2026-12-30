@@ -1,9 +1,21 @@
 //! The model wired to a node: what it is, how to load it and how to ask it something.
 
-use super::*;
+use crate::engine::executor::graph_helpers::find_connected_model_node;
+use crate::engine::executor::helpers::judge_unavailable;
+use crate::engine::executor::node_config::node_reasoning_effort;
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{GraphNode, RunOutcomeKind, WorkflowGraph};
+use crate::hardware::RuntimeBackendKind;
 use crate::inference::cloud::{chat_stream_cloud, is_cloud_model, parse_cloud_model};
+use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::llama_cpp::RuntimeLease;
+use crate::inference::{resolve_load_config_with_profile, ChatMessage, ChatRequest};
 use crate::inference::{ChatResponse, ModelError, ModelLoadConfig, ModelTuningProfile};
+use crate::runtime::find_installed_binary;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 /// Context assumed for a cloud model whose node does not say one.
 const CLOUD_CONTEXT_SIZE: u32 = 128_000;

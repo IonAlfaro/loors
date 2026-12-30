@@ -1,6 +1,8 @@
 //! Plan mode: the to-do list, the plan waiting for approval and the phase a turn is in.
 
-use super::*;
+use super::types::{AgentTodoItem, AgentTurnState};
+use crate::text::truncate;
+use serde_json::{json, Value};
 
 // A plan is the user's tool, not the harness's: Plan mode writes one for the user to approve,
 // and an approved plan is carried out in the same free loop as any other request. The

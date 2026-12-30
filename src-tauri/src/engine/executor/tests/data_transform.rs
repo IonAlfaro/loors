@@ -1,8 +1,19 @@
 //! Routing, data transformation, compaction and the limits a run shares.
 
 use super::*;
+use crate::engine::executor::parsing::{
+    parse_dispatcher_routes, parse_dispatcher_verdict, transform_json, validate_json_output,
+};
 use crate::engine::types::GraphNodeData;
+use crate::engine::types::{GraphEdge, LastOutputs};
+use crate::inference::context_window::{
+    compact_agent_messages, compact_local_agent_messages, compaction_threshold,
+    local_compaction_threshold,
+};
+use crate::inference::ChatMessage;
 use serde_json::json;
+use serde_json::Value;
+use std::sync::Mutex;
 
 #[test]
 pub(super) fn dispatcher_verdict_matches_route_id_label_and_fallback() {

@@ -1,7 +1,15 @@
 //! The HTTP server: authentication, malformed requests, events and the audit log.
 
 use super::*;
+use crate::engine::WorkflowGraph;
+use crate::gateway::ParsedRequest;
+use crate::headless::audit::{append_audit_event_to, AuditRecord};
+use crate::headless::http::handle_http_connection;
+use crate::headless::http_routes::may_follow_events;
+use std::fs;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 #[tokio::test]
 pub(super) async fn headless_health_and_token_auth_work() {

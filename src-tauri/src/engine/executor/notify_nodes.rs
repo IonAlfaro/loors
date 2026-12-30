@@ -1,7 +1,14 @@
 //! The `notify` node: a message to the desktop, Telegram, Slack and other channels.
 
-use super::*;
+use super::helpers::email_port;
+use super::parsing::parse_email_list;
+use super::NodeStepOutcome;
+use crate::engine::types::{ExecutionContext, GraphNode, LogStreamKind, WorkflowGraph};
+use crate::outbound::{private_network_allowed, Outbound};
 use crate::request_error::request_error;
+use crate::secrets::expand_env_vars;
+use crate::text::truncate;
+use std::time::Duration;
 
 /// Base URL of the Slack Web API (overridable so tests can talk to a local stand-in).
 pub(crate) fn slack_api_base() -> String {

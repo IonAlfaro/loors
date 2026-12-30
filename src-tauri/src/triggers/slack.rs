@@ -1,8 +1,14 @@
 //! The Slack trigger, over Socket Mode.
 
-use super::*;
+use super::manager::{dispatch_keyed, Service};
+use super::payload::merge_trigger_template;
 use crate::engine::executor::slack_api_base;
 use crate::engine::types::NodeKind;
+use crate::engine::WorkflowGraph;
+use crate::request_error::request_error;
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 /// What a Socket Mode envelope asks of the workflow, when it is something we act on.
 #[derive(Debug, PartialEq, Eq)]

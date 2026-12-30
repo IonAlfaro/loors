@@ -1,6 +1,11 @@
 //! What a GGUF header says about a model: layers, experts, cache size and sizes on disk.
 
-use super::*;
+#[cfg(test)]
+use super::header::model_file_storage_bytes;
+use super::header::{
+    read_expert_descriptors, scalar_width, ExpertShape, GgufMetadata, Header, MAX_ARRAY_ITEMS,
+    MAX_FIELDS, MAX_HEADER,
+};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;

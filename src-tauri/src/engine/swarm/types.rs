@@ -1,6 +1,6 @@
 //! The members of a team, the board they write on and the files they claim.
 
-use super::*;
+use super::config::default_worker_tools;
 use crate::engine::executor::LlmBudgetExhausted;
 use crate::hardware::HardwareProfile;
 use crate::inference::ChatMessage;

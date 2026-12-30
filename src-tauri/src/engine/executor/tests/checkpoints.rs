@@ -1,8 +1,14 @@
 //! Checkpoints of a run, reading a judge's answer, and two full runs with real models.
 
 use super::*;
+use crate::engine::executor::run_log::{open_run_log_file, write_event_to_log};
+use crate::engine::types::GraphEdge;
 use crate::engine::types::GraphNodeData;
+use crate::inference::parse_inline_tool_calls;
+use crate::text::truncate;
 use serde_json::json;
+use std::path::Path;
+use std::sync::Mutex;
 
 #[tokio::test]
 pub(super) async fn a_completed_run_leaves_no_checkpoint_but_keeps_its_graph() {

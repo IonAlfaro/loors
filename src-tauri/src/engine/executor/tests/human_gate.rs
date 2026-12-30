@@ -2,7 +2,11 @@
 
 use super::*;
 use crate::engine::types::GraphNodeData;
+use crate::engine::types::{GraphEdge, HumanDecision, LastOutputs};
 use serde_json::json;
+use serde_json::Value;
+use std::sync::Mutex;
+use std::time::Duration;
 
 #[tokio::test(start_paused = true)]
 pub(super) async fn human_gate_resolves_routes_feedback_cancellation_and_expiry() {

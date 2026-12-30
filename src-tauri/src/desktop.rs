@@ -8,36 +8,6 @@ use self::notify::*;
 use self::recovery::*;
 use self::settings_cmds::*;
 use self::trigger_cmds::*;
-use crate::agent_chat::{
-    clear_workspace_memory_file as do_clear_workspace_memory_file, delete_session_in,
-    list_sessions_checked, load_session_in, recover_session_in,
-    run_agent_turn_with_retry as do_run_agent_turn, save_session_in, sessions_dir,
-    undo_tool_call_in_dir, AgentChatState, AgentSession, AgentSessionSummary, PermissionDecision,
-    QuestionDecision,
-};
-use crate::engine::{self, EngineManager, WorkflowGraph};
-use crate::hardware::{detect_hardware_profile, HardwareProfile, RuntimeBackendKind};
-use crate::inference;
-use crate::mcp::{self, SavedMcpServer};
-use crate::models::{
-    self, list_hf_gguf_files as do_list_hf_gguf_files,
-    run_managed_download as do_download_hf_model_cancellable,
-    search_hf_models as do_search_hf_models, HfGgufFile, HfModelRepo, ModelDownloadEvent,
-    ModelDownloadManager,
-};
-use crate::models::{LocalModelFile, MODEL_FILE_OPERATIONS};
-use crate::notifications;
-use crate::runtime::{
-    self, check_runtime_updates as do_check_runtime_updates,
-    get_runtime_status as runtime_status_snapshot, RuntimeInstallInfo, RuntimeStatusSnapshot,
-};
-use crate::tools;
-use crate::triggers::{self, TriggerManager, TriggerStatus};
-use crate::updater;
-use crate::workflow_library::SavedWorkflowEntry;
-use std::fs;
-use std::path::Path;
-use tauri::{AppHandle, Emitter, Manager, State};
 
 mod agent_cmds;
 mod architect_commands;

@@ -1,6 +1,6 @@
 //! How isolated commands must be, and which workspaces they may touch.
 
-use super::*;
+use serde_json::json;
 
 // Operator policy; unknown nonempty settings fail closed.
 pub(crate) fn isolated_tools_required() -> bool {

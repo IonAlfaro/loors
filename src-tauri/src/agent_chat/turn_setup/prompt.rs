@@ -1,6 +1,21 @@
 //! The system prompt: rules, project instructions, skills, repository map and pinned files.
 
-use super::*;
+use crate::agent_chat::command_tracking::TurnCommandVerification;
+use crate::agent_chat::permissions::{is_resume_command, AgentWorkMode};
+use crate::agent_chat::plan::saved_plan;
+use crate::agent_chat::types::{AgentChatMessage, AgentSession, AgentTurnState};
+use crate::agent_chat::{now_epoch_secs, tool_catalog};
+use crate::inference::llama_cpp::LlamaCppManager;
+use crate::inference::resolve_load_config_with_profile;
+use crate::knowledge::{build_knowledge_tree, build_or_update_index, KnowledgeIndex};
+use crate::skills::{discover_skills, load_workspace_skill};
+use crate::text::truncate;
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 /// The model's context size, whether it sees images, its settings and, for a local one, the
 /// running server.

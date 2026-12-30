@@ -1,6 +1,14 @@
 //! The `git_checkpoint` node: saves the state of a repository, or goes back to it.
 
-use super::*;
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::parsing::validate_json_output;
+use crate::engine::executor::workspace::{capture_git_diff, try_git};
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use std::collections::HashMap;
+use std::path::Path;
 
 pub(in crate::engine::executor) async fn run_git_checkpoint_node(
     node: &GraphNode,

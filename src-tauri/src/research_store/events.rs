@@ -1,6 +1,6 @@
 //! The research notebook on disk: an append-only log of findings, evidence and scores.
 
-use super::*;
+use super::digest::{claim_line, dead_end_line, fold, newest_first, render_digest};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::io::Write;

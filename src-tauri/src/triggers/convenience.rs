@@ -1,6 +1,18 @@
 //! Starting a trigger of each kind from the Studio, with its settings as arguments.
 
-use super::*;
+use super::config::parse_trigger_config;
+use super::cron;
+use super::http::SignatureScheme;
+use super::manager::{RunTarget, TriggerManager};
+use super::types::{
+    parse_csv_list, trigger_concurrency, validate_trigger_token, ConcurrencyPolicy,
+    ServiceOverrides, TriggerEventSink, TriggerServiceStatus, TriggerSpec, DESKTOP_CRON_ID,
+    DESKTOP_EMAIL_ID, DESKTOP_INTERVAL_ID, DESKTOP_SLACK_ID, DESKTOP_TELEGRAM_ID,
+    DESKTOP_WEBHOOK_ID,
+};
+use crate::engine::{EngineManager, WorkflowGraph};
+use crate::hardware::RuntimeBackendKind;
+use crate::secrets::expand_env_vars;
 
 impl TriggerManager {
     // --- Backward-compatible Desktop / RPC convenience methods ---

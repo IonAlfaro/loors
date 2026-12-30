@@ -1,6 +1,15 @@
 //! Encryption of saved conversations and the key it uses on each system.
 
-use super::*;
+use super::listing::session_backup_path;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::agent_chat::permissions;
+use crate::agent_chat::storage_crypto;
+use crate::agent_chat::types::AgentSession;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Instant;
 
 pub fn sessions_dir() -> PathBuf {
     crate::paths::loors_data_dir().join("agent_sessions")

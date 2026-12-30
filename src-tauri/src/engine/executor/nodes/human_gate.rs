@@ -1,11 +1,25 @@
 //! The `human_gate` node: stops the run until a person answers, in the app or by message.
 
-use super::*;
+use crate::engine::executor::helpers::gate_email_config;
+use crate::engine::executor::run_state::{EventEmitter, OpenGates};
+use crate::engine::executor::workspace::capture_git_diff;
+use crate::engine::executor::NodeStepOutcome;
 use crate::engine::gate_audit::{self, GateAuditEntry};
 use crate::engine::gate_channels::{self, EmailGateConfig, LinkPlan, TelegramGateConfig};
 use crate::engine::gate_form;
 use crate::engine::gate_sla::{self, GateSla, SlaStage};
+use crate::engine::types::{
+    EngineEvent, ExecutionContext, GraphNode, HumanDecision, LogStreamKind, NodeStatusKind,
+    RunOutcomeKind,
+};
 use crate::runstore::GateRow;
+use crate::secrets::expand_env_vars;
+use crate::text::truncate;
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::oneshot;
 
 /// How often a waiting gate looks at its clocks and at the stop button.
 const TICK: Duration = Duration::from_millis(250);

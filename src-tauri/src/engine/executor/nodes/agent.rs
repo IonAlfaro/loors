@@ -1,9 +1,34 @@
 //! The `agent` node: a model that works with tools until it has an answer.
 
 use super::model::ConnectedModel;
-use super::*;
+use crate::engine::executor::isolated_policy::{
+    isolated_agent_tool_allowed, isolated_workflow_workspace,
+};
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::run_state::{drain_live_instructions, reserve_llm_call, EventEmitter};
+use crate::engine::executor::{NodeCall, NodeStepOutcome};
+use crate::engine::types::{
+    EngineEvent, ExecutionContext, GraphNode, LogStreamKind, NodeStatusKind, RunOutcomeKind,
+    WorkflowGraph,
+};
+use crate::hardware::RuntimeBackendKind;
+use crate::inference::context_window::{
+    chat_tool_bytes, compact_agent_messages, compact_local_agent_messages, compaction_threshold,
+    deduplicate_file_reads, local_compaction_threshold,
+};
+use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::llama_cpp::RuntimeLease;
+use crate::inference::{
+    parse_inline_tool_calls, resolve_image_path, ChatMessage, ChatRequest, ToolCall,
+    ToolCallFunction,
+};
 use crate::inference::{ChatResponse, ModelError};
+use crate::text::truncate;
+use crate::tools::ToolResult;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 mod synthesis;
 mod token_sink;

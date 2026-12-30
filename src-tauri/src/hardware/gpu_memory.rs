@@ -1,6 +1,10 @@
 //! How much graphics memory is free and how much a process uses, by vendor.
 
-use super::*;
+#[cfg(target_os = "linux")]
+use super::profile::detect_linux_drm_gpus;
+#[cfg(any(target_os = "windows", windows))]
+use super::profile::CREATE_NO_WINDOW;
+use super::profile::{GpuInfo, CACHED_HARDWARE};
 use serde::Serialize;
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;

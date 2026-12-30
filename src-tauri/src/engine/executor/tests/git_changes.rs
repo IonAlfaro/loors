@@ -2,8 +2,10 @@
 
 use super::super::workspace::{capture_git_diff, run_git, worktree_changes};
 use super::*;
+use crate::engine::types::GraphEdge;
 use crate::engine::types::GraphNodeData;
 use serde_json::json;
+use std::sync::Mutex;
 
 /// A repository with one committed file, `kept.txt`.
 async fn repository() -> (tempfile::TempDir, String) {

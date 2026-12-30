@@ -1,6 +1,8 @@
 //! The `research_state` node: writes to, or reads from, the run's research notebook.
 
-use super::*;
+use super::NodeStepOutcome;
+use crate::engine::types::{ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind};
+use serde_json::Value;
 
 /// The `research_state` node: writes to, or reads from, the run's research store.
 pub(super) fn run_research_state_node(
@@ -52,9 +54,17 @@ pub(super) fn run_research_state_node(
 #[cfg(test)]
 mod research_node_tests {
     use super::*;
+    use crate::engine::executor::execute_graph;
     use crate::engine::types::GraphNodeData;
+    use crate::engine::types::{EngineEvent, GraphEdge, WorkflowGraph};
+    use crate::hardware::RuntimeBackendKind;
+    use crate::inference::llama_cpp::LlamaCppManager;
     use crate::research_store::{campaign_dir, Kind, Store};
+    use crate::tools::ToolStatus;
     use serde_json::json;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
         GraphNode {

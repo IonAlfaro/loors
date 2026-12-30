@@ -1,6 +1,14 @@
 //! Agent Mode: conversations, turns, background commands and permission answers.
 
-use super::*;
+use crate::agent_chat::{
+    clear_workspace_memory_file, delete_session_in, list_sessions_checked, load_session_in,
+    read_workspace_memory_files, recover_session_in, save_session_in, sessions_dir,
+    undo_tool_call_in_dir, AgentSession, PermissionDecision, QuestionDecision,
+};
+use crate::headless::rpc::get_str;
+use crate::headless::{live_turns, HeadlessState};
+use serde_json::{json, Value};
+use std::sync::Arc;
 
 pub(super) async fn dispatch(
     state: &Arc<HeadlessState>,

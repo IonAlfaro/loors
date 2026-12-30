@@ -14,71 +14,37 @@ use self::helpers::*;
 pub use self::manager::*;
 pub use self::run_state::*;
 use self::run_steps::*;
-use self::shell::*;
 pub use self::workspace::*;
 
 mod nodes;
 use self::nodes::*;
 
 use crate::engine::types::{
-    BranchSummary, CurrentItem, EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision,
-    LastOutputs, LogStreamKind, MainOutput, NodeKind, NodeStatusKind, RunCheckpoint,
-    RunOutcomeKind, WorkflowGraph,
+    EngineEvent, ExecutionContext, GraphNode, LogStreamKind, NodeKind, NodeStatusKind,
+    RunCheckpoint, RunOutcomeKind, WorkflowGraph,
 };
-use crate::engine::workflow_contract;
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::llama_cpp::LlamaCppManager;
-use crate::inference::{
-    parse_inline_tool_calls, resolve_image_path, resolve_load_config_with_profile, ChatMessage,
-    ChatRequest, ToolCall, ToolCallFunction,
-};
-use crate::knowledge::{build_knowledge_tree, build_or_update_index, KnowledgeIndex};
-use crate::mcp::{mcp_prefixed_tool_name, McpServerConfig, McpSession};
-use crate::runtime::find_installed_binary;
-use crate::skills::{load_skill_file, LoadedSkill};
-use crate::tools::{execute_tool_result_cancellable, tool_definitions, ToolResult, ToolStatus};
-use serde_json::Value;
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::process::Command;
-use tokio::sync::oneshot;
+use std::sync::Arc;
 
 const MAX_SAFETY_STEPS: u32 = 50_000;
 
 #[cfg(test)]
 use crate::inference::context_window::{chat_prompt_tokens, local_tool_preview};
-use crate::inference::context_window::{
-    chat_tool_bytes, compact_agent_messages, compact_local_agent_messages, compaction_threshold,
-    deduplicate_file_reads, local_compaction_threshold,
-};
-use crate::outbound::{private_network_allowed, Outbound};
-use crate::secrets::expand_env_vars;
-use crate::text::truncate;
 mod parsing;
 pub(crate) use self::parsing::parse_json_output;
-use self::parsing::{
-    parse_attachment_paths, parse_dispatcher_routes, parse_dispatcher_verdict, parse_email_list,
-    structured_verdict, transform_json, validate_json_output,
-};
 #[cfg(test)]
 use self::parsing::{parse_judge_json, parse_judge_verdict, sanitize_route_id};
 mod run_log;
-use self::run_log::{open_run_log_file, write_checkpoint, write_event_to_log};
-mod node_config;
-use self::node_config::{effective_workspace, mcp_config_from_node, node_reasoning_effort};
+use self::run_log::write_checkpoint;
 mod graph_helpers;
-use self::graph_helpers::{
-    find_connected_model_node, find_connected_nodes_by_handle, find_next_node,
-    validate_graph_connections,
-};
+mod node_config;
+use self::graph_helpers::{find_next_node, validate_graph_connections};
 pub(crate) use self::graph_helpers::{missing_required_settings, validate_workflow_graph};
 mod isolated_policy;
-use self::isolated_policy::{
-    isolated_agent_tool_allowed, isolated_workflow_node_policy, isolated_workflow_workspace,
-};
+use self::isolated_policy::isolated_workflow_node_policy;
 mod graph_run;
 use graph_run::{
     artifact_collection_plan, failure_preview, initial_context, new_run_budget,
@@ -591,67 +557,18 @@ async fn run_node_live(call: NodeCall<'_>, ctx: &mut ExecutionContext) -> NodeSt
 // In isolated mode, only audited node kinds may run. Agent and LLM Judge nodes
 // are admitted with strict workspace containment and audited tool filtering.
 #[cfg(test)]
-#[test]
-fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
-    for kind in [
-        "custom",
-        "http_request",
-        "database",
-        "email",
-        "git_checkpoint",
-        "human_gate",
-        "notify",
-        "parallel_fanout",
-        "subgraph",
-        "swarm",
-        "memory_file",
-        "mcp_server",
-        "skill",
-        "knowledge_rag",
-        "unknown",
-    ] {
-        assert!(
-            !NodeKind::from(kind).allowed_in_isolation(),
-            "should reject {kind}"
-        );
-    }
-    for kind in [
-        "shell",
-        "data_transform",
-        "local_model",
-        "agent",
-        "llm_judge",
-        "llm_dispatcher",
-    ] {
-        assert!(
-            NodeKind::from(kind).allowed_in_isolation(),
-            "should allow {kind}"
-        );
-    }
-    assert!(isolated_agent_tool_allowed("read_file"));
-    assert!(isolated_agent_tool_allowed("run_cmd"));
-    assert!(!isolated_agent_tool_allowed("docker_exec"));
-    assert!(!isolated_agent_tool_allowed("browser_action"));
-    assert!(!isolated_agent_tool_allowed("sql_query"));
-    assert!(!isolated_agent_tool_allowed("web_fetch"));
-    let project = tempfile::tempdir().unwrap();
-    let other = tempfile::tempdir().unwrap();
-    let root = project.path().canonicalize().unwrap();
-    let subdir = root.join("nested");
-    std::fs::create_dir(&subdir).unwrap();
-    assert!(isolated_workflow_workspace(&subdir, &root).is_ok());
-    assert!(isolated_workflow_workspace(&other.path().canonicalize().unwrap(), &root).is_err());
-}
-
-#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod stagnation_node_tests {
     use super::*;
+    use crate::engine::types::GraphEdge;
     use crate::engine::types::GraphNodeData;
     use crate::research_store::{campaign_dir, Kind, Store};
     use serde_json::json;
+    use serde_json::Value;
+    use std::path::Path;
+    use std::sync::Mutex;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
         GraphNode {

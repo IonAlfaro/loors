@@ -2,77 +2,62 @@
 //!
 //! `run_agent_turn_with_retry` is the way in. See "The agent turn" in `docs/architecture.md`.
 
-pub(crate) mod context;
-mod loop_inference;
-mod loop_steps;
-mod no_tools;
-#[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
-mod storage_crypto;
-mod tool_call;
-mod tool_round;
-use self::tool_call::*;
-mod tool_catalog;
-mod tool_handlers;
-mod turn_loop;
-mod turn_setup;
-use self::tool_handlers::*;
-use self::turn_loop::*;
-use self::turn_setup::*;
-
 mod checkpoints;
 mod command_tracking;
+pub(crate) mod context;
 mod history;
 #[cfg(any(target_os = "linux", windows))]
 mod isolated;
+mod loop_inference;
+mod loop_steps;
+mod no_tools;
 mod permissions;
 mod plan;
 mod session_storage;
+#[cfg(any(test, windows, target_os = "macos", target_os = "linux"))]
+mod storage_crypto;
 mod subagent;
+mod tool_call;
+mod tool_catalog;
+mod tool_dispatch;
+mod tool_handlers;
+mod tool_round;
 mod tool_safety;
+mod turn_loop;
+mod turn_setup;
 mod types;
 mod workspace_memory;
+
+#[cfg(test)]
+mod command_evidence_tests;
+#[cfg(test)]
+mod e2e_new_tools_tests;
+#[cfg(test)]
+mod session_storage_security_tests;
+#[cfg(test)]
+mod tests;
+
 pub use self::checkpoints::*;
 use self::command_tracking::*;
-use self::history::*;
-#[cfg(any(target_os = "linux", windows))]
-use self::isolated::*;
 pub use self::permissions::*;
 use self::plan::*;
 pub use self::session_storage::*;
-use self::subagent::*;
-use self::tool_safety::*;
+use self::turn_loop::*;
+use self::turn_setup::*;
 pub use self::types::*;
 pub use self::workspace_memory::*;
-
-use crate::inference::context_window::{
-    chat_prompt_tokens, chat_tool_bytes, compact_local_agent_messages, compaction_threshold,
-    deduplicate_file_reads, local_compaction_threshold, local_tool_preview,
-};
+use crate::inference::context_window::{compaction_threshold, local_compaction_threshold};
 use crate::inference::llama_cpp::LlamaCppManager;
-use crate::inference::{
-    parse_inline_tool_calls, resolve_load_config_with_profile, ChatMessage, ChatRequest,
-};
-use crate::knowledge::{build_knowledge_tree, build_or_update_index, search_bm25, KnowledgeIndex};
-use crate::mcp::{load_saved_mcp_servers, mcp_prefixed_tool_name, McpSession};
-use crate::skills::{discover_skills, load_workspace_skill};
+use crate::inference::ChatMessage;
+use crate::knowledge::KnowledgeIndex;
+use crate::mcp::McpSession;
 use crate::text::truncate;
-use crate::tools::{
-    cancel_scheduled_task, capture_file_state, compute_compact_diff,
-    execute_tool_result_cancellable, get_bg_task_status, kill_bg_task, list_scheduled_tasks,
-    schedule_task, start_bg_task, tool_definitions, ToolResult,
-};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::oneshot;
-
-#[cfg(test)]
-mod session_storage_security_tests;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A temp directory that also removes the native revision anchors its sessions created.
 #[cfg(test)]
@@ -82,7 +67,7 @@ impl TestRoot {
     fn new() -> Self {
         Self(tempfile::tempdir().unwrap())
     }
-    fn path(&self) -> &Path {
+    fn path(&self) -> &std::path::Path {
         self.0.path()
     }
 }
@@ -603,105 +588,5 @@ async fn prepare_tools(input: ToolSetupInput<'_>) -> ToolSetup {
         tool_defs,
         mcp_sessions,
         mcp_tool_routes,
-    }
-}
-
-#[cfg(test)]
-mod command_evidence_tests;
-mod tool_dispatch;
-use tool_dispatch::{dispatch_agent_tool, run_single_tool, McpTools, RequestedTool, ToolContext};
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod e2e_new_tools_tests;
-
-#[cfg(test)]
-mod explicit_approval_security_tests {
-    use super::*;
-    #[test]
-    fn critical_tools_cannot_be_automatically_approved() {
-        for name in [
-            "run_cmd",
-            "docker_exec",
-            "sql_query",
-            "delete_file",
-            "mcp__example",
-            "browser_action",
-            "schedule_task",
-        ] {
-            assert!(requires_explicit_approval(name));
-        }
-        assert!(!requires_explicit_approval("read_file"));
-    }
-}
-
-#[cfg(test)]
-mod tool_result_bounds_tests {
-    use super::{tool_result_for_model, tool_result_limit};
-
-    #[test]
-    fn keeps_short_results_and_both_ends_of_long_ones() {
-        assert_eq!(tool_result_for_model("ok", 100), "ok");
-        let output = format!("HEAD{}FAIL parser test", "x".repeat(10_000));
-        let bounded = tool_result_for_model(&output, 1_000);
-        assert!(bounded.starts_with("HEAD"));
-        assert!(
-            bounded.ends_with("FAIL parser test"),
-            "test failures at the end must survive"
-        );
-        assert!(bounded.contains("characters omitted"));
-        assert!(bounded.chars().count() < 1_100);
-        // Multibyte text is cut on character boundaries.
-        let accented = "á".repeat(5_000);
-        assert!(tool_result_for_model(&accented, 100).starts_with('á'));
-    }
-
-    #[test]
-    fn limit_scales_with_context() {
-        assert_eq!(tool_result_limit(0), 16_000);
-        assert_eq!(tool_result_limit(8_192), 6_000);
-        assert_eq!(tool_result_limit(72_270), 18_067);
-        assert_eq!(tool_result_limit(128_000), 32_000);
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn auto_review_decides_terminal_commands_but_never_destructive_or_external_tools() {
-    assert!(auto_review_may_decide("run_cmd") && auto_review_may_decide("run_bg_cmd"));
-    for name in [
-        "delete_file",
-        "sql_query",
-        "docker_exec",
-        "browser_action",
-        "mcp__x__y",
-        "run_isolated_cmd",
-        "schedule_task",
-        "kill_bg_task",
-    ] {
-        assert!(!auto_review_may_decide(name), "{name}");
-        assert!(requires_explicit_approval(name));
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn always_allow_covers_terminal_commands_but_not_destructive_or_external_tools() {
-    for name in ["run_cmd", "run_bg_cmd", "read_file", "write_file"] {
-        assert!(session_allowable(name), "{name}");
-    }
-    for name in [
-        "delete_file",
-        "sql_query",
-        "docker_exec",
-        "browser_action",
-        "mcp__x__y",
-        "run_isolated_cmd",
-        "schedule_task",
-        "kill_bg_task",
-    ] {
-        assert!(!session_allowable(name), "{name}");
     }
 }

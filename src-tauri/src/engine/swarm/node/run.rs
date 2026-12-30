@@ -3,7 +3,7 @@
 use super::super::{
     run_single_swarm_agent_turn, SwarmError, SwarmRunResult, SwarmWorkerSpec, TurnSpec,
 };
-use super::*;
+use super::workers::{format_board_lines, spawn_worker_job, SwarmRun, WorkerJob, WorkerOutcome};
 use crate::engine::types::{EngineEvent, LogStreamKind};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;

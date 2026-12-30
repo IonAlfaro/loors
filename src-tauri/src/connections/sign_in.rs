@@ -1,11 +1,16 @@
 //! Sign-in in the person's browser: the OAuth authorization-code grant with PKCE, answered on a
 //! loopback address that exists only while the sign-in is waiting.
 
-use super::*;
+use super::{
+    access_token, apply_token, base_form, find, invalidate, remember_account, slot, token_request,
+};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use reqwest::Url;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -187,6 +192,7 @@ pub async fn test(id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connections::{save_connection, Connection};
 
     /// A token endpoint that answers one exchange and returns the form it was sent.
     async fn token_server() -> (String, tokio::task::JoinHandle<String>) {

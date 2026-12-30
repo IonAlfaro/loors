@@ -1,6 +1,8 @@
 //! Commands of the window for settings: MCP servers, updates, isolation and web access.
 
-use super::*;
+use crate::mcp::SavedMcpServer;
+use crate::{inference, mcp, tools, updater};
+use tauri::{AppHandle, Emitter};
 
 #[tauri::command]
 pub(super) fn get_app_version() -> String {

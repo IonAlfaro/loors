@@ -1,6 +1,11 @@
 //! Building messages and reading them back: headers, encodings and attachments.
 
-use super::*;
+use super::transport::{
+    extract_bare_email, is_loopback_host, read_smtp_response, sanitize_attachment_filename,
+    save_attachment_bytes, validate_no_crlf, write_smtp_line, xoauth2_initial_response, BoxStream,
+    InboundEmail, OutboundEmail, SmtpConfig, EMAIL_IO_TIMEOUT, MAX_ATTACHMENT_BYTES,
+    MAX_TOTAL_ATTACHMENTS_BYTES,
+};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use sha2::{Digest, Sha256};

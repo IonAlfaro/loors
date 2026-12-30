@@ -1,6 +1,16 @@
 //! Load options chosen for a machine and a model, and the generation watchdog.
 
 use super::*;
+use crate::inference::llama_cpp::local_api::build_local_client;
+use crate::inference::llama_cpp::streaming::{
+    append_sse_piece, count_generated_bytes, finalize_tool_calls, GenerationWatchdog,
+    IdleRuntimeWatchdog, ToolCallParts, GENERATION_IDLE_TIMEOUT, MAX_GENERATED_BYTES,
+    MAX_SSE_LINE_BYTES,
+};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 #[test]
 pub(super) fn memory_retry_only_reduces_default_microbatch_in_auto_gpu_mode() {

@@ -1,6 +1,16 @@
 //! HTTP requests to the server: headers, origin checks, authentication and routing.
 
-use super::*;
+use super::audit::{append_audit_event, AuditRecord};
+use super::auth::{authenticate_request, AuthenticatedClient};
+use super::http_routes::{serve_approval, serve_health, serve_static, serve_webhook, ApiCall};
+use super::rpc::artifact_path;
+use super::HeadlessState;
+use crate::gateway::{ConnInfo, ParsedRequest, Reply, ReplyBody};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tokio::net::TcpStream;
 
 #[derive(Clone, Copy)]
 pub(super) struct ResponseOptions {

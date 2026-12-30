@@ -1,6 +1,11 @@
 //! A second look by the model at a command before it runs without asking.
 
-use super::*;
+use crate::inference::llama_cpp::LlamaCppManager;
+use crate::inference::{ChatMessage, ChatRequest};
+use crate::text::truncate;
+use serde_json::Value;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub(super) fn parse_safety_verdict(raw: &str) -> (bool, String) {
     let trimmed = raw.trim();

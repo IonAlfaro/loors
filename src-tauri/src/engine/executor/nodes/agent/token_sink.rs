@@ -1,6 +1,7 @@
 //! Groups streamed tokens into log lines, so the UI is not flooded.
 
-use super::*;
+use crate::engine::executor::run_state::EventEmitter;
+use crate::engine::types::{EngineEvent, LogStreamKind, NodeStatusKind};
 
 fn forward_lines(
     buf: &mut String,

@@ -9,5 +9,4 @@ mod read;
 mod tests;
 pub use self::compare_html::*;
 pub(crate) use self::markdown::{is_date_code, unescape_text};
-pub use self::pdf_ocr::*;
 pub use self::read::*;

@@ -1,6 +1,11 @@
 //! The Python packages a step asks for, installed once in a folder of the project.
 
-use super::*;
+use super::{interpreter_for, workspace_root, Launch};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::process::Command;
 
 /// A package requirement is a name with optional extras and version bounds. Anything that could
 /// be an option, a URL, a path or a VCS reference is refused.

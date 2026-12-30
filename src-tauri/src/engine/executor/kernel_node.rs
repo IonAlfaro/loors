@@ -1,6 +1,15 @@
 //! The `kernel` node: Python that keeps its variables between steps.
 
-use super::*;
+use super::node_config::effective_workspace;
+use super::NodeStepOutcome;
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use crate::text::truncate;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Where a Kernel node's Python runs, once its settings are read.
 #[derive(Debug, PartialEq, Eq)]
@@ -197,8 +206,14 @@ pub(super) async fn run_kernel_node(
 #[cfg(test)]
 mod kernel_node_tests {
     use super::*;
+    use crate::engine::executor::execute_graph;
     use crate::engine::types::GraphNodeData;
+    use crate::engine::types::{EngineEvent, GraphEdge};
+    use crate::hardware::RuntimeBackendKind;
+    use crate::inference::llama_cpp::LlamaCppManager;
     use serde_json::json;
+    use serde_json::Value;
+    use std::sync::Mutex;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
         GraphNode {

@@ -4,10 +4,13 @@
 //! A failure says whether waiting could help (`transient`: not drawn yet, covered, disabled for now)
 //! or not (`permanent`: ambiguous, stale, gone), and always what to do next.
 
+use super::conn::Cdp;
 use super::frames::Frames;
 use super::refs::{FrameKey, TabRefs};
 use super::snapshot::{candidates, interactive_role, Candidate};
-use super::*;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub(super) struct ResolveError {
     pub(super) message: String,

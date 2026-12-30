@@ -1,6 +1,12 @@
 //! Memory readings, the shared context and streamed answers.
 
 use super::*;
+use crate::inference::llama_cpp::streaming::{take_sse_piece, MAX_SSE_LINE_BYTES};
+use serde_json::{json, Value};
+use std::process::Stdio;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::process::Command;
 
 #[test]
 pub(super) fn observed_memory_peaks_are_independent_and_preserve_known_values() {

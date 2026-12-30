@@ -1,6 +1,10 @@
 //! The writer thread, schema migrations and pruning of old runs.
 
-use super::*;
+use super::queries::{db_err, settle_trigger_event};
+use super::schema::{
+    now_ms, Msg, PendingCheckpoint, StoredEvent, BATCH_MAX, DROPPED_EVENTS, MAX_EVENTS_PER_RUN,
+    MAX_FIELD_CHARS, SCHEMA_VERSION,
+};
 use crate::engine::types::EngineEvent;
 use crate::ignored::LogFailure;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};

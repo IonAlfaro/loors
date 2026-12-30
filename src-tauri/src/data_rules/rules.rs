@@ -1,6 +1,6 @@
 //! The rules a value can be checked against, as written in a workflow.
 
-use super::*;
+use super::validators::{valid_ein, valid_ssn};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]

@@ -1,6 +1,9 @@
 //! The checks behind the rules: identity numbers, bank codes, dates, cards.
 
-use super::*;
+use super::rules::{
+    check_pack, digits_only, load_pack, lookup, parse_number, text_of, valid_cif, valid_iban,
+    valid_nie, valid_nif, valid_tax_id, Failure,
+};
 use serde_json::Value;
 
 /// US Social Security Number: `123-45-6789` or nine digits; no 000, 666 or 9xx area, no 00 group, no 0000 serial.

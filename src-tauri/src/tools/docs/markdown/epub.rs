@@ -1,6 +1,8 @@
 //! EPUB to Markdown: metadata plus chapters in spine order.
 
-use super::*;
+use super::{open_archive, read_entry, read_xml, resolve_part};
+use std::collections::HashMap;
+use std::path::Path;
 
 /// Reads metadata and chapters in spine (reading) order. Errors if the package is unusable so
 /// callers can fall back to a filename-ordered scan.

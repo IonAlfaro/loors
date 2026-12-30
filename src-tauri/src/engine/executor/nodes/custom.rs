@@ -1,9 +1,22 @@
 //! The `custom` node: a user-defined command, web request or prompt.
 
 use super::model::ConnectedModel;
-use super::*;
 use crate::engine::command_template::Dialect;
+use crate::engine::executor::helpers::{node_field, render_authored, render_with_node_fields};
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::run_state::reserve_llm_call;
+use crate::engine::executor::shell::{run_shell_command, ShellRunError};
+use crate::engine::executor::{integrations, NodeCall, NodeStepOutcome};
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use crate::inference::ChatMessage;
 use crate::inference::ModelError;
+use crate::text::truncate;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub(in crate::engine::executor) async fn run_custom_node(
     call: NodeCall<'_>,
@@ -313,6 +326,7 @@ fn with_node_fields(template: &str, node: &GraphNode, ctx: &ExecutionContext) ->
 #[cfg(test)]
 mod field_tests {
     use super::*;
+    use crate::engine::types::LastOutputs;
 
     #[test]
     fn a_setting_is_the_authors_text_and_a_run_value_in_it_stays_a_value() {
@@ -344,6 +358,9 @@ mod field_tests {
 #[cfg(test)]
 mod http_tests {
     use super::*;
+    use crate::engine::executor::run_state::{EventEmitter, OpenGates};
+    use crate::hardware::RuntimeBackendKind;
+    use crate::inference::llama_cpp::LlamaCppManager;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Answers every request with `answer` and returns the address.

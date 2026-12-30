@@ -1,6 +1,18 @@
 //! Local models and the runtime that serves them: hardware, installation, downloads, tuning.
 
-use super::*;
+use crate::engine::types::EngineEvent;
+use crate::hardware::detect_hardware_profile;
+use crate::headless::rpc::{get_opt_str, get_str, parse_backend};
+use crate::headless::HeadlessState;
+use crate::inference;
+use crate::models::{list_hf_gguf_files, run_managed_download, search_hf_models};
+use crate::runtime::{
+    check_runtime_updates, get_runtime_status, install_runtime, remove_runtime,
+    save_custom_runtime_path,
+};
+use serde_json::{json, Value};
+use std::fs;
+use std::sync::Arc;
 
 pub(super) async fn dispatch(
     state: &Arc<HeadlessState>,

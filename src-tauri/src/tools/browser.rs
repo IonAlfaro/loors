@@ -2,18 +2,13 @@
 
 use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
 mod capture;
@@ -29,17 +24,12 @@ mod resolve;
 mod snapshot;
 mod tabs;
 mod watcher;
-use self::capture::*;
 use self::cdp::*;
-use self::conn::*;
 pub use self::events::*;
 use self::launch::*;
 pub(in crate::tools) use self::portable::*;
-use self::refs::TabRefs;
 use self::resolve::*;
-use self::snapshot::*;
 use self::tabs::*;
-use self::watcher::*;
 
 mod interact;
 pub use interact::browser_interact;

@@ -1,6 +1,15 @@
 //! Making sure the server runs the model we asked for, and counting prompt tokens.
 
-use super::*;
+#[cfg(test)]
+use super::local_api::{
+    authenticate_local, build_local_client, local_api_key_file, runtime_random_token,
+};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
 
 // Tokenizer endpoints are auxiliary, not a reason to accept unbounded
 // response bodies. An unavailable estimate falls back to an exclusive lease.

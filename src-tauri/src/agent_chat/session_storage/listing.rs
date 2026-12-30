@@ -1,6 +1,21 @@
 //! Listing, loading, saving and recovering conversations, with one backup of each.
 
-use super::*;
+use super::encryption::{
+    encode_session_storage, ensure_session_directory, observe_session_revision,
+    open_session_storage_file, read_session_primary_checked, read_session_storage_with_key,
+    session_file_path, validate_session_directory, SessionReadKey, MAX_SESSION_BYTES,
+};
+use crate::agent_chat::now_epoch_secs;
+#[cfg(any(
+    all(windows, not(test)),
+    any(windows, target_os = "macos", target_os = "linux")
+))]
+use crate::agent_chat::storage_crypto;
+use crate::agent_chat::types::{AgentSession, AgentSessionSummary, PermissionMode};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 pub fn list_sessions_in(dir: &Path) -> Vec<AgentSessionSummary> {

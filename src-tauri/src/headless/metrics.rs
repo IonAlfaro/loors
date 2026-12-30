@@ -1,6 +1,7 @@
 //! The counters `/metrics` shows, in Prometheus format.
 
-use super::*;
+use crate::inference;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct RuntimeMetrics {
     pub(super) started_at: std::time::Instant,

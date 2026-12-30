@@ -1,6 +1,18 @@
 //! The state of one agent turn, shared by the steps of its loop.
 
-use super::*;
+use super::command_tracking::{RejectedCommands, TurnCommandVerification};
+use super::permissions::AgentWorkMode;
+use super::plan::ExecutionState;
+use super::tool_catalog;
+use super::types::{AgentChatEvent, AgentChatState, AgentToolCallRecord, AgentTurnState};
+use crate::inference::llama_cpp::LlamaCppManager;
+use crate::inference::ChatMessage;
+use crate::knowledge::KnowledgeIndex;
+use crate::mcp::McpSession;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub(super) struct TurnLoop<'a, F>
 where

@@ -1,7 +1,8 @@
 //! Which tools each work mode offers and which ones have to ask first.
 
-use super::*;
+use super::types::{AgentSession, PermissionMode};
 use crate::tool_rules::{self, Approval, Effect};
+use serde_json::Value;
 
 /// The shared tools a session offers; the chat adds its own ones to them.
 pub fn enabled_tools_for_mode(mode: &PermissionMode) -> Vec<String> {
@@ -257,6 +258,7 @@ fn mentions_host(text: &str, host: &str) -> bool {
 #[cfg(test)]
 mod site_tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_site_is_named_by_its_host_without_www() {
@@ -289,5 +291,63 @@ mod site_tests {
         assert!(!mentions_host("mydocs.rs", "docs.rs"));
         assert!(!mentions_host("docs.rsx", "docs.rs"));
         assert!(!mentions_host("evil.docs.rs", "docs.rs"));
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+
+    #[test]
+    fn critical_tools_cannot_be_automatically_approved() {
+        for name in [
+            "run_cmd",
+            "docker_exec",
+            "sql_query",
+            "delete_file",
+            "mcp__example",
+            "browser_action",
+            "schedule_task",
+        ] {
+            assert!(requires_explicit_approval(name));
+        }
+        assert!(!requires_explicit_approval("read_file"));
+    }
+
+    #[test]
+    fn auto_review_decides_terminal_commands_but_never_destructive_or_external_tools() {
+        assert!(auto_review_may_decide("run_cmd") && auto_review_may_decide("run_bg_cmd"));
+        for name in [
+            "delete_file",
+            "sql_query",
+            "docker_exec",
+            "browser_action",
+            "mcp__x__y",
+            "run_isolated_cmd",
+            "schedule_task",
+            "kill_bg_task",
+        ] {
+            assert!(!auto_review_may_decide(name), "{name}");
+            assert!(requires_explicit_approval(name));
+        }
+    }
+
+    #[test]
+    fn always_allow_covers_terminal_commands_but_not_destructive_or_external_tools() {
+        for name in ["run_cmd", "run_bg_cmd", "read_file", "write_file"] {
+            assert!(session_allowable(name), "{name}");
+        }
+        for name in [
+            "delete_file",
+            "sql_query",
+            "docker_exec",
+            "browser_action",
+            "mcp__x__y",
+            "run_isolated_cmd",
+            "schedule_task",
+            "kill_bg_task",
+        ] {
+            assert!(!session_allowable(name), "{name}");
+        }
     }
 }

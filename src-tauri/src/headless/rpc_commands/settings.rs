@@ -1,6 +1,10 @@
 //! Settings of the application itself: shell isolation and updates.
 
-use super::*;
+use crate::headless::rpc::{get_opt_str, get_str};
+use crate::headless::HeadlessState;
+use crate::updater;
+use serde_json::{json, Value};
+use std::sync::Arc;
 
 pub(super) async fn dispatch(
     _state: &Arc<HeadlessState>,

@@ -1,6 +1,6 @@
 //! What a turn needs before its first model call: system prompt, tools and history.
 
-use super::*;
+use crate::tools::tool_definitions;
 
 mod history;
 mod prompt;

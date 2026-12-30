@@ -1,7 +1,17 @@
 //! The OpenAI chat API and the many services compatible with it.
 
-use super::*;
+use super::retry::retry_after;
+use super::stream::{
+    charge_cloud_output, cloud_wait, provider_client, read_sse, record_stream_usage,
+    validate_completed_tool_calls, MAX_CLOUD_TOOL_CALLS,
+};
 use crate::inference::ModelError;
+use crate::inference::{ChatMessage, ChatRequest, ChatResponse, ToolCall, ToolCallFunction};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
 
 pub(super) fn openai_chat_url(base_url: &str) -> String {
     if base_url.ends_with("/chat/completions") {

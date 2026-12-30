@@ -1,6 +1,11 @@
 //! End-to-end test of the to-do list, artifacts, questions, background tasks and scheduler tools.
 
+use super::tool_dispatch::{dispatch_agent_tool, McpTools, RequestedTool, ToolContext};
 use super::*;
+use serde_json::json;
+use std::fs;
+use std::sync::Mutex;
+use std::time::Duration;
 
 #[tokio::test]
 async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {

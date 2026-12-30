@@ -1,6 +1,14 @@
 //! Runs the checks of a verifier node and turns them into a verdict.
 
-use super::*;
+use super::baselines::{failed, Findings, VerifierCheck};
+use crate::engine::executor::graph_helpers::find_next_node;
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{ExecutionContext, GraphNode, LogStreamKind, WorkflowGraph};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub(super) fn store_fields(value: Value) -> serde_json::Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
@@ -83,8 +91,18 @@ pub(in super::super) async fn run_verifier_node(
 #[cfg(test)]
 mod verifier_node_tests {
     use super::*;
+    use crate::engine::executor::execute_graph;
+    use crate::engine::executor::verifier_node::baselines::{
+        baseline_hashes, remembered_baselines, remembered_key,
+    };
     use crate::engine::types::GraphNodeData;
+    use crate::engine::types::RunOutcomeKind;
+    use crate::engine::types::{EngineEvent, GraphEdge};
+    use crate::hardware::RuntimeBackendKind;
+    use crate::inference::llama_cpp::LlamaCppManager;
     use serde_json::json;
+    use std::path::Path;
+    use std::sync::Mutex;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
         GraphNode {

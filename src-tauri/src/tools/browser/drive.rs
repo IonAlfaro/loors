@@ -1,6 +1,18 @@
 //! Agent-driven side of the browser: one exclusive CDP connection per `browser_action` call.
 
-use super::*;
+use super::capture::{capture_and_emit, emit_live_jpeg, Pointer};
+use super::cdp::{validate_cdp_endpoint, PersistentBrowser};
+use super::conn::Cdp;
+use super::events::{emit_browser_frame, BrowserFrameEvent};
+use super::resolve::{parse_selector, PageCtx, Selector};
+use super::snapshot::{take_snapshot, Scope, Snapshot};
+use super::tabs::{adopt_pending_popups, adopt_popups, agent_tabs, tab_summary};
+use super::watcher::{DialogInfo, WatchView, Watcher, DIALOG_OPEN};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+use tokio_tungstenite::connect_async;
 
 mod form;
 mod keyboard;

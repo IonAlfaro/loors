@@ -1,6 +1,25 @@
 //! Chat requests to the local server.
 
-use super::*;
+use super::local_api::{authenticate_local, local_client};
+use super::metrics::{mtp_timing_sample, speculative_sample, valid_timing, SpeculativeSample};
+use super::model_identity::{prompt_count_key, prompt_template_inputs};
+use super::probe::{check_load_cancel, wait_or_cancel, wait_until_cancelled};
+use super::request_options::{
+    apply_reasoning_options, bounded_tokenizer_json, rejects_reasoning_effort,
+    reserve_shared_context,
+};
+use super::streaming::{
+    bounded_http_error, count_generated_bytes, finalize_tool_calls, take_sse_piece,
+    GenerationWatchdog, ToolCallParts, MAX_TOOL_CALLS,
+};
+use super::LlamaCppManager;
+use crate::inference::{ChatRequest, ChatResponse, ModelError, PromptProgress};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
 
 impl LlamaCppManager {
     pub(super) async fn shared_prompt_tokens(&self, port: u16, body: &Value) -> Option<u32> {

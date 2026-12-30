@@ -1,6 +1,7 @@
 //! Provider keys in the system's credential store, tied to the address they are for.
 
-use super::*;
+use super::providers::CloudProviderConfig;
+use super::stream::{resolve_api_key, validate_provider_url};
 
 // Bind credentials to a specific provider and endpoint. Reusing a keyring
 // reference after a URL change must never send the stored key to the new host.

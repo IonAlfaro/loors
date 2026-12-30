@@ -1,6 +1,14 @@
 //! What protected files looked like at the start, to notice and undo tampering.
 
-use super::*;
+use super::run::store_fields;
+use crate::engine::executor::shell::{run_shell_command, sandboxed_command, ShellRunError};
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind};
+use crate::outbound::private_network_allowed;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Puts back every protected file that differs from its recorded baseline. Called by the
 /// parallel node after all of its attempts have been checked.

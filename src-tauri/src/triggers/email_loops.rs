@@ -1,6 +1,17 @@
 //! E-mail triggers: messages posted to us, polled from an API or read from a mailbox.
 
-use super::*;
+use super::http::{verify_bearer_hmac, Endpoint, EndpointFuture, TriggerHttpRequest};
+use super::manager::{dispatch_keyed, DispatchResult, Service};
+use super::payload::{
+    forget_seen_email, inject_email, parse_email_json, record_seen_email,
+    resolve_trigger_workspace, save_json_email_attachments, sender_allowed, ParsedEmail,
+};
+use super::types::{load_checkpoint, save_checkpoint};
+use crate::request_error::request_error;
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Answers `POST /email`: a service that receives mail hands each message over as JSON.
 pub(super) fn email_webhook_endpoint(

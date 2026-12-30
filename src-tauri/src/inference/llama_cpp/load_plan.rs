@@ -1,6 +1,6 @@
 //! How to load a model on this machine, and what to try next if it does not fit.
 
-use super::*;
+use crate::inference::ModelLoadConfig;
 
 #[derive(Clone, Default)]
 pub(super) struct RuntimeCapabilities {
