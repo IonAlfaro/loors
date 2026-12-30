@@ -16,7 +16,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
     match mode.as_str() {
         "delivery_branch" => {
             let plan =
-                validate_json_output(&ctx.last_agent_output, "object", &[]).and_then(|json| {
+                validate_json_output(&ctx.last.agent_output, "object", &[]).and_then(|json| {
                     serde_json::from_str::<crate::engine::delivery::DeliveryPlan>(&json)
                         .map_err(|err| format!("Missing data to create the branch: {err}"))
                 });
@@ -75,7 +75,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
                 log(iter, LogStreamKind::Stderr, msg.clone());
                 return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
             }
-            ctx.last_git_diff = capture_git_diff(&node_ws).await;
+            ctx.last.git_diff = capture_git_diff(&node_ws).await;
         }
         "snapshot" => {
             let hash = match try_git(&node_ws, &["stash", "create"]).await {
@@ -88,7 +88,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
                 }
             };
             let diff = capture_git_diff(&node_ws).await;
-            ctx.last_git_diff = diff;
+            ctx.last.git_diff = diff;
             let label = if hash.trim().is_empty() {
                 "clean working tree (no changes)".to_string()
             } else {
@@ -103,7 +103,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
         _ => {
             let diff = capture_git_diff(&node_ws).await;
             let lines = diff.lines().count();
-            ctx.last_git_diff = diff;
+            ctx.last.git_diff = diff;
             log(
                 iter,
                 LogStreamKind::System,

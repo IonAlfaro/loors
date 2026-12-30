@@ -30,12 +30,12 @@ pub(in crate::engine::executor) async fn run_llm_judge_node(
     let iter = ctx.iteration;
     let mut eval_input = ctx.render_template(&input_tpl);
     if !input_tpl.contains("{{agent_output}}")
-        && !ctx.last_agent_output.trim().is_empty()
+        && !ctx.last.agent_output.trim().is_empty()
         && eval_input.trim().len() < 80
     {
         eval_input.push_str(&format!(
             "\n\nAutomatic evidence from the agent:\n{}",
-            truncate(&ctx.last_agent_output, 2500)
+            truncate(&ctx.last.agent_output, 2500)
         ));
     }
     if !input_tpl.contains("{{loop_ledger}}") && !ctx.loop_ledger.is_empty() {
@@ -87,7 +87,7 @@ pub(in crate::engine::executor) async fn run_llm_judge_node(
         Err(err) => return no_decision(&err, "LLM Judge"),
     };
 
-    ctx.last_judge_reason = reason.clone();
+    ctx.last.judge_reason = reason.clone();
     log(
         iter,
         LogStreamKind::Agent,

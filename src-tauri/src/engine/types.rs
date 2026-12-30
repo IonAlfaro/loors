@@ -2,6 +2,8 @@
 
 mod context;
 mod graph;
+mod last_outputs;
 mod node_kind;
 pub use self::graph::*;
+pub use self::last_outputs::*;
 pub use self::node_kind::{MainOutput, NodeKind};

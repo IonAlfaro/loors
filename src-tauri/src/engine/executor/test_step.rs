@@ -38,18 +38,18 @@ fn seeded(graph: &WorkflowGraph, outputs: &HashMap<String, String>) -> LastRunSn
         seed.node_outputs
             .insert(node.data.title.clone(), value.clone());
         let slot = match node.data.kind.main_output() {
-            MainOutput::Agent => &mut seed.last_agent_output,
-            MainOutput::Stdout => &mut seed.last_stdout,
-            MainOutput::JudgeReason => &mut seed.last_judge_reason,
-            MainOutput::Email => &mut seed.last_email_output,
-            MainOutput::Memory => &mut seed.last_memory,
-            MainOutput::Knowledge => &mut seed.last_rag_context,
-            MainOutput::HttpResponse => &mut seed.last_http_response,
-            MainOutput::DatabaseResult => &mut seed.last_db_result,
+            MainOutput::Agent => &mut seed.last.agent_output,
+            MainOutput::Stdout => &mut seed.last.stdout,
+            MainOutput::JudgeReason => &mut seed.last.judge_reason,
+            MainOutput::Email => &mut seed.last.email.output,
+            MainOutput::Memory => &mut seed.last.memory,
+            MainOutput::Knowledge => &mut seed.last.rag_context,
+            MainOutput::HttpResponse => &mut seed.last.http.response,
+            MainOutput::DatabaseResult => &mut seed.last.db.result,
             MainOutput::Custom
             | MainOutput::CurrentItem
             | MainOutput::GitDiff
-            | MainOutput::Own => &mut seed.last_custom_output,
+            | MainOutput::Own => &mut seed.last.custom_output,
         };
         slot.clone_from(value);
     }

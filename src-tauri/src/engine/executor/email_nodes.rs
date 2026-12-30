@@ -44,19 +44,19 @@ workspace_root: Path::new(&workspace),
 None,
                             |_, _| true,
                         ).await?;
-                        ctx.last_email_from.clear();
-                        ctx.last_email_subject.clear();
-                        ctx.last_email_message_id.clear();
-                        ctx.last_email_attachments = "[]".into();
+                        ctx.last.email.from.clear();
+                        ctx.last.email.subject.clear();
+                        ctx.last.email.message_id.clear();
+                        ctx.last.email.attachments = "[]".into();
                         if let Some(first) = messages.first() {
-                            ctx.last_email_from = first.from.clone();
-                            ctx.last_email_subject = first.subject.clone();
-                            ctx.last_email_message_id = first.message_id.clone();
-                            ctx.last_email_attachments = serde_json::to_string(&first.attachments)
+                            ctx.last.email.from = first.from.clone();
+                            ctx.last.email.subject = first.subject.clone();
+                            ctx.last.email.message_id = first.message_id.clone();
+                            ctx.last.email.attachments = serde_json::to_string(&first.attachments)
                                 .unwrap_or_else(|_| "[]".to_string());
                         }
                         let json_out = serde_json::to_string(&messages).unwrap_or_else(|_| "[]".to_string());
-                        ctx.last_email_output = json_out.clone();
+                        ctx.last.email.output = json_out.clone();
                         ctx.node_outputs.insert(node.id.clone(), json_out.clone());
                         ctx.node_outputs.insert(node.data.title.clone(), json_out);
                         log(
@@ -113,7 +113,7 @@ None,
                                 "attachments": attachment_paths.len(),
                                 "server": smtp_resp,
                             }).to_string();
-                            ctx.last_email_output = out.clone();
+                            ctx.last.email.output = out.clone();
                             ctx.node_outputs.insert(node.id.clone(), out.clone());
                             ctx.node_outputs.insert(node.data.title.clone(), out);
                             log(iter, LogStreamKind::System, format!("Email sent to {}", to.join(", ")));
@@ -154,7 +154,7 @@ None,
                                 "mailbox": drafts_mailbox,
                                 "eml_path": saved_eml,
                             }).to_string();
-                            ctx.last_email_output = out.clone();
+                            ctx.last.email.output = out.clone();
                             ctx.node_outputs.insert(node.id.clone(), out.clone());
                             ctx.node_outputs.insert(node.data.title.clone(), out);
                             log(
@@ -172,8 +172,8 @@ None,
     match email_res {
         Ok(outcome) => outcome,
         Err(msg) => {
-            ctx.last_email_output = msg.clone();
-            ctx.last_stderr = msg.clone();
+            ctx.last.email.output = msg.clone();
+            ctx.last.stderr = msg.clone();
             log(iter, LogStreamKind::Stderr, msg.clone());
             if find_next_node(&graph.edges, &node.id, "error").is_some() {
                 NodeStepOutcome::Continue("error".to_string())

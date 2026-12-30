@@ -344,9 +344,9 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
             match result {
                 Ok((exit_code, stdout, stderr)) => {
                     container.finished();
-                    ctx.last_exit_code = Some(exit_code);
-                    ctx.last_stdout = stdout.clone();
-                    ctx.last_stderr = stderr;
+                    ctx.last.exit_code = Some(exit_code);
+                    ctx.last.stdout = stdout.clone();
+                    ctx.last.stderr = stderr;
                     found.runs.push(v::RunResult { exit_code, stdout });
                 }
                 Err(ShellRunError::Cancelled) => return Err(stopped_by_user()),
@@ -526,12 +526,12 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         verdict: &crate::engine::verifier::Verdict,
     ) {
         use crate::research_store::Kind;
-        ctx.last_custom_output = verdict.to_json();
-        ctx.last_verdict = verdict.to_json();
-        ctx.last_judge_reason = verdict.feedback();
+        ctx.last.custom_output = verdict.to_json();
+        ctx.last.verdict = verdict.to_json();
+        ctx.last.judge_reason = verdict.feedback();
         if verdict.verdict != "pass" {
-            let raw: String = ctx.last_stderr.chars().take(2000).collect();
-            ctx.last_stderr = if raw.trim().is_empty() {
+            let raw: String = ctx.last.stderr.chars().take(2000).collect();
+            ctx.last.stderr = if raw.trim().is_empty() {
                 verdict.feedback()
             } else {
                 format!("{}\n\nCommand stderr:\n{raw}", verdict.feedback())

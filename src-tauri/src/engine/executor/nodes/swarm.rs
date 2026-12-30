@@ -58,11 +58,11 @@ pub(in crate::engine::executor) async fn run_swarm_node(
     {
         let msg = "The Swarm node needs a 'local_model' node connected to the 'model_ref' port (or a model configured in its workers).".to_string();
         log(iter, LogStreamKind::Stderr, msg.clone());
-        ctx.last_swarm_output = msg;
+        ctx.last.swarm.output = msg;
         if find_next_node(&graph.edges, &node.id, "error").is_some() {
             return NodeStepOutcome::Continue("error".to_string());
         }
-        return NodeStepOutcome::Finish(RunOutcomeKind::Failed, ctx.last_swarm_output.clone());
+        return NodeStepOutcome::Finish(RunOutcomeKind::Failed, ctx.last.swarm.output.clone());
     }
 
     let defaults = if let Some(m) = connected_model {
@@ -110,11 +110,11 @@ pub(in crate::engine::executor) async fn run_swarm_node(
             extra_parts.push(format!("### Skill: {}\n{}", sn.data.title, inline_body));
         }
     }
-    if !ctx.last_rag_context.trim().is_empty() {
-        extra_parts.push(format!("### RAG context\n{}", ctx.last_rag_context));
+    if !ctx.last.rag_context.trim().is_empty() {
+        extra_parts.push(format!("### RAG context\n{}", ctx.last.rag_context));
     }
-    if !ctx.last_memory.trim().is_empty() {
-        extra_parts.push(format!("### Memory\n{}", ctx.last_memory));
+    if !ctx.last.memory.trim().is_empty() {
+        extra_parts.push(format!("### Memory\n{}", ctx.last.memory));
     }
     let extra_context = extra_parts.join("\n\n");
 
@@ -149,9 +149,9 @@ pub(in crate::engine::executor) async fn run_swarm_node(
     .await
     {
         Ok(res) => {
-            ctx.last_swarm_output = res.output.clone();
-            ctx.last_swarm_board = res.board_transcript;
-            ctx.last_agent_output = res.output.clone();
+            ctx.last.swarm.output = res.output.clone();
+            ctx.last.swarm.board = res.board_transcript;
+            ctx.last.agent_output = res.output.clone();
             ctx.node_outputs.insert(node.id.clone(), res.output.clone());
             ctx.node_outputs.insert(node.data.title.clone(), res.output);
             log(
@@ -167,7 +167,7 @@ pub(in crate::engine::executor) async fn run_swarm_node(
             } else if find_next_node(&graph.edges, &node.id, "error").is_some() {
                 NodeStepOutcome::Continue("error".to_string())
             } else {
-                NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, ctx.last_swarm_output.clone())
+                NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, ctx.last.swarm.output.clone())
             }
         }
         Err(err @ SwarmError::BudgetExhausted) => {
@@ -180,7 +180,7 @@ pub(in crate::engine::executor) async fn run_swarm_node(
         Err(err) => {
             let err = err.to_string();
             log(iter, LogStreamKind::Stderr, format!("Swarm error: {err}"));
-            ctx.last_swarm_output = err.clone();
+            ctx.last.swarm.output = err.clone();
             if find_next_node(&graph.edges, &node.id, "error").is_some() {
                 NodeStepOutcome::Continue("error".to_string())
             } else {

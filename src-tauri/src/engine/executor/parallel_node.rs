@@ -254,14 +254,14 @@ fn summarise_branch(
         None => "not_run",
     };
     let snapshot = branch.snapshot.unwrap_or_default();
-    let verdict: Value = serde_json::from_str(&snapshot.last_verdict).unwrap_or(Value::Null);
+    let verdict: Value = serde_json::from_str(&snapshot.last.verdict).unwrap_or(Value::Null);
     // The result is whatever the node says it is, read from the attempt's final state; if that
     // comes out empty, the last thing a command printed.
     let mut view = ExecutionContext::default();
     snapshot.hydrate_into(&mut view);
     let mut result = view.render_template(result_template);
     if result.trim().is_empty() {
-        result = [&snapshot.last_stdout, &snapshot.last_custom_output]
+        result = [&snapshot.last.stdout, &snapshot.last.custom_output]
             .into_iter()
             .find(|t| !t.trim().is_empty())
             .cloned()
@@ -512,7 +512,7 @@ pub(super) async fn run_fanout_node(
         return NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, format!("{res_a}\n\n{res_b}"));
     }
     let merged_report = format!("{res_a}\n\n{res_b}");
-    ctx.last_custom_output = merged_report.clone();
+    ctx.last.custom_output = merged_report.clone();
     ctx.current_prompt = format!(
         "Compare the results of the two branches that ran in parallel and choose or synthesise the best solution:\n\n{merged_report}"
     );
@@ -661,7 +661,7 @@ pub(super) async fn run_parallel_map_node(
             count("none")
         ),
     );
-    ctx.last_custom_output = serde_json::to_string(&ctx.branch_results).unwrap_or_default();
+    ctx.last.custom_output = serde_json::to_string(&ctx.branch_results).unwrap_or_default();
     NodeStepOutcome::Continue("merged".to_string())
 }
 
@@ -686,7 +686,7 @@ pub(super) fn run_select_node(
         .and_then(Value::as_bool)
         .unwrap_or(true);
     let chosen = select_attempts(&ctx.branch_results, &strategy, require_pass, dedupe);
-    ctx.last_custom_output = chosen.report.clone();
+    ctx.last.custom_output = chosen.report.clone();
     match chosen.picked {
         Some(result) => {
             log(
@@ -694,7 +694,7 @@ pub(super) fn run_select_node(
                 LogStreamKind::System,
                 format!("Select ({strategy}): {}", chosen.summary),
             );
-            ctx.last_agent_output = result.clone();
+            ctx.last.agent_output = result.clone();
             if strategy == "merge" {
                 ctx.current_prompt = result.clone();
             }
@@ -708,19 +708,19 @@ pub(super) fn run_select_node(
                 LogStreamKind::Stderr,
                 format!("Select ({strategy}): {}", chosen.summary),
             );
-            ctx.last_judge_reason = chosen.summary.clone();
+            ctx.last.judge_reason = chosen.summary.clone();
             // Whatever the next node prints must not look like a result: say there is none.
-            ctx.last_agent_output = chosen
+            ctx.last.agent_output = chosen
                 .summary
                 .lines()
                 .next()
                 .unwrap_or_default()
                 .to_string();
-            ctx.last_stderr = chosen.summary;
+            ctx.last.stderr = chosen.summary;
             if find_next_node(&graph.edges, &node.id, "none").is_some() {
                 NodeStepOutcome::Continue("none".to_string())
             } else {
-                NodeStepOutcome::Finish(RunOutcomeKind::Failed, ctx.last_stderr.clone())
+                NodeStepOutcome::Finish(RunOutcomeKind::Failed, ctx.last.stderr.clone())
             }
         }
     }

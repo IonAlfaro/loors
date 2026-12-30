@@ -324,8 +324,11 @@ pub(super) async fn deterministic_node_ports_and_state() {
         let node = &graph.nodes[0];
         let nodes = HashMap::from([(node.id.clone(), node)]);
         let mut ctx = ExecutionContext {
-            last_exit_code: exit_code,
-            last_stderr: "fixture error".into(),
+            last: LastOutputs {
+                exit_code: exit_code,
+                stderr: "fixture error".into(),
+                ..Default::default()
+            },
             ..ExecutionContext::default()
         };
         for expected in ports {
@@ -354,8 +357,8 @@ pub(super) async fn deterministic_node_ports_and_state() {
                     assert_eq!(ctx.current_prompt, "retry: fixture error");
                 }
                 ("for_each", "each") => {
-                    assert_eq!(ctx.current_item, "uno");
-                    assert_eq!((ctx.current_item_index, ctx.current_item_total), (1, 1));
+                    assert_eq!(ctx.item.value, "uno");
+                    assert_eq!((ctx.item.index, ctx.item.total), (1, 1));
                 }
                 ("for_each", "done") => assert!(!ctx.for_each_queues.contains_key(kind)),
                 ("json_validator", "valid") => {
@@ -365,7 +368,7 @@ pub(super) async fn deterministic_node_ports_and_state() {
                     );
                 }
                 ("json_validator", "invalid") => {
-                    assert_ne!(ctx.last_stderr, "fixture error");
+                    assert_ne!(ctx.last.stderr, "fixture error");
                     assert!(!ctx.node_outputs.contains_key(kind));
                 }
                 _ => {}
@@ -435,16 +438,16 @@ pub(super) async fn json_validator_rules_route_bad_values_to_invalid_and_keep_th
         };
         assert_eq!(port, expected);
         assert!(
-            ctx.last_custom_output.contains("\"nif\""),
+            ctx.last.custom_output.contains("\"nif\""),
             "the data stays available to a reviewer"
         );
         if expected == "invalid" {
             assert!(
-                ctx.last_stderr.contains("2 check(s) failed")
-                    && ctx.last_stderr.contains("NIF")
-                    && ctx.last_stderr.contains("130.00"),
+                ctx.last.stderr.contains("2 check(s) failed")
+                    && ctx.last.stderr.contains("NIF")
+                    && ctx.last.stderr.contains("130.00"),
                 "{}",
-                ctx.last_stderr
+                ctx.last.stderr
             );
         }
     }

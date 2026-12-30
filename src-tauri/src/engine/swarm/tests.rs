@@ -377,8 +377,13 @@ fn hardware_concurrency_scales_for_cloud_vs_local() {
 #[test]
 fn execution_context_renders_swarm_variables() {
     let ctx = crate::engine::types::ExecutionContext {
-        last_swarm_output: "Feature shipped and verified".into(),
-        last_swarm_board: "[#1 @coordinator -> @backend] Build API".into(),
+        last: crate::engine::types::LastOutputs {
+            swarm: crate::engine::types::SwarmAnswer {
+                output: "Feature shipped and verified".into(),
+                board: "[#1 @coordinator -> @backend] Build API".into(),
+            },
+            ..Default::default()
+        },
         ..Default::default()
     };
     let rendered = ctx.render_template("OUT={{swarm_output}} | BOARD={{swarm_board}}");

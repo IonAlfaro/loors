@@ -51,9 +51,9 @@ pub(crate) fn advance_for_each(node: &GraphNode, ctx: &mut ExecutionContext) -> 
     if index < total {
         let value = ctx.for_each_queues[&node.id][index].clone();
         ctx.for_each_index.insert(node.id.clone(), index + 1);
-        ctx.current_item = value.clone();
-        ctx.current_item_index = index + 1;
-        ctx.current_item_total = total;
+        ctx.item.value = value.clone();
+        ctx.item.index = index + 1;
+        ctx.item.total = total;
         ctx.current_prompt = value.clone();
         ForEachProgress::Item {
             index: index + 1,
@@ -173,7 +173,7 @@ pub(crate) fn is_valid_condition(expr: &str) -> bool {
 
 pub(crate) fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     let trimmed = expr.trim();
-    let code = ctx.last_exit_code.unwrap_or(-1);
+    let code = ctx.last.exit_code.unwrap_or(-1);
 
     if let Some(rhs) = trimmed.strip_prefix("exit_code ==") {
         if let Ok(expected) = rhs.trim().parse::<i32>() {
@@ -212,19 +212,19 @@ pub(crate) fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     }
     if let Some(rhs) = trimmed.strip_prefix("output contains") {
         let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_stdout.contains(needle) || ctx.last_agent_output.contains(needle);
+        return ctx.last.stdout.contains(needle) || ctx.last.agent_output.contains(needle);
     }
     if let Some(rhs) = trimmed.strip_prefix("stdout contains") {
         let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_stdout.contains(needle);
+        return ctx.last.stdout.contains(needle);
     }
     if let Some(rhs) = trimmed.strip_prefix("stderr contains") {
         let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_stderr.contains(needle);
+        return ctx.last.stderr.contains(needle);
     }
     if let Some(rhs) = trimmed.strip_prefix("agent_output contains") {
         let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_agent_output.contains(needle);
+        return ctx.last.agent_output.contains(needle);
     }
 
     code == 0
@@ -248,8 +248,8 @@ pub(crate) fn advance_loop_guard(
     ctx.loop_ledger.push(format!(
         "- Cycle #{}: Judge={} | Summary={}",
         ctx.iteration,
-        truncate(&ctx.last_judge_reason, 120),
-        truncate(&ctx.last_agent_output, 160)
+        truncate(&ctx.last.judge_reason, 120),
+        truncate(&ctx.last.agent_output, 160)
     ));
     if ctx.loop_ledger.len() > 25 {
         ctx.loop_ledger.remove(0);
@@ -371,7 +371,10 @@ mod tests {
 
     fn context(output: &str) -> ExecutionContext {
         ExecutionContext {
-            last_agent_output: output.to_string(),
+            last: crate::engine::types::LastOutputs {
+                agent_output: output.to_string(),
+                ..Default::default()
+            },
             ..ExecutionContext::default()
         }
     }
@@ -388,8 +391,8 @@ mod tests {
                 value: "one".into()
             }
         );
-        assert_eq!(ctx.current_item_index, 1);
-        assert_eq!(ctx.current_item_total, 2);
+        assert_eq!(ctx.item.index, 1);
+        assert_eq!(ctx.item.total, 2);
         assert_eq!(
             advance_for_each(&node, &mut ctx),
             ForEachProgress::Item {
@@ -477,9 +480,9 @@ mod tests {
     #[test]
     fn conditions_use_exit_codes_iterations_and_captured_text() {
         let mut ctx = context("invoice complete");
-        ctx.last_exit_code = Some(7);
+        ctx.last.exit_code = Some(7);
         ctx.iteration = 3;
-        ctx.last_stdout = "verified output".into();
+        ctx.last.stdout = "verified output".into();
         assert!(evaluate_condition("exit_code == 7", &ctx));
         // Older forms still run, as what they meant.
         assert_eq!(current_form("contains:PASS"), "output contains PASS");
@@ -511,9 +514,9 @@ mod tests {
     fn loop_guard_records_feedback_and_stops_at_its_iteration_limit() {
         let node = loop_node(json!({"maxIterations":2, "feedbackTemplate":"Review: {{stderr}}"}));
         let mut ctx = context("");
-        ctx.last_stderr = "missing field".into();
-        ctx.last_agent_output = "draft".into();
-        ctx.last_judge_reason = "needs work".into();
+        ctx.last.stderr = "missing field".into();
+        ctx.last.agent_output = "draft".into();
+        ctx.last.judge_reason = "needs work".into();
         assert_eq!(
             advance_loop_guard(&node, &mut ctx),
             LoopGuardProgress::Retry {

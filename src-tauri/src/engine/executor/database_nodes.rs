@@ -77,8 +77,8 @@ pub(super) async fn run_database_node(
     .await;
     match db_res {
         Ok(result) => {
-            ctx.last_db_row_count = result.rows.len();
-            ctx.last_db_result = result.to_json();
+            ctx.last.db.row_count = result.rows.len();
+            ctx.last.db.result = result.to_json();
             log(
                 iter,
                 LogStreamKind::System,
@@ -97,8 +97,8 @@ pub(super) async fn run_database_node(
             NodeStepOutcome::Continue("ok".to_string())
         }
         Err(err) => {
-            ctx.last_db_row_count = 0;
-            ctx.last_db_result = serde_json::json!({ "error": err }).to_string();
+            ctx.last.db.row_count = 0;
+            ctx.last.db.result = serde_json::json!({ "error": err }).to_string();
             log(iter, LogStreamKind::Stderr, format!("Database: {err}"));
             NodeStepOutcome::Continue("error".to_string())
         }

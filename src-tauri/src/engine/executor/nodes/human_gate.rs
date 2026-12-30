@@ -84,9 +84,9 @@ async fn content_to_review(node: &GraphNode, ctx: &mut ExecutionContext) -> Stri
         return ctx.render_template(&template);
     }
     let diff = capture_git_diff(&ctx.workspace).await;
-    ctx.last_git_diff = diff.clone();
-    if diff.trim().is_empty() && !ctx.last_agent_output.trim().is_empty() {
-        return ctx.last_agent_output.clone();
+    ctx.last.git_diff = diff.clone();
+    if diff.trim().is_empty() && !ctx.last.agent_output.trim().is_empty() {
+        return ctx.last.agent_output.clone();
     }
     diff
 }
@@ -261,16 +261,16 @@ impl<'a> Gate<'a> {
     /// Variables for the nodes that follow ({{gate_code}}, {{gate_decided_by}}...): a
     /// database node can log what was sent, to whom, with which code and the outcome.
     fn describe_in(&self, ctx: &mut ExecutionContext) {
-        ctx.last_gate_code = gate_channels::short_code(&self.request_id);
-        ctx.last_gate_request_id = self.request_id.clone();
-        ctx.last_gate_sent_at = gate_audit::iso_utc(now_ms() / 1000);
-        ctx.last_gate_recipients = self.settings.recipients();
-        ctx.last_gate_outcome = "pending".to_string();
-        ctx.last_gate_channel.clear();
-        ctx.last_gate_decided_by.clear();
-        ctx.last_gate_feedback.clear();
-        ctx.last_gate_data.clear();
-        ctx.last_gate_diff.clear();
+        ctx.last.gate.code = gate_channels::short_code(&self.request_id);
+        ctx.last.gate.request_id = self.request_id.clone();
+        ctx.last.gate.sent_at = gate_audit::iso_utc(now_ms() / 1000);
+        ctx.last.gate.recipients = self.settings.recipients();
+        ctx.last.gate.outcome = "pending".to_string();
+        ctx.last.gate.channel.clear();
+        ctx.last.gate.decided_by.clear();
+        ctx.last.gate.feedback.clear();
+        ctx.last.gate.data.clear();
+        ctx.last.gate.diff.clear();
     }
 
     fn audit_entry<'e>(&'e self, outcome: &'e str) -> GateAuditEntry<'e> {
@@ -640,7 +640,7 @@ impl GateResult {
     }
 
     fn store(&self, gate: &Gate<'_>, ctx: &mut ExecutionContext) {
-        ctx.last_gate_outcome = self.name().to_string();
+        ctx.last.gate.outcome = self.name().to_string();
         if let Ok(decision) = &self.answer {
             crate::runstore::gate_decide(
                 &gate.request_id,
@@ -650,11 +650,11 @@ impl GateResult {
                 decision.decided_by.as_deref(),
                 decision.data.as_ref(),
             );
-            ctx.last_gate_channel = decision.channel.clone().unwrap_or_default();
-            ctx.last_gate_decided_by = decision.decided_by.clone().unwrap_or_default();
-            ctx.last_gate_feedback = decision.feedback.clone().unwrap_or_default();
-            ctx.last_gate_data = self.data.clone().unwrap_or_default();
-            ctx.last_gate_diff = self.diff.clone().unwrap_or_default();
+            ctx.last.gate.channel = decision.channel.clone().unwrap_or_default();
+            ctx.last.gate.decided_by = decision.decided_by.clone().unwrap_or_default();
+            ctx.last.gate.feedback = decision.feedback.clone().unwrap_or_default();
+            ctx.last.gate.data = self.data.clone().unwrap_or_default();
+            ctx.last.gate.diff = self.diff.clone().unwrap_or_default();
         }
         crate::runstore::gate_close(&gate.request_id, self.name());
     }

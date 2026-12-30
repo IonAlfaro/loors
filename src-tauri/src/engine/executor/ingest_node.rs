@@ -215,14 +215,14 @@ pub(super) async fn run_ingest_node(
     if config_bool(node, "index", true) && !done.is_empty() {
         refresh_knowledge_index(&root, folder.trim(), iter, log).await;
     }
-    ctx.last_custom_output = serde_json::json!({
+    ctx.last.custom_output = serde_json::json!({
         "ingested": done,
         "failed": failed.iter().map(|(source, why)| serde_json::json!({ "source": source, "why": why })).collect::<Vec<_>>(),
         "folder": folder.trim(),
     })
     .to_string();
     if done.is_empty() {
-        ctx.last_stderr = failed
+        ctx.last.stderr = failed
             .iter()
             .map(|(s, w)| format!("{s}: {w}"))
             .collect::<Vec<_>>()

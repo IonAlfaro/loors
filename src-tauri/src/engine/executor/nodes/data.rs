@@ -40,7 +40,7 @@ pub(in crate::engine::executor) async fn run_external_rag_node(
                     content.len()
                 ),
             );
-            ctx.last_rag_context = content;
+            ctx.last.rag_context = content;
             NodeStepOutcome::Continue("exec".to_string())
         }
         Err(err) => {
@@ -88,7 +88,7 @@ pub(in crate::engine::executor) async fn run_rag_node(
     {
         Ok((content, stats)) => {
             let chars = content.len();
-            ctx.last_rag_context = content;
+            ctx.last.rag_context = content;
             log(
                         iter,
                         LogStreamKind::System,

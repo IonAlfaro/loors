@@ -108,7 +108,10 @@ pub(super) async fn database_node_logs_the_human_gate_decision() {
 #[test]
 pub(super) fn database_params_can_be_typed_and_reject_bad_values() {
     let ctx = ExecutionContext {
-        last_agent_output: "42".into(),
+        last: LastOutputs {
+            agent_output: "42".into(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let p = |v: Value| db_param(&ctx, 0, v);

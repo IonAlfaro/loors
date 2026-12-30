@@ -27,12 +27,12 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
     let iter = ctx.iteration;
     let mut eval_input = ctx.render_template(&input_tpl);
     if !input_tpl.contains("{{agent_output}}")
-        && !ctx.last_agent_output.trim().is_empty()
+        && !ctx.last.agent_output.trim().is_empty()
         && eval_input.trim().len() < 80
     {
         eval_input.push_str(&format!(
             "\n\nAgent context:\n{}",
-            truncate(&ctx.last_agent_output, 2500)
+            truncate(&ctx.last.agent_output, 2500)
         ));
     }
 
@@ -88,8 +88,8 @@ pub(in crate::engine::executor) async fn run_llm_dispatcher_node(
         Err(err) => return no_decision(&err, "LLM Router"),
     };
 
-    ctx.last_dispatch_route = chosen_route.clone();
-    ctx.last_dispatch_reason = reason.clone();
+    ctx.last.dispatch.route = chosen_route.clone();
+    ctx.last.dispatch.reason = reason.clone();
     let summary_json = serde_json::json!({
         "route": chosen_route,
         "reason": reason,

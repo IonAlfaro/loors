@@ -55,9 +55,9 @@ pub(in crate::engine::executor) async fn run_shell_node(
     {
         Ok((exit_code, stdout, stderr)) => {
             container.finished();
-            ctx.last_exit_code = Some(exit_code);
-            ctx.last_stdout = stdout;
-            ctx.last_stderr = stderr;
+            ctx.last.exit_code = Some(exit_code);
+            ctx.last.stdout = stdout;
+            ctx.last.stderr = stderr;
             log(
                 iter,
                 LogStreamKind::System,
@@ -70,8 +70,8 @@ pub(in crate::engine::executor) async fn run_shell_node(
             "Command stopped by the user.".to_string(),
         ),
         Err(ShellRunError::Failed(msg)) => {
-            ctx.last_exit_code = Some(-1);
-            ctx.last_stderr = msg.clone();
+            ctx.last.exit_code = Some(-1);
+            ctx.last.stderr = msg.clone();
             log(iter, LogStreamKind::Stderr, msg.clone());
             NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg)
         }

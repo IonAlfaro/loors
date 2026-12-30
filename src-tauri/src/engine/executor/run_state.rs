@@ -71,49 +71,16 @@ pub(in crate::engine) struct ResumeEntry {
     pub(in crate::engine) slot: ResumeSlot,
 }
 
+/// What one run hands to another: a later run in the same tab, a branch or its parent.
 #[derive(Clone, Default)]
 pub(in crate::engine) struct LastRunSnapshot {
     pub(in crate::engine) workspace: String,
     pub(in crate::engine) node_outputs: HashMap<String, String>,
-    pub(in crate::engine) last_agent_output: String,
-    pub(in crate::engine) last_stdout: String,
-    pub(in crate::engine) last_stderr: String,
-    pub(in crate::engine) last_custom_output: String,
-    pub(in crate::engine) last_http_response: String,
-    pub(in crate::engine) last_http_status: Option<u16>,
-    pub(in crate::engine) last_swarm_output: String,
-    pub(in crate::engine) last_swarm_board: String,
+    pub(in crate::engine) last: LastOutputs,
+    pub(in crate::engine) item: CurrentItem,
     pub(in crate::engine) branch_results: Vec<BranchSummary>,
     /// The prompt each step had when it started.
     pub(in crate::engine) prompts: HashMap<String, String>,
-    pub(in crate::engine) last_db_result: String,
-    pub(in crate::engine) last_db_row_count: usize,
-    pub(in crate::engine) last_gate_code: String,
-    pub(in crate::engine) last_gate_request_id: String,
-    pub(in crate::engine) last_gate_recipients: String,
-    pub(in crate::engine) last_gate_sent_at: String,
-    pub(in crate::engine) last_gate_outcome: String,
-    pub(in crate::engine) last_gate_channel: String,
-    pub(in crate::engine) last_gate_decided_by: String,
-    pub(in crate::engine) last_gate_feedback: String,
-    pub(in crate::engine) last_gate_data: String,
-    pub(in crate::engine) last_gate_diff: String,
-    pub(in crate::engine) last_memory: String,
-    pub(in crate::engine) last_rag_context: String,
-    pub(in crate::engine) last_git_diff: String,
-    pub(in crate::engine) last_judge_reason: String,
-    pub(in crate::engine) last_dispatch_route: String,
-    pub(in crate::engine) last_dispatch_reason: String,
-    pub(in crate::engine) last_email_output: String,
-    pub(in crate::engine) last_email_from: String,
-    pub(in crate::engine) last_email_subject: String,
-    pub(in crate::engine) last_email_message_id: String,
-    pub(in crate::engine) last_email_attachments: String,
-    pub(in crate::engine) last_exit_code: Option<i32>,
-    pub(in crate::engine) last_verdict: String,
-    pub(in crate::engine) current_item: String,
-    pub(in crate::engine) current_item_index: usize,
-    pub(in crate::engine) current_item_total: usize,
 }
 
 impl LastRunSnapshot {
@@ -121,44 +88,10 @@ impl LastRunSnapshot {
         Self {
             workspace: ctx.workspace.clone(),
             node_outputs: ctx.node_outputs.clone(),
-            last_agent_output: ctx.last_agent_output.clone(),
-            last_stdout: ctx.last_stdout.clone(),
-            last_stderr: ctx.last_stderr.clone(),
-            last_custom_output: ctx.last_custom_output.clone(),
-            last_http_response: ctx.last_http_response.clone(),
-            last_http_status: ctx.last_http_status,
-            last_swarm_output: ctx.last_swarm_output.clone(),
-            last_swarm_board: ctx.last_swarm_board.clone(),
+            last: ctx.last.clone(),
+            item: ctx.item.clone(),
             branch_results: ctx.branch_results.clone(),
             prompts: HashMap::new(),
-            last_db_result: ctx.last_db_result.clone(),
-            last_db_row_count: ctx.last_db_row_count,
-            last_gate_code: ctx.last_gate_code.clone(),
-            last_gate_request_id: ctx.last_gate_request_id.clone(),
-            last_gate_recipients: ctx.last_gate_recipients.clone(),
-            last_gate_sent_at: ctx.last_gate_sent_at.clone(),
-            last_gate_outcome: ctx.last_gate_outcome.clone(),
-            last_gate_channel: ctx.last_gate_channel.clone(),
-            last_gate_decided_by: ctx.last_gate_decided_by.clone(),
-            last_gate_feedback: ctx.last_gate_feedback.clone(),
-            last_gate_data: ctx.last_gate_data.clone(),
-            last_gate_diff: ctx.last_gate_diff.clone(),
-            last_memory: ctx.last_memory.clone(),
-            last_rag_context: ctx.last_rag_context.clone(),
-            last_git_diff: ctx.last_git_diff.clone(),
-            last_judge_reason: ctx.last_judge_reason.clone(),
-            last_dispatch_route: ctx.last_dispatch_route.clone(),
-            last_dispatch_reason: ctx.last_dispatch_reason.clone(),
-            last_email_output: ctx.last_email_output.clone(),
-            last_email_from: ctx.last_email_from.clone(),
-            last_email_subject: ctx.last_email_subject.clone(),
-            last_email_message_id: ctx.last_email_message_id.clone(),
-            last_email_attachments: ctx.last_email_attachments.clone(),
-            last_exit_code: ctx.last_exit_code,
-            last_verdict: ctx.last_verdict.clone(),
-            current_item: ctx.current_item.clone(),
-            current_item_index: ctx.current_item_index,
-            current_item_total: ctx.current_item_total,
         }
     }
 
@@ -167,58 +100,27 @@ impl LastRunSnapshot {
     pub(in crate::engine) fn for_branch(ctx: &ExecutionContext, workspace: &str) -> Self {
         Self {
             workspace: workspace.to_string(),
-            last_agent_output: String::new(),
-            last_stdout: String::new(),
-            last_stderr: String::new(),
-            last_custom_output: String::new(),
-            last_judge_reason: String::new(),
-            last_exit_code: None,
-            last_verdict: String::new(),
+            last: LastOutputs {
+                agent_output: String::new(),
+                stdout: String::new(),
+                stderr: String::new(),
+                custom_output: String::new(),
+                judge_reason: String::new(),
+                exit_code: None,
+                verdict: String::new(),
+                ..ctx.last.clone()
+            },
             branch_results: Vec::new(),
             ..Self::from_ctx(ctx)
         }
     }
 
     pub(in crate::engine) fn hydrate_into(&self, ctx: &mut ExecutionContext) {
-        ctx.workspace = self.workspace.clone();
-        ctx.node_outputs = self.node_outputs.clone();
-        ctx.last_agent_output = self.last_agent_output.clone();
-        ctx.last_stdout = self.last_stdout.clone();
-        ctx.last_stderr = self.last_stderr.clone();
-        ctx.last_custom_output = self.last_custom_output.clone();
-        ctx.last_http_response = self.last_http_response.clone();
-        ctx.last_http_status = self.last_http_status;
-        ctx.last_swarm_output = self.last_swarm_output.clone();
-        ctx.last_swarm_board = self.last_swarm_board.clone();
-        ctx.branch_results = self.branch_results.clone();
-        ctx.last_db_result = self.last_db_result.clone();
-        ctx.last_db_row_count = self.last_db_row_count;
-        ctx.last_gate_code = self.last_gate_code.clone();
-        ctx.last_gate_request_id = self.last_gate_request_id.clone();
-        ctx.last_gate_recipients = self.last_gate_recipients.clone();
-        ctx.last_gate_sent_at = self.last_gate_sent_at.clone();
-        ctx.last_gate_outcome = self.last_gate_outcome.clone();
-        ctx.last_gate_channel = self.last_gate_channel.clone();
-        ctx.last_gate_decided_by = self.last_gate_decided_by.clone();
-        ctx.last_gate_feedback = self.last_gate_feedback.clone();
-        ctx.last_gate_data = self.last_gate_data.clone();
-        ctx.last_gate_diff = self.last_gate_diff.clone();
-        ctx.last_memory = self.last_memory.clone();
-        ctx.last_rag_context = self.last_rag_context.clone();
-        ctx.last_git_diff = self.last_git_diff.clone();
-        ctx.last_judge_reason = self.last_judge_reason.clone();
-        ctx.last_dispatch_route = self.last_dispatch_route.clone();
-        ctx.last_dispatch_reason = self.last_dispatch_reason.clone();
-        ctx.last_email_output = self.last_email_output.clone();
-        ctx.last_email_from = self.last_email_from.clone();
-        ctx.last_email_subject = self.last_email_subject.clone();
-        ctx.last_email_message_id = self.last_email_message_id.clone();
-        ctx.last_email_attachments = self.last_email_attachments.clone();
-        ctx.last_exit_code = self.last_exit_code;
-        ctx.last_verdict = self.last_verdict.clone();
-        ctx.current_item = self.current_item.clone();
-        ctx.current_item_index = self.current_item_index;
-        ctx.current_item_total = self.current_item_total;
+        ctx.workspace.clone_from(&self.workspace);
+        ctx.node_outputs.clone_from(&self.node_outputs);
+        ctx.last.clone_from(&self.last);
+        ctx.item.clone_from(&self.item);
+        ctx.branch_results.clone_from(&self.branch_results);
     }
 }
 

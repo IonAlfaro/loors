@@ -30,7 +30,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     let fail = |ctx: &mut ExecutionContext, msg: String| {
         log(iter, LogStreamKind::Stderr, msg.clone());
         forget_node_output(ctx, node);
-        ctx.last_stderr = msg;
+        ctx.last.stderr = msg;
         NodeStepOutcome::Continue("error".to_string())
     };
     // A published workflow carries its sub-workflows; on this machine they are files.
@@ -139,7 +139,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
         other => {
             let why = format!("Sub-workflow finished with status {other:?}.");
             log(iter, LogStreamKind::Stderr, why.clone());
-            ctx.last_stderr = why;
+            ctx.last.stderr = why;
             NodeStepOutcome::Continue("error".to_string())
         }
     }
@@ -149,9 +149,9 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
 /// of a step or a command.
 fn final_output(state: LastRunSnapshot) -> Option<String> {
     [
-        state.last_agent_output,
-        state.last_custom_output,
-        state.last_stdout,
+        state.last.agent_output,
+        state.last.custom_output,
+        state.last.stdout,
     ]
     .into_iter()
     .find(|text| !text.trim().is_empty())

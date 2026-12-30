@@ -45,7 +45,7 @@ pub(super) fn run_research_state_node(
         }
         other => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Unknown research_state op '{other}' (record, digest, open_claims, dead_ends, report).")),
     };
-    ctx.last_custom_output = output;
+    ctx.last.custom_output = output;
     NodeStepOutcome::Continue("exec".into())
 }
 

@@ -245,11 +245,11 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
     ctx.node_outputs
         .insert(node.data.title.clone(), output.clone());
     match kind {
-        NodeKind::Agent => ctx.last_agent_output = output,
+        NodeKind::Agent => ctx.last.agent_output = output,
         NodeKind::Shell | NodeKind::Kernel => {
-            ctx.last_stdout = output;
-            ctx.last_stderr = text(fixture.get("stderr"));
-            ctx.last_exit_code = Some(
+            ctx.last.stdout = output;
+            ctx.last.stderr = text(fixture.get("stderr"));
+            ctx.last.exit_code = Some(
                 fixture
                     .get("exit_code")
                     .and_then(Value::as_i64)
@@ -258,7 +258,7 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
         }
         NodeKind::Verifier => {
             // The same shape the real node leaves, so a Select after it sees a verdict.
-            ctx.last_verdict = json!({
+            ctx.last.verdict = json!({
                 "verdict": port,
                 "score": fixture.get("score").and_then(Value::as_f64),
                 "diagnostics": [],
@@ -266,20 +266,20 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
                 "runs": 0
             })
             .to_string();
-            ctx.last_custom_output = if output.is_empty() {
-                ctx.last_verdict.clone()
+            ctx.last.custom_output = if output.is_empty() {
+                ctx.last.verdict.clone()
             } else {
                 output
             };
         }
-        NodeKind::Custom | NodeKind::KnowledgeIngest => ctx.last_custom_output = output,
+        NodeKind::Custom | NodeKind::KnowledgeIngest => ctx.last.custom_output = output,
         NodeKind::HttpRequest => {
-            ctx.last_http_response = output;
-            ctx.last_http_status =
+            ctx.last.http.response = output;
+            ctx.last.http.status =
                 Some(fixture.get("status").and_then(Value::as_u64).unwrap_or(200) as u16);
         }
         NodeKind::Database => {
-            ctx.last_db_row_count = fixture
+            ctx.last.db.row_count = fixture
                 .get("rows")
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
@@ -289,26 +289,26 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
                         .and_then(|v| v.as_array().map(Vec::len))
                 })
                 .unwrap_or(0);
-            ctx.last_db_result = output;
+            ctx.last.db.result = output;
         }
-        NodeKind::Email => ctx.last_email_output = output,
-        NodeKind::LlmJudge => ctx.last_judge_reason = output,
-        NodeKind::KnowledgeRag => ctx.last_rag_context = output,
+        NodeKind::Email => ctx.last.email.output = output,
+        NodeKind::LlmJudge => ctx.last.judge_reason = output,
+        NodeKind::KnowledgeRag => ctx.last.rag_context = output,
         NodeKind::LlmDispatcher => {
-            ctx.last_dispatch_route = port.clone();
-            ctx.last_dispatch_reason = output;
+            ctx.last.dispatch.route = port.clone();
+            ctx.last.dispatch.reason = output;
         }
         NodeKind::HumanGate => {
-            ctx.last_gate_outcome = if port == "approved" {
+            ctx.last.gate.outcome = if port == "approved" {
                 "approved"
             } else {
                 "rejected"
             }
             .to_string();
-            ctx.last_gate_feedback = text(fixture.get("feedback"));
-            ctx.last_gate_decided_by = "mock".to_string();
-            ctx.last_gate_channel = "mock".to_string();
-            ctx.last_gate_data = text(fixture.get("data"));
+            ctx.last.gate.feedback = text(fixture.get("feedback"));
+            ctx.last.gate.decided_by = "mock".to_string();
+            ctx.last.gate.channel = "mock".to_string();
+            ctx.last.gate.data = text(fixture.get("data"));
         }
         _ => {}
     }
@@ -356,12 +356,12 @@ pub fn after(node: &GraphNode, ctx: &ExecutionContext, port: Option<&str>) {
     let mut fixture = json!({ "output": ctx.node_outputs.get(&node.id).cloned().unwrap_or_default(), "port": port });
     match kind {
         NodeKind::Shell => {
-            fixture["exit_code"] = json!(ctx.last_exit_code.unwrap_or(0));
-            fixture["stderr"] = json!(ctx.last_stderr);
+            fixture["exit_code"] = json!(ctx.last.exit_code.unwrap_or(0));
+            fixture["stderr"] = json!(ctx.last.stderr);
         }
-        NodeKind::HttpRequest => fixture["status"] = json!(ctx.last_http_status.unwrap_or(0)),
+        NodeKind::HttpRequest => fixture["status"] = json!(ctx.last.http.status.unwrap_or(0)),
         NodeKind::HumanGate => {
-            fixture["feedback"] = json!(ctx.last_gate_feedback);
+            fixture["feedback"] = json!(ctx.last.gate.feedback);
         }
         _ => {}
     }
@@ -440,7 +440,7 @@ mod tests {
                 ctx.initial_prompt = "items".into();
                 assert!(matches!(before(&web, &mut ctx), Some(Intercept::Port(p)) if p == "ok"));
                 assert_eq!(
-                    (ctx.last_http_response.as_str(), ctx.last_http_status),
+                    (ctx.last.http.response.as_str(), ctx.last.http.status),
                     ("{\"id\":1}", Some(201))
                 );
                 assert!(matches!(before(&web, &mut ctx), Some(Intercept::Port(p)) if p == "error"));
@@ -451,7 +451,7 @@ mod tests {
                 let sh = node("sh", "shell", json!({"command": "make"}));
                 assert!(matches!(before(&sh, &mut ctx), Some(Intercept::Port(p)) if p == "exec"));
                 assert_eq!(
-                    (ctx.last_stdout.as_str(), ctx.last_exit_code),
+                    (ctx.last.stdout.as_str(), ctx.last.exit_code),
                     ("built", Some(2)),
                     "found by title too"
                 );
@@ -461,8 +461,8 @@ mod tests {
                 );
                 assert_eq!(
                     (
-                        ctx.last_gate_outcome.as_str(),
-                        ctx.last_gate_feedback.as_str()
+                        ctx.last.gate.outcome.as_str(),
+                        ctx.last.gate.feedback.as_str()
                     ),
                     ("rejected", "no")
                 );
@@ -529,7 +529,7 @@ mod tests {
                     before(&node("ag", "agent", json!({})), &mut ctx),
                     Some(Intercept::Port(_))
                 ));
-                assert_eq!(ctx.last_agent_output, "the answer");
+                assert_eq!(ctx.last.agent_output, "the answer");
             })
             .await;
         assert!(mocks_from_cassette(&json!({})).is_err());
@@ -554,14 +554,14 @@ mod tests {
                         let node = node("nested", "memory_file", json!({"path":"nested.txt"}));
                         let mut ctx = ExecutionContext::default();
                         let result = before(&node, &mut ctx);
-                        (result, ctx.last_custom_output)
+                        (result, ctx.last.custom_output)
                     },
                     async {
                         tokio::task::yield_now().await;
                         let node = node("parallel", "email", json!({"to":"nobody@example.test"}));
                         let mut ctx = ExecutionContext::default();
                         let result = before(&node, &mut ctx);
-                        (result, ctx.last_custom_output)
+                        (result, ctx.last.custom_output)
                     }
                 )
             })

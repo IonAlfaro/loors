@@ -21,9 +21,9 @@ mod nodes;
 use self::nodes::*;
 
 use crate::engine::types::{
-    BranchSummary, EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision,
-    LogStreamKind, MainOutput, NodeKind, NodeStatusKind, RunCheckpoint, RunOutcomeKind,
-    WorkflowGraph,
+    BranchSummary, CurrentItem, EngineEvent, ExecutionContext, GraphEdge, GraphNode, HumanDecision,
+    LastOutputs, LogStreamKind, MainOutput, NodeKind, NodeStatusKind, RunCheckpoint,
+    RunOutcomeKind, WorkflowGraph,
 };
 use crate::engine::workflow_contract;
 use crate::hardware::RuntimeBackendKind;

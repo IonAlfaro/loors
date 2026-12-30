@@ -19,19 +19,19 @@ pub(in crate::engine::executor) fn run_trigger_node(
     }
     let e_from = config_str(node, "lastEmailFrom", "");
     if !e_from.is_empty() {
-        ctx.last_email_from = e_from;
+        ctx.last.email.from = e_from;
     }
     let e_subj = config_str(node, "lastEmailSubject", "");
     if !e_subj.is_empty() {
-        ctx.last_email_subject = e_subj;
+        ctx.last.email.subject = e_subj;
     }
     let e_mid = config_str(node, "lastEmailMessageId", "");
     if !e_mid.is_empty() {
-        ctx.last_email_message_id = e_mid;
+        ctx.last.email.message_id = e_mid;
     }
     let e_att = config_str(node, "lastEmailAttachments", "");
     if !e_att.is_empty() {
-        ctx.last_email_attachments = e_att;
+        ctx.last.email.attachments = e_att;
     }
     log(
         ctx.iteration,
@@ -127,7 +127,7 @@ pub(in crate::engine::executor) fn run_condition_node(
         LogStreamKind::System,
         format!(
             "Evaluating '{}' (exit_code={:?}, iter={}) => {}",
-            expr, ctx.last_exit_code, ctx.iteration, passed
+            expr, ctx.last.exit_code, ctx.iteration, passed
         ),
     );
     NodeStepOutcome::Continue(if passed { "true" } else { "false" }.to_string())
@@ -171,7 +171,7 @@ pub(in crate::engine::executor) fn run_loop_guard_node(
                 LogStreamKind::System,
                 format!("Loop Guard stalled. {reason}"),
             );
-            ctx.last_judge_reason = reason.clone();
+            ctx.last.judge_reason = reason.clone();
             if find_next_node(&graph.edges, &node.id, "stalled").is_some() {
                 NodeStepOutcome::Continue("stalled".to_string())
             } else {
@@ -189,10 +189,10 @@ pub(in crate::engine::executor) fn run_loop_guard_node(
             if find_next_node(&graph.edges, &node.id, "exhausted").is_some() {
                 NodeStepOutcome::Continue("exhausted".to_string())
             } else {
-                let summary = if ctx.last_judge_reason.is_empty() {
+                let summary = if ctx.last.judge_reason.is_empty() {
                     msg
                 } else {
-                    format!("{msg} Last evaluation: {}", ctx.last_judge_reason)
+                    format!("{msg} Last evaluation: {}", ctx.last.judge_reason)
                 };
                 NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, summary)
             }
@@ -267,7 +267,7 @@ pub(in crate::engine::executor) fn run_output_node(
         .unwrap_or_else(|| config_str(node, "label", "Completed"));
     let summary = format!(
         "{label} after {} iteration(s) (exit_code={:?}).",
-        ctx.iteration, ctx.last_exit_code
+        ctx.iteration, ctx.last.exit_code
     );
     log(ctx.iteration, LogStreamKind::System, summary.clone());
     NodeStepOutcome::Finish(RunOutcomeKind::Completed, summary)

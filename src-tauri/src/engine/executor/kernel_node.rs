@@ -157,10 +157,10 @@ pub(super) async fn run_kernel_node(
         )
         .await;
     let failed = |ctx: &mut ExecutionContext, why: String| {
-        ctx.last_exit_code = Some(-1);
-        ctx.last_stdout.clear();
-        ctx.last_stderr = why.clone();
-        ctx.last_custom_output = why.clone();
+        ctx.last.exit_code = Some(-1);
+        ctx.last.stdout.clear();
+        ctx.last.stderr = why.clone();
+        ctx.last.custom_output = why.clone();
         log(iter, LogStreamKind::Stderr, why);
         NodeStepOutcome::Continue("error".into())
     };
@@ -170,10 +170,10 @@ pub(super) async fn run_kernel_node(
                 log(iter, LogStreamKind::Stdout, truncate(line, 2048));
             }
             let failed_code = reply.error.is_some();
-            ctx.last_stdout = reply.stdout.clone();
-            ctx.last_stderr = reply.error.clone().unwrap_or(reply.stderr);
-            ctx.last_exit_code = Some(i32::from(failed_code));
-            ctx.last_custom_output = reply.stdout;
+            ctx.last.stdout = reply.stdout.clone();
+            ctx.last.stderr = reply.error.clone().unwrap_or(reply.stderr);
+            ctx.last.exit_code = Some(i32::from(failed_code));
+            ctx.last.custom_output = reply.stdout;
             if let Some(error) = &reply.error {
                 log(iter, LogStreamKind::Stderr, truncate(error, 2048));
             }

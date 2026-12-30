@@ -26,8 +26,8 @@ pub(in crate::engine::executor) async fn run_custom_node(
 
 /// Leaves by `error` with the reason as the step's output, so an earlier one does not pass for it.
 fn take_error_port(ctx: &mut ExecutionContext, why: String) -> NodeStepOutcome {
-    ctx.last_stderr = why.clone();
-    ctx.last_custom_output = why;
+    ctx.last.stderr = why.clone();
+    ctx.last.custom_output = why;
     NodeStepOutcome::Continue("error".to_string())
 }
 
@@ -77,8 +77,8 @@ async fn run_prompt(
     };
     match answer {
         Ok(text) => {
-            ctx.last_custom_output = text.clone();
-            ctx.last_agent_output = text.clone();
+            ctx.last.custom_output = text.clone();
+            ctx.last.agent_output = text.clone();
             log(iter, LogStreamKind::Agent, text);
             NodeStepOutcome::Continue("ok".to_string())
         }
@@ -203,9 +203,9 @@ async fn run_http(
     let body = (!body.trim().is_empty() && method != "GET" && method != "HEAD").then_some(body);
     match integrations::send_guarded(node, &url, req_method, &headers_raw, None, body).await {
         Ok((status, ok, text)) => {
-            ctx.last_http_status = Some(status);
-            ctx.last_http_response = text.clone();
-            ctx.last_custom_output = text.clone();
+            ctx.last.http.status = Some(status);
+            ctx.last.http.response = text.clone();
+            ctx.last.custom_output = text.clone();
             log(
                 iter,
                 LogStreamKind::Stdout,
@@ -214,8 +214,8 @@ async fn run_http(
             NodeStepOutcome::Continue(if ok { "ok" } else { "error" }.to_string())
         }
         Err(message) => {
-            ctx.last_http_status = None;
-            ctx.last_http_response = message.clone();
+            ctx.last.http.status = None;
+            ctx.last.http.response = message.clone();
             log(iter, LogStreamKind::Stderr, message.clone());
             take_error_port(ctx, message)
         }
@@ -258,10 +258,10 @@ async fn run_command(
     .await
     {
         Ok((code, stdout, stderr)) => {
-            ctx.last_exit_code = Some(code);
-            ctx.last_stdout = stdout.clone();
-            ctx.last_stderr = stderr;
-            ctx.last_custom_output = stdout;
+            ctx.last.exit_code = Some(code);
+            ctx.last.stdout = stdout.clone();
+            ctx.last.stderr = stderr;
+            ctx.last.custom_output = stdout;
             if branch_on_exit {
                 NodeStepOutcome::Continue(if code == 0 { "ok" } else { "error" }.to_string())
             } else {
@@ -274,8 +274,8 @@ async fn run_command(
         ),
         Err(ShellRunError::Failed(msg)) => {
             log(iter, LogStreamKind::Stderr, msg.clone());
-            ctx.last_exit_code = Some(-1);
-            ctx.last_stdout.clear();
+            ctx.last.exit_code = Some(-1);
+            ctx.last.stdout.clear();
             take_error_port(ctx, msg)
         }
     }
@@ -322,7 +322,10 @@ mod field_tests {
         }))
         .unwrap();
         let ctx = ExecutionContext {
-            last_agent_output: "x; touch pwned".into(),
+            last: LastOutputs {
+                agent_output: "x; touch pwned".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let template = with_node_fields("rg {{flags}} {{pattern}}", &node, &ctx);
@@ -396,14 +399,14 @@ mod http_tests {
         let (port, ctx) = call(&url, false).await;
         assert_eq!(port, "error");
         assert!(
-            ctx.last_http_response.contains("SSRF"),
+            ctx.last.http.response.contains("SSRF"),
             "{}",
-            ctx.last_http_response
+            ctx.last.http.response
         );
-        assert!(!ctx.last_custom_output.contains("secret"));
+        assert!(!ctx.last.custom_output.contains("secret"));
         let (port, ctx) = call(&url, true).await;
         assert_eq!(
-            (port.as_str(), ctx.last_custom_output.as_str()),
+            (port.as_str(), ctx.last.custom_output.as_str()),
             ("ok", "secret")
         );
     }
@@ -416,9 +419,9 @@ mod http_tests {
         let (port, ctx) = call(&serve(answer).await, true).await;
         assert_eq!(port, "error");
         assert!(
-            ctx.last_http_response.contains("8 MiB"),
+            ctx.last.http.response.contains("8 MiB"),
             "{}",
-            ctx.last_http_response
+            ctx.last.http.response
         );
     }
 }

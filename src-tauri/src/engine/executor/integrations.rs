@@ -240,8 +240,8 @@ where
 {
     match outcome {
         Ok((status, ok, text)) => {
-            ctx.last_http_status = Some(status);
-            ctx.last_http_response = text.clone();
+            ctx.last.http.status = Some(status);
+            ctx.last.http.response = text.clone();
             if ok && ctx.current_prompt.trim().is_empty() {
                 ctx.current_prompt = text.clone();
             }
@@ -257,8 +257,8 @@ where
             NodeStepOutcome::Continue(if ok { "ok" } else { "error" }.to_string())
         }
         Err(msg) => {
-            ctx.last_http_status = None;
-            ctx.last_http_response = msg.clone();
+            ctx.last.http.status = None;
+            ctx.last.http.response = msg.clone();
             log(iter, LogStreamKind::Stderr, msg);
             NodeStepOutcome::Continue("error".to_string())
         }

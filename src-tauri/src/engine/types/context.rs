@@ -48,53 +48,56 @@ impl ExecutionContext {
         let value = match name {
             "prompt" => &self.initial_prompt,
             "current_prompt" => &self.current_prompt,
-            "stdout" => &self.last_stdout,
-            "stderr" => &self.last_stderr,
-            "agent_output" => &self.last_agent_output,
-            "git_diff" => &self.last_git_diff,
-            "memory" => &self.last_memory,
-            "judge_reason" => &self.last_judge_reason,
-            "http_response" => &self.last_http_response,
-            "db_result" => &self.last_db_result,
-            "db_row_count" => return Some(self.last_db_row_count.to_string()),
-            "gate_code" => &self.last_gate_code,
-            "gate_request_id" => &self.last_gate_request_id,
-            "gate_recipients" => &self.last_gate_recipients,
-            "gate_sent_at" => &self.last_gate_sent_at,
-            "gate_outcome" => &self.last_gate_outcome,
-            "gate_channel" => &self.last_gate_channel,
-            "gate_decided_by" => &self.last_gate_decided_by,
-            "gate_feedback" => &self.last_gate_feedback,
-            "gate_data" => &self.last_gate_data,
-            "gate_diff" => &self.last_gate_diff,
-            "custom_output" => &self.last_custom_output,
-            "rag_context" => &self.last_rag_context,
-            "swarm_output" => &self.last_swarm_output,
-            "swarm_board" => &self.last_swarm_board,
-            "dispatch_route" => &self.last_dispatch_route,
-            "dispatch_reason" => &self.last_dispatch_reason,
-            "email_output" => &self.last_email_output,
-            "email_from" => &self.last_email_from,
-            "email_subject" => &self.last_email_subject,
-            "email_message_id" => &self.last_email_message_id,
-            "email_attachments" => &self.last_email_attachments,
+            "stdout" => &self.last.stdout,
+            "stderr" => &self.last.stderr,
+            "agent_output" => &self.last.agent_output,
+            "git_diff" => &self.last.git_diff,
+            "memory" => &self.last.memory,
+            "judge_reason" => &self.last.judge_reason,
+            "http_response" => &self.last.http.response,
+            "db_result" => &self.last.db.result,
+            "db_row_count" => return Some(self.last.db.row_count.to_string()),
+            "gate_code" => &self.last.gate.code,
+            "gate_request_id" => &self.last.gate.request_id,
+            "gate_recipients" => &self.last.gate.recipients,
+            "gate_sent_at" => &self.last.gate.sent_at,
+            "gate_outcome" => &self.last.gate.outcome,
+            "gate_channel" => &self.last.gate.channel,
+            "gate_decided_by" => &self.last.gate.decided_by,
+            "gate_feedback" => &self.last.gate.feedback,
+            "gate_data" => &self.last.gate.data,
+            "gate_diff" => &self.last.gate.diff,
+            "custom_output" => &self.last.custom_output,
+            "rag_context" => &self.last.rag_context,
+            "swarm_output" => &self.last.swarm.output,
+            "swarm_board" => &self.last.swarm.board,
+            "dispatch_route" => &self.last.dispatch.route,
+            "dispatch_reason" => &self.last.dispatch.reason,
+            "email_output" => &self.last.email.output,
+            "email_from" => &self.last.email.from,
+            "email_subject" => &self.last.email.subject,
+            "email_message_id" => &self.last.email.message_id,
+            "email_attachments" => &self.last.email.attachments,
             "variant" => &self.variant,
             "branch_index" => return Some(self.branch_index.to_string()),
             "branch_total" => return Some(self.branch_total.to_string()),
-            "item" => &self.current_item,
-            "item_index" => return Some(self.current_item_index.to_string()),
-            "item_total" => return Some(self.current_item_total.to_string()),
+            "item" => &self.item.value,
+            "item_index" => return Some(self.item.index.to_string()),
+            "item_total" => return Some(self.item.total.to_string()),
             "loop_ledger" => return Some(self.loop_ledger.join("\n")),
             "iteration" => return Some(self.iteration.to_string()),
             "http_status" => {
                 return Some(
-                    self.last_http_status
+                    self.last
+                        .http
+                        .status
                         .map_or_else(|| "none".to_string(), |c| c.to_string()),
                 )
             }
             "exit_code" => {
                 return Some(
-                    self.last_exit_code
+                    self.last
+                        .exit_code
                         .map_or_else(|| "none".to_string(), |c| c.to_string()),
                 )
             }
@@ -234,9 +237,9 @@ pub fn extract_output_section(text: &str, marker: &str) -> String {
     let leads = leads.join("\n").trim().to_string();
     let gaps = gaps.join("\n");
     match (leads.is_empty(), gaps.is_empty()) {
-        (true, true) => "(no RSS leads for this desk)".to_string(),
+        (true, true) => format!("(the output has no section '{}')", marker.trim()),
         (false, true) => leads,
-        (true, false) => format!("(no RSS headlines)\n\nGaps the sources do not cover (use web search or the browser):\n{gaps}"),
+        (true, false) => format!("(no entries)\n\nGaps the sources do not cover (use web search or the browser):\n{gaps}"),
         (false, false) => format!("{leads}\n\nGaps the sources do not cover (use web search or the browser):\n{gaps}"),
     }
 }
@@ -253,7 +256,7 @@ mod section_tests {
             "[y] B\n  https://b"
         );
         assert_eq!(extract_output_section(rss, "gaming"), "[x] A\n  https://a");
-        assert!(extract_output_section(rss, "cybersecurity").contains("no RSS leads"));
+        assert!(extract_output_section(rss, "cybersecurity").contains("no section 'cybersecurity'"));
     }
 
     #[test]
@@ -286,38 +289,53 @@ mod checkpoint_tests {
             initial_prompt: "initial".into(),
             current_prompt: "current".into(),
             iteration: 4,
-            last_exit_code: Some(-1),
-            last_stdout: "out".into(),
-            last_stderr: "err".into(),
-            last_agent_output: "agent".into(),
-            last_git_diff: "diff".into(),
-            last_memory: "memory".into(),
-            last_judge_reason: "judge".into(),
-            last_http_response: "{\"ok\":true}".into(),
-            last_http_status: Some(503),
-            last_db_result: "{\"rows\":[]}".into(),
-            last_db_row_count: 7,
-            last_gate_code: "ABC123".into(),
-            last_gate_request_id: "req".into(),
-            last_gate_recipients: "a@b.c".into(),
-            last_gate_sent_at: "2026-01-01T00:00:00Z".into(),
-            last_gate_outcome: "approved".into(),
-            last_gate_channel: "api".into(),
-            last_gate_decided_by: "ops".into(),
-            last_gate_feedback: "fine".into(),
-            last_gate_data: "{\"total\":1}".into(),
-            last_gate_diff: "{}".into(),
-            last_custom_output: "custom".into(),
-            last_rag_context: "rag".into(),
-            last_swarm_output: "swarm".into(),
-            last_swarm_board: "board".into(),
-            last_dispatch_route: "route".into(),
-            last_dispatch_reason: "why".into(),
-            last_email_output: "mail".into(),
-            last_email_from: "x@y.z".into(),
-            last_email_subject: "subject".into(),
-            last_email_message_id: "<id>".into(),
-            last_email_attachments: "[\"a.pdf\"]".into(),
+            last: LastOutputs {
+                exit_code: Some(-1),
+                stdout: "out".into(),
+                stderr: "err".into(),
+                agent_output: "{{email_subject}}".into(),
+                custom_output: "custom".into(),
+                git_diff: "diff".into(),
+                memory: "memory".into(),
+                rag_context: "rag".into(),
+                judge_reason: "judge".into(),
+                verdict: "{\"verdict\":\"pass\",\"score\":0.9}".into(),
+                http: HttpAnswer {
+                    response: "{\"ok\":true}".into(),
+                    status: Some(503),
+                },
+                db: DbAnswer {
+                    result: "{\"rows\":[]}".into(),
+                    row_count: 7,
+                },
+                gate: GateAnswer {
+                    code: "ABC123".into(),
+                    request_id: "req".into(),
+                    recipients: "a@b.c".into(),
+                    sent_at: "2026-01-01T00:00:00Z".into(),
+                    outcome: "approved".into(),
+                    channel: "api".into(),
+                    decided_by: "ops".into(),
+                    feedback: "fine".into(),
+                    data: "PRIVATE".into(),
+                    diff: "{}".into(),
+                },
+                swarm: SwarmAnswer {
+                    output: "swarm".into(),
+                    board: "board".into(),
+                },
+                dispatch: DispatchAnswer {
+                    route: "route".into(),
+                    reason: "why".into(),
+                },
+                email: EmailAnswer {
+                    output: "mail".into(),
+                    from: "x@y.z".into(),
+                    subject: "{{gate_data}} {{node:secret}} {{agent_output}}".into(),
+                    message_id: "<id>".into(),
+                    attachments: "[\"a.pdf\"]".into(),
+                },
+            },
             node_outputs: HashMap::from([("n1".to_string(), "o1".to_string())]),
             loop_ledger: vec!["first".into(), "second".into()],
             loop_counts: HashMap::from([("guard".to_string(), 3)]),
@@ -326,9 +344,11 @@ mod checkpoint_tests {
                 vec!["item-181".to_string(), "item-182".to_string()],
             )]),
             for_each_index: HashMap::from([("each".to_string(), 180)]),
-            current_item: "item-180".into(),
-            current_item_index: 180,
-            current_item_total: 300,
+            item: CurrentItem {
+                value: "item-180".into(),
+                index: 180,
+                total: 300,
+            },
             llm_call_count: 42,
             max_llm_calls: 100,
             max_run_secs: 3600,
@@ -336,7 +356,6 @@ mod checkpoint_tests {
             branch_total: 5,
             round: 3,
             variant: "greedy".into(),
-            last_verdict: "{\"verdict\":\"pass\",\"score\":0.9}".into(),
             branch_results: vec![BranchSummary {
                 index: 1,
                 variant: "greedy".into(),
@@ -391,6 +410,25 @@ mod checkpoint_tests {
         }
     }
 
+    /// The groups of `LastOutputs` are for the code: on disk every field keeps its own name, or
+    /// the checkpoints of earlier versions would lose it.
+    #[test]
+    fn the_last_outputs_are_written_flat() {
+        let ctx = serde_json::to_value(populated()).unwrap();
+        for (name, value) in [
+            ("last_stdout", serde_json::json!("out")),
+            ("last_http_status", serde_json::json!(503)),
+            ("last_db_row_count", serde_json::json!(7)),
+            ("last_gate_decided_by", serde_json::json!("ops")),
+            ("last_swarm_board", serde_json::json!("board")),
+            ("last_dispatch_reason", serde_json::json!("why")),
+            ("last_email_message_id", serde_json::json!("<id>")),
+            ("current_item_index", serde_json::json!(180)),
+        ] {
+            assert_eq!(ctx[name], value, "{name}");
+        }
+    }
+
     #[test]
     fn fields_missing_from_an_older_checkpoint_use_defaults() {
         let mut value = serde_json::to_value(checkpoint()).unwrap();
@@ -398,8 +436,8 @@ mod checkpoint_tests {
         ctx.remove("last_email_attachments");
         ctx.remove("current_item_total");
         let restored = RunCheckpoint::from_json(&value.to_string()).unwrap();
-        assert_eq!(restored.ctx.last_email_attachments, "");
-        assert_eq!(restored.ctx.current_item_total, 0);
+        assert_eq!(restored.ctx.last.email.attachments, "");
+        assert_eq!(restored.ctx.item.total, 0);
         assert_eq!(restored.ctx.node_outputs["n1"], "o1");
     }
 
@@ -513,11 +551,14 @@ mod template_tests {
     #[test]
     fn inserted_values_are_never_read_as_variables() {
         let mut ctx = ExecutionContext {
-            last_email_subject: "{{gate_data}} {{node:secret}} {{agent_output}}".into(),
-            last_agent_output: "{{email_subject}}".into(),
-            last_gate_data: "PRIVATE".into(),
+            last: LastOutputs {
+                agent_output: "{{email_subject}}".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
+        ctx.last.email.subject = "{{gate_data}} {{node:secret}} {{agent_output}}".into();
+        ctx.last.gate.data = "PRIVATE".into();
         ctx.node_outputs.insert("secret".into(), "PRIVATE".into());
         ctx.node_outputs
             .insert("mail".into(), "{{gate_data}}".into());

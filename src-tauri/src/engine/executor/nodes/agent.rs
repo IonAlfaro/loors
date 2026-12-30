@@ -62,7 +62,7 @@ pub(in crate::engine::executor) async fn run_agent_node(
     };
     match step.run(graph, node_map, ctx).await {
         Ok(answer) => {
-            ctx.last_agent_output = answer;
+            ctx.last.agent_output = answer;
             NodeStepOutcome::Continue("exec".to_string())
         }
         Err(outcome) => outcome,

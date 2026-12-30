@@ -149,7 +149,7 @@ pub(super) fn reroute_failure(
         NodeStepOutcome::Finish(RunOutcomeKind::Failed, message)
             if find_next_node(&graph.edges, &node.id, "error").is_some() =>
         {
-            ctx.last_stderr = message;
+            ctx.last.stderr = message;
             NodeStepOutcome::Continue("error".to_string())
         }
         // An agent whose final answer was cut off is a failure of that item, not of the run.
@@ -159,7 +159,7 @@ pub(super) fn reroute_failure(
             if message == AGENT_SYNTHESIS_TRUNCATED
                 && find_next_node(&graph.edges, &node.id, "error").is_some() =>
         {
-            ctx.last_stderr = message;
+            ctx.last.stderr = message;
             NodeStepOutcome::Continue("error".to_string())
         }
         other => other,
@@ -171,7 +171,7 @@ pub(super) type OutputPreview = (Option<String>, Option<String>, bool);
 
 /// What a step that failed and went on by its `error` edge is reported with: the reason.
 pub(super) fn failure_preview(ctx: &ExecutionContext) -> OutputPreview {
-    let reason = ctx.last_stderr.chars().take(2000).collect();
+    let reason = ctx.last.stderr.chars().take(2000).collect();
     (Some("error".into()), Some(reason), false)
 }
 
@@ -182,10 +182,10 @@ pub(super) fn node_output_preview(
     out_port: &str,
 ) -> OutputPreview {
     let value = match &node.data.kind {
-        NodeKind::Agent => Some(("response", ctx.last_agent_output.as_str())),
-        NodeKind::Shell if ctx.last_stdout.is_empty() => Some(("stderr", ctx.last_stderr.as_str())),
-        NodeKind::Shell => Some(("stdout", ctx.last_stdout.as_str())),
-        NodeKind::Email => Some((out_port, ctx.last_email_output.as_str())),
+        NodeKind::Agent => Some(("response", ctx.last.agent_output.as_str())),
+        NodeKind::Shell if ctx.last.stdout.is_empty() => Some(("stderr", ctx.last.stderr.as_str())),
+        NodeKind::Shell => Some(("stdout", ctx.last.stdout.as_str())),
+        NodeKind::Email => Some((out_port, ctx.last.email.output.as_str())),
         // Any other step that leaves an output, so history can show what it produced.
         _ => ctx
             .node_outputs
@@ -282,18 +282,18 @@ pub(super) fn save_resume_snapshot(slot: &ResumeSlot, ctx: &ExecutionContext) {
         });
     let extra = [
         &ctx.workspace,
-        &ctx.last_agent_output,
-        &ctx.last_stdout,
-        &ctx.last_stderr,
-        &ctx.last_custom_output,
-        &ctx.last_http_response,
-        &ctx.last_memory,
-        &ctx.last_rag_context,
-        &ctx.last_git_diff,
-        &ctx.last_judge_reason,
-        &ctx.last_swarm_output,
-        &ctx.last_swarm_board,
-        &ctx.current_item,
+        &ctx.last.agent_output,
+        &ctx.last.stdout,
+        &ctx.last.stderr,
+        &ctx.last.custom_output,
+        &ctx.last.http.response,
+        &ctx.last.memory,
+        &ctx.last.rag_context,
+        &ctx.last.git_diff,
+        &ctx.last.judge_reason,
+        &ctx.last.swarm.output,
+        &ctx.last.swarm.board,
+        &ctx.item.value,
     ]
     .iter()
     .fold(0usize, |n, v| n.saturating_add(v.len()));

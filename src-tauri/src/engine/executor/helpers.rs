@@ -166,7 +166,13 @@ pub(super) fn render_authored(
 #[test]
 fn data_from_the_run_cannot_name_an_environment_variable() {
     let ctx = ExecutionContext {
-        last_email_subject: "${PATH}".into(),
+        last: LastOutputs {
+            email: crate::engine::types::EmailAnswer {
+                subject: "${PATH}".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         ..Default::default()
     };
     let rendered = render_authored(&ctx, "q={{email_subject}}&f={{field}}", |name| {
@@ -196,20 +202,20 @@ pub(super) fn node_field(node: &GraphNode, name: &str) -> Option<String> {
 
 pub(super) fn record_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {
     let val = match node.data.kind.main_output() {
-        MainOutput::Agent => &ctx.last_agent_output,
-        MainOutput::Stdout => &ctx.last_stdout,
-        MainOutput::JudgeReason => &ctx.last_judge_reason,
-        MainOutput::Email => &ctx.last_email_output,
-        MainOutput::Memory => &ctx.last_memory,
-        MainOutput::Knowledge => &ctx.last_rag_context,
-        MainOutput::HttpResponse => &ctx.last_http_response,
-        MainOutput::DatabaseResult => &ctx.last_db_result,
-        MainOutput::Custom => &ctx.last_custom_output,
-        MainOutput::CurrentItem => &ctx.current_item,
+        MainOutput::Agent => &ctx.last.agent_output,
+        MainOutput::Stdout => &ctx.last.stdout,
+        MainOutput::JudgeReason => &ctx.last.judge_reason,
+        MainOutput::Email => &ctx.last.email.output,
+        MainOutput::Memory => &ctx.last.memory,
+        MainOutput::Knowledge => &ctx.last.rag_context,
+        MainOutput::HttpResponse => &ctx.last.http.response,
+        MainOutput::DatabaseResult => &ctx.last.db.result,
+        MainOutput::Custom => &ctx.last.custom_output,
+        MainOutput::CurrentItem => &ctx.item.value,
         MainOutput::GitDiff => match config_str(node, "mode", "diff").as_str() {
             // These keep what they did, not a diff.
             "delivery_branch" | "delivery_publish" => return,
-            _ => &ctx.last_git_diff,
+            _ => &ctx.last.git_diff,
         },
         MainOutput::Own => return,
     }

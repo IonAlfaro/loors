@@ -49,7 +49,7 @@ pub(in crate::engine::executor) async fn run_memory_file_node(
                 log(iter, LogStreamKind::Stderr, msg.clone());
                 return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
             }
-            ctx.last_memory = rendered;
+            ctx.last.memory = rendered;
             log(
                 iter,
                 LogStreamKind::System,
@@ -85,7 +85,7 @@ pub(in crate::engine::executor) async fn run_memory_file_node(
                 log(iter, LogStreamKind::Stderr, msg.clone());
                 return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
             }
-            ctx.last_memory = existing + &added;
+            ctx.last.memory = existing + &added;
             log(
                 iter,
                 LogStreamKind::System,
@@ -101,7 +101,7 @@ pub(in crate::engine::executor) async fn run_memory_file_node(
                 );
                 String::new()
             });
-            ctx.last_memory = content.clone();
+            ctx.last.memory = content.clone();
             log(
                 iter,
                 LogStreamKind::System,
@@ -146,9 +146,9 @@ mod tests {
     async fn adding_keeps_what_was_there() {
         let dir = tempfile::tempdir().unwrap();
         let (_, ctx) = append(dir.path()).await;
-        assert_eq!(ctx.last_memory, "new");
+        assert_eq!(ctx.last.memory, "new");
         let (_, ctx) = append(dir.path()).await;
-        assert_eq!(ctx.last_memory, "new\nnew");
+        assert_eq!(ctx.last.memory, "new\nnew");
         let saved = std::fs::read_to_string(dir.path().join("notes.md")).unwrap();
         assert_eq!(saved, "new\nnew");
     }

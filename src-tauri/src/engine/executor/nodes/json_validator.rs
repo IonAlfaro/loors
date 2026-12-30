@@ -32,7 +32,7 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
     let shaped = validate_json_output(&rendered, &expect_type, &required_keys);
     if shaped.is_err() {
         // What was refused, not the data of the item before it.
-        ctx.last_custom_output = rendered;
+        ctx.last.custom_output = rendered;
     }
     let checked = shaped.and_then(|clean| {
         if rules.is_empty() {
@@ -45,7 +45,7 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
             Ok(clean)
         } else {
             // The data stays available ({{custom_output}}) so a reviewer can see and fix it.
-            ctx.last_custom_output = clean.clone();
+            ctx.last.custom_output = clean.clone();
             ctx.node_outputs.insert(node.id.clone(), clean);
             Err(format!(
                 "{} check(s) failed:
@@ -57,7 +57,7 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
     });
     match checked {
         Ok(clean_json) => {
-            ctx.last_custom_output = clean_json.clone();
+            ctx.last.custom_output = clean_json.clone();
             ctx.node_outputs.insert(node.id.clone(), clean_json.clone());
             log(
                 iter,
@@ -67,8 +67,8 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
             NodeStepOutcome::Continue("valid".to_string())
         }
         Err(err_msg) => {
-            ctx.last_stderr = err_msg.clone();
-            ctx.last_judge_reason = err_msg.clone();
+            ctx.last.stderr = err_msg.clone();
+            ctx.last.judge_reason = err_msg.clone();
             log(
                 iter,
                 LogStreamKind::Stderr,
