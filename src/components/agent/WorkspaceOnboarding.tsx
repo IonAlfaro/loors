@@ -2,6 +2,7 @@
 
 import { Boxes, Check, Cloud, Download, X } from "lucide-react";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
+import { runtimeProgressText } from "../../lib/runtimeProgress";
 import { tr } from "../../translations/translate.ts";
 
 export function WorkspaceOnboarding({ ctx }: { ctx: AgentWorkspaceCtx }) {
@@ -81,8 +82,8 @@ export function WorkspaceOnboarding({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     <span>
                       {installedBackends.length > 0
                         ? `${t("onboarding.rtInstalledPrefix")} (${installedBackends.join(", ")})`
-                        : rtInstallProgress?.message
-                          ? rtInstallProgress.message
+                        : rtInstallProgress
+                          ? runtimeProgressText(locale, rtInstallProgress)
                           : t("onboarding.rtInstallDesc")}
                     </span>
                   </div>

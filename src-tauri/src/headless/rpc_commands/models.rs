@@ -32,25 +32,20 @@ pub(super) async fn dispatch(
                 .map_err(|e| format!("get_runtime_status worker failed: {e}"))?;
             Ok(json!(status))
         }
-        "check_runtime_updates" => Ok(json!(
-            check_runtime_updates(get_str(args, &["locale"]) == "es").await?
-        )),
+        "check_runtime_updates" => Ok(json!(check_runtime_updates().await?)),
         "install_runtime" => {
             let emit = |name: &str, payload: Value| state.emit_event(name, payload);
-            let spanish = get_str(args, &["locale"]) == "es";
-            let info =
-                install_runtime(&state.engine.llama, parse_backend(args), spanish, &emit).await?;
+            let info = install_runtime(&state.engine.llama, parse_backend(args), &emit).await?;
             Ok(json!(info))
         }
         "uninstall_runtime" => {
             let emit = |name: &str, payload: Value| state.emit_event(name, payload);
-            let spanish = get_str(args, &["locale"]) == "es";
-            remove_runtime(&state.engine.llama, parse_backend(args), spanish, &emit).await?;
+            remove_runtime(&state.engine.llama, parse_backend(args), &emit).await?;
             Ok(json!(null))
         }
         "set_custom_runtime_binary" => {
             let path = get_str(args, &["path"]);
-            save_custom_runtime_path(&path, get_str(args, &["locale"]) == "es")?;
+            save_custom_runtime_path(&path)?;
             Ok(json!(null))
         }
         "scan_local_models" => {

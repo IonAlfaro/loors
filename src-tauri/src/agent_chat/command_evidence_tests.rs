@@ -1,10 +1,11 @@
 //! What counts as proof that a change was checked: commands, their exit codes and denied
 //! permissions.
 
-use super::{
-    command_exit_code, permission_commands, AgentToolCallRecord, RejectedCommandPermission,
-    RejectedCommands, TurnCommandVerification,
+use super::command_tracking::{
+    command_exit_code, permission_commands, RejectedCommandPermission, RejectedCommands,
+    TurnCommandVerification,
 };
+use super::types::AgentToolCallRecord;
 use serde_json::json;
 
 #[test]

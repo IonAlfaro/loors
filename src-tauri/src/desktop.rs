@@ -2,12 +2,12 @@
 //!
 //! The server offers the same ones to the web panel in `headless/rpc_commands.rs`.
 
-use self::agent_cmds::*;
-use self::model_cmds::*;
-use self::notify::*;
-use self::recovery::*;
-use self::settings_cmds::*;
-use self::trigger_cmds::*;
+use agent_cmds::*;
+use model_cmds::*;
+use notify::*;
+use recovery::*;
+use settings_cmds::*;
+use trigger_cmds::*;
 
 mod agent_cmds;
 mod architect_commands;
@@ -28,4 +28,4 @@ mod trigger_cmds;
 mod webview_guard;
 mod workflow_commands;
 pub(crate) use self::architect_commands::*;
-use self::workflow_commands::*;
+use workflow_commands::*;

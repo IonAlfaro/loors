@@ -24,12 +24,15 @@ mod resolve;
 mod snapshot;
 mod tabs;
 mod watcher;
-use self::cdp::*;
 pub use self::events::*;
-use self::launch::*;
 pub(in crate::tools) use self::portable::*;
-use self::resolve::*;
-use self::tabs::*;
+use cdp::{validate_cdp_endpoint, PersistentBrowser};
+use launch::start_persistent_browser;
+use resolve::resolve;
+use tabs::{
+    adopt_pending_popups, agent_close_tab, agent_new_tab, agent_switch_tab, agent_tabs,
+    ensure_session_tab, ensure_watcher, tab_summary, validate_agent_navigation,
+};
 
 mod interact;
 pub use interact::browser_interact;

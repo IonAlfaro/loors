@@ -38,12 +38,8 @@ mod session_storage_security_tests;
 mod tests;
 
 pub use self::checkpoints::*;
-use self::command_tracking::*;
 pub use self::permissions::*;
-use self::plan::*;
 pub use self::session_storage::*;
-use self::turn_loop::*;
-use self::turn_setup::*;
 pub use self::types::*;
 pub use self::workspace_memory::*;
 use crate::inference::context_window::{compaction_threshold, local_compaction_threshold};
@@ -52,12 +48,22 @@ use crate::inference::ChatMessage;
 use crate::knowledge::KnowledgeIndex;
 use crate::mcp::McpSession;
 use crate::text::truncate;
+use command_tracking::{RejectedCommands, TurnCommandVerification};
+use plan::ExecutionState;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use turn_loop::{StepFlow, TurnLoop};
+use turn_setup::{
+    append_history_messages, append_policy_prompt, append_system_prompt_context,
+    append_user_message, base_system_prompt, build_agent_tool_definitions,
+    check_history_is_current, command_verification_for, connect_mcp_servers, new_assistant_message,
+    original_request_id, prepare_retry, resolve_turn_runtime, restore_resume_checkpoint,
+    validate_isolated_request, PromptInputs,
+};
 
 /// A temp directory that also removes the native revision anchors its sessions created.
 #[cfg(test)]

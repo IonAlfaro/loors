@@ -2,7 +2,7 @@
 //! numbered lists with restart, tables with a repeating header row, page numbers in the footer
 //! and document properties.
 
-use super::model::*;
+use super::model::{plain, Align, Block, Doc, Inline, Inlines, ListItem};
 use super::{attr_escape, escape};
 use std::fmt::Write as _;
 use std::io::Write as _;

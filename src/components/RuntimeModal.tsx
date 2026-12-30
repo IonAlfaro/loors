@@ -14,6 +14,7 @@ import type {
   RuntimeStatusSnapshot,
 } from "../types/graph";
 import { Notice } from "./Notice";
+import { runtimeProgressText } from "../lib/runtimeProgress";
 import { tr, translator, type Text } from "../translations/translate.ts";
 
 interface RuntimeModalProps {
@@ -93,7 +94,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     setError(null);
     setCustomNotice(null);
     try {
-      await invoke("set_custom_runtime_binary", { path: nextPath, locale });
+      await invoke("set_custom_runtime_binary", { path: nextPath });
       setCustomPath(nextPath);
       refreshStatus();
       setCustomNotice(
@@ -171,7 +172,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     let cancelled = false;
     setUpdates({});
     setUpdateCheck("checking");
-    invoke<Partial<Record<RuntimeBackendKind, string>>>("check_runtime_updates", { locale })
+    invoke<Partial<Record<RuntimeBackendKind, string>>>("check_runtime_updates")
       .then((available) => {
         if (cancelled) return;
         setUpdates(available);
@@ -198,7 +199,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     setProgress(null);
     setReloadNote(null);
     try {
-      await invoke("install_runtime", { backend, locale });
+      await invoke("install_runtime", { backend });
       refreshStatus();
       return true;
     } catch (err) {
@@ -214,7 +215,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
     setError(null);
     setReloadNote(null);
     try {
-      await invoke("activate_runtime_version", { backend, version, locale });
+      await invoke("activate_runtime_version", { backend, version });
       refreshStatus();
     } catch (err) {
       setError(typeof err === "string" ? err : (tr(locale, "Error switching version")));
@@ -225,7 +226,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
 
   const handleDeleteVersion = async (backend: RuntimeBackendKind, version: string) => {
     try {
-      await invoke("delete_runtime_version", { backend, version, locale });
+      await invoke("delete_runtime_version", { backend, version });
       refreshStatus();
     } catch (err) {
       setError(typeof err === "string" ? err : (tr(locale, "Error removing the version")));
@@ -234,7 +235,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
 
   const handleUninstall = async (backend: RuntimeBackendKind) => {
     try {
-      await invoke("uninstall_runtime", { backend, locale });
+      await invoke("uninstall_runtime", { backend });
       refreshStatus();
     } catch (err) {
       setError(typeof err === "string" ? err : (tr(locale, "Error removing runtime")));
@@ -438,7 +439,7 @@ export function RuntimeModal({ open, embedded = false, onClose }: RuntimeModalPr
         )}
         {progress && (
           <div className="download-box" role="status">
-            <div className="download-msg">{progress.message}</div>
+            <div className="download-msg">{runtimeProgressText(locale, progress)}</div>
             {progress.percent !== null && (
               <div className="progress-track">
                 <div className="progress-fill" style={{ width: `${Math.min(100, Math.max(0, progress.percent))}%` }} />

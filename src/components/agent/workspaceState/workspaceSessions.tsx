@@ -173,7 +173,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
       });
       const hw = await invoke<HardwareProfile>("detect_hardware");
       const targetBackend = hw.recommended_backend || "cpu";
-      await invoke("install_runtime", { backend: targetBackend, locale });
+      await invoke("install_runtime", { backend: targetBackend });
       const snap = await invoke<RuntimeStatusSnapshot>("get_runtime_status");
       setInstalledBackends((snap.installed ?? []).map((r) => r.backend));
       setAutoBackend(snap.auto_backend ?? null);

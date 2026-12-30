@@ -1,5 +1,6 @@
 //! Limits of a job and the end of its processes.
 
+use super::windows_job::{windows_job_cpu_rate, windows_job_memory_limit};
 use super::*;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::time::Duration;

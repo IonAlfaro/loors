@@ -13,8 +13,11 @@ use std::sync::Mutex;
 
 mod edit;
 mod xml;
-use self::edit::*;
-use self::xml::*;
+use edit::{edit_sheet, grow_table};
+use xml::{
+    cell_ref, column_letters, date_styles, elements, resolve, shared_strings, sheet_part, text_of,
+    Element,
+};
 
 mod remote;
 mod sheets;

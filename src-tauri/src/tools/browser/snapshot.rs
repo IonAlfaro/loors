@@ -19,8 +19,8 @@ use std::sync::Mutex;
 
 mod ax;
 mod render;
-use self::ax::*;
-use self::render::*;
+use ax::{collapse, collect_frames};
+use render::{is_interactive, Line, Renderer};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Scope {

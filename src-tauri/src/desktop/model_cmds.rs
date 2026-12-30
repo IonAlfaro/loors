@@ -76,9 +76,8 @@ pub(super) fn get_runtime_status_blocking() -> RuntimeStatusSnapshot {
 
 #[tauri::command]
 pub(super) async fn check_runtime_updates(
-    locale: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    do_check_runtime_updates(locale.as_deref() == Some("es")).await
+    do_check_runtime_updates().await
 }
 
 #[tauri::command]
@@ -86,13 +85,8 @@ pub(super) async fn install_runtime(
     app: AppHandle,
     engine: State<'_, EngineManager>,
     backend: RuntimeBackendKind,
-    locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
-    runtime::install_runtime(&engine.llama, backend, is_spanish(&locale), &emitter(app)).await
-}
-
-fn is_spanish(locale: &Option<String>) -> bool {
-    locale.as_deref() == Some("es")
+    runtime::install_runtime(&engine.llama, backend, &emitter(app)).await
 }
 
 fn emitter(app: AppHandle) -> impl Fn(&str, serde_json::Value) + Send + Sync {
@@ -129,23 +123,18 @@ pub(super) async fn activate_runtime_version(
     engine: State<'_, EngineManager>,
     backend: RuntimeBackendKind,
     version: String,
-    locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
-    let spanish = is_spanish(&locale);
-    runtime::change_runtime_version(&engine.llama, backend, version, spanish, &emitter(app)).await
+    runtime::change_runtime_version(&engine.llama, backend, version, &emitter(app)).await
 }
 
 #[tauri::command]
 pub(super) async fn delete_runtime_version(
     backend: RuntimeBackendKind,
     version: String,
-    locale: Option<String>,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        runtime::delete_runtime_version(backend, &version, locale.as_deref() == Some("es"))
-    })
-    .await
-    .map_err(|e| format!("delete_runtime_version worker failed: {e}"))?
+    tokio::task::spawn_blocking(move || runtime::delete_runtime_version(backend, &version))
+        .await
+        .map_err(|e| format!("delete_runtime_version worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -153,26 +142,19 @@ pub(super) async fn uninstall_runtime(
     app: AppHandle,
     engine: State<'_, EngineManager>,
     backend: RuntimeBackendKind,
-    locale: Option<String>,
 ) -> Result<(), String> {
-    runtime::remove_runtime(&engine.llama, backend, is_spanish(&locale), &emitter(app)).await
+    runtime::remove_runtime(&engine.llama, backend, &emitter(app)).await
 }
 
 #[tauri::command]
-pub(super) async fn set_custom_runtime_binary(
-    path: String,
-    locale: Option<String>,
-) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || set_custom_runtime_binary_blocking(path, locale))
+pub(super) async fn set_custom_runtime_binary(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || set_custom_runtime_binary_blocking(path))
         .await
         .map_err(|e| format!("set_custom_runtime_binary worker failed: {e}"))?
 }
 
-pub(super) fn set_custom_runtime_binary_blocking(
-    path: String,
-    locale: Option<String>,
-) -> Result<(), String> {
-    runtime::save_custom_runtime_path(&path, locale.as_deref() == Some("es"))
+pub(super) fn set_custom_runtime_binary_blocking(path: String) -> Result<(), String> {
+    runtime::save_custom_runtime_path(&path)
 }
 
 #[tauri::command]

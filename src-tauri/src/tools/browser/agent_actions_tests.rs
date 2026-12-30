@@ -1,5 +1,6 @@
 //! End-to-end tests of the agent-facing browser actions, run against a real local Chromium.
 
+use super::tabs::ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS;
 use super::*;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;

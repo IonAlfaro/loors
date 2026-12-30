@@ -1,7 +1,7 @@
 //! HTML rendering of the report model, printed to PDF by the system browser.
 
 use super::escape;
-use super::model::*;
+use super::model::{Align, Block, Doc, Inline};
 use std::fmt::Write as _;
 
 const MAX_DEPTH: usize = 40;

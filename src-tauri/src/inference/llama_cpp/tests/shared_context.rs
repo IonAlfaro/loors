@@ -1,6 +1,13 @@
 //! Memory readings, the shared context and streamed answers.
 
 use super::*;
+use crate::inference::llama_cpp::model_identity::{
+    prompt_count_key, prompt_template_inputs, MAX_PROMPT_COUNTS, MAX_TOKENIZER_JSON_BYTES,
+};
+use crate::inference::llama_cpp::request_options::{
+    apply_reasoning_options, rejects_reasoning_effort, required_context_permits,
+    reserve_shared_context,
+};
 use crate::inference::llama_cpp::streaming::{take_sse_piece, MAX_SSE_LINE_BYTES};
 use serde_json::{json, Value};
 use std::process::Stdio;

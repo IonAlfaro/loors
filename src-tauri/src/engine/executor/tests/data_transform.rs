@@ -1,6 +1,7 @@
 //! Routing, data transformation, compaction and the limits a run shares.
 
 use super::*;
+use crate::engine::executor::helpers::DispatcherRoute;
 use crate::engine::executor::parsing::{
     parse_dispatcher_routes, parse_dispatcher_verdict, transform_json, validate_json_output,
 };

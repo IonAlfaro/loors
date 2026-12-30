@@ -17,12 +17,12 @@ use tokio_tungstenite::connect_async;
 mod form;
 mod keyboard;
 mod pointer;
-use self::form::*;
-use self::keyboard::*;
-use self::pointer::*;
+use form::{select_option, set_files, type_into};
+use keyboard::press_key;
+use pointer::{click_at_point, click_or_hover, drag, scroll};
 
 mod page;
-use self::page::*;
+use page::{navigate_if_needed, prepare_page, recover_lost_page, wait_for};
 
 impl Cdp {
     /// Evaluates a script the way a console would: top-level `await` works, a returned promise is
@@ -665,6 +665,7 @@ fn assess_page(
 
 #[cfg(test)]
 mod hint_tests {
+    use super::form::{classify_fill, FillOutcome};
     use super::*;
 
     #[test]

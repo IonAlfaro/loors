@@ -1,3 +1,4 @@
+use super::xml::escape_cell;
 use super::*;
 use serde_json::json;
 

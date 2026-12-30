@@ -1,6 +1,8 @@
 //! CommonMark (plus tables, strikethrough and task lists) to the report model.
 
-use super::model::*;
+use super::model::{
+    inline_text, plain, safe_url, Align, Block, Doc, Inline, Inlines, ListItem, Style,
+};
 use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd};
 
 /// Containers deeper than this are flattened so hostile input cannot nest without bound.

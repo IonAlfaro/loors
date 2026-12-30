@@ -420,4 +420,8 @@ export const models = {
   "Audio encoder": "Codificador de audio",
   "Used with the model to understand speech.": "Se usa con el modelo para entender la voz.",
   "ChatGPT (your plan)": "ChatGPT (tu plan)",
+  "Looking for the latest official llama.cpp release for {backend}…": "Buscando la última versión oficial de llama.cpp para {backend}…",
+  "Downloading {file}…": "Descargando {file}…",
+  "Extracting {file}…": "Extrayendo {file}…",
+  "llama.cpp {version} installed.": "llama.cpp {version} instalado.",
 };

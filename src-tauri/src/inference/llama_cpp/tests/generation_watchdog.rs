@@ -1,6 +1,10 @@
 //! Load options chosen for a machine and a model, and the generation watchdog.
 
 use super::*;
+use crate::inference::llama_cpp::load_plan::{
+    gpu_args_for_placement, gpu_layer_args, memory_retry_config, moe_offload_args, mtp_eligible,
+    parse_runtime_capabilities, profile_fit_margin_mb, with_fit_margin, RuntimeCapabilities,
+};
 use crate::inference::llama_cpp::local_api::build_local_client;
 use crate::inference::llama_cpp::streaming::{
     append_sse_piece, count_generated_bytes, finalize_tool_calls, GenerationWatchdog,

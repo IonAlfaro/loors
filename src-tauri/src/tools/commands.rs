@@ -6,11 +6,11 @@ pub use self::isolation::*;
 pub(in crate::tools) use self::linux_limits::*;
 pub use self::runners::*;
 #[cfg(windows)]
-use self::windows_job::*;
-#[cfg(windows)]
 pub(crate) use broker_workspace::RecoveryBatchPlan;
 #[cfg(windows)]
 pub(crate) use windows_appcontainer::NativeBackgroundShell;
+#[cfg(windows)]
+use windows_job::WindowsJob;
 
 #[allow(dead_code)] // The replace-only path is kept with its tests; the app uses the lifecycle one.
 mod appcontainer_diagnostics;
