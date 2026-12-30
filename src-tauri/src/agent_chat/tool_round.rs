@@ -1,6 +1,7 @@
 //! All the tool calls of one answer: runs them in order and records how each one went.
 
 use super::*;
+use crate::tool_rules::{self, Effect};
 
 /// How a tool call ran, handed to `settle_tool_record`.
 pub(super) struct ToolRunInfo {
@@ -387,20 +388,10 @@ pub(super) fn new_call_record(tc: &crate::inference::ToolCall) -> AgentToolCallR
 
 /// Whether the call changes state and so gets an intent entry in the session journal.
 fn is_journaled_tool(name: &str) -> bool {
-    !READONLY_TOOLS.contains(&name)
-        && !matches!(
-            name,
-            "ask_question"
-                | "ask_user"
-                | "search_knowledge"
-                | "knowledge_tree"
-                | "enable_tools"
-                | "present_plan"
-                | "update_todo_list"
-        )
+    !tool_rules::only_reads(name)
+        && !matches!(tool_rules::effect(name), Effect::Asks | Effect::Organizes)
 }
 
-/// Planning and tool-discovery calls do not count as work toward the task.
 /// The arguments that identify a call when looking for repetition. A page address is compared
 /// without its query and fragment, so `?_=1`, `?_=2`... count as the same request.
 fn stagnation_args(name: &str, args_json: &str) -> String {
@@ -416,11 +407,9 @@ fn stagnation_args(name: &str, args_json: &str) -> String {
     args_json.to_owned()
 }
 
+/// Planning and tool-discovery calls do not count as work toward the task.
 fn is_work_tool(name: &str) -> bool {
-    !matches!(
-        name,
-        "present_plan" | "update_todo_list" | tool_catalog::ENABLE_TOOL
-    )
+    tool_rules::effect(name) != Effect::Organizes
 }
 
 #[cfg(test)]

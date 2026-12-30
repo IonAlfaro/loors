@@ -325,7 +325,7 @@ pub(super) async fn deterministic_node_ports_and_state() {
         let nodes = HashMap::from([(node.id.clone(), node)]);
         let mut ctx = ExecutionContext {
             last: LastOutputs {
-                exit_code: exit_code,
+                exit_code,
                 stderr: "fixture error".into(),
                 ..Default::default()
             },

@@ -398,6 +398,9 @@ pub(crate) fn run() {
     use crate::diagnostics::record;
 
     let _ = record("INFO", "desktop", "Loors starting");
+    crate::logging::keep_with(|level, module, message| {
+        let _ = record(level, module, &crate::diagnostics::reason(message));
+    });
     install_panic_hook();
     // Before Tauri creates its own runtime, whose threads are too small for nested workflows.
     match tokio::runtime::Builder::new_multi_thread()
@@ -407,7 +410,7 @@ pub(crate) fn run() {
     {
         // Leaked on purpose: it has to live as long as the process.
         Ok(runtime) => tauri::async_runtime::set(Box::leak(Box::new(runtime)).handle().clone()),
-        Err(err) => eprintln!("warning: using the default async runtime: {err}"),
+        Err(err) => log::warn!("Using the default async runtime: {err}"),
     }
     let app = tauri::Builder::default()
         // Must be the first plugin: launching Loors again while it runs (often

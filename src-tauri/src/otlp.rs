@@ -365,7 +365,7 @@ pub fn start_exporter(config: OtlpConfig, db_path: PathBuf) -> Option<SyncSender
                     Ok(Some(input)) => input,
                     Ok(None) => continue,
                     Err(err) => {
-                        eprintln!("[otlp] could not read run {run_id}: {err}");
+                        log::warn!("Could not read run {run_id}: {err}");
                         continue;
                     }
                 };
@@ -379,15 +379,15 @@ pub fn start_exporter(config: OtlpConfig, db_path: PathBuf) -> Option<SyncSender
                     match runtime.block_on(request.send()) {
                         Ok(response) if response.status().is_success() => break,
                         Ok(response) if attempt == 3 || response.status().is_client_error() => {
-                            eprintln!(
-                                "[otlp] collector rejected the trace of run {run_id}: HTTP {}",
+                            log::warn!(
+                                "Collector rejected the trace of run {run_id}: HTTP {}",
                                 response.status()
                             );
                             break;
                         }
                         Err(err) if attempt == 3 => {
-                            eprintln!(
-                                "[otlp] could not send the trace of run {run_id}: {}",
+                            log::warn!(
+                                "Could not send the trace of run {run_id}: {}",
                                 err.without_url()
                             );
                             break;
@@ -409,7 +409,7 @@ pub fn notify_finished(tx: &SyncSender<String>, run_id: &str) {
     if let Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) =
         tx.try_send(run_id.to_string())
     {
-        eprintln!("[otlp] export queue is full; the trace of run {run_id} was skipped");
+        log::warn!("Export queue is full; the trace of run {run_id} was skipped");
     }
 }
 

@@ -4,6 +4,7 @@ use super::*;
 use crate::custom_nodes::list_custom_nodes;
 use crate::ignored::LogFailure;
 use crate::skills::{discover_skills, global_skills_dir, load_skill_file, parse_skill_md};
+use crate::tool_rules::definition;
 use crate::tools;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -433,92 +434,77 @@ pub(super) fn architect_tool_definitions() -> Vec<Value> {
     ];
     let mut defs = tools::tool_definitions(&readonly_ws_tools);
 
-    defs.push(json!({
-        "type": "function",
-        "function": {
-            "name": "list_loors_capabilities",
-            "description": "Returns the detailed catalogue of the native agent tools (with their exact parameters), local models, skills, custom nodes and saved workflows.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "filter": {
-                        "type": "string",
-                        "description": "Optional: 'all' (default), 'tools', 'skills', 'models', 'custom_nodes', 'workflows'"
-                    }
+    defs.push(definition(
+        "list_loors_capabilities",
+        "Returns the detailed catalogue of the native agent tools (with their exact parameters), local models, skills, custom nodes and saved workflows.",
+        json!({
+            "type": "object",
+            "properties": {
+                "filter": {
+                    "type": "string",
+                    "description": "Optional: 'all' (default), 'tools', 'skills', 'models', 'custom_nodes', 'workflows'"
                 }
             }
-        }
-    }));
+        }),
+    ));
 
-    defs.push(json!({
-        "type": "function",
-        "function": {
-            "name": "read_node_reference",
-            "description": "Returns the ports, key settings and notes of the given node kinds (from the built-in manual). Call it before using a node kind you are not sure about; never invent settings.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "kinds": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Node kinds, e.g. [\"verifier\", \"parallel_map\"]"
-                    }
-                },
-                "required": ["kinds"]
-            }
-        }
-    }));
-
-    defs.push(json!({
-        "type": "function",
-        "function": {
-            "name": "read_manual",
-            "description": "Reads the Loors manual built into the application (how each part works and is configured: nodes, human gates, SLA, approval links, Operator Inbox, roles, templates, validators, external RAG, tests, security, environment variables, troubleshooting). With no arguments it returns the topic index. Use `query` to search by words, or `topic` (and optionally `section`) to read a chapter.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Words to search for across the whole manual, e.g. 'escalate gate business hours'" },
-                    "topic": { "type": "string", "description": "Topic from the index, e.g. 'human-gates', 'node-reference', 'configuration'" },
-                    "section": { "type": "string", "description": "Part of the title of a section inside the topic, e.g. 'Four eyes'" }
+    defs.push(definition(
+        "read_node_reference",
+        "Returns the ports, key settings and notes of the given node kinds (from the built-in manual). Call it before using a node kind you are not sure about; never invent settings.",
+        json!({
+            "type": "object",
+            "properties": {
+                "kinds": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Node kinds, e.g. [\"verifier\", \"parallel_map\"]"
                 }
-            }
-        }
-    }));
+            },
+            "required": ["kinds"]
+        }),
+    ));
 
-    defs.push(json!({
-        "type": "function",
-        "function": {
-            "name": "simulate_workflow",
-            "description": "Rehearses a workflow: nothing is sent, written or run, and the result lists what each step would have done and how the run ended. Use it to check a workflow you propose against the user's own example before handing it over.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "workflow": { "type": "object", "description": "The complete workflow JSON. Omit it to rehearse the one on the canvas." },
-                    "example": { "type": "string", "description": "The user's example input; it becomes the task of the run." },
-                    "answers": { "type": "object", "description": "What steps that call a model or the outside would answer, by node id, e.g. {\"extract\": {\"amount\": 1200}}. Steps without one answer empty." },
-                    "verdicts": { "type": "object", "description": "Which way out a deciding step takes, by node id: {\"route\": name} for llm_dispatcher, {\"passed\": false} for llm_judge or verifier, {\"approved\": false} for human_gate. Without one the success way is taken (dispatcher: fallback)." }
+    defs.push(definition(
+        "read_manual",
+        "Reads the Loors manual built into the application (how each part works and is configured: nodes, human gates, SLA, approval links, Operator Inbox, roles, templates, validators, external RAG, tests, security, environment variables, troubleshooting). With no arguments it returns the topic index. Use `query` to search by words, or `topic` (and optionally `section`) to read a chapter.",
+        json!({
+            "type": "object",
+            "properties": {
+                "query": { "type": "string", "description": "Words to search for across the whole manual, e.g. 'escalate gate business hours'" },
+                "topic": { "type": "string", "description": "Topic from the index, e.g. 'human-gates', 'node-reference', 'configuration'" },
+                "section": { "type": "string", "description": "Part of the title of a section inside the topic, e.g. 'Four eyes'" }
+            }
+        }),
+    ));
+
+    defs.push(definition(
+        "simulate_workflow",
+        "Rehearses a workflow: nothing is sent, written or run, and the result lists what each step would have done and how the run ended. Use it to check a workflow you propose against the user's own example before handing it over.",
+        json!({
+            "type": "object",
+            "properties": {
+                "workflow": { "type": "object", "description": "The complete workflow JSON. Omit it to rehearse the one on the canvas." },
+                "example": { "type": "string", "description": "The user's example input; it becomes the task of the run." },
+                "answers": { "type": "object", "description": "What steps that call a model or the outside would answer, by node id, e.g. {\"extract\": {\"amount\": 1200}}. Steps without one answer empty." },
+                "verdicts": { "type": "object", "description": "Which way out a deciding step takes, by node id: {\"route\": name} for llm_dispatcher, {\"passed\": false} for llm_judge or verifier, {\"approved\": false} for human_gate. Without one the success way is taken (dispatcher: fallback)." }
+            }
+        }),
+    ));
+
+    defs.push(definition(
+        "read_skill",
+        "Reads the full content of an installed SKILL.md file to learn its exact instructions before adding it to a workflow.",
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Exact path to the SKILL.md (taken from the inventory or from list_loors_capabilities)"
                 }
-            }
-        }
-    }));
-
-    defs.push(json!({
-        "type": "function",
-        "function": {
-            "name": "read_skill",
-            "description": "Reads the full content of an installed SKILL.md file to learn its exact instructions before adding it to a workflow.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Exact path to the SKILL.md (taken from the inventory or from list_loors_capabilities)"
-                    }
-                },
-                "required": ["path"]
-            }
-        }
-    }));
+            },
+            "required": ["path"]
+        }),
+    ));
 
     defs
 }

@@ -195,7 +195,7 @@ pub(super) async fn run_isolated_agent_command(
         PathBuf::from(workspace), request.files, request.command, cancel.clone(),
         move |root, files, script| confirm_isolated_agent_execution(root, files, script, spanish),
     ).await.map_err(|error| {
-        eprintln!("[agent] isolated execution failed: {error}");
+        log::warn!("Isolated execution failed: {error}");
         "Isolated execution was denied, failed or cancelled. No proposals were applied. Use another advertised tool if appropriate.".to_owned()
     })?;
     let paths = pending

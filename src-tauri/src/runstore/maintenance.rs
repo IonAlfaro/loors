@@ -316,7 +316,7 @@ fn begin_write(conn: &Connection, batch: usize) -> Option<Transaction<'_>> {
         match Transaction::new_unchecked(conn, TransactionBehavior::Immediate) {
             Ok(tx) => return Some(tx),
             Err(err) if attempt == WRITE_ATTEMPTS => {
-                eprintln!("[warn] {batch} run history entries lost: {err}");
+                log::error!("{batch} run history entries lost: {err}");
                 DROPPED_EVENTS.fetch_add(batch as u64, Ordering::Relaxed);
             }
             Err(_) => std::thread::sleep(Duration::from_millis(200)),

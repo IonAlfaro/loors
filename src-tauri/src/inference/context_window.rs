@@ -146,20 +146,6 @@ fn compact_tool_outputs(
     compacted_any
 }
 
-fn is_deduplicable_readonly_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "read_file"
-            | "grep_search"
-            | "list_files"
-            | "find_files"
-            | "code_symbols"
-            | "git_diff"
-            | "knowledge_tree"
-            | "search_knowledge"
-    )
-}
-
 fn canonical_tool_args(raw: &str) -> String {
     match serde_json::from_str::<serde_json::Value>(raw) {
         Ok(val) => val.to_string(),
@@ -177,7 +163,7 @@ pub(crate) fn deduplicate_file_reads(messages: &mut [ChatMessage]) {
             .tool_calls
             .iter()
             .flatten()
-            .filter(|call| is_deduplicable_readonly_tool(&call.function.name))
+            .filter(|call| crate::tool_rules::only_reads_locally(&call.function.name))
         {
             calls.insert(
                 call.id.as_str(),

@@ -193,8 +193,8 @@ pub(super) async fn run_telegram_loop(
 
             if let Err(err) = dispatch_keyed(&service, run_graph, None) {
                 // Telegram forgets what is behind the offset: this message is asked for again.
-                eprintln!(
-                    "[trigger:{}] message left for the next poll: {err}",
+                log::warn!(
+                    "trigger {}: message left for the next poll: {err}",
                     runtime.id
                 );
                 offset = before;

@@ -313,7 +313,6 @@ pub(super) async fn run_binary_inspect(
     path_str: &str,
     mode: &str,
     filter: Option<&str>,
-    ghidra_script: Option<&str>,
 ) -> ToolResult {
     let target = {
         let p = Path::new(path_str.trim());
@@ -430,19 +429,17 @@ pub(super) async fn run_binary_inspect(
                     }
                 });
 
-            let proj_dir = std::env::temp_dir().join("loors_ghidra_proj");
-            let _ = fs::create_dir_all(&proj_dir);
+            // One of its own: Ghidra locks a project while it works on it.
+            let project = match tempfile::tempdir() {
+                Ok(dir) => dir,
+                Err(e) => return ToolResult::failed(format!("Could not create the project: {e}")),
+            };
             let mut cmd = crate::host_env::host(Command::new(&ghidra_headless));
-            cmd.arg(proj_dir.to_string_lossy().to_string())
+            cmd.arg(project.path())
                 .arg("LoorsProject")
                 .arg("-import")
                 .arg(&target_str)
                 .arg("-overwrite");
-            if let Some(sc) = ghidra_script {
-                if !sc.trim().is_empty() {
-                    cmd.arg("-postScript").arg(sc.trim());
-                }
-            }
             cmd.kill_on_drop(true);
             match tokio::time::timeout(std::time::Duration::from_secs(180), cmd.output()).await {
                 Ok(Ok(out)) => {
@@ -460,7 +457,7 @@ pub(super) async fn run_binary_inspect(
                     ghidra_headless.display(),
                     parse_binary_header_summary(&bytes)
                 )),
-                Err(_) => ToolResult::timeout("Timeout (180s) ejecutando Ghidra analyzeHeadless."),
+                Err(_) => ToolResult::timeout("Ghidra analyzeHeadless ran longer than 180 s and was stopped."),
             }
         }
         _ => ToolResult::success(parse_binary_header_summary(&bytes)),

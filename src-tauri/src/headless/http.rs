@@ -236,7 +236,7 @@ pub(super) async fn handle_request(
         let mut new_access = None;
         let (status, body) = match redeemed {
             Ok(Some(paired)) => {
-                eprintln!("[pairing] new access: {} role {}", paired.who, paired.role);
+                log::info!("New access: {} role {}", paired.who, paired.role);
                 new_access = Some((paired.who, paired.role.clone()));
                 (
                     200,

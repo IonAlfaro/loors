@@ -79,7 +79,7 @@ where
             let err = match result {
                 Ok(response) => {
                     if position > 0 {
-                        eprintln!("Model fallback: '{model_path}' failed, answered by '{model}'.");
+                        log::info!("Model fallback: '{model_path}' failed, answered by '{model}'.");
                     }
                     return Ok(response);
                 }

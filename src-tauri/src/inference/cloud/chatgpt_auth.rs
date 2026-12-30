@@ -351,7 +351,7 @@ fn store_refresh_token(client_id: &str, token: &str) -> Result<String, String> {
 
 fn forget_refresh_token(reference: &str) {
     if !reference.is_empty() && remove_native_credential(reference).is_err() {
-        eprintln!("Loors: could not remove an old ChatGPT credential from the system store");
+        log::warn!("Could not remove an old ChatGPT credential from the system store");
     }
 }
 
@@ -633,7 +633,7 @@ pub async fn chatgpt_access_token() -> Result<String, ModelError> {
     match save_account(&account) {
         Ok(()) => forget_refresh_token(&old_ref),
         // The old token is kept in the store: it is the only one the file still names.
-        Err(err) => eprintln!("Loors: could not save the renewed ChatGPT sign-in: {err}"),
+        Err(err) => log::warn!("Could not save the renewed ChatGPT sign-in: {err}"),
     }
     if !has_scope(&account.scopes, PLAN_SCOPE) {
         return Err("Your ChatGPT sign-in no longer allows Loors to use your plan. Sign in again and allow plan usage.".into());

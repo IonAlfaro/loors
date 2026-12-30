@@ -444,7 +444,7 @@ impl ServiceRuntime {
             Ok(()) => *failures = (0, String::new()),
             Err(reason) => {
                 if failures.1 != reason {
-                    eprintln!("[trigger:{}] {reason}", self.id);
+                    log::warn!("trigger {}: {reason}", self.id);
                 }
                 *failures = (failures.0.saturating_add(1), reason);
             }

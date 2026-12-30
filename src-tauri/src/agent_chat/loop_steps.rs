@@ -411,7 +411,9 @@ where
             || self.work_mode == AgentWorkMode::Chat
             || self.strict_isolation
             || crate::tools::commands::isolated_tools_required()
-            || !tool_calls.iter().all(|tc| reads_only(&tc.function.name))
+            || !tool_calls
+                .iter()
+                .all(|tc| crate::tool_rules::only_reads_locally(&tc.function.name))
         {
             return;
         }
@@ -457,24 +459,6 @@ pub(super) async fn read_together(
         .await
         .into_iter()
         .collect()
-}
-
-/// Tools that only read the workspace or the knowledge index, and so may run side by side.
-pub(super) fn reads_only(name: &str) -> bool {
-    matches!(
-        name,
-        "read_file"
-            | "list_files"
-            | "find_files"
-            | "grep_search"
-            | "code_symbols"
-            | "git_diff"
-            | "git_log"
-            | "compare_documents"
-            | "binary_inspect"
-            | "search_knowledge"
-            | "knowledge_tree"
-    )
 }
 
 #[cfg(test)]
@@ -531,7 +515,7 @@ mod read_together_tests {
     #[test]
     fn only_reads_may_run_together() {
         for name in ["read_file", "grep_search", "list_files", "git_diff"] {
-            assert!(reads_only(name), "{name}");
+            assert!(crate::tool_rules::only_reads_locally(name), "{name}");
         }
         for name in [
             "write_file",
@@ -542,7 +526,7 @@ mod read_together_tests {
             "mcp__x__read",
             "spawn_subagent",
         ] {
-            assert!(!reads_only(name), "{name}");
+            assert!(!crate::tool_rules::only_reads_locally(name), "{name}");
         }
     }
 }

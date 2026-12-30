@@ -224,7 +224,7 @@ fn summarise(node: &GraphNode, ctx: &ExecutionContext) -> Map<String, Value> {
     SUMMARY_KEYS
         .iter()
         .filter_map(|key| {
-            let value = node.setting(*key)?.as_str()?;
+            let value = node.setting(key)?.as_str()?;
             let rendered: String = ctx.render_template(value).chars().take(300).collect();
             (!rendered.trim().is_empty()).then(|| (key.to_string(), Value::String(rendered)))
         })

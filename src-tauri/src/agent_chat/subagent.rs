@@ -1,6 +1,7 @@
 //! The loop of a sub-agent: a helper with its own short conversation that returns a report.
 
 use super::*;
+use crate::tool_rules::{self, definition};
 
 pub(super) struct SubagentReport {
     pub(super) completed: bool,
@@ -18,13 +19,13 @@ fn stopped(role: &str, why: impl std::fmt::Display) -> SubagentReport {
 /// The read-only tools a subagent may use; the verifier gets a narrower set so it cannot
 /// look things up outside the workspace.
 fn subagent_tools(role: &str, has_rag: bool, strict_isolation: bool) -> Vec<Value> {
-    let ro_names: Vec<String> = READONLY_TOOLS
-        .iter()
-        .filter(|&&name| !strict_isolation || isolated_subagent_tool_allowed(name))
-        .filter(|&&name| {
+    let ro_names: Vec<String> = tool_rules::shared_tools()
+        .filter(|name| tool_rules::only_reads(name))
+        .filter(|name| !strict_isolation || isolated_subagent_tool_allowed(name))
+        .filter(|name| {
             role != "verifier"
                 || !matches!(
-                    name,
+                    *name,
                     "compare_documents" | "binary_inspect" | "web_search" | "fetch_url"
                 )
         })
@@ -32,32 +33,26 @@ fn subagent_tools(role: &str, has_rag: bool, strict_isolation: bool) -> Vec<Valu
         .collect();
     let mut sub_tools = tool_definitions(&ro_names);
     if has_rag {
-        sub_tools.push(json!({
-            "type": "function",
-            "function": {
-                "name": "search_knowledge",
-                "description": "Search local RAG BM25 index.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": { "type": "string" },
-                        "top_k": { "type": "integer" }
-                    },
-                    "required": ["query"]
-                }
-            }
-        }));
-        sub_tools.push(json!({
-            "type": "function",
-            "function": {
-                "name": "knowledge_tree",
-                "description": "List repository files and symbols.",
-                "parameters": {
-                    "type": "object",
-                    "properties": { "path": { "type": "string" } }
-                }
-            }
-        }));
+        sub_tools.push(definition(
+            "search_knowledge",
+            "Search local RAG BM25 index.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "top_k": { "type": "integer" }
+                },
+                "required": ["query"]
+            }),
+        ));
+        sub_tools.push(definition(
+            "knowledge_tree",
+            "List repository files and symbols.",
+            json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } }
+            }),
+        ));
     }
     sub_tools
 }
@@ -164,8 +159,7 @@ impl Subagent<'_> {
     /// change the workspace is refused.
     async fn run_tool(&self, tc: crate::inference::ToolCall) -> ChatMessage {
         let name = tc.function.name.as_str();
-        let allowed =
-            READONLY_TOOLS.contains(&name) || matches!(name, "search_knowledge" | "knowledge_tree");
+        let allowed = tool_rules::only_reads(name);
         let parsed =
             serde_json::from_str::<Value>(&tc.function.arguments).unwrap_or_else(|_| json!({}));
         let closed_site = (name == "fetch_url")

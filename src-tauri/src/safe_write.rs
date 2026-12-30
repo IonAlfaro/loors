@@ -64,8 +64,8 @@ pub(crate) fn keep_if_damaged<T: serde::de::DeserializeOwned>(
     name.push(format!(".damaged-{}", since_epoch.as_millis()));
     let copy = path.with_file_name(name);
     std::fs::copy(path, &copy)?;
-    eprintln!(
-        "Loors: {} could not be read; a copy was kept in {}",
+    log::warn!(
+        "{} could not be read; a copy was kept in {}",
         path.display(),
         copy.display()
     );

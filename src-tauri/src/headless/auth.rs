@@ -91,8 +91,8 @@ pub fn load_tokens_file(path: &Path) -> Result<Vec<TokenEntry>, String> {
     {
         use std::os::unix::fs::PermissionsExt;
         if (meta.permissions().mode() & 0o077) != 0 {
-            eprintln!(
-                "warning: tokens file '{}' is readable by group/others; recommend `chmod 600`",
+            log::warn!(
+                "Tokens file '{}' is readable by group/others; recommend `chmod 600`",
                 path.display()
             );
         }

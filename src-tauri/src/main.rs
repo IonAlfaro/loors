@@ -43,6 +43,7 @@ fn main() {
             std::process::exit(loors_lib::run_appcontainer_broker_diagnostic());
         }
     }
+    loors_lib::init_logging();
     // Without arguments the desktop app opens; anything else is a command. macOS adds a
     // `-psn_…` argument to apps started from Finder on older systems.
     #[cfg(feature = "desktop")]

@@ -48,7 +48,7 @@ impl ResumePolicy {
     pub fn from_env() -> Self {
         match std::env::var("LOORS_RESUME_RUNS") {
             Ok(raw) => Self::parse(&raw).unwrap_or_else(|err| {
-                eprintln!("{err} Interrupted runs will not be resumed automatically.");
+                log::warn!("{err} Interrupted runs will not be resumed automatically.");
                 Self::Off
             }),
             Err(_) => Self::Safe,
@@ -279,7 +279,7 @@ pub fn resume_interrupted(
         let candidates = match store.resumable_runs() {
             Ok(rows) => rows,
             Err(err) => {
-                eprintln!("Could not list interrupted runs: {err}");
+                log::warn!("Could not list interrupted runs: {err}");
                 return Vec::new();
             }
         };

@@ -311,8 +311,8 @@ pub(super) async fn run_slack_loop(
             // Closed as soon as it opened: asking again at once would only repeat it.
             Ok(SlackSession::Reconnect) => {}
             Err(err) => {
-                eprintln!(
-                    "[loors-slack:{}] {err}; retrying in {}s",
+                log::warn!(
+                    "trigger {}: {err}; retrying in {}s",
                     runtime.id,
                     delay.as_secs()
                 );

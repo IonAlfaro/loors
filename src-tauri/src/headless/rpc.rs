@@ -203,10 +203,10 @@ pub(super) fn resume_interrupted_runs(
     for report in resume_interrupted(engine, backend, policy, &sink) {
         match report {
             ResumeReport::Started { run_id } => {
-                eprintln!("[resume] Run {run_id} resumed from its checkpoint")
+                log::info!("Run {run_id} resumed from its checkpoint")
             }
             ResumeReport::Skipped { run_id, reason } => {
-                eprintln!("[resume] Run {run_id} not resumed: {reason}")
+                log::warn!("Run {run_id} not resumed: {reason}")
             }
         }
     }
@@ -215,7 +215,7 @@ pub(super) fn resume_interrupted_runs(
         crate::runstore::with_current(|store| store.recover_trigger_events())
     {
         if requeued + dead > 0 {
-            eprintln!("[resume] Trigger events: {requeued} put back in the queue, {dead} sent to the dead-letter queue");
+            log::info!("Trigger events: {requeued} put back in the queue, {dead} sent to the dead-letter queue");
         }
     }
 }

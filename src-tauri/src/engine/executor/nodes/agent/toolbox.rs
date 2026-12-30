@@ -1,6 +1,7 @@
 //! What an agent node can call besides the built-in tools: MCP servers, skills and sub-workflows.
 
 use super::*;
+use crate::tool_rules::definition;
 
 /// Everything an agent node can call besides the built-in workspace tools:
 /// on-demand skills, the RAG index and the connected MCP servers.
@@ -99,20 +100,17 @@ impl AgentToolbox {
         let mut tool_defs = tool_definitions(enabled_tools);
 
         if !on_demand_skills.is_empty() {
-            tool_defs.push(serde_json::json!({
-                "type": "function",
-                "function": {
-                    "name": "load_skill",
-                    "description": "Loads the full instructions of an available skill on demand.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "name": { "type": "string", "description": "Exact name of the skill" }
-                        },
-                        "required": ["name"]
-                    }
-                }
-            }));
+            tool_defs.push(definition(
+                "load_skill",
+                "Loads the full instructions of an available skill on demand.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Exact name of the skill" }
+                    },
+                    "required": ["name"]
+                }),
+            ));
         }
 
         // Connected Knowledge Search nodes (via knowledge_ref handle)
@@ -147,34 +145,28 @@ impl AgentToolbox {
                     system_prompt.push_str(
                                     "\n\n[RAG knowledge base / tree connected]\nYou have `search_knowledge(query, top_k)` to find relevant fragments by BM25 and `knowledge_tree(path)` to see the compact map of files and symbols. Use them first to save context.",
                                 );
-                    tool_defs.push(serde_json::json!({
-                                    "type": "function",
-                                    "function": {
-                                        "name": "search_knowledge",
-                                        "description": "Finds relevant code or documentation fragments in the local RAG index (BM25).",
-                                        "parameters": {
-                                            "type": "object",
-                                            "properties": {
-                                                "query": { "type": "string", "description": "Technical query, symbol or concept to look for" },
-                                                "top_k": { "type": "integer", "description": "Maximum number of fragments (default 5)" }
-                                            },
-                                            "required": ["query"]
-                                        }
-                                    }
-                                }));
-                    tool_defs.push(serde_json::json!({
-                                    "type": "function",
-                                    "function": {
-                                        "name": "knowledge_tree",
-                                        "description": "Returns the compact knowledge tree (main files and symbols) of the repository or a subfolder.",
-                                        "parameters": {
-                                            "type": "object",
-                                            "properties": {
-                                                "path": { "type": "string", "description": "Optional subfolder to filter the tree" }
-                                            }
-                                        }
-                                    }
-                                }));
+                    tool_defs.push(definition(
+                        "search_knowledge",
+                        "Finds relevant code or documentation fragments in the local RAG index (BM25).",
+                        serde_json::json!({
+                            "type": "object",
+                            "properties": {
+                                "query": { "type": "string", "description": "Technical query, symbol or concept to look for" },
+                                "top_k": { "type": "integer", "description": "Maximum number of fragments (default 5)" }
+                            },
+                            "required": ["query"]
+                        }),
+                    ));
+                    tool_defs.push(definition(
+                        "knowledge_tree",
+                        "Returns the compact knowledge tree (main files and symbols) of the repository or a subfolder.",
+                        serde_json::json!({
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string", "description": "Optional subfolder to filter the tree" }
+                            }
+                        }),
+                    ));
                 }
                 Err(err) => {
                     log(
@@ -217,14 +209,11 @@ impl AgentToolbox {
                             {
                                 continue;
                             }
-                            tool_defs.push(serde_json::json!({
-                                                "type": "function",
-                                                "function": {
-                                                    "name": prefixed,
-                                                    "description": format!("[MCP:{}] {}", session.server_name, t.description),
-                                                    "parameters": t.input_schema
-                                                }
-                                            }));
+                            tool_defs.push(definition(
+                                prefixed.as_str(),
+                                format!("[MCP:{}] {}", session.server_name, t.description),
+                                t.input_schema,
+                            ));
                             mcp_routes.insert(prefixed, (session_idx, t.name));
                         }
                         log(

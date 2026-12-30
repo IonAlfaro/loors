@@ -504,7 +504,7 @@ pub(super) async fn restore(state: &Arc<HeadlessState>) {
     let list = match load() {
         Ok(list) => list,
         Err(error) => {
-            eprintln!("[deploy] {error}");
+            log::warn!("{error}");
             return;
         }
     };
@@ -513,8 +513,8 @@ pub(super) async fn restore(state: &Arc<HeadlessState>) {
             continue;
         };
         match start(state, &d.id, &version.graph).await {
-            Ok(()) => eprintln!("[deploy] '{}' v{} running", d.name, version.version),
-            Err(error) => eprintln!("[deploy] '{}' did not start: {error}", d.name),
+            Ok(()) => log::info!("'{}' v{} running", d.name, version.version),
+            Err(error) => log::warn!("'{}' did not start: {error}", d.name),
         }
     }
 }

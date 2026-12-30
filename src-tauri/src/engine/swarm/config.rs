@@ -1,6 +1,7 @@
 //! The settings of a team, the tools its members have and their git worktrees.
 
 use super::*;
+use crate::tool_rules::definition;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self};
@@ -203,134 +204,116 @@ pub fn extract_mentions(
 
 pub fn swarm_tool_definitions(is_coordinator: bool, allow_spawn: bool) -> Vec<Value> {
     let mut defs = vec![
-        json!({
-            "type": "function",
-            "function": {
-                "name": "swarm_post",
-                "description": "Post a message on the shared Swarm board and wake up any @mentioned agents (or ['all']).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "message": {
-                            "type": "string",
-                            "description": "Concise update, assignment, question, or handoff note."
-                        },
-                        "mentions": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Agent IDs to wake up (e.g. ['backend', 'qa'] or ['all'] or ['coordinator'])."
-                        }
+        definition(
+            "swarm_post",
+            "Post a message on the shared Swarm board and wake up any @mentioned agents (or ['all']).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "Concise update, assignment, question, or handoff note."
                     },
-                    "required": ["message"]
-                }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "swarm_read_board",
-                "description": "Read recent messages posted on the shared Swarm board.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "since_seq": {
-                            "type": "integer",
-                            "description": "Optional sequence number to read messages after (default 0)."
-                        }
+                    "mentions": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Agent IDs to wake up (e.g. ['backend', 'qa'] or ['all'] or ['coordinator'])."
+                    }
+                },
+                "required": ["message"]
+            }),
+        ),
+        definition(
+            "swarm_read_board",
+            "Read recent messages posted on the shared Swarm board.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "since_seq": {
+                        "type": "integer",
+                        "description": "Optional sequence number to read messages after (default 0)."
                     }
                 }
-            }
-        }),
-        json!({
-            "type": "function",
-            "function": {
-                "name": "swarm_set_status",
-                "description": "Update your live status badge in the Swarm UI.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "status": {
-                            "type": "string",
-                            "enum": ["working", "waiting", "blocked", "done"]
-                        },
-                        "summary": {
-                            "type": "string",
-                            "description": "Short 1-line summary of what you are doing or finished."
-                        }
+            }),
+        ),
+        definition(
+            "swarm_set_status",
+            "Update your live status badge in the Swarm UI.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "enum": ["working", "waiting", "blocked", "done"]
                     },
-                    "required": ["status", "summary"]
-                }
-            }
-        }),
+                    "summary": {
+                        "type": "string",
+                        "description": "Short 1-line summary of what you are doing or finished."
+                    }
+                },
+                "required": ["status", "summary"]
+            }),
+        ),
     ];
 
     if is_coordinator {
         if allow_spawn {
-            defs.push(json!({
-                "type": "function",
-                "function": {
-                    "name": "swarm_spawn_worker",
-                    "description": "Dynamically create and add a specialist worker to the Swarm roster.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "id": { "type": "string", "description": "Short lowercase ID without spaces (e.g. 'auth-dev', 'task-1')." },
-                            "role": { "type": "string", "description": "Short role title." },
-                            "system_prompt": { "type": "string", "description": "Specialist instructions for this worker." },
-                            "task": { "type": "string", "description": "Concrete task slice assigned to this worker." },
-                            "tools": { "type": "array", "items": { "type": "string" }, "description": "Optional tool list (e.g. ['list_files','read_file','edit_file','run_cmd'] or ['web_search','fetch_url'])." },
-                            "max_steps": { "type": "integer", "description": "Optional max tool steps (default 8)." }
-                        },
-                        "required": ["id", "role", "task"]
-                    }
-                }
-            }));
-            defs.push(json!({
-                "type": "function",
-                "function": {
-                    "name": "swarm_spawn_batch",
-                    "description": "Spawn multiple workers/subtasks in one single call (up to 200). They are automatically queued and executed through the hardware-aware worker pool.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "workers": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "id": { "type": "string" },
-                                        "role": { "type": "string" },
-                                        "system_prompt": { "type": "string" },
-                                        "task": { "type": "string" },
-                                        "tools": { "type": "array", "items": { "type": "string" } },
-                                        "max_steps": { "type": "integer" }
-                                    },
-                                    "required": ["id", "task"]
-                                }
-                            }
-                        },
-                        "required": ["workers"]
-                    }
-                }
-            }));
-        }
-        defs.push(json!({
-            "type": "function",
-            "function": {
-                "name": "swarm_finish",
-                "description": "Conclude the Swarm once the objective is met and deliver the final synthesized output to the downstream workflow nodes.",
-                "parameters": {
+            defs.push(definition(
+                "swarm_spawn_worker",
+                "Dynamically create and add a specialist worker to the Swarm roster.",
+                json!({
                     "type": "object",
                     "properties": {
-                        "summary": {
-                            "type": "string",
-                            "description": "Complete synthesized final report/result for downstream nodes ({{swarm_output}})."
+                        "id": { "type": "string", "description": "Short lowercase ID without spaces (e.g. 'auth-dev', 'task-1')." },
+                        "role": { "type": "string", "description": "Short role title." },
+                        "system_prompt": { "type": "string", "description": "Specialist instructions for this worker." },
+                        "task": { "type": "string", "description": "Concrete task slice assigned to this worker." },
+                        "tools": { "type": "array", "items": { "type": "string" }, "description": "Optional tool list (e.g. ['list_files','read_file','edit_file','run_cmd'] or ['web_search','fetch_url'])." },
+                        "max_steps": { "type": "integer", "description": "Optional max tool steps (default 8)." }
+                    },
+                    "required": ["id", "role", "task"]
+                }),
+            ));
+            defs.push(definition(
+                "swarm_spawn_batch",
+                "Spawn multiple workers/subtasks in one single call (up to 200). They are automatically queued and executed through the hardware-aware worker pool.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "workers": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": { "type": "string" },
+                                    "role": { "type": "string" },
+                                    "system_prompt": { "type": "string" },
+                                    "task": { "type": "string" },
+                                    "tools": { "type": "array", "items": { "type": "string" } },
+                                    "max_steps": { "type": "integer" }
+                                },
+                                "required": ["id", "task"]
+                            }
                         }
                     },
-                    "required": ["summary"]
-                }
-            }
-        }));
+                    "required": ["workers"]
+                }),
+            ));
+        }
+        defs.push(definition(
+            "swarm_finish",
+            "Conclude the Swarm once the objective is met and deliver the final synthesized output to the downstream workflow nodes.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "summary": {
+                        "type": "string",
+                        "description": "Complete synthesized final report/result for downstream nodes ({{swarm_output}})."
+                    }
+                },
+                "required": ["summary"]
+            }),
+        ));
     }
 
     defs

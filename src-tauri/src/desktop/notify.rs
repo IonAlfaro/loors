@@ -93,7 +93,7 @@ if ($wav -and (Test-Path $wav)) { try { (New-Object System.Media.SoundPlayer $wa
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn();
     if let Err(error) = spawned {
-        eprintln!("Loors: the system notification could not be shown: {error}");
+        log::warn!("The system notification could not be shown: {error}");
     }
 }
 
@@ -119,7 +119,7 @@ pub(super) fn show_toast(app: &AppHandle, toast: &notifications::Toast) {
         .body(&toast.body)
         .show()
     {
-        eprintln!("Loors: the system notification could not be shown: {error}");
+        log::warn!("The system notification could not be shown: {error}");
     }
 }
 

@@ -122,7 +122,7 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
                         });
                     }
                     Err(e) => {
-                        eprintln!("[loors-server] accept error: {e}");
+                        log::error!("Accept error: {e}");
                         tokio::time::sleep(crate::gateway::ACCEPT_RETRY_PAUSE).await;
                     }
                 }

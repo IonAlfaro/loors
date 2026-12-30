@@ -1,55 +1,14 @@
 //! Which tools each work mode offers and which ones have to ask first.
 
 use super::*;
+use crate::tool_rules::{self, Approval, Effect};
 
-pub const READONLY_TOOLS: &[&str] = &[
-    "list_files",
-    "find_files",
-    "grep_search",
-    "code_symbols",
-    "read_file",
-    "compare_documents",
-    "binary_inspect",
-    "git_diff",
-    "git_log",
-    "web_search",
-    "fetch_url",
-];
-
-pub const ALL_MODE_TOOLS: &[&str] = &[
-    "list_files",
-    "find_files",
-    "grep_search",
-    "code_symbols",
-    "read_file",
-    "compare_documents",
-    "binary_inspect",
-    "edit_file",
-    "write_file",
-    "create_excel",
-    "create_csv",
-    "create_word",
-    "create_pdf",
-    "delete_file",
-    "run_cmd",
-    "git_diff",
-    "git_log",
-    "debug_crash",
-    "differential_test",
-    "web_search",
-    "fetch_url",
-    "browser_action",
-    "sql_query",
-    "docker_exec",
-];
-
+/// The shared tools a session offers; the chat adds its own ones to them.
 pub fn enabled_tools_for_mode(mode: &PermissionMode) -> Vec<String> {
-    match mode {
-        PermissionMode::ReadOnly => READONLY_TOOLS.iter().map(|s| s.to_string()).collect(),
-        PermissionMode::Ask | PermissionMode::AutoReview | PermissionMode::FullAuto => {
-            ALL_MODE_TOOLS.iter().map(|s| s.to_string()).collect()
-        }
-    }
+    tool_rules::shared_tools()
+        .filter(|name| *mode != PermissionMode::ReadOnly || tool_rules::only_reads(name))
+        .map(str::to_string)
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,11 +40,7 @@ impl AgentWorkMode {
             Self::Agent => name != "present_plan",
             Self::Chat => false,
             Self::Plan => {
-                READONLY_TOOLS.contains(&name)
-                    || matches!(
-                        name,
-                        "search_knowledge" | "knowledge_tree" | "ask_question" | "present_plan"
-                    )
+                tool_rules::only_reads(name) || matches!(name, "ask_question" | "present_plan")
             }
         }
     }
@@ -122,31 +77,7 @@ fn modes_enforce_tool_boundaries() {
 }
 
 pub fn tool_requires_permission(name: &str) -> bool {
-    if name.starts_with("mcp__") {
-        return true;
-    }
-    matches!(
-        name,
-        "edit_file"
-            | "write_file"
-            | "create_excel"
-            | "create_csv"
-            | "create_word"
-            | "create_pdf"
-            | "delete_file"
-            | "run_cmd"
-            | "run_isolated_cmd"
-            | "run_bg_cmd"
-            | "kill_bg_task"
-            | "schedule_task"
-            | "cancel_scheduled_task"
-            | "generate_image"
-            | "docker_exec"
-            | "debug_crash"
-            | "differential_test"
-            | "browser_action"
-            | "sql_query"
-    )
+    tool_rules::approval(name) != Approval::Never
 }
 
 // Automatic review is not an authorization boundary for arbitrary execution.
@@ -157,10 +88,8 @@ pub(super) fn isolated_agent_tool_allowed(name: &str, desktop_broker: bool) -> b
     if name == "run_isolated_cmd" {
         return cfg!(windows) && desktop_broker;
     }
-    matches!(
-        name,
-        "ask_question" | "update_todo_list" | "present_plan" | "enable_tools"
-    ) || crate::tools::isolated_dispatch_allowed(name)
+    matches!(tool_rules::effect(name), Effect::Asks | Effect::Organizes)
+        || crate::tools::isolated_dispatch_allowed(name)
         || (cfg!(target_os = "linux")
             && matches!(
                 name,
@@ -172,7 +101,7 @@ pub(super) fn isolated_agent_tool_allowed(name: &str, desktop_broker: bool) -> b
 }
 
 pub(super) fn isolated_subagent_tool_allowed(name: &str) -> bool {
-    (READONLY_TOOLS.contains(&name) && crate::tools::isolated_dispatch_allowed(name))
+    (tool_rules::only_reads(name) && crate::tools::isolated_dispatch_allowed(name))
         || (cfg!(target_os = "linux") && matches!(name, "search_knowledge" | "knowledge_tree"))
 }
 
@@ -240,35 +169,23 @@ pub(super) fn mcp_tools_require_explicit_permission_and_agent_mode() {
 }
 
 pub(super) fn requires_explicit_approval(name: &str) -> bool {
-    name.starts_with("mcp__")
-        || matches!(
-            name,
-            "run_cmd"
-                | "run_isolated_cmd"
-                | "run_bg_cmd"
-                | "docker_exec"
-                | "sql_query"
-                | "debug_crash"
-                | "differential_test"
-                | "schedule_task"
-                | "cancel_scheduled_task"
-                | "kill_bg_task"
-                | "delete_file"
-                | "browser_action"
-        )
+    matches!(
+        tool_rules::approval(name),
+        Approval::Reviewed | Approval::EveryTime
+    )
 }
 
 /// Terminal commands still need approval in Ask mode, but Auto lets the safety reviewer decide
 /// them: a command it judges safe runs, a doubtful one is asked. Everything else on the explicit
 /// list (deletes, MCP, SQL, containers, browser, scheduling) is always asked.
 pub(super) fn auto_review_may_decide(name: &str) -> bool {
-    matches!(name, "run_cmd" | "run_bg_cmd")
+    tool_rules::approval(name) == Approval::Reviewed
 }
 
 /// "Always allow in this session" holds for ordinary tools and for terminal commands.
 /// Deletes, MCP, SQL, containers, browser and scheduling are asked every time.
 pub(super) fn session_allowable(name: &str) -> bool {
-    !requires_explicit_approval(name) || auto_review_may_decide(name)
+    tool_rules::approval(name) != Approval::EveryTime
 }
 
 /// The site a `fetch_url` call would open, without `www.`.

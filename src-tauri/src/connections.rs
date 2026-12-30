@@ -533,7 +533,7 @@ async fn obtain(connection: &Connection, state: &mut TokenState) -> Result<(), S
                 // The refresh token was revoked or expired: only a new authorization helps.
                 state.refresh_token = None;
                 if let Err(e) = crate::secrets::store::discard(&connection.id) {
-                    eprintln!("[secrets] {e}");
+                    log::warn!("{e}");
                 }
                 return Err(format!(
                     "Connection '{}' needs to be authorized again ({err})",

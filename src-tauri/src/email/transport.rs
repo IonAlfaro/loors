@@ -528,7 +528,7 @@ pub async fn fetch_imap_messages(
                 if results.is_empty() {
                     return Err(format!("message {uid} could not be read: {reason}"));
                 }
-                eprintln!("[email] message {uid} could not be read: {reason}");
+                log::warn!("message {uid} could not be read: {reason}");
                 return Ok(results);
             }
         };
@@ -554,7 +554,7 @@ pub async fn fetch_imap_messages(
                 }
                 .await;
                 if let Err(reason) = marked {
-                    eprintln!("[email] message {uid} could not be marked as read: {reason}");
+                    log::warn!("message {uid} could not be marked as read: {reason}");
                 }
             }
         }

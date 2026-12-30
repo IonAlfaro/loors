@@ -58,7 +58,7 @@ type Done = Result<(String, String), String>;
 
 impl EmailStep<'_> {
     /// A setting that may name an environment variable.
-    fn from_env(&self, key: &str) -> String {
+    fn env_setting(&self, key: &str) -> String {
         expand_env_vars(&self.node.text(key, "")).trim().to_string()
     }
 
@@ -69,10 +69,10 @@ impl EmailStep<'_> {
 
     fn imap(&self) -> Result<ImapConfig, String> {
         Ok(ImapConfig {
-            host: self.from_env("imapHost"),
+            host: self.env_setting("imapHost"),
             port: email_port(self.node, "imapPort", 993)?,
             tls: self.node.flag("imapTls", true),
-            username: self.from_env("imapUser"),
+            username: self.env_setting("imapUser"),
             // A password may start or end with a space.
             password: expand_env_vars(&self.node.text("imapPassword", "")),
             connection: self.node.trimmed("connection", ""),
@@ -81,10 +81,10 @@ impl EmailStep<'_> {
 
     fn smtp(&self) -> Result<SmtpConfig, String> {
         Ok(SmtpConfig {
-            host: self.from_env("smtpHost"),
+            host: self.env_setting("smtpHost"),
             port: email_port(self.node, "smtpPort", 587)?,
             tls_mode: self.node.text("smtpTlsMode", "starttls"),
-            username: self.from_env("smtpUser"),
+            username: self.env_setting("smtpUser"),
             password: expand_env_vars(&self.node.text("smtpPassword", "")),
             connection: self.node.trimmed("connection", ""),
         })
@@ -176,7 +176,7 @@ impl EmailStep<'_> {
     async fn draft(&self, ctx: &ExecutionContext) -> Done {
         let (message, raw) = self.message(ctx)?;
         let mailbox = self.node.text("draftsMailbox", "Drafts");
-        let in_mailbox = !self.from_env("imapHost").is_empty();
+        let in_mailbox = !self.env_setting("imapHost").is_empty();
         let path = self
             .node
             .text("emlPath", "")

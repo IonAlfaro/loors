@@ -158,8 +158,8 @@ pub(super) fn dispatch_keyed(
         Some(Ok(event)) if event.duplicate => return Ok(DispatchResult::Duplicate(event.id)),
         Some(Ok(event)) => Some(event.id),
         Some(Err(err)) => {
-            eprintln!(
-                "[trigger:{}] event not stored, running it without a durable copy: {err}",
+            log::warn!(
+                "trigger {}: event not stored, running it without a durable copy: {err}",
                 runtime.id
             );
             None

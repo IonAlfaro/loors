@@ -160,8 +160,8 @@ pub(super) async fn run_email_poll_loop(
                     let mut run_graph = service.target.graph.clone();
                     inject_email(&mut run_graph, &email);
                     if let Err(err) = dispatch_keyed(&service, run_graph, None) {
-                        eprintln!(
-                            "[trigger:{}] email left for the next poll: {err}",
+                        log::warn!(
+                            "trigger {}: email left for the next poll: {err}",
                             runtime.id
                         );
                         forget_seen_email(&mut cp, &email.message_id);
@@ -246,7 +246,7 @@ pub(super) async fn run_email_imap_loop(
                 let mut run_graph = service.target.graph.clone();
                 inject_email(&mut run_graph, &email);
                 if let Err(err) = dispatch_keyed(&service, run_graph, None) {
-                    eprintln!("[trigger:{}] email not run: {err}", runtime.id);
+                    log::warn!("trigger {}: email not run: {err}", runtime.id);
                     forget_seen_email(&mut cp, &email.message_id);
                 }
             }

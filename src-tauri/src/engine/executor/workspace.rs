@@ -32,7 +32,7 @@ pub async fn capture_git_diff(workspace: &str) -> String {
 pub(super) async fn worktree_changes(workspace: &str, base: &str) -> String {
     // Lists the new files in the index without their content, which is what makes diff show them.
     if let Err(err) = try_git(workspace, &["add", "--intent-to-add", "--all"]).await {
-        eprintln!("[worktree] new files are missing from the diff: {err}");
+        log::warn!("New files are missing from the diff: {err}");
     }
     match try_git(workspace, &["diff", "--no-color", base]).await {
         Ok(diff) => diff,
@@ -59,7 +59,7 @@ pub(super) fn remove_worktree(repository: &str, path: &str) {
         .into_std()
         .output();
     if let Err(err) = removed {
-        eprintln!("[worktree] {path} could not be removed: {err}");
+        log::warn!("{path} could not be removed: {err}");
     }
 }
 

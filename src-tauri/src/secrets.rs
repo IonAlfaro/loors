@@ -109,7 +109,7 @@ pub(crate) mod store {
         match vault::configured() {
             Some(found) => found
                 .and_then(|v| v.write(key, value))
-                .map_err(|e| eprintln!("[secrets] {e}"))
+                .map_err(|e| log::warn!("{e}"))
                 .is_ok(),
             None => os::write(key, value),
         }
@@ -117,10 +117,7 @@ pub(crate) mod store {
 
     pub fn read(key: &str) -> Option<String> {
         match vault::configured() {
-            Some(found) => found
-                .map_err(|e| eprintln!("[secrets] {e}"))
-                .ok()?
-                .read(key),
+            Some(found) => found.map_err(|e| log::warn!("{e}")).ok()?.read(key),
             None => os::read(key),
         }
     }

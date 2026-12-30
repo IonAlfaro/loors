@@ -12,9 +12,9 @@ All notable changes to **Loors** are documented in this file.
 
 ### Changed
 
+- The warnings that Loors writes to standard error all have the same form, `[warn] module: text`, and `LOORS_LOG_LEVEL` picks how many are written. The desktop app also keeps warnings and errors in its diagnostic log.
 - The messages of a run (steps, log and errors) are all in English. Some were in Spanish whatever the language chosen. An agent with no system prompt of its own is told what it is in English too.
 - The status line above the composer shows the Loors logo, its blades lighting up in turn, and says "Working…" instead of repeating the "Thinking…" of the reasoning above it.
-
 - Custom nodes that call a web address follow the same rules as the HTTP Request node: a private or local address needs **Allow addresses on private networks** on the node (or `LOORS_HTTP_ALLOW_PRIVATE=1`), on redirects too, and answers are limited to 8 MiB.
 
 ### Fixed

@@ -269,7 +269,7 @@ pub fn load_cloud_providers() -> Vec<CloudProviderConfig> {
                         if providers.iter().any(|p| !p.api_key.is_empty())
                             && save_cloud_providers_unlocked(&path, &providers).is_err()
                         {
-                            eprintln!("Loors: credential migration could not complete; existing configuration preserved. Check the system credential store.");
+                            log::warn!("Credential migration could not complete; existing configuration preserved. Check the system credential store.");
                         }
                     }
                 }
@@ -524,7 +524,7 @@ pub(super) fn save_cloud_providers_unlocked(
     if path == providers_config_path() {
         for obsolete in old_references.difference(&active) {
             if remove_native_credential(obsolete).is_err() {
-                eprintln!("Loors: obsolete credential could not be removed from the system store");
+                log::warn!("Obsolete credential could not be removed from the system store");
             }
         }
     }

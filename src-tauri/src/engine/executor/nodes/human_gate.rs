@@ -208,7 +208,7 @@ impl<'a> Gate<'a> {
         })
         .and_then(|opened| {
             opened
-                .map_err(|err| eprintln!("Human Gate could not be stored durably: {err}"))
+                .map_err(|err| log::error!("Human Gate could not be stored durably: {err}"))
                 .ok()
         });
         let deadline_ms = match &stored {

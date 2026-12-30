@@ -140,8 +140,8 @@ impl RunStore {
                     params![id, now as i64],
                 )
                 .log_failure("runstore budget alert");
-                eprintln!(
-                    "[budget] {scope} ({period}) is at {}% of its limit: ${:.2} of ${:.2} estimated spend.",
+                log::info!(
+                    "{scope} ({period}) is at {}% of its limit: ${:.2} of ${:.2} estimated spend.",
                     spent.saturating_mul(100) / limit.max(1),
                     spent as f64 / 1e6,
                     limit as f64 / 1e6

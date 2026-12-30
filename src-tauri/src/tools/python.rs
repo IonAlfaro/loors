@@ -16,24 +16,21 @@ use std::time::Duration;
 const DEFAULT_IMAGE: &str = "python:3.12-slim";
 
 pub fn definition() -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": "python_exec",
-            "description": "Run Python code in a persistent session: variables, imports and loaded data stay available to your next python_exec call (same `session`). Use it for calculations, simulations and data analysis instead of writing a script file each time. Runs in an isolated container with the project at /workspace and no network. What the code prints is returned; an exception returns its traceback and the session keeps its variables. Write results you want to keep to files in the project.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "code": { "type": "string", "description": "Python code to run" },
-                    "session": { "type": "string", "description": "Session name (default 'agent'); calls with the same name share variables" },
-                    "packages": { "type": "array", "items": { "type": "string" }, "description": "Packages the session needs, e.g. [\"numpy\", \"pandas>=2\"]. Installed once, then reused." },
-                    "reset": { "type": "boolean", "description": "Forget the session's variables before running" },
-                    "timeout_sec": { "type": "integer", "description": "Time limit for this call (default 120, at most 600). Exceeding it ends the session and loses its variables." }
-                },
-                "required": ["code"]
-            }
-        }
-    })
+    crate::tool_rules::definition(
+        "python_exec",
+        "Run Python code in a persistent session: variables, imports and loaded data stay available to your next python_exec call (same `session`). Use it for calculations, simulations and data analysis instead of writing a script file each time. Runs in an isolated container with the project at /workspace and no network. What the code prints is returned; an exception returns its traceback and the session keeps its variables. Write results you want to keep to files in the project.",
+        json!({
+            "type": "object",
+            "properties": {
+                "code": { "type": "string", "description": "Python code to run" },
+                "session": { "type": "string", "description": "Session name (default 'agent'); calls with the same name share variables" },
+                "packages": { "type": "array", "items": { "type": "string" }, "description": "Packages the session needs, e.g. [\"numpy\", \"pandas>=2\"]. Installed once, then reused." },
+                "reset": { "type": "boolean", "description": "Forget the session's variables before running" },
+                "timeout_sec": { "type": "integer", "description": "Time limit for this call (default 120, at most 600). Exceeding it ends the session and loses its variables." }
+            },
+            "required": ["code"]
+        }),
+    )
 }
 
 pub async fn run(workspace: &str, args: &Value) -> ToolResult {

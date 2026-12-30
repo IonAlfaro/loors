@@ -96,7 +96,7 @@ impl PendingDownloads {
     /// Remembering is a convenience: a failure here must never stop the download itself.
     fn change(&self, edit: impl FnOnce(&mut Vec<PendingDownload>)) {
         if let Err(err) = self.try_change(edit) {
-            eprintln!("Could not save the list of unfinished downloads: {err}");
+            log::warn!("Could not save the list of unfinished downloads: {err}");
         }
     }
 

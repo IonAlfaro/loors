@@ -30,6 +30,7 @@ mod knowledge;
 #[cfg(target_os = "linux")]
 #[path = "agent_chat/linux_secret.rs"]
 mod linux_secret;
+mod logging;
 mod lsp;
 mod manual;
 mod mcp;
@@ -57,6 +58,7 @@ mod secrets;
 mod servers;
 mod skills;
 mod text;
+mod tool_rules;
 mod tools;
 mod triggers;
 pub mod updater;
@@ -64,11 +66,12 @@ mod work_calendar;
 mod workflow_library;
 mod workspace_files;
 
-#[cfg(windows)]
 pub use broker_entry::{
     run_appcontainer_broker_diagnostic, run_appcontainer_broker_pipe,
     run_appcontainer_broker_request,
 };
+#[cfg(windows)]
+pub use logging::init_logging;
 
 /// Stack of the async worker threads. A workflow nests deep futures (a Parallel Map attempt running
 /// an agent that calls a tool), which overflowed Tokio's 2 MiB default and aborted the process.

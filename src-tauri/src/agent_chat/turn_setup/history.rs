@@ -71,10 +71,7 @@ pub(super) fn historical_tool_previews(
                 break;
             }
             if call.output_preview.is_empty()
-                || matches!(
-                    call.name.as_str(),
-                    "update_todo_list" | "present_plan" | tool_catalog::ENABLE_TOOL
-                )
+                || crate::tool_rules::effect(&call.name) == crate::tool_rules::Effect::Organizes
             {
                 continue;
             }

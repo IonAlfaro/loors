@@ -1,6 +1,7 @@
 //! One tool call from start to end: deny it, ask for permission, or run it and show its output.
 
 use super::*;
+use crate::tool_rules::{self, Effect};
 
 /// Per-call inputs of `TurnLoop::run_tool_call`.
 pub(super) struct ToolCallInput<'a> {
@@ -205,14 +206,10 @@ where
         } else if !self.work_mode.allows_tool(tool_name) {
             Some("Tool unavailable in the selected work mode.".into())
         } else if session.permission_mode == PermissionMode::ReadOnly
-            && !(READONLY_TOOLS.contains(&tool_name)
+            && !(tool_rules::only_reads(tool_name)
                 || matches!(
-                    tool_name,
-                    "search_knowledge"
-                        | "knowledge_tree"
-                        | "update_todo_list"
-                        | "ask_question"
-                        | "present_plan"
+                    tool_rules::effect(tool_name),
+                    Effect::Asks | Effect::Organizes
                 ))
         {
             Some(format!(

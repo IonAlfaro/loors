@@ -344,7 +344,7 @@ fn log_server_error(line: &str) {
     #[cfg(feature = "desktop")]
     let _ = crate::diagnostics::record("ERROR", "llama-server", &crate::diagnostics::reason(line));
     #[cfg(not(feature = "desktop"))]
-    eprintln!("[llama-server] {line}");
+    log::info!("{line}");
 }
 
 /// Turns llama-server's stderr into load progress and keeps a bounded tail for diagnostics.

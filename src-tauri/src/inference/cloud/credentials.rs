@@ -180,7 +180,7 @@ impl Drop for NativeCredentialTransaction {
         if !self.committed {
             for reference in &self.created {
                 if remove_native_credential(reference).is_err() {
-                    eprintln!("Loors: unable to clean up a newly allocated credential");
+                    log::warn!("Unable to clean up a newly allocated credential");
                 }
             }
         }
@@ -209,7 +209,7 @@ pub(super) fn store_bound_native_credential(binding: &str, secret: &str) -> Resu
             // A failed store or read-back may still have created the entry.
             // The fresh random reference belongs only to this attempt.
             if remove_native_credential(&reference).is_err() {
-                eprintln!("Loors: failed to clean up an unverified native credential");
+                log::warn!("Failed to clean up an unverified native credential");
             }
             return Err(error);
         }
@@ -227,7 +227,7 @@ pub(super) fn store_bound_native_credential(binding: &str, secret: &str) -> Resu
             // A failed store or read-back may still have created the entry.
             // The fresh random reference belongs only to this attempt.
             if remove_native_credential(&reference).is_err() {
-                eprintln!("Loors: failed to clean up an unverified native credential");
+                log::warn!("Failed to clean up an unverified native credential");
             }
             return Err(error);
         }
@@ -245,7 +245,7 @@ pub(super) fn store_bound_native_credential(binding: &str, secret: &str) -> Resu
             // A failed store or read-back may still have created the entry.
             // The fresh random reference belongs only to this attempt.
             if remove_native_credential(&reference).is_err() {
-                eprintln!("Loors: failed to clean up an unverified native credential");
+                log::warn!("Failed to clean up an unverified native credential");
             }
             return Err(error);
         }

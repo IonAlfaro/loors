@@ -331,7 +331,7 @@ where
             })
             .await;
             if let Ok(Err(err)) = kept {
-                eprintln!("[artifacts] {err}");
+                log::warn!("{err}");
             }
         }
         outcome

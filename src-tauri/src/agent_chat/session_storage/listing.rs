@@ -146,7 +146,7 @@ pub fn list_sessions_checked(dir: &Path) -> Result<Vec<AgentSessionSummary>, Str
         if let Err(error) = migrate_legacy_session_pair(dir, &p) {
             // Migration is opportunistic; a busy or damaged file must not
             // prevent access to other conversations or their backups.
-            eprintln!("Session migration deferred: {error}");
+            log::info!("Session migration deferred: {error}");
         }
         let (session, recovery_available) = match read_session_primary_checked(&p, &mut cache) {
             Ok(session) => (Ok(session), false),

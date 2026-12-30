@@ -304,7 +304,7 @@ async fn missing_projector(
     let files = match list_hf_raw_gguf_files(repo_id, revision).await {
         Ok(files) => files,
         Err(err) => {
-            eprintln!("Could not look for the vision projector of {model}: {err}");
+            log::warn!("Could not look for the vision projector of {model}: {err}");
             return None;
         }
     };
