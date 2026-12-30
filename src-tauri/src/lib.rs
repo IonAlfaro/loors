@@ -66,6 +66,7 @@ mod work_calendar;
 mod workflow_library;
 mod workspace_files;
 
+#[cfg(windows)]
 pub use broker_entry::{
     run_appcontainer_broker_diagnostic, run_appcontainer_broker_pipe,
     run_appcontainer_broker_request,

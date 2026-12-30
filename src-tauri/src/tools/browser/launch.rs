@@ -7,8 +7,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-#[cfg(target_os = "linux")]
-use std::time::Duration;
 use tokio::process::Command;
 
 pub(super) fn normalize_browser_url(raw: &str) -> String {

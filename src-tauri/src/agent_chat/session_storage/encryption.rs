@@ -1,8 +1,6 @@
 //! Encryption of saved conversations and the key it uses on each system.
 
 use super::listing::session_backup_path;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use crate::agent_chat::permissions;
 use crate::agent_chat::storage_crypto;
 use crate::agent_chat::types::AgentSession;
 use std::collections::HashMap;

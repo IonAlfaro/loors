@@ -49,6 +49,8 @@ use crate::knowledge::KnowledgeIndex;
 use crate::mcp::McpSession;
 use crate::text::truncate;
 use command_tracking::TurnCommandVerification;
+#[cfg(target_os = "linux")]
+use isolated::load_isolated_text_references;
 use plan::ExecutionState;
 use serde_json::Value;
 use std::collections::HashMap;

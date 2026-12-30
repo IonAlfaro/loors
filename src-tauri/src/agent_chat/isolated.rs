@@ -1,5 +1,7 @@
 //! The agent's commands and file references when strict isolation is on.
 
+#[cfg(target_os = "linux")]
+use super::history::is_image_attachment;
 #[cfg(windows)]
 use super::types::{AgentChatState, AgentTurnState};
 use crate::text::truncate;
@@ -7,9 +9,13 @@ use crate::text::truncate;
 use serde::Deserialize;
 #[cfg(windows)]
 use serde_json::Value;
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
 #[cfg(all(test, target_os = "linux"))]
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]

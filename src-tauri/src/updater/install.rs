@@ -6,8 +6,6 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
-#[cfg(all(unix, not(target_os = "macos")))]
-use std::path::PathBuf;
 
 /// The installer's file name with anything but letters, digits and `.-_` replaced.
 pub(super) fn safe_installer_name(asset_name: &str) -> Result<String, String> {

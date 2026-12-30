@@ -10,7 +10,9 @@ use super::status::{
 use super::{commands, docs, research};
 use serde_json::Value;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+#[cfg(any(target_os = "linux", windows))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 
 mod file_tools;
 mod isolated;

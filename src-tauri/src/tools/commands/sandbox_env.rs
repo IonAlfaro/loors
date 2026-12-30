@@ -102,6 +102,7 @@ pub(super) fn macos_shell_command(root: &std::path::Path, script: &str) -> Resul
 
 #[cfg(all(test, target_os = "macos"))]
 mod macos_isolation_tests {
+    use super::super::bounded_output_tools::bounded_output;
     use super::*;
 
     #[tokio::test]

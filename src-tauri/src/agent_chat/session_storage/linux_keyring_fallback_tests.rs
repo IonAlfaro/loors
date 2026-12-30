@@ -1,6 +1,10 @@
 //! Conversations still save on a Linux without a secret service.
 
-use super::*;
+use super::{load_session_in, save_session_in};
+use crate::agent_chat::storage_crypto;
+use crate::agent_chat::types::AgentSession;
+use serde_json::json;
+use std::fs;
 
 #[test]
 fn sessions_work_without_a_secret_service_using_a_user_only_key_file() {
