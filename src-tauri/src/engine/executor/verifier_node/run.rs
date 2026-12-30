@@ -31,7 +31,7 @@ pub(in super::super) async fn run_verifier_node(
         protected: v::paths_of(node.data.config.get("protectedPaths")),
         baseline_key: format!("baseline:{}", group.trim()),
         group,
-        store: crate::engine::research_store::current(),
+        store: crate::research_store::current(),
         iter: ctx.iteration,
         cancel,
         log,
@@ -214,14 +214,16 @@ mod verifier_node_tests {
     }
 
     fn scores(ws: &Path, campaign: &str) -> Vec<String> {
-        let store = crate::engine::research_store::Store::new(
-            crate::engine::research_store::campaign_dir(ws.to_str().unwrap(), campaign, campaign),
-        );
+        let store = crate::research_store::Store::new(crate::research_store::campaign_dir(
+            ws.to_str().unwrap(),
+            campaign,
+            campaign,
+        ));
         store
             .state()
             .entries
             .iter()
-            .filter(|e| e.kind == crate::engine::research_store::Kind::Score)
+            .filter(|e| e.kind == crate::research_store::Kind::Score)
             .map(|e| e.data["verdict"].as_str().unwrap_or("").to_string())
             .collect()
     }
@@ -381,7 +383,7 @@ mod verifier_node_tests {
 
     #[test]
     fn a_rewritten_notebook_does_not_change_what_a_check_compares_against() {
-        use crate::engine::research_store::{Kind, Store};
+        use crate::research_store::{Kind, Store};
         let dir = tempfile::tempdir().unwrap();
         let store = Store::with_run(dir.path().join("r"), "run-x");
         let honest: crate::engine::verifier::Hashes =

@@ -507,9 +507,11 @@ where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
     // Shared with deletions of other models; only clearing partial downloads is exclusive.
-    let _operation = crate::MODEL_FILE_OPERATIONS.try_read().map_err(|_| {
-        "Cannot download a model while partial downloads are being cleared".to_string()
-    })?;
+    let _operation = crate::models::MODEL_FILE_OPERATIONS
+        .try_read()
+        .map_err(|_| {
+            "Cannot download a model while partial downloads are being cleared".to_string()
+        })?;
     hf_destination(repo_id, filename)?;
     if has_numeric_shard_suffix(filename) && split_gguf_name(filename).is_none() {
         return Err("Invalid numeric GGUF shard suffix".into());

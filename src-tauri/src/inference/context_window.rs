@@ -1,6 +1,8 @@
-//! Shortens an agent node's conversation when it no longer fits the model.
+//! Fitting a conversation in a model's context window. Agent Mode and the agent node share it.
 
-use super::*;
+use super::ChatMessage;
+use serde_json::Value;
+use std::collections::HashMap;
 
 pub fn compaction_threshold(context_size: u32, configured: u32) -> u32 {
     match (context_size, configured) {
@@ -35,7 +37,7 @@ pub fn chat_tool_bytes(tools: &[Value]) -> usize {
     serde_json::to_vec(tools).map_or(0, |bytes| bytes.len())
 }
 
-pub(super) fn chat_prompt_bytes(messages: &[ChatMessage], tool_bytes: usize) -> usize {
+fn chat_prompt_bytes(messages: &[ChatMessage], tool_bytes: usize) -> usize {
     tool_bytes
         + messages
             .iter()
@@ -69,7 +71,9 @@ pub fn compact_agent_messages(
     tool_bytes: usize,
     threshold: u32,
 ) -> bool {
-    compact_tool_outputs(messages, tool_bytes, threshold, |text| truncate(text, 180))
+    compact_tool_outputs(messages, tool_bytes, threshold, |text| {
+        crate::text::truncate(text, 180)
+    })
 }
 
 pub(crate) fn compact_local_agent_messages(
@@ -96,7 +100,7 @@ pub(crate) fn local_tool_preview(text: &str, head_chars: usize) -> String {
     format!("{}\n[…]\n{}", &text[..head_end], &text[tail_start..])
 }
 
-pub(super) fn compact_tool_outputs(
+fn compact_tool_outputs(
     messages: &mut [ChatMessage],
     tool_bytes: usize,
     threshold: u32,
@@ -140,4 +144,87 @@ pub(super) fn compact_tool_outputs(
         }
     }
     compacted_any
+}
+
+fn is_deduplicable_readonly_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "grep_search"
+            | "list_files"
+            | "find_files"
+            | "code_symbols"
+            | "git_diff"
+            | "knowledge_tree"
+            | "search_knowledge"
+    )
+}
+
+fn canonical_tool_args(raw: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(val) => val.to_string(),
+        Err(_) => raw.trim().to_owned(),
+    }
+}
+
+/// Keep the latest full result close to the model's next decision. References
+/// are built before compaction and always point to a newer tool result in the
+/// same request, since compaction only drops older exchanges.
+pub(crate) fn deduplicate_file_reads(messages: &mut [ChatMessage]) {
+    let mut calls: HashMap<&str, (&str, String)> = HashMap::new();
+    for msg in messages.iter().filter(|msg| msg.role == "assistant") {
+        for call in msg
+            .tool_calls
+            .iter()
+            .flatten()
+            .filter(|call| is_deduplicable_readonly_tool(&call.function.name))
+        {
+            calls.insert(
+                call.id.as_str(),
+                (
+                    call.function.name.as_str(),
+                    canonical_tool_args(&call.function.arguments),
+                ),
+            );
+        }
+    }
+    let mut seen: HashMap<(&str, &str, &str), &str> = HashMap::new();
+    let mut replacements = Vec::new();
+    for (index, msg) in messages.iter().enumerate().rev() {
+        if msg.role == "user" {
+            seen.clear();
+        }
+        if msg.role != "tool" || !msg.image_paths.is_empty() {
+            continue;
+        }
+        let Some(id) = msg.tool_call_id.as_deref() else {
+            continue;
+        };
+        let Some((tool_name, args)) = calls.get(id) else {
+            continue;
+        };
+        let Some(body) = msg.content.as_deref() else {
+            continue;
+        };
+        if body.len() < 512 || !body.starts_with("[Tool status: success]\n") {
+            continue;
+        }
+        match seen.entry((*tool_name, args.as_str(), body)) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(id);
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                replacements.push((
+                    index,
+                    format!(
+                        "[Tool status: success]\nIdentical {tool_name} output shown in later tool result {}.",
+                        slot.get()
+                    ),
+                ));
+            }
+        }
+    }
+    for (index, reference) in replacements {
+        messages[index].content = Some(reference);
+    }
 }

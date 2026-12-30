@@ -96,9 +96,11 @@ pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String
 
 #[tauri::command]
 pub(super) async fn stage_uploaded_file(name: String, bytes: Vec<u8>) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || crate::stage_uploaded_file_blocking(name, bytes))
-        .await
-        .map_err(|e| format!("stage_uploaded_file worker failed: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        crate::workspace_files::stage_uploaded_file_blocking(name, bytes)
+    })
+    .await
+    .map_err(|e| format!("stage_uploaded_file worker failed: {e}"))?
 }
 
 #[tauri::command]

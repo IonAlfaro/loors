@@ -323,7 +323,7 @@ fn command_for(launch: &Launch, marker: &str, session: &str) -> Result<Command, 
             cmd.env("PYTHONPATH", root.join(pylib_rel(&launch.packages)));
         }
         // A conda environment needs its library folders on PATH to load compiled packages.
-        let extra = super::pyenv::conda_path_entries(Path::new(launch.interpreter.trim()));
+        let extra = crate::pyenv::conda_path_entries(Path::new(launch.interpreter.trim()));
         if !extra.is_empty() {
             let mut paths = extra;
             paths.extend(std::env::split_paths(

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::engine::executor::OpenGates;
+use crate::text::truncate;
 use std::time::Duration;
 
 pub(super) const EMAIL_DIFF_PREVIEW_CHARS: usize = 20_000;
@@ -120,7 +121,7 @@ pub(super) fn email_body(
     );
     if let Some(d) = diff.map(str::trim).filter(|d| !d.is_empty()) {
         out.push_str("\n\n--- Preview ---\n");
-        out.push_str(&truncate_chars(d, EMAIL_DIFF_PREVIEW_CHARS));
+        out.push_str(&truncate(d, EMAIL_DIFF_PREVIEW_CHARS));
     }
     out
 }

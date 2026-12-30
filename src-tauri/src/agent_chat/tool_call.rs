@@ -453,8 +453,8 @@ where
             parsed_args,
             tool_name,
         } = *call;
-        let preview = truncate_chars(&tc.function.arguments, 800);
-        let request_id = crate::headless::generate_random_token();
+        let preview = truncate(&tc.function.arguments, 800);
+        let request_id = crate::random_token::generate_random_token();
         let (tx, rx) = oneshot::channel::<PermissionDecision>();
         if let Ok(mut slot) = self.state.pending_permission.lock() {
             *slot = Some((request_id.clone(), tx));
@@ -515,7 +515,7 @@ where
                 format!(
                                                 "Permission not granted to run '{}' ({}). Look for an alternative or ask how to proceed.",
                                                 tc.function.name,
-                                                truncate_chars(&tc.function.arguments, 120)
+                                                truncate(&tc.function.arguments, 120)
                                             )
             }
         } else {

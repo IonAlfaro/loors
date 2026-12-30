@@ -50,7 +50,7 @@ pub(super) fn load_isolated_text_references(
         if content.contains('\0') {
             return Err("Binary references are not supported in isolated mode".into());
         }
-        result.insert(path.clone(), truncate_chars(&content, 4000));
+        result.insert(path.clone(), truncate(&content, 4000));
     }
     Ok(result)
 }
@@ -217,13 +217,13 @@ pub(super) async fn run_isolated_agent_command(
         } else {
             ""
         },
-        truncate_chars(&String::from_utf8_lossy(&pending.output.stdout), 2000),
+        truncate(&String::from_utf8_lossy(&pending.output.stdout), 2000),
         if pending.output.stderr_truncated {
             " (truncated)"
         } else {
             ""
         },
-        truncate_chars(&String::from_utf8_lossy(&pending.output.stderr), 2000)
+        truncate(&String::from_utf8_lossy(&pending.output.stderr), 2000)
     );
     let exit_code = pending.output.exit_code as i32;
     if paths.is_empty() {

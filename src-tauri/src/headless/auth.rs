@@ -51,12 +51,6 @@ pub(super) struct AuthenticatedClient {
     pub(super) role: RpcAccess,
 }
 
-pub fn generate_random_token() -> String {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("Operating system random source unavailable");
-    hex::encode(bytes)
-}
-
 pub fn validate_token(token: &str) -> bool {
     token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic())
 }

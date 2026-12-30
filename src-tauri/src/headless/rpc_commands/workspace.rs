@@ -15,13 +15,13 @@ pub(super) async fn dispatch(
         "find_workspace_files" => {
             let workspace = get_str(args, &["workspace"]);
             let query = get_str(args, &["query"]);
-            Ok(json!(crate::find_workspace_files(workspace, query).await?))
+            Ok(json!(crate::workspace_files::find_workspace_files(workspace, query).await?))
         }
         "read_workspace_file_preview" => {
             let workspace = get_str(args, &["workspace"]);
             let rel_path = get_str(args, &["relPath", "rel_path"]);
             Ok(json!(
-                crate::read_workspace_file_preview(workspace, rel_path).await?
+                crate::workspace_files::read_workspace_file_preview(workspace, rel_path).await?
             ))
         }
         "read_generated_document" => {
@@ -29,12 +29,12 @@ pub(super) async fn dispatch(
             let message_id = get_str(args, &["messageId", "message_id"]);
             let call_id = get_str(args, &["callId", "call_id"]);
             Ok(json!(
-                crate::read_generated_document(session_id, message_id, call_id).await?
+                crate::workspace_files::read_generated_document(session_id, message_id, call_id).await?
             ))
         }
         "read_screenshot_base64" => {
             let path = get_str(args, &["path"]);
-            Ok(json!(crate::read_screenshot_base64_blocking(path)?))
+            Ok(json!(crate::workspace_files::read_screenshot_base64_blocking(path)?))
         }
         "browser_interact" => {
             let req: BrowserInteractRequest = serde_json::from_value(
@@ -62,7 +62,7 @@ pub(super) async fn dispatch(
                     .map_err(|_| "Invalid base64 upload")?
             };
             let staged = tokio::task::spawn_blocking(move || {
-                crate::stage_uploaded_file_blocking(name, bytes)
+                crate::workspace_files::stage_uploaded_file_blocking(name, bytes)
             })
             .await
             .map_err(|e| format!("stage_uploaded_file worker failed: {e}"))??;

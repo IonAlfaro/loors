@@ -1,5 +1,5 @@
 //! `python_exec`: lets an agent of a workflow run Python in the run's kernel sessions
-//! (`engine::kernel`), so what it computes stays available to its next call and to the Python
+//! (`kernel`), so what it computes stays available to its next call and to the Python
 //! Kernel nodes that use the same session name.
 //!
 //! The code always runs in a throwaway Docker container with the workspace mounted, no network
@@ -7,7 +7,7 @@
 //! installed once, with network, into the workspace and then used offline. Like the research
 //! tools, it only works inside a workflow run, which owns the sessions.
 use super::ToolResult;
-use crate::engine::kernel::{self, KernelError, Launch};
+use crate::kernel::{self, KernelError, Launch};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;

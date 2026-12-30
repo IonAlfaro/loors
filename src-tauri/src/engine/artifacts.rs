@@ -21,7 +21,7 @@ pub struct Artifact {
 
 /// Where every run keeps its files.
 pub fn base() -> PathBuf {
-    crate::loors_data_dir().join("runs")
+    crate::paths::loors_data_dir().join("runs")
 }
 
 fn valid_id(id: &str) -> bool {

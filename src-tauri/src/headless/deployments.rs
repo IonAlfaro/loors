@@ -215,7 +215,7 @@ fn beyond_publisher(
         return Err("A sub-workflow cannot be read or nests too deep".into());
     }
     // Loopback and the company's network answer the server, not whoever publishes.
-    let already_open = crate::engine::executor::private_network_allowed(false);
+    let already_open = crate::outbound::private_network_allowed(false);
     if let Some(node) = nodes.iter().find(|node| {
         let wanted = node.data.config.get("allowPrivateNetwork");
         !already_open && wanted.is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)))

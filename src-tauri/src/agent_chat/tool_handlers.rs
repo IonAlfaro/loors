@@ -35,7 +35,7 @@ where
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let request_id = crate::headless::generate_random_token();
+    let request_id = crate::random_token::generate_random_token();
     let (tx, rx) = oneshot::channel::<QuestionDecision>();
     if let Ok(mut slot) = state.pending_question.lock() {
         *slot = Some((request_id.clone(), tx));

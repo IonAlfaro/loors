@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn profiles_file_path() -> PathBuf {
-    crate::loors_data_dir().join("model_profiles.json")
+    crate::paths::loors_data_dir().join("model_profiles.json")
 }
 
 pub fn model_key(model_path: &str) -> String {

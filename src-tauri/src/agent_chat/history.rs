@@ -75,15 +75,6 @@ pub(super) fn tool_result_limit(context_tokens: u32) -> usize {
     (context_tokens as usize / 4).clamp(6_000, 32_000)
 }
 
-pub(super) fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let p: String = s.chars().take(max).collect();
-        format!("{p}…")
-    }
-}
-
 pub(super) fn is_image_attachment(path: &str) -> bool {
     let lower = path.trim().to_lowercase();
     lower.ends_with(".png")

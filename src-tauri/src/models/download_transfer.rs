@@ -277,7 +277,7 @@ pub(crate) fn manage_model_partials(
     // concurrently with downloads, but the count and size are rechecked on deletion.
     let _operation = if expected.is_some() {
         Some(
-            crate::MODEL_FILE_OPERATIONS
+            crate::models::MODEL_FILE_OPERATIONS
                 .try_write()
                 .map_err(|_| "Cannot clear partial downloads while model operations are active")?,
         )

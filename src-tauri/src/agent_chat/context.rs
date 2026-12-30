@@ -1,93 +1,12 @@
 //! Keeping a conversation inside the model's context window: what is shortened, summarised or
 //! left out.
 
-use super::{truncate_chars, AgentChatMessage};
-use crate::engine::executor::{chat_prompt_tokens, local_tool_preview};
+use super::{truncate, AgentChatMessage};
+use crate::inference::context_window::{
+    chat_prompt_tokens, deduplicate_file_reads, local_tool_preview,
+};
 use crate::inference::ChatMessage;
-use std::collections::{HashMap, HashSet};
-
-fn is_deduplicable_readonly_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "read_file"
-            | "grep_search"
-            | "list_files"
-            | "find_files"
-            | "code_symbols"
-            | "git_diff"
-            | "knowledge_tree"
-            | "search_knowledge"
-    )
-}
-
-fn canonical_tool_args(raw: &str) -> String {
-    match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(val) => val.to_string(),
-        Err(_) => raw.trim().to_owned(),
-    }
-}
-
-/// Keep the latest full result close to the model's next decision. References
-/// are built before compaction and always point to a newer tool result in the
-/// same request, since compaction only drops older exchanges.
-pub(crate) fn deduplicate_file_reads(messages: &mut [ChatMessage]) {
-    let mut calls: HashMap<&str, (&str, String)> = HashMap::new();
-    for msg in messages.iter().filter(|msg| msg.role == "assistant") {
-        for call in msg
-            .tool_calls
-            .iter()
-            .flatten()
-            .filter(|call| is_deduplicable_readonly_tool(&call.function.name))
-        {
-            calls.insert(
-                call.id.as_str(),
-                (
-                    call.function.name.as_str(),
-                    canonical_tool_args(&call.function.arguments),
-                ),
-            );
-        }
-    }
-    let mut seen: HashMap<(&str, &str, &str), &str> = HashMap::new();
-    let mut replacements = Vec::new();
-    for (index, msg) in messages.iter().enumerate().rev() {
-        if msg.role == "user" {
-            seen.clear();
-        }
-        if msg.role != "tool" || !msg.image_paths.is_empty() {
-            continue;
-        }
-        let Some(id) = msg.tool_call_id.as_deref() else {
-            continue;
-        };
-        let Some((tool_name, args)) = calls.get(id) else {
-            continue;
-        };
-        let Some(body) = msg.content.as_deref() else {
-            continue;
-        };
-        if body.len() < 512 || !body.starts_with("[Tool status: success]\n") {
-            continue;
-        }
-        match seen.entry((*tool_name, args.as_str(), body)) {
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(id);
-            }
-            std::collections::hash_map::Entry::Occupied(slot) => {
-                replacements.push((
-                    index,
-                    format!(
-                        "[Tool status: success]\nIdentical {tool_name} output shown in later tool result {}.",
-                        slot.get()
-                    ),
-                ));
-            }
-        }
-    }
-    for (index, reference) in replacements {
-        messages[index].content = Some(reference);
-    }
-}
+use std::collections::HashSet;
 
 /// Build the final per-request message view: deduplicate repeated read-only
 /// tool outputs first (lossless), then compact older turns/exchanges against
@@ -108,13 +27,17 @@ pub(super) fn project_for_request(
     let overhead_bytes = tool_bytes.saturating_add(ephemeral_tail.len().next_multiple_of(1024));
     let mut projected = compact_for_request(&deduplicated, transcript, overhead_bytes, threshold);
     if bounded_context {
-        crate::engine::executor::compact_local_agent_messages(
+        crate::inference::context_window::compact_local_agent_messages(
             &mut projected,
             overhead_bytes,
             threshold,
         );
     } else {
-        crate::engine::executor::compact_agent_messages(&mut projected, overhead_bytes, threshold);
+        crate::inference::context_window::compact_agent_messages(
+            &mut projected,
+            overhead_bytes,
+            threshold,
+        );
     }
     if !ephemeral_tail.is_empty() {
         if let Some(last) = projected
@@ -260,7 +183,7 @@ fn earlier_session_evidence(
             evidence.push_str(&format!(
                 "\n{}: {}",
                 message.role,
-                truncate_chars(content, excerpt_limit)
+                truncate(content, excerpt_limit)
             ));
         }
     }
@@ -275,7 +198,7 @@ fn earlier_session_evidence(
         evidence.push_str(&format!(
             "\nLatest command result ({}): {}\n{}",
             check.status,
-            truncate_chars(&check.args_json, excerpt_limit),
+            truncate(&check.args_json, excerpt_limit),
             local_tool_preview(&check.output_preview, excerpt_limit),
         ));
     }
@@ -301,7 +224,7 @@ fn earlier_session_evidence(
     }
     if !files.is_empty() {
         evidence.push_str("\nRecently modified paths: ");
-        evidence.push_str(&truncate_chars(&files.join(", "), excerpt_limit));
+        evidence.push_str(&truncate(&files.join(", "), excerpt_limit));
     }
     evidence
 }

@@ -23,17 +23,22 @@ loors <command>  (src-tauri/src/cli_bin/) ───► loors_lib::headless
 | Module | Responsibility |
 | :--- | :--- |
 | `agent_chat/` | The Agent Mode loop, sessions, permissions, sub-agents, plan, checkpoints |
-| `engine/` | The workflow executor and everything a node needs (gates, verifier, kernel, ingest, research store, data rules, artifacts, resume, eval, swarm) |
+| `engine/` | The workflow executor and everything a node needs (gates, verifier, ingest, artifacts, resume, eval, swarm) |
 | `architect/` | The Workflow Designer: prompt, `skill.md`, JSON validation of the workflows it proposes |
-| `inference/` | `llama_cpp/` (runtime load, monitor, chat), `cloud/`, GGUF metadata, embeddings |
+| `inference/` | `llama_cpp/` (runtime load, monitor, chat), `cloud/`, GGUF metadata, embeddings, fitting a conversation in the context window |
 | `tools/` | Tools the agent and nodes call: files, commands (sandbox and broker), browser (CDP), documents, spreadsheets, PDF pages, web, research, scheduler |
 | `triggers/` | Cron, interval, webhook, Telegram, Slack and e-mail triggers. A `Service` (`manager.rs`) is one running trigger with the workflow it starts; `service_start.rs` launches it |
 | `cli_bin/` | The commands of `loors`: arguments, output and exit codes |
 | `headless/` | What the commands and the web panel run on: HTTP server, RPC, auth, audit log, metrics, services |
 | `runstore/` | SQLite persistence: runs, checkpoints, gates, trigger events, usage |
 | `knowledge/`, `mcp/`, `db/`, `email.rs`, `connections.rs` | Local RAG and external search, MCP clients, database connectors, mail, OAuth connections |
+| `kernel.rs`, `pyenv.rs`, `research_store.rs`, `data_rules.rs` | Shared by workflow nodes and agent tools: Python sessions, Python environments, the research notebook, data checks |
+| `workflow_library.rs`, `workspace_files.rs`, `paths.rs` | Saved workflows, the files the interface shows or receives, where Loors keeps its data |
+| `outbound.rs`, `random_token.rs`, `text.rs` | The guard every outgoing request to a chosen address goes through, unguessable identifiers, small text helpers |
 | `secrets.rs`, `safe_write.rs`, `process_guard.rs`, `host_env.rs` | Stored secrets, atomic file writes, child processes that die with the app, a clean environment for host programs |
 | `models/`, `runtime/`, `hardware.rs`, `updater.rs` | Model files and downloads, runtime installation, hardware detection, signed updates |
+
+Dependencies point one way: `desktop/`, `headless/` and `cli_bin/` use everything below them; `agent_chat/`, `architect/` and `triggers/` use the engine and the tools; the engine uses the tools; and nothing below uses what is above it.
 
 Every module opens with a `//!` line that says what it is for, so the quickest way to find something is to read the first lines of the files of a folder.
 

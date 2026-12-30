@@ -187,7 +187,10 @@ impl EngineManager {
         let (run_id, checkpoint) = match resume {
             Some((run_id, checkpoint)) => (run_id, Some(checkpoint)),
             None => (
-                format!("run-{now_ms}-{}", crate::headless::generate_random_token()),
+                format!(
+                    "run-{now_ms}-{}",
+                    crate::random_token::generate_random_token()
+                ),
                 None,
             ),
         };

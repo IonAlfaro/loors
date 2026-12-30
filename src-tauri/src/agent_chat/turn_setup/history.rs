@@ -78,7 +78,7 @@ pub(super) fn historical_tool_previews(
             {
                 continue;
             }
-            let preview = truncate_chars(&call.output_preview, preview_budget.min(1500));
+            let preview = truncate(&call.output_preview, preview_budget.min(1500));
             preview_budget = preview_budget.saturating_sub(preview.chars().count());
             historical_previews.insert((idx, call_idx), preview);
         }
@@ -122,7 +122,7 @@ pub(super) async fn latest_user_text(
             match crate::tools::docs::read_document_or_text(Path::new(att)).await {
                 Ok(doc_text) => {
                     let total_lines = doc_text.lines().count();
-                    let snippet = truncate_chars(&doc_text, 6000);
+                    let snippet = truncate(&doc_text, 6000);
                     txt.push_str(&format!(
                         "\n\n<attached_file name=\"{fname}\" path=\"{att}\" lines=\"{total_lines}\">\n{snippet}\n</attached_file>"
                     ));
@@ -236,7 +236,7 @@ pub(in super::super) fn append_user_message(
                 .unwrap_or("Attachment")
                 .to_string()
         };
-        session.title = truncate_chars(&title_seed, 46);
+        session.title = truncate(&title_seed, 46);
     }
     session.messages.push(AgentChatMessage {
         id: format!(

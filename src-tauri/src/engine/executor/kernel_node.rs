@@ -25,7 +25,7 @@ pub(super) fn resolve_environment(
     interpreter: &str,
     venv_name: &str,
 ) -> Result<ChosenEnvironment, String> {
-    use crate::engine::pyenv;
+    use crate::pyenv;
     let host = |interpreter: &str, env_root| ChosenEnvironment {
         docker_image: String::new(),
         interpreter: interpreter.trim().to_string(),
@@ -87,7 +87,7 @@ pub(super) fn resolve_environment(
 }
 
 /// The `kernel` node: runs Python in a session that keeps its variables between steps
-/// (see `engine::kernel`). Python that raises leaves by `error` with the traceback in
+/// (see `kernel`). Python that raises leaves by `error` with the traceback in
 /// `{{stderr}}`; the session stays alive. A session that cannot start, dies or overruns
 /// the time limit is also an `error` (its variables are lost); a missing setup fails the run.
 pub(super) async fn run_kernel_node(
@@ -98,7 +98,7 @@ pub(super) async fn run_kernel_node(
     cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    use crate::engine::kernel::{self, KernelError, Launch};
+    use crate::kernel::{self, KernelError, Launch};
     let iter = ctx.iteration;
     let code = ctx.render_template(&config_str(node, "code", ""));
     if code.trim().is_empty() {

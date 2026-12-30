@@ -1,10 +1,10 @@
 //! Trigger settings, service status and the checkpoint each service keeps on disk.
 
 use super::*;
-use crate::engine::executor::expand_env_vars;
 use crate::engine::types::EngineEvent;
 use crate::engine::types::NodeKind;
 use crate::engine::WorkflowGraph;
+use crate::secrets::expand_env_vars;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -247,7 +247,7 @@ pub(super) fn safe_checkpoint_name(service_id: &str) -> String {
 }
 
 pub(super) fn checkpoint_path(service_id: &str) -> PathBuf {
-    crate::loors_data_dir()
+    crate::paths::loors_data_dir()
         .join("trigger_state")
         .join(format!("{}.json", safe_checkpoint_name(service_id)))
 }

@@ -1,16 +1,8 @@
 //! The Slack trigger, over Socket Mode.
 
 use super::*;
+use crate::engine::executor::slack_api_base;
 use crate::engine::types::NodeKind;
-
-/// Base URL of the Slack Web API (overridable so tests can talk to a local stand-in).
-pub(crate) fn slack_api_base() -> String {
-    std::env::var("LOORS_SLACK_API_BASE")
-        .ok()
-        .map(|v| v.trim().trim_end_matches('/').to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "https://slack.com/api".to_string())
-}
 
 /// What a Socket Mode envelope asks of the workflow, when it is something we act on.
 #[derive(Debug, PartialEq, Eq)]

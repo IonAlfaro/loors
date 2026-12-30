@@ -108,7 +108,7 @@ fn arguments_for_review(args_json: &str) -> Option<String> {
             key.as_str(),
             "content" | "new_string" | "old_string" | "new_text" | "old_text"
         ) {
-            *text = truncate_chars(text, MAX_REVIEWED_TEXT);
+            *text = truncate(text, MAX_REVIEWED_TEXT);
         } else if text.chars().count() > MAX_REVIEWED_COMMAND {
             return None;
         }

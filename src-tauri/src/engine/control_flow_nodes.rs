@@ -1,5 +1,6 @@
 //! Deterministic state transitions for loop and collection nodes.
 use super::types::{ExecutionContext, GraphNode, WorkflowGraph};
+use crate::text::truncate;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -264,8 +265,8 @@ pub(crate) fn advance_loop_guard(
             .get("minImprovement")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
-        let stalled = super::research_store::current().and_then(|store| {
-            super::research_store::stagnation(&store.scores(), window, min_improvement)
+        let stalled = crate::research_store::current().and_then(|store| {
+            crate::research_store::stagnation(&store.scores(), window, min_improvement)
         });
         if let Some(reason) = stalled {
             return LoopGuardProgress::Stalled { reason };
@@ -345,13 +346,6 @@ fn json_item(value: &Value) -> String {
         Value::String(value) => value.clone(),
         _ => value.to_string(),
     }
-}
-
-fn truncate(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value.to_string();
-    }
-    format!("{}…", value.chars().take(max_chars).collect::<String>())
 }
 
 #[cfg(test)]

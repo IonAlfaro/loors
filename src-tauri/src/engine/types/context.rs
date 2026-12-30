@@ -158,10 +158,10 @@ fn json_field(output: &str, path: &str) -> Option<String> {
 }
 
 /// `{{research:digest}}`, `{{research:open_claims}}` and `{{research:dead_ends}}` read the run's
-/// research store (see `engine::research_store`). Outside a run, or before anything was
+/// research store (see `research_store`). Outside a run, or before anything was
 /// recorded, they are empty. `digest` takes a size: `{{research:digest|chars=2000}}`.
 fn research_variable(spec: &str) -> Option<String> {
-    use super::super::research_store::{current, DEFAULT_DIGEST_CHARS};
+    use crate::research_store::{current, DEFAULT_DIGEST_CHARS};
     let (name, option) = spec.split_once('|').unwrap_or((spec, ""));
     let name = name.trim();
     if !matches!(name, "digest" | "open_claims" | "dead_ends") {
@@ -455,7 +455,7 @@ mod checkpoint_tests {
 #[cfg(test)]
 mod research_template_tests {
     use super::*;
-    use crate::engine::research_store::{scope, Kind, Store};
+    use crate::research_store::{scope, Kind, Store};
     use std::sync::Arc;
 
     #[tokio::test]

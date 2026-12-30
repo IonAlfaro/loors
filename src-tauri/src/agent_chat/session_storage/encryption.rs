@@ -3,7 +3,7 @@
 use super::*;
 
 pub fn sessions_dir() -> PathBuf {
-    crate::loors_data_dir().join("agent_sessions")
+    crate::paths::loors_data_dir().join("agent_sessions")
 }
 
 pub(in super::super) const MAX_SESSION_BYTES: usize = 32 * 1024 * 1024;

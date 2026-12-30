@@ -67,7 +67,7 @@ pub(super) fn plan_steps_from_markdown(plan: &str) -> Vec<AgentTodoItem> {
             let title = rest[2..].replace("**", "");
             let title = title.trim();
             (!title.is_empty()).then(|| AgentTodoItem {
-                title: truncate_chars(title, 160),
+                title: truncate(title, 160),
                 status: "pending".into(),
             })
         })

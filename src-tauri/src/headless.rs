@@ -51,6 +51,7 @@ use crate::mcp::{McpServerConfig, SavedMcpServer};
 use crate::models::{
     list_hf_gguf_files, run_managed_download, search_hf_models, ModelDownloadManager,
 };
+pub use crate::random_token::generate_random_token;
 use crate::runtime::{
     check_runtime_updates, get_runtime_status, install_runtime, remove_runtime,
     save_custom_runtime_path,

@@ -35,7 +35,7 @@ pub fn valid_env_name(name: &str) -> bool {
 }
 
 pub fn managed_dir() -> PathBuf {
-    crate::loors_data_dir().join("venvs")
+    crate::paths::loors_data_dir().join("venvs")
 }
 
 /// The interpreter inside a virtual environment folder.

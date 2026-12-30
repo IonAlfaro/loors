@@ -91,7 +91,7 @@ async fn run_branch_graph(
             .as_millis();
         let wt = std::env::temp_dir().join(format!(
             "loors-wt-{label}-{ts}-{}",
-            crate::headless::generate_random_token()
+            crate::random_token::generate_random_token()
         ));
         let wt_str = wt.to_string_lossy().to_string();
         let created = Worktree {

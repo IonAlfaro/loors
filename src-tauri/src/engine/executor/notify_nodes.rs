@@ -3,6 +3,15 @@
 use super::*;
 use crate::request_error::request_error;
 
+/// Base URL of the Slack Web API (overridable so tests can talk to a local stand-in).
+pub(crate) fn slack_api_base() -> String {
+    std::env::var("LOORS_SLACK_API_BASE")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "https://slack.com/api".to_string())
+}
+
 pub(super) async fn run_notify_node(
     node: &GraphNode,
     graph: &WorkflowGraph,
@@ -212,7 +221,7 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
         if !thread_ts.trim().is_empty() {
             body["thread_ts"] = serde_json::json!(thread_ts.trim());
         }
-        let url = format!("{}/chat.postMessage", crate::triggers::slack_api_base());
+        let url = format!("{}/chat.postMessage", slack_api_base());
         match self
             .client
             .post(&url)

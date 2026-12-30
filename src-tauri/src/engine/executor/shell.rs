@@ -62,7 +62,7 @@ impl StepContainer {
 impl Drop for StepContainer {
     fn drop(&mut self) {
         if let Some(name) = self.0.take() {
-            crate::engine::kernel::remove_container(&name);
+            crate::kernel::remove_container(&name);
         }
     }
 }

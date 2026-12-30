@@ -607,7 +607,7 @@ async fn answer_inner_gate(graph: WorkflowGraph) -> (Vec<String>, Vec<String>) {
         })
     };
     let run = execute_graph(
-        format!("run-{}", crate::headless::generate_random_token()),
+        format!("run-{}", crate::random_token::generate_random_token()),
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),

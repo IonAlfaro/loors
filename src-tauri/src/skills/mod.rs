@@ -21,7 +21,7 @@ pub struct LoadedSkill {
 }
 
 pub fn global_skills_dir() -> PathBuf {
-    crate::loors_data_dir().join("skills")
+    crate::paths::loors_data_dir().join("skills")
 }
 
 #[cfg(target_os = "linux")]

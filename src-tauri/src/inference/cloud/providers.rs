@@ -251,7 +251,7 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
 }
 
 pub(super) fn providers_config_path() -> PathBuf {
-    crate::loors_data_dir().join("providers.json")
+    crate::paths::loors_data_dir().join("providers.json")
 }
 
 pub(super) static PROVIDER_CONFIG_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

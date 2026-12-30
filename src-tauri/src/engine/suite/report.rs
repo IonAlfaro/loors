@@ -338,7 +338,7 @@ mod tests {
     /// `tokio::spawn`; this keeps them honest.
     #[tokio::test]
     async fn parallel_branches_see_the_effect_policy_and_the_research_store() {
-        use super::super::super::research_store::{campaign_dir, Kind, Store};
+        use crate::research_store::{campaign_dir, Kind, Store};
         let ws = tempfile::tempdir().unwrap();
         let ws_path = ws.path().to_str().unwrap().to_string();
         let store = Store::new(campaign_dir(&ws_path, "camp", "test-run"));

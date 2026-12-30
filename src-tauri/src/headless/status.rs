@@ -25,7 +25,7 @@ pub fn resolve_dist_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 pub fn list_workflows_json() -> Value {
-    json!(crate::list_saved_workflows_blocking())
+    json!(crate::workflow_library::list_saved_workflows_blocking())
 }
 
 // A redacted value is a UI placeholder, never a credential to persist.
@@ -40,7 +40,7 @@ pub(super) fn public_mcp_servers() -> Vec<SavedMcpServer> {
 
 pub fn list_models_json() -> Value {
     json!({
-        "local": crate::scan_local_models_sync(),
+        "local": crate::models::scan_local_models_sync(),
         "cloudProviders": public_cloud_providers(),
     })
 }

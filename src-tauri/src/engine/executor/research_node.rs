@@ -8,7 +8,7 @@ pub(super) fn run_research_state_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    use crate::engine::research_store::{self, kind_name, Kind};
+    use crate::research_store::{self, kind_name, Kind};
     let iter = ctx.iteration;
     let Some(store) = research_store::current() else {
         return NodeStepOutcome::Finish(
@@ -52,8 +52,8 @@ pub(super) fn run_research_state_node(
 #[cfg(test)]
 mod research_node_tests {
     use super::*;
-    use crate::engine::research_store::{campaign_dir, Kind, Store};
     use crate::engine::types::GraphNodeData;
+    use crate::research_store::{campaign_dir, Kind, Store};
     use serde_json::json;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {

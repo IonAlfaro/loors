@@ -10,7 +10,7 @@ mod run_steps;
 mod shell;
 mod test_step;
 mod workspace;
-pub(crate) use self::helpers::*;
+use self::helpers::*;
 pub use self::manager::*;
 pub use self::run_state::*;
 use self::run_steps::*;
@@ -29,8 +29,8 @@ use crate::engine::workflow_contract;
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::{
-    resolve_image_path, resolve_load_config_with_profile, ChatMessage, ChatRequest, ToolCall,
-    ToolCallFunction,
+    parse_inline_tool_calls, resolve_image_path, resolve_load_config_with_profile, ChatMessage,
+    ChatRequest, ToolCall, ToolCallFunction,
 };
 use crate::knowledge::{build_knowledge_tree, build_or_update_index, KnowledgeIndex};
 use crate::mcp::{mcp_prefixed_tool_name, McpServerConfig, McpSession};
@@ -48,15 +48,16 @@ use tokio::sync::oneshot;
 
 const MAX_SAFETY_STEPS: u32 = 50_000;
 
-mod compaction;
-pub use self::compaction::{
-    chat_prompt_tokens, chat_tool_bytes, compact_agent_messages, compaction_threshold,
+#[cfg(test)]
+use crate::inference::context_window::{chat_prompt_tokens, local_tool_preview};
+use crate::inference::context_window::{
+    chat_tool_bytes, compact_agent_messages, compact_local_agent_messages, compaction_threshold,
+    deduplicate_file_reads, local_compaction_threshold,
 };
-pub(crate) use self::compaction::{
-    compact_local_agent_messages, local_compaction_threshold, local_tool_preview,
-};
+use crate::outbound::{private_network_allowed, Outbound};
+use crate::secrets::expand_env_vars;
+use crate::text::truncate;
 mod parsing;
-pub use self::parsing::parse_inline_tool_calls;
 pub(crate) use self::parsing::parse_json_output;
 use self::parsing::{
     parse_attachment_paths, parse_dispatcher_routes, parse_dispatcher_verdict, parse_email_list,
@@ -81,8 +82,6 @@ mod isolated_policy;
 use self::isolated_policy::{
     isolated_agent_tool_allowed, isolated_workflow_node_policy, isolated_workflow_workspace,
 };
-mod http_guard;
-pub(crate) use self::http_guard::{private_network_allowed, validate_outbound_http_url, Outbound};
 mod graph_run;
 use graph_run::{
     artifact_collection_plan, failure_preview, initial_context, new_run_budget,
@@ -105,6 +104,7 @@ mod database_nodes;
 mod email_nodes;
 mod integrations;
 mod notify_nodes;
+pub(crate) use self::notify_nodes::slack_api_base;
 
 pub async fn execute_graph(
     run_id: String,
@@ -652,8 +652,8 @@ mod tests;
 #[cfg(test)]
 mod stagnation_node_tests {
     use super::*;
-    use crate::engine::research_store::{campaign_dir, Kind, Store};
     use crate::engine::types::GraphNodeData;
+    use crate::research_store::{campaign_dir, Kind, Store};
     use serde_json::json;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {

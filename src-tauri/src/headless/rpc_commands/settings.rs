@@ -8,7 +8,7 @@ pub(super) async fn dispatch(
     args: &Value,
 ) -> Result<Option<Value>, String> {
     let result = match cmd {
-        "get_shell_isolation" => Ok(crate::get_shell_isolation_blocking()),
+        "get_shell_isolation" => Ok(crate::tools::commands::shell_isolation_status()),
         "set_shell_isolation" => {
             let mode: crate::tools::commands::ShellIsolation =
                 serde_json::from_value(args.get("mode").cloned().unwrap_or(Value::Null))

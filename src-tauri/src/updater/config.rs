@@ -37,7 +37,7 @@ pub(super) struct UpdaterConfig {
 }
 
 pub(super) fn updater_config_path() -> PathBuf {
-    crate::loors_data_dir().join("updater.json")
+    crate::paths::loors_data_dir().join("updater.json")
 }
 
 pub(super) fn load_saved_repo() -> Option<String> {

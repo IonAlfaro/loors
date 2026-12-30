@@ -103,7 +103,7 @@ impl Subagent<'_> {
         output_limit: u32,
     ) -> Result<ChatRequest, SubagentReport> {
         let mut projected = messages.to_vec();
-        context::deduplicate_file_reads(&mut projected);
+        deduplicate_file_reads(&mut projected);
         let capacity = self.capacity;
         let mut max_tokens = output_limit;
         if capacity > 0 {
@@ -380,7 +380,7 @@ pub(super) async fn run_subagent_loop(
         let inspected = inspected_paths(&messages);
         let mut text = format!("Used its {max_steps} steps without writing a report");
         if !problem.is_empty() {
-            text.push_str(&format!(" ({})", truncate_chars(&problem, 300)));
+            text.push_str(&format!(" ({})", truncate(&problem, 300)));
         }
         text.push('.');
         if !inspected.is_empty() {
@@ -391,7 +391,7 @@ pub(super) async fn run_subagent_loop(
     } else {
         SubagentReport {
             completed: true,
-            text: format!("[Subagent: {role}]\n{}", truncate_chars(&final_reply, 6000)),
+            text: format!("[Subagent: {role}]\n{}", truncate(&final_reply, 6000)),
         }
     }
 }

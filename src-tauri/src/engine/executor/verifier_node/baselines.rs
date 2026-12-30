@@ -5,8 +5,8 @@ use super::*;
 /// Puts back every protected file that differs from its recorded baseline. Called by the
 /// parallel node after all of its attempts have been checked.
 pub(in super::super) fn restore_protected_files(log: &impl Fn(String)) {
-    use crate::engine::research_store::{self, Kind};
     use crate::engine::verifier as v;
+    use crate::research_store::{self, Kind};
     let Some(store) = research_store::current() else {
         return;
     };
@@ -60,14 +60,14 @@ pub(super) fn remembered_baselines(
     MAP.get_or_init(Default::default)
 }
 
-pub(super) fn remembered_key(store: &crate::engine::research_store::Store, key: &str) -> String {
+pub(super) fn remembered_key(store: &crate::research_store::Store, key: &str) -> String {
     format!("{}|{}|{key}", store.dir().display(), store.run_id())
 }
 
 /// The hashes of a baseline: the ones remembered by this process, else those in the notebook.
 pub(super) fn baseline_hashes(
-    store: &crate::engine::research_store::Store,
-    entry: &crate::engine::research_store::Entry,
+    store: &crate::research_store::Store,
+    entry: &crate::research_store::Entry,
 ) -> Option<crate::engine::verifier::Hashes> {
     if let Some(found) = remembered_baselines()
         .lock()
@@ -83,8 +83,8 @@ pub(super) fn baseline_hashes(
 /// runs; a baseline left by an earlier one describes files that may since have been edited on
 /// purpose, and putting its copies back would undo that work.
 pub(super) fn baseline_is_current(
-    store: &crate::engine::research_store::Store,
-    entry: &crate::engine::research_store::Entry,
+    store: &crate::research_store::Store,
+    entry: &crate::research_store::Entry,
 ) -> bool {
     entry
         .data
@@ -156,7 +156,7 @@ pub(super) struct VerifierCheck<'a, L: Fn(u32, LogStreamKind, String)> {
     pub(super) protected: Vec<String>,
     pub(super) group: String,
     pub(super) baseline_key: String,
-    pub(super) store: Option<Arc<crate::engine::research_store::Store>>,
+    pub(super) store: Option<Arc<crate::research_store::Store>>,
     pub(super) iter: u32,
     pub(super) cancel: &'a Arc<AtomicBool>,
     pub(super) log: &'a L,
@@ -171,10 +171,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         (self.log)(self.iter, stream, text);
     }
 
-    pub(super) fn copies_dir(
-        &self,
-        store: &crate::engine::research_store::Store,
-    ) -> std::path::PathBuf {
+    pub(super) fn copies_dir(&self, store: &crate::research_store::Store) -> std::path::PathBuf {
         store
             .dir()
             .join("baseline-files")
@@ -183,8 +180,8 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
 
     /// Phase "baseline": remember what the protected files look like before the agent works.
     pub(super) fn record_baseline(&self) -> NodeStepOutcome {
-        use crate::engine::research_store::Kind;
         use crate::engine::verifier as v;
+        use crate::research_store::Kind;
         let Some(store) = &self.store else {
             return failed(
                 "The verifier needs the run's research store to keep its baseline.".into(),
@@ -267,7 +264,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         &self,
         notes: &mut Vec<String>,
     ) -> Result<crate::engine::verifier::Hashes, NodeStepOutcome> {
-        use crate::engine::research_store::Kind;
+        use crate::research_store::Kind;
         let recorded = self.store.as_ref().and_then(|s| {
             s.state()
                 .get(Kind::Source, &self.baseline_key)
@@ -429,8 +426,8 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         before: &crate::engine::verifier::Hashes,
         found: &mut Findings,
     ) -> Result<(), NodeStepOutcome> {
-        use crate::engine::research_store::Kind;
         use crate::engine::verifier as v;
+        use crate::research_store::Kind;
         if self.protected.is_empty() {
             return Ok(());
         }
@@ -528,7 +525,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         ctx: &mut ExecutionContext,
         verdict: &crate::engine::verifier::Verdict,
     ) {
-        use crate::engine::research_store::Kind;
+        use crate::research_store::Kind;
         ctx.last_custom_output = verdict.to_json();
         ctx.last_verdict = verdict.to_json();
         ctx.last_judge_reason = verdict.feedback();

@@ -184,7 +184,7 @@ pub(super) async fn run_ingest_node(
         allow_private: private_network_allowed(config_bool(node, "allowPrivateNetwork", false)),
         cancel,
     };
-    let store = crate::engine::research_store::current();
+    let store = crate::research_store::current();
     let (mut done, mut failed): (Vec<Ingested>, Vec<(String, String)>) = (Vec::new(), Vec::new());
     for source in sources.iter().take(50) {
         if cancel.load(Ordering::SeqCst) {
@@ -236,12 +236,12 @@ pub(super) async fn run_ingest_node(
 fn note_ingested(
     source: &str,
     fetched: Fetched,
-    store: Option<&crate::engine::research_store::Store>,
+    store: Option<&crate::research_store::Store>,
     node_id: &str,
     iter: u32,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> Ingested {
-    use crate::engine::research_store::Kind;
+    use crate::research_store::Kind;
     let Fetched {
         path,
         title,
@@ -464,9 +464,11 @@ mod ingest_node_tests {
             "{text}"
         );
 
-        let store = crate::engine::research_store::Store::new(
-            crate::engine::research_store::campaign_dir(ws.path().to_str().unwrap(), "ing", "ing"),
-        );
+        let store = crate::research_store::Store::new(crate::research_store::campaign_dir(
+            ws.path().to_str().unwrap(),
+            "ing",
+            "ing",
+        ));
         let digest = store.search("primes", 10).join("\n");
         assert!(
             digest.contains("source ["),

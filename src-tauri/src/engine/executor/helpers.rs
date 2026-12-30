@@ -150,41 +150,6 @@ pub(super) fn db_param(ctx: &ExecutionContext, index: usize, item: Value) -> Res
     }
 }
 
-/// Replaces `${VAR}` with the environment variable and `${secret:name}` with the named secret.
-///
-/// Only for text the workflow's author wrote: never run it over content that arrived from outside,
-/// which could then ask for any secret. It reads the input once, so a value is never expanded again.
-pub(crate) fn expand_env_vars(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("${") {
-        let Some(len) = rest[start + 2..].find('}') else {
-            break;
-        };
-        let name = &rest[start + 2..start + 2 + len];
-        out.push_str(&rest[..start]);
-        out.push_str(&match name.strip_prefix("secret:") {
-            Some(secret) => crate::secrets::get(secret).unwrap_or_default(),
-            None => std::env::var(name).unwrap_or_default(),
-        });
-        rest = &rest[start + 3 + len..];
-    }
-    out + rest
-}
-
-#[cfg(test)]
-#[test]
-fn named_secrets_expand_once() {
-    assert!(crate::secrets::store::write(
-        "secret:expand-test",
-        "${HOME}"
-    ));
-    assert_eq!(
-        expand_env_vars("k=${secret:expand-test}&x=${"),
-        "k=${HOME}&x=${"
-    );
-}
-
 /// Renders a setting that may use `${VAR}`. The setting is expanded before the run's data goes
 /// in, so data (an e-mail subject, a model's answer) cannot name an environment variable.
 pub(super) fn render_authored(
@@ -259,13 +224,4 @@ pub(super) fn forget_node_output(ctx: &mut ExecutionContext, node: &GraphNode) {
     ctx.node_outputs.insert(node.id.clone(), String::new());
     ctx.node_outputs
         .insert(node.data.title.clone(), String::new());
-}
-
-pub(super) fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let prefix: String = s.chars().take(max).collect();
-        format!("{prefix}…")
-    }
 }

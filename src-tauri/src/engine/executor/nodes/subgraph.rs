@@ -90,7 +90,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     let sub_run_id = format!(
         "{run_id}-sub{}-{}",
         depth + 1,
-        crate::headless::generate_random_token()
+        crate::random_token::generate_random_token()
     );
     let sub_emit = emit.clone();
     let sub_emitter: EventEmitter = Arc::new(move |ev| {

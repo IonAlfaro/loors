@@ -136,7 +136,7 @@ impl ArchitectState {
 }
 
 pub(super) fn workflows_dir() -> PathBuf {
-    crate::workflows_dir()
+    crate::paths::workflows_dir()
 }
 
 pub fn extract_workspace_from_graph(graph_json: &str) -> String {
@@ -242,7 +242,7 @@ pub fn ensure_and_load_architect_skill(workspace: &str) -> (String, ArchitectSki
 }
 
 pub(super) fn scan_models_summary() -> Vec<String> {
-    let mut out: Vec<String> = crate::scan_local_models_sync()
+    let mut out: Vec<String> = crate::models::scan_local_models_sync()
         .into_iter()
         // It only writes down dictation: a workflow cannot run on it.
         .filter(|m| !crate::inference::transcription::is_speech_file(&m.name))
@@ -524,7 +524,7 @@ pub(super) fn architect_tool_definitions() -> Vec<Value> {
 }
 
 pub(super) fn open_architect_log() -> Option<std::fs::File> {
-    let dir = crate::loors_data_dir().join("logs");
+    let dir = crate::paths::loors_data_dir().join("logs");
     fs::create_dir_all(&dir).log_failure("opening the architect log");
     std::fs::OpenOptions::new()
         .create(true)

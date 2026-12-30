@@ -351,13 +351,13 @@ async fn a_session_can_run_inside_a_virtual_environment() {
     if !python_available() {
         return;
     }
-    let base = crate::engine::pyenv::detect_in(std::path::Path::new("none"), "")
+    let base = crate::pyenv::detect_in(std::path::Path::new("none"), "")
         .await
         .into_iter()
         .find(|p| p.kind == "system");
     let Some(base) = base else { return };
     let envs = tempfile::tempdir().unwrap();
-    let made = crate::engine::pyenv::create_env_in(envs.path(), &base.path, "e")
+    let made = crate::pyenv::create_env_in(envs.path(), &base.path, "e")
         .await
         .unwrap();
     let dir = tempfile::tempdir().unwrap();

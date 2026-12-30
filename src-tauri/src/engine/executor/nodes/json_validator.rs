@@ -20,7 +20,7 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
         .collect();
 
     // Deterministic checks on the values (tax ids, IBANs, totals...) run after the shape check.
-    let rules = match crate::engine::data_rules::parse_rules(&config_str(node, "rules", "")) {
+    let rules = match crate::data_rules::parse_rules(&config_str(node, "rules", "")) {
         Ok(rules) => rules,
         Err(err) => {
             return NodeStepOutcome::Finish(
@@ -40,7 +40,7 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
         }
         let data: serde_json::Value =
             serde_json::from_str(&clean).unwrap_or(serde_json::Value::Null);
-        let failures = crate::engine::data_rules::evaluate(&data, &rules);
+        let failures = crate::data_rules::evaluate(&data, &rules);
         if failures.is_empty() {
             Ok(clean)
         } else {
@@ -51,7 +51,7 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
                 "{} check(s) failed:
 {}",
                 failures.len(),
-                crate::engine::data_rules::describe(&failures)
+                crate::data_rules::describe(&failures)
             ))
         }
     });

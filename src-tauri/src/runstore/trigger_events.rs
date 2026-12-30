@@ -21,7 +21,7 @@ impl RunStore {
             .map(str::trim)
             .filter(|k| !k.is_empty())
             .map(|k| k.chars().take(200).collect::<String>());
-        let id: String = crate::headless::generate_random_token()
+        let id: String = crate::random_token::generate_random_token()
             .chars()
             .take(24)
             .collect();

@@ -90,6 +90,16 @@ pub(in crate::tools) fn shell_preference_path() -> Option<std::path::PathBuf> {
     dirs::data_local_dir().map(|dir| dir.join("loors").join("shell.json"))
 }
 
+/// What the interface shows about how commands are isolated here.
+pub(crate) fn shell_isolation_status() -> serde_json::Value {
+    serde_json::json!({
+        "mode": load_shell_isolation(),
+        "platform": std::env::consts::OS,
+        "overridden": shell_isolation_overridden(),
+        "isolatedToolsRequired": isolated_tools_required(),
+    })
+}
+
 pub fn load_shell_isolation() -> ShellIsolation {
     #[derive(serde::Deserialize)]
     struct Saved {

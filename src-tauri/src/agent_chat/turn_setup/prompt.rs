@@ -223,7 +223,7 @@ pub(super) fn append_skills(
                 if seen.insert(loaded.path.clone()) {
                     references.push(json!({
                         "name": loaded.name,
-                        "body": truncate_chars(&loaded.body, 4000),
+                        "body": truncate(&loaded.body, 4000),
                     }));
                 }
             }
@@ -243,7 +243,7 @@ pub(super) fn append_skills(
                         system_prompt.push_str(&format!(
                             "\n\n## ACTIVE SKILL: {}\n{}",
                             loaded.name,
-                            truncate_chars(&loaded.body, 4000)
+                            truncate(&loaded.body, 4000)
                         ));
                     }
                 }
@@ -284,7 +284,7 @@ pub(super) fn append_pinned_files(
             if let Ok(txt) = fs::read_to_string(&candidate) {
                 system_prompt.push_str(&format!(
                     "\n\n## PINNED FILE (`{rel}`)\n```\n{}\n```",
-                    truncate_chars(&txt, 4000)
+                    truncate(&txt, 4000)
                 ));
             }
         }

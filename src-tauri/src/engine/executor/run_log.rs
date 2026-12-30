@@ -33,7 +33,7 @@ pub(super) fn open_run_log_file(
     run_id: &str,
     append: bool,
 ) -> Option<(std::fs::File, std::fs::File)> {
-    let dir = crate::loors_data_dir().join("logs");
+    let dir = crate::paths::loors_data_dir().join("logs");
     std::fs::create_dir_all(&dir).ok()?;
     prune_old_run_logs(&dir, 200);
     let latest = std::fs::OpenOptions::new()

@@ -299,7 +299,7 @@ pub(crate) async fn fetch_page(url: &str, allow_private: bool) -> Result<String,
 /// Fetches a page or file with the outbound guard (private addresses refused unless allowed,
 /// every redirect re-checked, 8 MiB limit) and returns it as it came.
 pub(crate) async fn fetch_bytes(url: &str, allow_private: bool) -> Result<Vec<u8>, String> {
-    let outbound = super::super::executor::Outbound::new(allow_private);
+    let outbound = crate::outbound::Outbound::new(allow_private);
     let client = outbound
         .client(
             reqwest::Client::builder()

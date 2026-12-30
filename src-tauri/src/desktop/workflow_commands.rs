@@ -216,8 +216,8 @@ pub(super) async fn get_workspace_diff(workspace: String) -> String {
 #[tauri::command]
 pub(super) async fn detect_python_environments(
     workspace: String,
-) -> Vec<engine::pyenv::PyInterpreter> {
-    engine::pyenv::detect(&workspace).await
+) -> Vec<crate::pyenv::PyInterpreter> {
+    crate::pyenv::detect(&workspace).await
 }
 
 /// Creates a Loors-managed virtual environment from the Python at `base`.
@@ -225,8 +225,8 @@ pub(super) async fn detect_python_environments(
 pub(super) async fn create_python_environment(
     base: String,
     name: String,
-) -> Result<engine::pyenv::PyInterpreter, String> {
-    engine::pyenv::create_env(&base, &name).await
+) -> Result<crate::pyenv::PyInterpreter, String> {
+    crate::pyenv::create_env(&base, &name).await
 }
 
 #[tauri::command]

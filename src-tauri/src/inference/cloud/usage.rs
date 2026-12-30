@@ -62,7 +62,7 @@ pub struct ProviderUsage {
 type Store = Mutex<HashMap<String, ProviderUsage>>;
 
 fn usage_path() -> PathBuf {
-    crate::loors_data_dir().join("provider_usage.json")
+    crate::paths::loors_data_dir().join("provider_usage.json")
 }
 
 fn store() -> &'static Store {

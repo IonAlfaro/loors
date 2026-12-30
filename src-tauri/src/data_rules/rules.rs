@@ -185,7 +185,7 @@ pub(super) const MAX_PACKS_BYTES: u64 = 256 * 1024;
 /// The administrator's own identifier formats: `<data dir>/rule-packs.json`, an object of
 /// `name -> {regex, strip, checksum, weights, modulus, message}`.
 pub(super) fn load_pack(name: &str) -> Result<Value, String> {
-    let path = crate::loors_data_dir().join("rule-packs.json");
+    let path = crate::paths::loors_data_dir().join("rule-packs.json");
     let meta = std::fs::metadata(&path).map_err(|_| {
         format!("rule pack \"{name}\" not found: create rule-packs.json in the data folder")
     })?;

@@ -301,7 +301,7 @@ pub(super) async fn find_workspace_files(
     workspace: String,
     query: String,
 ) -> Result<Vec<String>, String> {
-    crate::find_workspace_files(workspace, query).await
+    crate::workspace_files::find_workspace_files(workspace, query).await
 }
 
 #[tauri::command]
@@ -309,7 +309,7 @@ pub(super) async fn read_workspace_file_preview(
     workspace: String,
     rel_path: String,
 ) -> Result<String, String> {
-    crate::read_workspace_file_preview(workspace, rel_path).await
+    crate::workspace_files::read_workspace_file_preview(workspace, rel_path).await
 }
 
 #[tauri::command]
@@ -318,7 +318,7 @@ pub(super) async fn read_generated_document(
     message_id: String,
     call_id: String,
 ) -> Result<String, String> {
-    crate::read_generated_document(session_id, message_id, call_id).await
+    crate::workspace_files::read_generated_document(session_id, message_id, call_id).await
 }
 
 #[tauri::command]
@@ -330,7 +330,9 @@ pub(super) async fn browser_interact(
 
 #[tauri::command]
 pub(super) async fn read_screenshot_base64(path: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || crate::read_screenshot_base64_blocking(path))
-        .await
-        .map_err(|e| format!("read_screenshot_base64 worker failed: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        crate::workspace_files::read_screenshot_base64_blocking(path)
+    })
+    .await
+    .map_err(|e| format!("read_screenshot_base64 worker failed: {e}"))?
 }

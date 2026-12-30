@@ -102,7 +102,7 @@ if ($wav -and (Test-Path $wav)) { try { (New-Object System.Media.SoundPlayer $wa
 #[cfg(windows)]
 fn toast_icon_path() -> Option<std::path::PathBuf> {
     const ICON: &[u8] = include_bytes!("../../icons/icon.png");
-    let path = crate::loors_data_dir().join("notification-icon.png");
+    let path = crate::paths::loors_data_dir().join("notification-icon.png");
     if std::fs::read(&path).as_deref().ok() != Some(ICON) {
         std::fs::create_dir_all(path.parent()?).ok()?;
         std::fs::write(&path, ICON).ok()?;

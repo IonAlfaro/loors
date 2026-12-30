@@ -67,7 +67,7 @@ impl SavedMcpServer {
 }
 
 pub(super) fn mcp_servers_path() -> std::path::PathBuf {
-    crate::loors_data_dir().join("mcp_servers.json")
+    crate::paths::loors_data_dir().join("mcp_servers.json")
 }
 
 pub(super) fn legacy_mcp_servers_path() -> std::path::PathBuf {

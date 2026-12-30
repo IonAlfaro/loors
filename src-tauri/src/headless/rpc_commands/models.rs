@@ -42,7 +42,7 @@ pub(super) async fn dispatch(
             Ok(json!(null))
         }
         "scan_local_models" => {
-            let models = tokio::task::spawn_blocking(crate::scan_local_models_sync)
+            let models = tokio::task::spawn_blocking(crate::models::scan_local_models_sync)
                 .await
                 .map_err(|e| format!("Model scan failed: {e}"))?;
             Ok(json!(models))
@@ -133,11 +133,13 @@ pub(super) async fn dispatch(
         "delete_local_model" => {
             let model_path = get_str(args, &["path", "modelPath", "model_path"]);
             // Shared: only clearing partial downloads is exclusive; this model's own use lock protects it.
-            let _operation = crate::MODEL_FILE_OPERATIONS.try_read().map_err(|_| {
-                "Cannot delete a model while partial downloads are being cleared".to_string()
-            })?;
+            let _operation = crate::models::MODEL_FILE_OPERATIONS
+                .try_read()
+                .map_err(|_| {
+                    "Cannot delete a model while partial downloads are being cleared".to_string()
+                })?;
             let _filesystem_operations = crate::models::lock_model_operations(false)?;
-            let targets = crate::local_model_delete_targets(&model_path)?;
+            let targets = crate::models::local_model_delete_targets(&model_path)?;
             let _model_use = crate::models::lock_model_use(
                 targets.first().ok_or("No GGUF files to delete")?, true)
                 .map_err(|e| format!("This model is being downloaded or used; cancel the download or unload it first. ({e})"))?;

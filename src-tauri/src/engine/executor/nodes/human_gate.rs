@@ -186,7 +186,7 @@ impl<'a> Gate<'a> {
         preview: String,
         settings: GateSettings,
     ) -> Self {
-        let fresh_id = crate::headless::generate_random_token();
+        let fresh_id = crate::random_token::generate_random_token();
         let timeout = (settings.timeout_mins > 0).then_some(settings.timeout_mins);
         let timeout_ms = timeout.map(|mins| mins.saturating_mul(60_000));
         let stored = crate::runstore::gate_open(&crate::runstore::NewGate {

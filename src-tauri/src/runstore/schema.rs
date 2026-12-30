@@ -247,7 +247,7 @@ pub(super) fn global_store() -> Option<&'static RunStore> {
             }) {
                 return None;
             }
-            let path = crate::loors_data_dir().join("loors.db");
+            let path = crate::paths::loors_data_dir().join("loors.db");
             match RunStore::open(&path) {
                 Ok(store) => Some(store),
                 Err(err) => {

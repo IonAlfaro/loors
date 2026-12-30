@@ -211,7 +211,7 @@ pub fn start_bg_task(owner: &str, workspace: &str, command_str: &str) -> Result<
     };
     #[cfg(not(windows))]
     let pid = child.id().unwrap_or(0);
-    let task_id = format!("bg-{}", crate::headless::generate_random_token());
+    let task_id = format!("bg-{}", crate::random_token::generate_random_token());
 
     let running = Arc::new(AtomicBool::new(true));
     let exit_code = Arc::new(Mutex::new(None));

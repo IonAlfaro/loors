@@ -25,6 +25,7 @@ use crate::models::{
     search_hf_models as do_search_hf_models, HfGgufFile, HfModelRepo, ModelDownloadEvent,
     ModelDownloadManager,
 };
+use crate::models::{LocalModelFile, MODEL_FILE_OPERATIONS};
 use crate::notifications;
 use crate::runtime::{
     self, check_runtime_updates as do_check_runtime_updates,
@@ -33,7 +34,7 @@ use crate::runtime::{
 use crate::tools;
 use crate::triggers::{self, TriggerManager, TriggerStatus};
 use crate::updater;
-use crate::{LocalModelFile, SavedWorkflowEntry, MODEL_FILE_OPERATIONS};
+use crate::workflow_library::SavedWorkflowEntry;
 use std::fs;
 use std::path::Path;
 use tauri::{AppHandle, Emitter, Manager, State};

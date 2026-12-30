@@ -50,19 +50,19 @@ pub(super) fn run_research_store(
     graph: &WorkflowGraph,
     run_id: &str,
     depth: u8,
-) -> Option<Arc<super::super::research_store::Store>> {
+) -> Option<Arc<crate::research_store::Store>> {
     if depth != 0 {
         return None;
     }
     let entry = graph.nodes.iter().find(|n| n.data.kind.is_entry())?;
-    let dir = super::super::research_store::campaign_dir(
+    let dir = crate::research_store::campaign_dir(
         &config_str(entry, "workspace", "."),
         // The notebook belongs to the workflow, not to one run: pressing Run again continues
         // from what the previous runs recorded (claims, dead ends, scores, sources).
         &config_str(entry, "researchCampaign", &graph.name),
         run_id,
     );
-    Some(Arc::new(super::super::research_store::Store::with_run(
+    Some(Arc::new(crate::research_store::Store::with_run(
         dir, run_id,
     )))
 }
@@ -314,7 +314,7 @@ type RunFuture = std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKi
 pub(super) fn scope_run<F>(
     run_inner: F,
     keep_files: Option<(Vec<String>, String, String, std::time::SystemTime)>,
-    research: Option<Arc<super::super::research_store::Store>>,
+    research: Option<Arc<crate::research_store::Store>>,
     root_budget: Option<Arc<RunLlmBudget>>,
     usage_run_id: String,
     depth: u8,
@@ -338,15 +338,12 @@ where
     };
     // Kernel sessions (see `kernel`): one set per run, shared by its branches, killed with the run.
     let run: RunFuture = if depth == 0 {
-        Box::pin(super::super::kernel::scope(
-            super::super::kernel::Sessions::new(),
-            run,
-        ))
+        Box::pin(crate::kernel::scope(crate::kernel::Sessions::new(), run))
     } else {
         Box::pin(run)
     };
     let run: RunFuture = match research {
-        Some(store) => Box::pin(super::super::research_store::scope(store, run)),
+        Some(store) => Box::pin(crate::research_store::scope(store, run)),
         None => Box::pin(run),
     };
     match root_budget {

@@ -12,7 +12,7 @@ static DEBUG: std::sync::OnceLock<std::sync::atomic::AtomicBool> = std::sync::On
 static LAST_CLEANUP: Mutex<Option<u64>> = Mutex::new(None);
 
 fn log_directory() -> std::path::PathBuf {
-    crate::loors_data_dir().join("diagnostics")
+    crate::paths::loors_data_dir().join("diagnostics")
 }
 
 pub(crate) fn record(level: &str, source: &str, message: &str) -> std::io::Result<()> {

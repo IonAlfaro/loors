@@ -185,9 +185,8 @@ impl McpSession {
             header_value.set_sensitive(true);
             headers.push((header_name, header_value));
         }
-        let allow_private =
-            crate::engine::executor::private_network_allowed(config.allow_private_network);
-        let outbound = crate::engine::executor::Outbound::new(allow_private);
+        let allow_private = crate::outbound::private_network_allowed(config.allow_private_network);
+        let outbound = crate::outbound::Outbound::new(allow_private);
         let url = outbound
             .check(&config.url)
             .await

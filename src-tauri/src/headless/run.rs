@@ -166,7 +166,7 @@ pub(super) fn load_workflow_graph(workflow_ref: &str) -> Result<WorkflowGraph, S
         fs::read_to_string(direct)
             .map_err(|e| format!("Failed to read workflow '{}': {e}", direct.display()))?
     } else {
-        let saved = crate::list_saved_workflows_blocking();
+        let saved = crate::workflow_library::list_saved_workflows_blocking();
         let needle = workflow_ref.trim().to_ascii_lowercase();
         let found = saved
             .into_iter()
@@ -182,7 +182,7 @@ pub(super) fn load_workflow_graph(workflow_ref: &str) -> Result<WorkflowGraph, S
                 format!(
                     "Workflow '{}' not found as file or in library ({}).",
                     workflow_ref,
-                    crate::workflows_dir().display()
+                    crate::paths::workflows_dir().display()
                 )
             })?;
         fs::read_to_string(&found.path)

@@ -4,7 +4,7 @@ use super::*;
 
 #[tauri::command]
 pub(super) async fn list_saved_workflows() -> Result<Vec<SavedWorkflowEntry>, String> {
-    tokio::task::spawn_blocking(crate::list_saved_workflows_blocking)
+    tokio::task::spawn_blocking(crate::workflow_library::list_saved_workflows_blocking)
         .await
         .map_err(|e| format!("list_saved_workflows worker failed: {e}"))
 }
@@ -16,7 +16,7 @@ pub(super) async fn save_workflow_to_library(
     create_only: Option<bool>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        crate::save_workflow_to_library_blocking(name, content, create_only)
+        crate::workflow_library::save_workflow_to_library_blocking(name, content, create_only)
     })
     .await
     .map_err(|e| format!("save_workflow_to_library worker failed: {e}"))?
@@ -24,16 +24,20 @@ pub(super) async fn save_workflow_to_library(
 
 #[tauri::command]
 pub(super) async fn load_workflow_from_library(path: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || crate::load_workflow_from_library_blocking(path))
-        .await
-        .map_err(|e| format!("load_workflow_from_library worker failed: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        crate::workflow_library::load_workflow_from_library_blocking(path)
+    })
+    .await
+    .map_err(|e| format!("load_workflow_from_library worker failed: {e}"))?
 }
 
 #[tauri::command]
 pub(super) async fn delete_workflow_from_library(path: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || crate::delete_workflow_from_library_blocking(path))
-        .await
-        .map_err(|e| format!("delete_workflow_from_library worker failed: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        crate::workflow_library::delete_workflow_from_library_blocking(path)
+    })
+    .await
+    .map_err(|e| format!("delete_workflow_from_library worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -269,7 +273,7 @@ pub(super) async fn clear_model_partials(
 // libraries; run it off the main thread so the window never freezes.
 #[tauri::command]
 pub(super) async fn scan_local_models() -> Result<Vec<LocalModelFile>, String> {
-    tokio::task::spawn_blocking(crate::scan_local_models_sync)
+    tokio::task::spawn_blocking(crate::models::scan_local_models_sync)
         .await
         .map_err(|e| format!("Model scan failed: {e}"))
 }
@@ -406,7 +410,7 @@ pub(super) async fn delete_local_model(path: String) -> Result<(), String> {
         "Cannot delete a model while partial downloads are being cleared.".to_string()
     })?;
     let _filesystem_operations = models::lock_model_operations(false)?;
-    let targets = crate::local_model_delete_targets(&path)?;
+    let targets = crate::models::local_model_delete_targets(&path)?;
     let _model_use =
         models::lock_model_use(targets.first().ok_or("No GGUF files to delete")?, true).map_err(
             |e| {

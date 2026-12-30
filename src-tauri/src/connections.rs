@@ -273,7 +273,7 @@ impl Connection {
         if self.client_secret.is_empty() {
             String::new()
         } else {
-            crate::engine::executor::expand_env_vars(&self.client_secret)
+            crate::secrets::expand_env_vars(&self.client_secret)
         }
     }
 }
@@ -326,10 +326,10 @@ fn without_secret(connection: &Connection) -> Result<(), String> {
 pub(crate) async fn create_public_connection(connection: Connection) -> Result<Connection, String> {
     without_secret(&connection)?;
     let resolved = connection.clone().resolved()?;
-    let allow_private = crate::engine::executor::private_network_allowed(false);
+    let allow_private = crate::outbound::private_network_allowed(false);
     for url in [&resolved.token_url, &resolved.device_url] {
         if !url.is_empty() {
-            crate::engine::executor::validate_outbound_http_url(url, allow_private)
+            crate::outbound::validate_outbound_http_url(url, allow_private)
                 .await
                 .map_err(|e| format!("{e}. Accounts of internal services need the full role"))?;
         }
@@ -434,7 +434,7 @@ async fn post_form(
     url: &str,
     form: &[(&str, String)],
 ) -> Result<reqwest::Response, String> {
-    use crate::engine::executor::{private_network_allowed, Outbound};
+    use crate::outbound::{private_network_allowed, Outbound};
     let outbound = Outbound::new(private_network_allowed(true));
     let url = outbound
         .check(url)

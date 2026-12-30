@@ -45,7 +45,7 @@ pub struct Toast {
 }
 
 fn file() -> PathBuf {
-    crate::loors_data_dir().join("notifications.json")
+    crate::paths::loors_data_dir().join("notifications.json")
 }
 
 pub fn load() -> Prefs {

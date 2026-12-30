@@ -64,7 +64,7 @@ pub(super) async fn install_app_update(
 
 #[tauri::command]
 pub(super) async fn get_shell_isolation() -> Result<serde_json::Value, String> {
-    tokio::task::spawn_blocking(crate::get_shell_isolation_blocking)
+    tokio::task::spawn_blocking(crate::tools::commands::shell_isolation_status)
         .await
         .map_err(|e| format!("get_shell_isolation worker failed: {e}"))
 }

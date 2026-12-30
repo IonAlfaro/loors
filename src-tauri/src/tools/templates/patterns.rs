@@ -92,7 +92,7 @@ pub(super) fn apply_filters(value: &Value, filters: &[&str]) -> Value {
         out = match *filter {
             "upper" => Value::String(plain(&out).to_uppercase()),
             "lower" => Value::String(plain(&out).to_lowercase()),
-            "number" => match crate::engine::data_rules::parse_number(&out) {
+            "number" => match crate::data_rules::parse_number(&out) {
                 Some(n) => Value::String(format!("{n:.2}")),
                 None => out,
             },
@@ -353,7 +353,7 @@ pub fn fill_sheet_xml(
                         Value::String(_)
                             if expr.split('|').skip(1).any(|f| f.trim() == "number") =>
                         {
-                            crate::engine::data_rules::parse_number(&value)
+                            crate::data_rules::parse_number(&value)
                         }
                         _ => None,
                     };

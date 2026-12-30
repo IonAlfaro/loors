@@ -44,16 +44,18 @@ use self::tool_safety::*;
 pub use self::types::*;
 pub use self::workspace_memory::*;
 
-use crate::engine::executor::parse_inline_tool_calls;
-use crate::engine::executor::{
+use crate::inference::context_window::{
     chat_prompt_tokens, chat_tool_bytes, compact_local_agent_messages, compaction_threshold,
-    local_compaction_threshold, local_tool_preview,
+    deduplicate_file_reads, local_compaction_threshold, local_tool_preview,
 };
 use crate::inference::llama_cpp::LlamaCppManager;
-use crate::inference::{resolve_load_config_with_profile, ChatMessage, ChatRequest};
+use crate::inference::{
+    parse_inline_tool_calls, resolve_load_config_with_profile, ChatMessage, ChatRequest,
+};
 use crate::knowledge::{build_knowledge_tree, build_or_update_index, search_bm25, KnowledgeIndex};
 use crate::mcp::{load_saved_mcp_servers, mcp_prefixed_tool_name, McpSession};
 use crate::skills::{discover_skills, load_workspace_skill};
+use crate::text::truncate;
 use crate::tools::{
     cancel_scheduled_task, capture_file_state, compute_compact_diff,
     execute_tool_result_cancellable, get_bg_task_status, kill_bg_task, list_scheduled_tasks,
@@ -128,7 +130,7 @@ fn build_ephemeral_turn_state(
         failed.sort();
         out.push_str("\n\nUnresolved post-edit commands (data). Repair and rerun the failing check, or report its specific limitation:");
         for command in failed {
-            out.push_str(&format!("\n{}", truncate_chars(command, 400)));
+            out.push_str(&format!("\n{}", truncate(command, 400)));
         }
     }
     if has_workspace && work_mode == AgentWorkMode::Agent && command_verification.edited {

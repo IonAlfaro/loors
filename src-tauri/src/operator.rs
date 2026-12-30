@@ -53,10 +53,11 @@ pub fn describe(name: &str, graph: &WorkflowGraph) -> Option<PublishedWorkflow> 
 
 /// Every published workflow in the library; unreadable or malformed files are skipped.
 pub fn list_published() -> Vec<PublishedWorkflow> {
-    crate::list_saved_workflows_blocking()
+    crate::workflow_library::list_saved_workflows_blocking()
         .into_iter()
         .filter_map(|entry| {
-            let raw = crate::load_workflow_from_library_blocking(entry.path).ok()?;
+            let raw =
+                crate::workflow_library::load_workflow_from_library_blocking(entry.path).ok()?;
             let graph: WorkflowGraph = serde_json::from_str(&raw).ok()?;
             describe(&entry.name, &graph)
         })
@@ -159,11 +160,11 @@ pub fn prepare(mut graph: WorkflowGraph, inputs: &Value) -> Result<WorkflowGraph
 
 /// The graph an operator launches: the published workflow `name` with `inputs` applied.
 pub fn launch_graph(name: &str, inputs: &Value) -> Result<WorkflowGraph, String> {
-    let entry = crate::list_saved_workflows_blocking()
+    let entry = crate::workflow_library::list_saved_workflows_blocking()
         .into_iter()
         .find(|e| e.name == name)
         .ok_or("This workflow is not available")?;
-    let raw = crate::load_workflow_from_library_blocking(entry.path)?;
+    let raw = crate::workflow_library::load_workflow_from_library_blocking(entry.path)?;
     let graph: WorkflowGraph =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid workflow: {e}"))?;
     // Same answer for "missing" and "not published": an operator cannot probe the library.

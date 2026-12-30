@@ -426,7 +426,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         };
         let tool_bytes = chat_tool_bytes(tools);
         let mut fitted = messages.to_vec();
-        crate::agent_chat::context::deduplicate_file_reads(&mut fitted);
+        deduplicate_file_reads(&mut fitted);
         if compact(&mut fitted, tool_bytes, budget) {
             compact(messages, tool_bytes, budget);
             self.say(

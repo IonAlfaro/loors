@@ -30,7 +30,7 @@ pub(super) fn audit_log_path() -> Option<PathBuf> {
         }
         return Some(PathBuf::from(trimmed));
     }
-    Some(crate::loors_data_dir().join("audit.jsonl"))
+    Some(crate::paths::loors_data_dir().join("audit.jsonl"))
 }
 
 pub(super) fn append_audit_event_to(path: &Path, record: &AuditRecord<'_>) {

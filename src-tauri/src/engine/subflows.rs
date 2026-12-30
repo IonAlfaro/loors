@@ -22,7 +22,7 @@ pub(crate) fn read(workspace: &str, path: &str) -> std::io::Result<String> {
         Err(_) => Path::new(path).canonicalize()?,
     };
     let inside = root.is_ok_and(|root| candidate.starts_with(root))
-        || crate::workflows_dir()
+        || crate::paths::workflows_dir()
             .canonicalize()
             .is_ok_and(|library| candidate.starts_with(library));
     if !inside || !candidate.is_file() {

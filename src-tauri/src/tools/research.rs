@@ -1,11 +1,11 @@
-//! Tools that let an agent keep a research notebook while it works (`engine::research_store`).
+//! Tools that let an agent keep a research notebook while it works (`research_store`).
 //!
 //! `research_record` writes a claim, evidence, source, dead end or question; `research_recall`
 //! reads the notebook back (a summary, what is open, what was already ruled out, a search).
 //! They only work inside a workflow run, which owns the store; there is no store in a plain chat.
 //! An agent cannot write scores or the engine's reserved keys: see `Store::record`.
 use super::ToolResult;
-use crate::engine::research_store::{self, kind_name, Kind};
+use crate::research_store::{self, kind_name, Kind};
 use serde_json::{json, Map, Value};
 
 /// Fields a record may carry, all text.

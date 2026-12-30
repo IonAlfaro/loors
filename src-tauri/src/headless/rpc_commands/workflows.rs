@@ -9,22 +9,28 @@ pub(super) async fn dispatch(
     args: &Value,
 ) -> Result<Option<Value>, String> {
     let result = match cmd {
-        "list_saved_workflows" => Ok(json!(crate::list_saved_workflows_blocking())),
+        "list_saved_workflows" => Ok(json!(
+            crate::workflow_library::list_saved_workflows_blocking()
+        )),
         "save_workflow_to_library" => {
             let name = get_str(args, &["name"]);
             let content = get_str(args, &["content"]);
             let create_only = args.get("createOnly").and_then(Value::as_bool);
-            let path = crate::save_workflow_to_library_blocking(name, content, create_only)?;
+            let path = crate::workflow_library::save_workflow_to_library_blocking(
+                name,
+                content,
+                create_only,
+            )?;
             Ok(json!(path))
         }
         "load_workflow_from_library" => {
             let path = get_str(args, &["path"]);
-            let content = crate::load_workflow_from_library_blocking(path)?;
+            let content = crate::workflow_library::load_workflow_from_library_blocking(path)?;
             Ok(json!(content))
         }
         "delete_workflow_from_library" => {
             let path = get_str(args, &["path"]);
-            crate::delete_workflow_from_library_blocking(path)?;
+            crate::workflow_library::delete_workflow_from_library_blocking(path)?;
             Ok(json!(null))
         }
         "list_custom_nodes" => {

@@ -93,7 +93,7 @@ pub(super) async fn run(graph: WorkflowGraph) -> (RunOutcomeKind, String) {
     let summary = Arc::new(Mutex::new(String::new()));
     let sink = summary.clone();
     let outcome = execute_graph(
-        format!("run-{}", crate::headless::generate_random_token()),
+        format!("run-{}", crate::random_token::generate_random_token()),
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),

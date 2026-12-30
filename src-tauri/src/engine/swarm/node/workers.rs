@@ -6,10 +6,10 @@ use super::super::{
     SwarmConfig, SwarmModelDefaults, SwarmRunResult, SwarmWorkerSpec,
 };
 use crate::engine::executor::{LLM_BUDGET_EXHAUSTED, RUN_LLM_BUDGET};
-use crate::engine::research_store;
 use crate::engine::types::EngineEvent;
 use crate::hardware::{detect_hardware_profile, RuntimeBackendKind};
 use crate::inference::llama_cpp::LlamaCppManager;
+use crate::research_store;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

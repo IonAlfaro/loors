@@ -78,7 +78,7 @@ pub struct Hit {
 }
 
 pub fn config_path() -> std::path::PathBuf {
-    crate::loors_data_dir().join("rag-collections.json")
+    crate::paths::loors_data_dir().join("rag-collections.json")
 }
 
 pub fn parse_collections(raw: &str) -> Result<Vec<Collection>, String> {
@@ -301,7 +301,7 @@ async fn post_json(
     body: &Value,
     allow_private: bool,
 ) -> Result<Value, String> {
-    let outbound = crate::engine::executor::Outbound::new(allow_private);
+    let outbound = crate::outbound::Outbound::new(allow_private);
     let url = outbound.check(url).await?;
     let client = outbound
         .client(reqwest::Client::builder().timeout(REQUEST_TIMEOUT))
@@ -335,7 +335,7 @@ async fn post_json(
 }
 
 async fn embed(e: &Embeddings, query: &str, allow_private: bool) -> Result<Vec<f64>, String> {
-    let url = crate::engine::executor::validate_outbound_http_url(&e.url, allow_private).await?;
+    let url = crate::outbound::validate_outbound_http_url(&e.url, allow_private).await?;
     let auth = authorization(&e.connection, &e.api_key_env, None, &url).await?;
     let response = post_json(
         url.as_str(),
@@ -372,7 +372,7 @@ pub async fn search(
     if query.trim().is_empty() {
         return Err("The knowledge query is empty".into());
     }
-    let allow_private = crate::engine::executor::private_network_allowed(c.allow_private_network);
+    let allow_private = crate::outbound::private_network_allowed(c.allow_private_network);
     let vector = match (&c.provider[..], &c.embeddings) {
         ("qdrant", Some(e)) => Some(embed(e, query, allow_private).await?),
         _ => None,
