@@ -219,7 +219,6 @@ export interface GraphStoreState {
   clearLogs: () => void;
   /** Closes that approval; another one that opened meanwhile stays. */
   clearPendingGate: (requestId: string) => void;
-  newWorkflow: () => void;
   loadTemplate: (templateId: string) => void;
   prepareRun: () => void;
   applyEngineEvent: (event: EngineEvent & { tabId?: string }) => void;
