@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 pub(super) async fn command(args: &[String]) -> i32 {
@@ -221,6 +222,10 @@ async fn run_turn(
                         _ => {}
                     }
                 }
+                // The editor can cancel before the agent has registered the turn.
+                _ = tokio::time::sleep(Duration::from_millis(50)), if cancelled => {
+                    state.agent.stop_turn(Some(&id));
+                }
                 outcome = &mut turn => {
                     while let Ok((channel, event)) = events.try_recv() {
                         if channel == "loors://agent-chat-event" && event["turn_id"] == turn_id {
@@ -244,9 +249,7 @@ async fn run_turn(
             }
         }
     }.await;
-    if !matches!(result, Ok(true)) {
-        state.agent.stop_turn(Some(&id));
-    }
+    let _ = dispatch_rpc(state.clone(), "stop_agent_turn", json!({"sessionId":id})).await;
     result
 }
 

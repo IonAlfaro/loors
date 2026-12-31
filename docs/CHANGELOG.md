@@ -8,6 +8,9 @@ All notable changes to **Loors** are documented in this file.
 
 - `loors agent` opens a multi-turn terminal session when called without a prompt. Use `--session` to continue a saved conversation.
 - `loors acp` connects ACP v1 editors to the agent over stdio, with streamed replies, one-time tool approvals and turn cancellation.
+- Earlier requests can be revisited or forked. Going back can undo tracked edits, and **Bring back** restores a rewound conversation.
+- Workers can edit separate workspace copies and report the changes for review before the main agent takes them.
+- Agent Mode supports reusable Markdown commands and subagent profiles, approved project hooks and formatting edited files with the project formatter.
 - Agent Mode checks finished work itself: when the agent says it is done and it changed files, Loors runs the tests of the project and shows the real result, and also the existing tests that were changed, skipped or deleted. A failure goes back to the agent. Choose the command, or turn it off, in the settings of the conversation or with `--check`.
 - Several attempts: if the check still fails at the end, Loors can undo the work and start over knowing what went wrong, up to 4 times (`--attempts`). It needs a Git repository.
 - **Turn into a workflow**, in the menu of a conversation, makes a workflow with its request, its model, the tools it used and the checks that passed, to repeat it, schedule it or start it with a trigger. In the terminal, `loors agent --session <id> --save-workflow <file>`.

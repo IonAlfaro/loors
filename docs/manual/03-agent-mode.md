@@ -29,6 +29,38 @@ From the CLI: `--check <auto|off|command>` and `--attempts <1–4>`.
 
 From the CLI: `loors agent --session <id> --save-workflow <file>.loors.json`. It never replaces a file.
 
+## Going back and forking
+
+Open **Go back or fork** on an earlier request. You can return to that point
+and keep the workspace files, undo the agent's tracked file edits, or start a
+separate conversation with the earlier history. **Bring back** restores the
+conversation you went back from. Loors preserves files that have changed
+since the agent edited them. Changes made by shell commands stay in place.
+
+## Workers, commands and hooks
+
+The agent can give a separate task to a worker running in its own copy of the
+workspace. The worker's report shows its edits and checks. Taking its changes
+is a separate action, and files with overlapping edits are left for review.
+
+Reusable slash commands and subagent profiles are Markdown files in the
+project's `.loors/commands/` and `.loors/agents/` folders. Loors also looks in
+the equivalent folders under `.claude/`, `.opencode/` and the Loors data
+directory. A project definition takes precedence over a user definition with
+the same name.
+
+Project hooks in `.loors/hooks.json` can run before or after a tool and after
+a turn. Use `on` with `before_tool`, `after_tool` or `after_turn`, and `run`
+with the command. Optional `tool` and `files` patterns filter the hook, and
+`timeout` sets its limit in seconds. A project's hook configuration requires
+approval, and an exit code of 2 can block a tool or return the turn for
+correction. Read-only mode runs no hooks.
+
+The agent can also format its edited files using the project's formatter.
+Turn this off in the conversation settings or with `--no-format`.
+
+See [terminal and editor setup](16-headless-deployment.md#3-interactive-or-automated-agent-agent).
+
 ## Closing the web panel
 
 In the web panel a turn runs on the server: you can close or reload the page and the agent goes on; open the panel again to follow it. Use **Stop** to end it.

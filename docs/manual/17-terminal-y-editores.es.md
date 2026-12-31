@@ -32,3 +32,22 @@ texto y enlaces a recursos. La carga de sesiones y los servidores MCP que
 envía el editor aún no están disponibles.
 
 [Documentación en inglés](16-headless-deployment.md#editor-integration-acp)
+
+## Novedades de las conversaciones
+
+- **Volver o bifurcar** abre una petición anterior. Puedes conservar los
+  archivos, deshacer las ediciones registradas del agente o crear otra
+  conversación con el historial anterior. **Recuperar** restaura la
+  conversación anterior al retroceso. Los cambios de comandos se conservan.
+- Los subagentes que editan trabajan en copias separadas. Sus informes
+  muestran los cambios y las comprobaciones antes de incorporarlos.
+- Puedes guardar comandos reutilizables y perfiles de subagente en Markdown
+  dentro de `.loors/commands/` y `.loors/agents/`.
+- Los hooks de `.loors/hooks.json` permiten ejecutar comandos antes o después
+  de una herramienta o al terminar un turno. La configuración del proyecto
+  requiere aprobación. **Solo lectura** no ejecuta hooks.
+- **Comprobar al terminar** muestra el resultado real de las pruebas y puede
+  volver a intentar el trabajo en un repositorio Git. El formateo de archivos
+  editados se puede desactivar con `--no-format`.
+- **Convertir en flujo de trabajo** reutiliza una conversación desde Studio.
+  Desde la terminal, usa `loors agent --session <id> --save-workflow <archivo>`.
