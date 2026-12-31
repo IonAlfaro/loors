@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke } from "../../../lib/bridge";
 import { type AgentChatMessage, type AgentSession, type PendingAgentQuestion } from "../../../types/graph";
+import type { FromMessage } from "../../AgentUserMessage";
 import { normWs, summarizeSession } from "../agentHelpers";
 import { useAgentContextMeter } from "../useAgentContextMeter";
 import type { AgentWorkspaceCore } from "./workspaceCore";
@@ -20,15 +21,9 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     setCompactDraft,
     wsMenuOpen,
     setWsMenuOpen,
-    permMenuOpen,
-    setPermMenuOpen,
     setQuestions,
     session,
     setSession,
-    workModeMenuOpen,
-    setWorkModeMenuOpen,
-    workModeMenuRef,
-    workModeButtonRef,
     runningTurns,
     runningSessionIds,
     isCurrentRunning,
@@ -47,11 +42,11 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     setPermissions,
     permissionReq,
     wsMenuRef,
-    permMenuRef,
     activeSessionIdRef,
     sessionRef,
     showSession,
     persistSession,
+    goFromMessage,
     sendTurn,
   } = prev;
   const handlePermission = async (approved: boolean, alwaysAllowTool = false) => {
@@ -64,9 +59,7 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
       if (approved && alwaysAllowTool && permissionReq && id === activeSessionIdRef.current) {
         setSession((prev) => ({
           ...prev,
-          allowedSessionTools: prev.allowedSessionTools.includes(permissionReq.toolName)
-            ? prev.allowedSessionTools
-            : [...prev.allowedSessionTools, permissionReq.toolName],
+          allowedSessionTools: [...new Set([...prev.allowedSessionTools, ...permissionReq.allowances])],
         }));
       }
       setPermissions((prev) => {
@@ -215,43 +208,6 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     return () => window.removeEventListener("mousedown", onDown);
   }, [wsMenuOpen, setWsMenuOpen, wsMenuRef]);
 
-  useEffect(() => {
-    if (!workModeMenuOpen) return;
-    const dismissOutside = (event: MouseEvent) => {
-      if (!workModeMenuRef.current?.contains(event.target as Node)) setWorkModeMenuOpen(false);
-    };
-    const dismissOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setWorkModeMenuOpen(false);
-        workModeButtonRef.current?.focus();
-      }
-    };
-    window.addEventListener("mousedown", dismissOutside);
-    window.addEventListener("keydown", dismissOnEscape);
-    return () => {
-      window.removeEventListener("mousedown", dismissOutside);
-      window.removeEventListener("keydown", dismissOnEscape);
-    };
-  }, [workModeMenuOpen, setWorkModeMenuOpen, workModeButtonRef, workModeMenuRef]);
-
-  useEffect(() => {
-    if (!permMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (permMenuRef.current && !permMenuRef.current.contains(e.target as Node)) {
-        setPermMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPermMenuOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [permMenuOpen, permMenuRef, setPermMenuOpen]);
-
   const projectLabels = useMemo(() => {
     const parts = projects.map((path) => path.split(/[\\/]/).filter(Boolean));
     return new Map(projects.map((path, index) => {
@@ -297,6 +253,9 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     if (index < 0 || current.executionCheckpoint || current.messages.slice(index + 1).some(m => m.role === "user" || m.toolCalls.length > 0)) return;
     void retryUserMessageRef.current(msg.content, false, msg.attachments ?? [], undefined, undefined, msg);
   }, [sessionRef]);
+  const goFromMessageRef = useRef(goFromMessage);
+  goFromMessageRef.current = goFromMessage;
+  const fromUserMessage = useCallback((msg: AgentChatMessage, where: FromMessage) => { void goFromMessageRef.current(where, sessionRef.current.id, msg.id); }, [sessionRef]);
   const assistantActions = useRef({ copyText, handleUndoToolCall, openFile });
   assistantActions.current = { copyText, handleUndoToolCall, openFile };
   const assistantCopy = useCallback((id: string, content: string) => { void assistantActions.current.copyText(id, content); }, []);
@@ -344,6 +303,7 @@ export function useAgentWorkspaceView(prev: AgentWorkspaceCore & AgentWorkspaceS
     orphanSessions,
     retryUserMessageRef,
     retryUserMessage,
+    fromUserMessage,
     assistantActions,
     assistantCopy,
     assistantUndo,

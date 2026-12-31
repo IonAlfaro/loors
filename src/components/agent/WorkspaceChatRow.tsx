@@ -1,5 +1,5 @@
 import type { MouseEvent } from "react";
-import { MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, RefreshCw, Trash2 } from "lucide-react";
+import { GitBranch, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, RefreshCw, Trash2, Workflow } from "lucide-react";
 import { ChatState, chatState } from "./ChatState";
 import { type AgentSessionSummary } from "../../types/graph";
 import { displaySessionTitle, formatRelativeAge } from "./agentHelpers";
@@ -17,7 +17,7 @@ export function ChatRow({ ctx, chat: s, plainIcon = false, canDelete, canSelect,
   canSelect: boolean;
   onContextMenu: (event: MouseEvent) => void;
 }) {
-  const { locale, session, runningSessionIds, chatMenuId, setChatMenuId, renamingId, setRenamingId, renamingDraft, setRenamingDraft, handleSelectSession, handleRecoverSession, handleDeleteSession, handleTogglePinSession, handleStartRenameSession, handleCommitRenameSession } = ctx;
+  const { locale, session, runningSessionIds, chatMenuId, setChatMenuId, renamingId, setRenamingId, renamingDraft, setRenamingDraft, handleSelectSession, handleRecoverSession, handleSessionAsWorkflow, goFromMessage, handleDeleteSession, handleTogglePinSession, handleStartRenameSession, handleCommitRenameSession } = ctx;
   const isCurrent = s.id === session.id;
   const isLive = runningSessionIds.includes(s.id);
   const isRenaming = renamingId === s.id;
@@ -108,6 +108,26 @@ export function ChatRow({ ctx, chat: s, plainIcon = false, canDelete, canSelect,
             <Pencil size={12} />
             <span>{tr(locale, "Rename")}</span>
           </button>
+          {canDelete && (
+            <button
+              type="button"
+              className="chat-row-menu-item"
+              disabled={isLive} onClick={() => void goFromMessage("fork", s.id)}
+            >
+              <GitBranch size={12} />
+              <span>{tr(locale, "Duplicate")}</span>
+            </button>
+          )}
+          {canDelete && (
+            <button
+              type="button"
+              className="chat-row-menu-item"
+              disabled={isLive} onClick={() => void handleSessionAsWorkflow(s.id)}
+            >
+              <Workflow size={12} />
+              <span>{tr(locale, "Turn into a workflow")}</span>
+            </button>
+          )}
           {canDelete && (
             <button
               type="button"

@@ -1,0 +1,1 @@
+Someone booked room 1 from the 10th to the 12th and we let another person book it from the 11th to the 15th. Fix bookings.py so that a room is never booked twice for the same night. The day somebody leaves, the next person can arrive.

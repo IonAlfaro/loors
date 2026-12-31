@@ -9,6 +9,63 @@ use std::time::{Duration, Instant};
 
 const CLI_BIN: &str = env!("CARGO_BIN_EXE_loors");
 
+#[test]
+fn agent_without_prompt_opens_a_terminal_session() {
+    let mut child = Command::new(CLI_BIN)
+        .arg("agent")
+        .env_remove("LOORS_MODEL")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start agent");
+    child.stdin.take().unwrap().write_all(b"\n/exit\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let terminal = String::from_utf8_lossy(&output.stderr);
+    assert!(terminal.contains("Session: CLI agent"), "{terminal}");
+    assert_eq!(terminal.matches("loors> ").count(), 2);
+}
+
+#[test]
+fn acp_initializes_and_opens_an_editor_session() {
+    let mut child = Command::new(CLI_BIN)
+        .arg("acp")
+        .env_remove("LOORS_MODEL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start ACP");
+    let mut input = child.stdin.take().unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":1}
+        })
+    )
+    .unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc":"2.0", "id":2, "method":"session/new",
+            "params":{"cwd":std::env::current_dir().unwrap(), "mcpServers":[]}
+        })
+    )
+    .unwrap();
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let responses: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(responses.len(), 2);
+    assert_eq!(responses[0]["result"]["protocolVersion"], 1);
+    assert!(responses[1]["result"]["sessionId"].is_string());
+}
+
 struct ChildGuard(Child);
 
 impl Drop for ChildGuard {
@@ -351,6 +408,52 @@ fn cli_run_executes_harness_writes_output_file_and_emits_jsonl() {
         .collect();
     assert!(!lines.is_empty());
     assert_eq!(lines.last().unwrap()["type"], json!("run_usage"));
+}
+
+/// The whole path of a sandboxed command: Loors, its launcher and the shell.
+#[cfg(windows)]
+#[test]
+fn a_command_in_the_windows_sandbox_writes_only_in_its_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let outside = dir.path().join("outside.txt");
+    let command = format!(
+        "icacls . | Set-Content inside.txt; Write-Output 'said \u{f1}'; Set-Content '{}' x",
+        outside.display()
+    );
+    let wf = dir.path().join("sandbox.loors.json");
+    let node = |id: &str, kind: &str, config: Value| json!({"id": id, "data": {"kind": kind, "title": id, "config": config}});
+    let edge = |from: &str, to: &str| json!({"id": from, "source": from, "sourceHandle": "exec", "target": to, "targetHandle": "exec"});
+    write_json(
+        &wf,
+        &json!({
+            "name": "sandbox",
+            "nodes": [
+                node("in", "task_input", json!({"prompt": "go", "workspace": project})),
+                node("sh", "shell", json!({"command": command, "timeoutSec": 60})),
+                node("out", "output", json!({"labelTemplate": "{{exit_code}} {{stdout}} {{stderr}}"})),
+            ],
+            "edges": [edge("in", "sh"), edge("sh", "out")]
+        }),
+    );
+    let run = |mode: &str| {
+        let run = Command::new(CLI_BIN)
+            .args(["--data-dir", dir.path().join("data").to_str().unwrap()])
+            .args(["run", wf.to_str().unwrap(), "--quiet"])
+            .env("LOORS_SHELL_ISOLATION", mode)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
+        assert!(project.join("inside.txt").exists(), "{said}");
+        said.into_owned()
+    };
+    let said = run("windows-standard");
+    assert!(said.contains("said \u{f1}"), "{said}");
+    assert!(!outside.exists(), "{said}");
+    // The same command does write there without the sandbox.
+    run("host");
+    assert!(outside.exists());
 }
 
 #[test]

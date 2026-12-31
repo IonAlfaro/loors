@@ -341,6 +341,18 @@
   gap: 8px;
 }
 
+.permission-always {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.permission-always code {
+  overflow: hidden;
+  max-width: 44ch;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .isolated-change-review {
   min-width: 0;
   overflow: hidden;

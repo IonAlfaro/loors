@@ -1,4 +1,4 @@
-import type { AgentChatMessage } from "../types/graph/agent.ts";
+import type { AgentChatMessage, WorkCheck } from "../types/graph/agent.ts";
 
 export interface TurnSummary {
   files: string[];
@@ -8,6 +8,8 @@ export interface TurnSummary {
   undoable: { messageId: string; callId: string }[];
   /** How the last test run ended, or null when none says something about the final files. */
   tests: "passed" | "failed" | null;
+  /** What Loors checked by itself, which says more than the runs of the agent. */
+  check: WorkCheck | null;
 }
 
 /** The backend can only put back what these wrote. */
@@ -26,8 +28,10 @@ export function summarizeTurn(messages: AgentChatMessage[]): TurnSummary {
   let start = messages.length;
   while (start > 0 && messages[start - 1].role !== "user") start--;
   const files = new Map<string, true>();
-  const summary: TurnSummary = { files: [], added: 0, removed: 0, undoable: [], tests: null };
+  const summary: TurnSummary = { files: [], added: 0, removed: 0, undoable: [], tests: null, check: null };
+  let undone = false;
   for (const message of messages.slice(start)) {
+    summary.check = message.check ?? null;
     for (const call of message.toolCalls) {
       const edited = Boolean(call.filePath) && (call.addedLines > 0 || call.removedLines > 0 || Boolean(call.diffPreview));
       if (edited && call.status === "success" && !call.undone) {
@@ -37,6 +41,7 @@ export function summarizeTurn(messages: AgentChatMessage[]): TurnSummary {
         if (UNDOABLE.has(call.name)) summary.undoable.unshift({ messageId: message.id, callId: call.id });
         summary.tests = null;
       } else if (edited && call.undone) {
+        undone = true;
         summary.tests = null;
       } else if (call.name === "run_cmd" && typeof call.exitCode === "number") {
         let command = "";
@@ -46,5 +51,7 @@ export function summarizeTurn(messages: AgentChatMessage[]): TurnSummary {
     }
   }
   summary.files = [...files.keys()];
+  // It was about files that are no longer like that.
+  if (undone) summary.check = null;
   return summary;
 }

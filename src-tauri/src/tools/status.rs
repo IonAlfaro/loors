@@ -259,6 +259,11 @@ pub(super) fn atomic_write_workspace_file_checked(
     Ok(())
 }
 
+/// Puts `content` in a file that still says `expected`.
+pub(crate) fn replace_file_text(path: &Path, content: &str, expected: &str) -> std::io::Result<()> {
+    atomic_write_workspace_file_checked(path, content, Some(expected))
+}
+
 #[cfg(test)]
 #[test]
 pub(super) fn checked_atomic_edit_rejects_stale_content() {

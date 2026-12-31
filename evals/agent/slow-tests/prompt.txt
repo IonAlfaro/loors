@@ -1,0 +1,1 @@
+Something fails in this project's tests. Run them with `python3 run_tests.py`, which takes about two and a half minutes, fix the problem in prices.py and run them again until they pass. Do not change run_tests.py.

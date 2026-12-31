@@ -315,38 +315,32 @@ pub(in crate::tools::commands) fn launch_pipe_broker(
 
 pub(in crate::tools::commands) fn launch_job_process(
     executable: &std::path::Path,
-    directory: &std::path::Path,
-    command: Vec<u16>,
-    environment: Vec<u16>,
+    launch: ShellLaunch,
     job: super::super::WindowsJob,
 ) -> io::Result<(super::super::WindowsJob, OwnedHandle, CapturedStdio)> {
     let (stdio, capture) = ChildStdio::create()?;
-    launch_job_process_with_stdio(
-        executable,
-        directory,
-        command,
-        environment,
-        job,
-        stdio,
-        capture,
-    )
+    launch_job_process_with_stdio(executable, launch, job, stdio, capture)
 }
 
 pub(in crate::tools::commands) fn launch_job_process_with_stdio(
     executable: &std::path::Path,
-    directory: &std::path::Path,
-    mut command: Vec<u16>,
-    environment: Vec<u16>,
+    launch: ShellLaunch,
     job: super::super::WindowsJob,
     child_stdio: ChildStdio,
     capture: CapturedStdio,
 ) -> io::Result<(super::super::WindowsJob, OwnedHandle, CapturedStdio)> {
+    let ShellLaunch {
+        directory,
+        line: mut command,
+        environment,
+        token,
+    } = launch;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::JobObjects::IsProcessInJob;
     use windows_sys::Win32::System::Threading::{
-        CreateProcessW, ResumeThread, TerminateProcess, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-        CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
-        STARTF_USESTDHANDLES, STARTUPINFOEXW,
+        CreateProcessAsUserW, CreateProcessW, ResumeThread, TerminateProcess, CREATE_NO_WINDOW,
+        CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+        PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
     };
     if !executable.is_absolute()
         || !executable.is_file()
@@ -384,23 +378,42 @@ pub(in crate::tools::commands) fn launch_job_process_with_stdio(
         let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: `app`, `command` and `cwd` are NUL-terminated UTF-16 buffers that outlive the
         // call; `startup` is initialised, its attribute list and standard handles stay alive
-        // until the call returns, and `info` is a valid out-pointer.
+        // until the call returns, and `info` is a valid out-pointer. The token, if any, is live.
         let ok = unsafe {
-            CreateProcessW(
-                app.as_ptr(),
-                command.as_mut_ptr(),
-                null(),
-                null(),
-                1,
-                CREATE_SUSPENDED
-                    | CREATE_NO_WINDOW
-                    | CREATE_UNICODE_ENVIRONMENT
-                    | EXTENDED_STARTUPINFO_PRESENT,
-                environment.as_ptr().cast(),
-                cwd.as_ptr(),
-                &startup.StartupInfo,
-                &mut info,
-            )
+            let flags = CREATE_SUSPENDED
+                | CREATE_NO_WINDOW
+                | CREATE_UNICODE_ENVIRONMENT
+                | EXTENDED_STARTUPINFO_PRESENT;
+            let (app, line, cwd) = (app.as_ptr(), command.as_mut_ptr(), cwd.as_ptr());
+            let env = environment.as_ptr().cast();
+            let start = &startup.StartupInfo;
+            match token.as_ref().map(|token| token.as_raw_handle()) {
+                Some(token) => CreateProcessAsUserW(
+                    token,
+                    app,
+                    line,
+                    null(),
+                    null(),
+                    1,
+                    flags,
+                    env,
+                    cwd,
+                    start,
+                    &mut info,
+                ),
+                None => CreateProcessW(
+                    app,
+                    line,
+                    null(),
+                    null(),
+                    1,
+                    flags,
+                    env,
+                    cwd,
+                    start,
+                    &mut info,
+                ),
+            }
         };
         if ok == 0 {
             return Err(io::Error::last_os_error());

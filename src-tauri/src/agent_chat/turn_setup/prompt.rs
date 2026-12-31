@@ -4,7 +4,7 @@ use super::*;
 pub(in super::super) async fn resolve_turn_runtime<'a>(
     llama: &'a LlamaCppManager,
     binary_path: String,
-    session: &AgentSession,
+    model_path: &str,
     override_ctx: Option<u32>,
     local_api: bool,
     is_cloud: bool,
@@ -19,14 +19,16 @@ pub(in super::super) async fn resolve_turn_runtime<'a>(
     String,
 > {
     Ok(if local_api {
-        let profile = crate::inference::load_model_profile(&session.model_path);
+        let profile = crate::inference::load_model_profile(model_path);
         let ctx = crate::inference::cloud::local_api_context(override_ctx, profile.context_size);
         (ctx, true, profile, None)
     } else if is_cloud {
-        let profile = crate::inference::load_model_profile(&session.model_path);
-        let capacity = override_ctx
-            .filter(|&value| value > 0)
-            .unwrap_or(profile.context_size);
+        let profile = crate::inference::load_model_profile(model_path);
+        let capacity = match override_ctx.unwrap_or(profile.context_size) {
+            0 if profile.context_size > 0 => profile.context_size,
+            0 => crate::inference::cloud::context_window(model_path).await,
+            chosen => chosen,
+        };
         (
             capacity,
             true,
@@ -38,7 +40,7 @@ pub(in super::super) async fn resolve_turn_runtime<'a>(
         )
     } else {
         let (load_cfg, profile) =
-            resolve_load_config_with_profile(binary_path, &session.model_path, override_ctx, None);
+            resolve_load_config_with_profile(binary_path, model_path, override_ctx, None);
         let ctx = load_cfg.context_size / profile.agent_parallelism.max(1);
         let mm = load_cfg.mmproj_path.is_some();
         let runtime = llama
@@ -55,6 +57,8 @@ pub(in super::super) async fn resolve_turn_runtime<'a>(
     })
 }
 
+/// Adds what the system prompt says of this session and returns the part that is a map of the
+/// project, which changes by itself.
 #[allow(clippy::too_many_arguments)]
 pub(in super::super) async fn append_system_prompt_context(
     system_prompt: &mut String,
@@ -68,7 +72,7 @@ pub(in super::super) async fn append_system_prompt_context(
     context_size: u32,
     isolated_references: &HashMap<String, String>,
     rag_index: &mut Option<KnowledgeIndex>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     #[cfg(windows)]
     append_isolated_receipt(system_prompt, session, turn)?;
     if resume_requested {
@@ -79,6 +83,16 @@ pub(in super::super) async fn append_system_prompt_context(
         AgentWorkMode::Plan => system_prompt.push_str(PLAN_MODE_RULES),
         AgentWorkMode::Chat => {}
     }
+    if has_workspace {
+        super::instructions::append_instructions_for_turn(
+            system_prompt,
+            session,
+            strict_isolation,
+            bounded_context,
+            context_size,
+        );
+    }
+    let before_map = system_prompt.len();
     append_repository_map(
         system_prompt,
         session,
@@ -89,7 +103,11 @@ pub(in super::super) async fn append_system_prompt_context(
         rag_index,
     )
     .await;
+    let repository_map = system_prompt[before_map..].to_string();
     append_skills(system_prompt, session)?;
+    if work_mode != AgentWorkMode::Chat {
+        custom::append_agents(system_prompt, &session.workspace);
+    }
     append_pinned_files(system_prompt, session, isolated_references)?;
     match work_mode {
         AgentWorkMode::Chat => {
@@ -97,7 +115,7 @@ pub(in super::super) async fn append_system_prompt_context(
         }
         AgentWorkMode::Plan | AgentWorkMode::Agent => {}
     }
-    Ok(())
+    Ok(repository_map)
 }
 
 pub(super) const AGENT_RULES: &str = "\n\nHOW TO WORK:\n\
@@ -396,6 +414,7 @@ pub(in super::super) fn new_assistant_message(id: String) -> AgentChatMessage {
         id,
         role: "assistant".to_string(),
         content: String::new(),
+        expanded: None,
         thinking: String::new(),
         attachments: Vec::new(),
         tool_calls: Vec::new(),
@@ -408,5 +427,6 @@ pub(in super::super) fn new_assistant_message(id: String) -> AgentChatMessage {
         generation_ms: None,
         prompt_tokens: None,
         context_capacity: None,
+        check: None,
     }
 }

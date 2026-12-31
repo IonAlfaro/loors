@@ -69,19 +69,29 @@ pub(in crate::tools) fn shell_mode_allowed(mode: &str, required: bool) -> bool {
     !required || matches!(mode, "linux" | "linux-cgroup" | "macos")
 }
 
-/// User-selectable command isolation on Linux and macOS. Windows always runs
-/// host commands, each still subject to the agent permission policy.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// User-selectable command isolation. Windows has `Sandbox` and `Host`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShellIsolation {
     /// Read-only system and developer toolchains, network, writes limited to
     /// the project and package caches.
-    #[default]
     Sandbox,
     /// Original policy: system binaries only, no network, project writes only.
     Strict,
     /// No sandbox.
     Host,
+}
+
+impl Default for ShellIsolation {
+    /// On Windows the sandbox has to be asked for: it marks the files of the project, and the
+    /// programs of Git Bash do not run in it.
+    fn default() -> Self {
+        if cfg!(windows) {
+            Self::Host
+        } else {
+            Self::Sandbox
+        }
+    }
 }
 
 pub(in crate::tools) fn shell_preference_path() -> Option<std::path::PathBuf> {
@@ -112,6 +122,11 @@ pub fn save_shell_isolation(mode: ShellIsolation) -> Result<(), String> {
         .map_err(|_| "Cannot write shell settings")?;
     tmp.persist(&path)
         .map_err(|_| "Cannot save shell settings")?;
+    #[cfg(windows)]
+    if mode == ShellIsolation::Host {
+        // A big project takes a while.
+        std::thread::spawn(|| windows_low::unmark_projects(&windows_low::sandbox_home()));
+    }
     Ok(())
 }
 
@@ -121,11 +136,69 @@ pub fn shell_isolation_overridden() -> bool {
     std::env::var_os("LOORS_SHELL_ISOLATION").is_some() || isolated_tools_required()
 }
 
+/// How the next command would run.
+pub(super) fn current_shell_mode() -> Result<String, String> {
+    match std::env::var("LOORS_SHELL_ISOLATION") {
+        Ok(mode) => Ok(mode),
+        Err(std::env::VarError::NotPresent) => Ok(automatic_shell_mode(
+            std::env::consts::OS,
+            load_shell_isolation(),
+            isolated_tools_required(),
+        )
+        .into()),
+        Err(_) => Err("Invalid shell isolation setting".into()),
+    }
+}
+
+/// Tells the model why a command may have failed, so that it does not try to go around the
+/// sandbox or take it for a fault of the project.
+pub(super) fn sandbox_note(mode: &str, code: Option<i32>, output: &str) -> &'static str {
+    const REFUSED: &[&str] = &[
+        "access is denied",
+        "acceso denegado",
+        "permission denied",
+        "operation not permitted",
+        "read-only file system",
+        "unauthorizedaccess",
+        "0xc0000022",
+        "os error 5)",
+        "eacces",
+        "eperm",
+        "erofs",
+    ];
+    if code == Some(0) || mode == "host" {
+        return "";
+    }
+    let output = output.to_lowercase();
+    if !REFUSED.iter().any(|text| output.contains(text)) {
+        return "";
+    }
+    if mode == "windows-standard" {
+        return "\nnote: commands run in a sandbox. They can read and use the network, but write only in the project and in temporary files, and the programs of Git Bash do not run. If the task needs more, tell the user, who can turn it off in Settings.";
+    }
+    "\nnote: commands run in a sandbox and can write only in the project, temporary files and package caches. If the task needs more, tell the user, who can turn it off in Settings."
+}
+
+#[cfg(test)]
+#[test]
+fn a_command_stopped_by_the_sandbox_says_so() {
+    let denied = "Set-Content : Acceso denegado a la ruta de acceso";
+    assert!(sandbox_note("windows-standard", Some(1), denied).contains("Git Bash"));
+    assert!(sandbox_note("linux-standard", Some(2), "EACCES: x").contains("package caches"));
+    for (mode, code, output) in [
+        ("host", 1, denied),
+        ("linux-standard", 0, denied),
+        ("linux-standard", 1, "2 tests failed"),
+    ] {
+        assert_eq!(sandbox_note(mode, Some(code), output), "");
+    }
+}
+
 #[cfg(test)]
 #[test]
 pub(in crate::tools) fn required_isolation_rejects_host_shell() {
     assert!(!shell_mode_allowed("host", true));
-    assert!(!shell_mode_allowed("windows", true));
+    assert!(!shell_mode_allowed("windows-standard", true));
     assert!(shell_mode_allowed("linux-cgroup", true));
     assert!(shell_mode_allowed("macos", true));
     assert!(shell_mode_allowed("host", false));
@@ -145,6 +218,8 @@ pub(in crate::tools) fn automatic_shell_mode(
         preference
     };
     match (platform, preference) {
+        // The strict one of Windows does not go through the shell; see `isolated_tools_required`.
+        ("windows", ShellIsolation::Sandbox) if !required => "windows-standard",
         ("windows", _) => "host",
         ("linux" | "macos", ShellIsolation::Host) => "host",
         ("linux", ShellIsolation::Strict) => "linux",

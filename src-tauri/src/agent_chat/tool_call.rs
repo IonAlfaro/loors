@@ -10,6 +10,17 @@ pub(super) struct ToolCallInput<'a> {
     pub(super) tc: &'a crate::inference::ToolCall,
 }
 
+/// What the user is asked to allow.
+pub(super) struct PermissionAsked {
+    pub(super) message_id: String,
+    pub(super) call_id: String,
+    pub(super) tool_name: String,
+    pub(super) summary: String,
+    pub(super) preview: String,
+    /// The rules that "always" would add.
+    pub(super) allowances: Vec<String>,
+}
+
 /// Identity of the tool call being executed, shared by its sub-steps.
 pub(super) struct ToolCallRef<'a> {
     pub(super) assistant_msg_id: &'a String,
@@ -77,6 +88,10 @@ where
         if let Some(message) = self.denial_after_routing(permission, session, tc) {
             return deny(denied, record, message);
         }
+        self.load_hooks(session, assistant_msg_id).await;
+        if let Some(message) = self.hook_refusal(tool_name, &parsed_args, session).await {
+            return deny(denied, record, message);
+        }
         if tool_name == "present_plan" {
             return self.present_plan(&parsed_args, assistant_msg_id, record, session);
         }
@@ -131,7 +146,7 @@ where
                 )
                 .await;
         }
-        if !reapproval && !self.needs_permission_prompt(session, &tc.function.name) {
+        if !reapproval && !self.needs_permission_prompt(session, &tc.function.name, &parsed_args) {
             return self
                 .dispatch_call(call_id, session, tc, &parsed_args, record)
                 .await;
@@ -226,13 +241,21 @@ where
         }
     }
 
-    /// Whether the session's permission mode asks about this tool before it runs.
-    fn needs_permission_prompt(&self, session: &AgentSession, tool_name: &str) -> bool {
-        (session.permission_mode == PermissionMode::Ask
-            || session.permission_mode == PermissionMode::AutoReview)
+    /// Whether the session's permission mode asks about this call before it runs.
+    fn needs_permission_prompt(
+        &self,
+        session: &AgentSession,
+        tool_name: &str,
+        args: &Value,
+    ) -> bool {
+        // What a worker does to its copy is looked at when it is taken to the project.
+        let in_its_copy = session.works_for.is_some()
+            && matches!(tool_name, "edit_file" | "write_file" | "delete_file");
+        !in_its_copy
+            && (session.permission_mode == PermissionMode::Ask
+                || session.permission_mode == PermissionMode::AutoReview)
             && tool_requires_permission(tool_name)
-            && (!session_allowable(tool_name)
-                || !session.allowed_session_tools.iter().any(|t| t == tool_name))
+            && !allowed_in_session(session, tool_name, args)
     }
 
     async fn dispatch_call(
@@ -247,14 +270,20 @@ where
             *record = done;
             return output;
         }
+        match tc.function.name.as_str() {
+            "start_worker" => return self.start_worker(parsed_args, session, record).await,
+            "take_worker_changes" => {
+                return self.take_worker_changes(parsed_args, session, record).await
+            }
+            _ => {}
+        }
+        let helpers = Helpers::of(session, self.llama, &self.binary_path, self.port);
         let call = dispatch_agent_tool(
             self.state,
             call_id,
             &session.id,
             &session.workspace,
-            &session.model_path,
-            self.llama,
-            self.port,
+            &helpers,
             &tc.function.name,
             parsed_args,
             record,
@@ -262,12 +291,14 @@ where
             &mut self.mcp_sessions,
             &self.mcp_tool_routes,
             &self.cancel,
-            &self.emit,
+            &*self.emit,
         );
         if tc.function.name != "run_cmd" {
             return call.await;
         }
-        show_output_while(call, |tail| {
+        // A check that takes too long proves nothing, so it does not go on alone.
+        let owner = (!self.check.running).then(|| session.id.clone());
+        show_output_while(call, owner, |tail| {
             (self.emit)(AgentChatEvent::ToolOutput {
                 session_id: session.id.clone(),
                 call_id: call_id.to_owned(),
@@ -282,12 +313,15 @@ where
 const LIVE_TAIL_BYTES: usize = 2048;
 
 /// Waits for `call` while showing the end of what its command prints, at most ten times a second.
+/// A command that takes too long is left to `owner` as a background task.
 pub(super) async fn show_output_while(
     call: impl std::future::Future<Output = String>,
+    owner: Option<String>,
     show: impl Fn(String),
 ) -> String {
     let (live, mut printed) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    let call = crate::tools::commands::with_live_output(live, call);
+    let waiter = crate::tools::commands::Waiter { live, owner };
+    let call = crate::tools::commands::waited_by(waiter, call);
     tokio::pin!(call);
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -320,9 +354,11 @@ mod live_output_tests {
         let ws = dir.path().to_str().unwrap().to_owned();
         let shown = std::sync::Mutex::new(Vec::new());
         let args = json!({"command": "echo first; sleep 0.5; echo second"});
-        let output = show_output_while(crate::tools::execute_tool(&ws, "run_cmd", &args), |tail| {
-            shown.lock().unwrap().push(tail)
-        })
+        let output = show_output_while(
+            crate::tools::execute_tool(&ws, "run_cmd", &args),
+            None,
+            |tail| shown.lock().unwrap().push(tail),
+        )
         .await;
         let shown = shown.into_inner().unwrap();
         assert_eq!(shown.first().map(String::as_str), Some("first\n"));
@@ -335,9 +371,11 @@ mod live_output_tests {
         let ws = dir.path().to_str().unwrap().to_owned();
         let shown = std::sync::Mutex::new(Vec::new());
         let args = json!({"command": "seq 1 20000; sleep 0.4"});
-        show_output_while(crate::tools::execute_tool(&ws, "run_cmd", &args), |tail| {
-            shown.lock().unwrap().push(tail)
-        })
+        show_output_while(
+            crate::tools::execute_tool(&ws, "run_cmd", &args),
+            None,
+            |tail| shown.lock().unwrap().push(tail),
+        )
         .await;
         let shown = shown.into_inner().unwrap();
         assert!(shown.iter().all(|tail| tail.len() <= LIVE_TAIL_BYTES));
@@ -435,6 +473,66 @@ impl<'a, F> TurnLoop<'a, F>
 where
     F: Fn(AgentChatEvent) + Send + Sync + 'static,
 {
+    /// Asks the user and waits for the answer; the other value is `true` when nobody gave one.
+    /// Without one, or when the turn is stopped, the answer is no. A worker asks in the
+    /// conversation it works for.
+    pub(super) async fn ask_permission(
+        &mut self,
+        session: &AgentSession,
+        asked: PermissionAsked,
+    ) -> (PermissionDecision, bool) {
+        let request_id = crate::headless::generate_random_token();
+        let refused = PermissionDecision {
+            request_id: request_id.clone(),
+            approved: false,
+            always_allow_tool: false,
+        };
+        let stopped = async {
+            while !self.cancel.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(90)).await;
+            }
+        };
+        tokio::pin!(stopped);
+        let boss = session.works_for.as_ref();
+        let turn = boss.and_then(|boss| self.owner_state.get_turn(Some(&boss.session)).ok());
+        let state = turn.as_deref().unwrap_or(self.state);
+        let _asking = tokio::select! {
+            asking = state.asking.lock() => asking,
+            _ = &mut stopped => return (refused, false),
+        };
+        let (tx, rx) = oneshot::channel::<PermissionDecision>();
+        if let Ok(mut slot) = state.pending_permission.lock() {
+            *slot = Some((request_id.clone(), tx));
+        }
+        let shown = |rule: &String| command_rules::shown(rule);
+        let request = AgentChatEvent::PermissionRequested {
+            request_id,
+            session_id: boss.map_or(&session.id, |boss| &boss.session).clone(),
+            message_id: asked.message_id,
+            call_id: asked.call_id,
+            tool_name: asked.tool_name,
+            summary: asked.summary,
+            preview: asked.preview,
+            always: asked.allowances.iter().map(shown).collect(),
+            allowances: asked.allowances,
+            asked_by: boss.map(|boss| boss.name.clone()),
+        };
+        state.set_awaiting(Some(request.clone()));
+        (self.emit)(request);
+
+        let mut timed_out = false;
+        let response = tokio::select! {
+            res = rx => res.ok(),
+            _ = tokio::time::sleep(Duration::from_secs(300)), if !self.owner_state.person_present => { timed_out = true; None },
+            _ = &mut stopped => None,
+        };
+        if let Ok(mut slot) = state.pending_permission.lock() {
+            slot.take();
+        }
+        state.set_awaiting(None);
+        (response.unwrap_or(refused), timed_out)
+    }
+
     pub(super) async fn ask_permission_and_dispatch<'b>(
         &mut self,
         call: &ToolCallRef<'_>,
@@ -451,49 +549,35 @@ where
             parsed_args,
             tool_name,
         } = *call;
-        let preview = truncate_chars(&tc.function.arguments, 800);
-        let request_id = crate::headless::generate_random_token();
-        let (tx, rx) = oneshot::channel::<PermissionDecision>();
-        if let Ok(mut slot) = self.state.pending_permission.lock() {
-            *slot = Some((request_id.clone(), tx));
+        // The panel has the whole call when it is of its own conversation.
+        let limit = if session.works_for.is_some() {
+            20_000
+        } else {
+            800
+        };
+        let mut preview = truncate_chars(&tc.function.arguments, limit);
+        let mut call_id = call_id.clone();
+        if tool_name == "take_worker_changes" {
+            if let Some(changes) = Self::changes_to_show(parsed_args, session) {
+                preview = changes;
+                call_id.push_str("-changes");
+            }
         }
-        let request = AgentChatEvent::PermissionRequested {
-            request_id: request_id.clone(),
-            session_id: session.id.clone(),
+        let allowances = allowances_for(session, tool_name, parsed_args);
+        let asked = PermissionAsked {
             message_id: assistant_msg_id.clone(),
-            call_id: call_id.clone(),
+            call_id,
             tool_name: tc.function.name.clone(),
             summary,
             preview,
+            allowances: allowances.clone(),
         };
-        self.state.set_awaiting(Some(request.clone()));
-        (self.emit)(request);
-
-        let mut permission_timed_out = false;
-        let response = tokio::select! {
-            res = rx => res.ok(),
-            _ = tokio::time::sleep(Duration::from_secs(300)), if !self.owner_state.person_present => { permission_timed_out = true; None },
-            _ = async {
-                while !self.cancel.load(Ordering::SeqCst) {
-                    tokio::time::sleep(Duration::from_millis(90)).await;
-                }
-            } => None,
-        };
-        if let Ok(mut slot) = self.state.pending_permission.lock() {
-            slot.take();
-        }
-        self.state.set_awaiting(None);
-        if response.as_ref().is_some_and(|decision| !decision.approved)
-            && !self.cancel.load(Ordering::SeqCst)
-        {
+        let (decision, permission_timed_out) = self.ask_permission(session, asked).await;
+        let cancelled = self.cancel.load(Ordering::SeqCst);
+        if !decision.approved && !permission_timed_out && !cancelled {
             self.rejected_commands
                 .record_denial(tool_name, commands, &self.command_verification);
         }
-        let decision = response.unwrap_or(PermissionDecision {
-            request_id,
-            approved: false,
-            always_allow_tool: false,
-        });
 
         let tool_output: String = if !decision.approved || self.cancel.load(Ordering::SeqCst) {
             (*denied) = true;
@@ -517,38 +601,14 @@ where
                                             )
             }
         } else {
-            let site = (tool_name == "fetch_url")
-                .then(|| fetch_host(parsed_args))
-                .flatten();
-            if let (true, Some(host)) = (decision.always_allow_tool, &site) {
-                let allowance = site_allowance(host);
-                if !session.allowed_session_tools.contains(&allowance) {
+            for allowance in allowances {
+                if decision.always_allow_tool && !session.allowed_session_tools.contains(&allowance)
+                {
                     session.allowed_session_tools.push(allowance);
                 }
-            } else if decision.always_allow_tool
-                && session_allowable(&tc.function.name)
-                && !session.allowed_session_tools.contains(&tc.function.name)
-            {
-                session.allowed_session_tools.push(tc.function.name.clone());
             }
-            dispatch_agent_tool(
-                self.state,
-                call_id,
-                &session.id,
-                &session.workspace,
-                &session.model_path,
-                self.llama,
-                self.port,
-                &tc.function.name,
-                parsed_args,
-                &mut (*record),
-                &self.rag_index,
-                &mut self.mcp_sessions,
-                &self.mcp_tool_routes,
-                &self.cancel,
-                &self.emit,
-            )
-            .await
+            self.dispatch_call(&tc.id, session, tc, parsed_args, record)
+                .await
         };
         tool_output
     }
@@ -567,6 +627,8 @@ where
         let mut needs_user_approval = true;
         let mut summary = if *reapproval {
             "Verify after editing in the project terminal".to_string()
+        } else if self.check.running {
+            "Check the finished work with the project's own tests".to_string()
         } else {
             format!("Run {}", tc.function.name)
         };
@@ -578,13 +640,17 @@ where
             && !self.cancel.load(Ordering::SeqCst)
             && self.state.reserve_inference()
         {
+            // The call only says which worker; what matters is what it changed.
+            let changes = (tc.function.name == "take_worker_changes")
+                .then(|| serde_json::from_str(&tc.function.arguments).ok())
+                .flatten()
+                .and_then(|args| Self::changes_to_show(&args, session));
             let (is_safe, reason) = llm_check_tool_safety(
-                self.llama,
-                self.port,
-                &session.model_path,
+                &Helpers::of(session, self.llama, &self.binary_path, self.port),
+                self.state,
                 &session.workspace,
                 &tc.function.name,
-                &tc.function.arguments,
+                changes.as_deref().unwrap_or(&tc.function.arguments),
                 &self.cancel,
             )
             .await;

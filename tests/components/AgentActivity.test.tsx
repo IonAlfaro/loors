@@ -75,7 +75,7 @@ test("a successful edit shows its diff without repeating the tool output", () =>
 });
 
 test("a permission says what will happen in the app's language and shows every argument", () => {
-  const request = { requestId: "r", callId: "c", toolName: "run_cmd", summary: "", preview: "" };
+  const request = { requestId: "r", callId: "c", toolName: "run_cmd", summary: "", preview: "", allowances: ["run_cmd:starts:npm test"], always: ["npm test …"] };
   const argsJson = JSON.stringify({ command: "npm test", timeout_secs: 90 });
   const { rerender, container } = render(<PermissionCard request={request} argsJson={argsJson} locale="en" onDecide={vi.fn()} />);
   expect(screen.getByText("The agent wants to run a command")).toBeTruthy();
@@ -85,6 +85,9 @@ test("a permission says what will happen in the app's language and shows every a
   rerender(<PermissionCard request={request} argsJson={argsJson} locale="es" onDecide={vi.fn()} />);
   expect(screen.getByText("El agente quiere ejecutar un comando")).toBeTruthy();
   expect(screen.getByRole("button", { name: /^Rechazar/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Permitir siempre.*npm test …/ })).toBeTruthy();
+  rerender(<PermissionCard request={{ ...request, always: [] }} argsJson={argsJson} locale="en" onDecide={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: /^Always allow/ })).toBeNull();
 });
 
 test("the end of a turn says what changed in the app's language, and undoing asks first", async () => {

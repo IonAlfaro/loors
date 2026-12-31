@@ -156,6 +156,7 @@ fn message(role: &str, content: &str) -> ChatMessage {
         tool_calls: None,
         tool_call_id: None,
         image_paths: vec![],
+        reasoning: None,
     }
 }
 
@@ -220,6 +221,43 @@ fn the_request_follows_the_plan_route_rules() {
     assert_eq!(body["tools"][0]["name"], "read_file");
     assert_eq!(body["tools"][0]["strict"], json!(false));
     assert_eq!(body["reasoning"]["effort"], "high");
+}
+
+#[test]
+fn encrypted_reasoning_goes_back_before_the_calls_it_led_to() {
+    let item =
+        json!({"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "xyz"});
+    let call =
+        json!({"type": "function_call", "call_id": "c1", "name": "read_file", "arguments": "{}"});
+    let (answer, _) = run(&[
+        json!({"type": "response.output_item.done", "item": item}),
+        json!({"type": "response.output_item.done", "item": call}),
+        json!({"type": "response.completed", "response": {}}),
+    ]);
+    let answer = answer.unwrap();
+    let request = |model: &str| {
+        let messages = vec![
+            message("user", "Read a"),
+            ChatMessage::answer(&answer, answer.tool_calls.clone()),
+        ];
+        let request = ChatRequest {
+            messages,
+            tools: Vec::new(),
+            temperature: 0.2,
+            top_p: None,
+            max_tokens: None,
+            min_p: None,
+            repeat_penalty: None,
+            seed: None,
+            reasoning_effort: None,
+        };
+        responses_body(model, &request).unwrap()
+    };
+    let body = request("gpt-x");
+    assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(body["input"][1], item);
+    assert_eq!(body["input"][2]["type"], "function_call");
+    assert_eq!(request("gpt-y")["input"][1]["type"], "function_call");
 }
 
 fn run(events: &[Value]) -> (Result<ChatResponse, String>, String) {

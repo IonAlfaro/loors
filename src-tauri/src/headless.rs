@@ -27,10 +27,11 @@ pub use self::service::*;
 pub use self::status::*;
 
 use crate::agent_chat::{
-    clear_workspace_memory_file, delete_session_in, list_sessions_checked, load_session_in,
-    read_workspace_memory_files, recover_session_in, run_agent_turn_with_retry, save_session_in,
-    sessions_dir, undo_tool_call_in_dir, AgentChatState, AgentSession, PermissionDecision,
-    QuestionDecision,
+    clear_workspace_memory_file, delete_session_in, fork_session_in, list_commands,
+    list_sessions_checked, load_session_in, read_workspace_memory_files, recover_session_in,
+    restore_rewound_in, rewind_session_in, run_agent_turn_with_retry, save_session_in,
+    sessions_dir, undo_tool_call_in_dir, workflow_of_session, AgentChatState, AgentSession,
+    PermissionDecision, QuestionDecision,
 };
 use crate::architect::{
     ensure_and_load_architect_skill, run_architect_chat, ArchitectMessageInput, ArchitectState,

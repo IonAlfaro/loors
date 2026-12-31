@@ -5,6 +5,7 @@ import {
   type AgentChatEvent,
   type AgentSession,
   type AgentTodoItem,
+  type AgentWorker,
   type BrowserFrameEvent,
   type PendingAgentQuestion,
 } from "../../types/graph";
@@ -19,6 +20,11 @@ export type PermissionRequest = {
   toolName: string;
   summary: string;
   preview: string;
+  /** What "always allow" would allow, as the session keeps it and as it is shown. */
+  allowances: string[];
+  always: string[];
+  /** The worker that wants to do it, when it is not the agent itself. */
+  askedBy?: string;
 };
 
 /** What the server needs to say for a panel to show a turn that was already running. */
@@ -54,6 +60,9 @@ export interface AgentEventStreamDeps {
   clearHarnessProgress: (id: string) => void;
   refreshWorkspaceDiff: (id: string, workspace: string) => Promise<void>;
   setHarnessProgress: Dispatch<SetStateAction<Record<string, HarnessProgress>>>;
+  setWorkers: Dispatch<SetStateAction<Record<string, AgentWorker[]>>>;
+  /** Leaves only the workers whose changes are still to be taken. */
+  settleWorkers: (id: string) => void;
   setContextUsage: Dispatch<SetStateAction<Record<string, ContextUsage>>>;
   setSelectedQuestionOpts: Dispatch<SetStateAction<string[]>>;
   setCustomQuestionAnswer: Dispatch<SetStateAction<string>>;
@@ -92,6 +101,8 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       clearHarnessProgress,
       refreshWorkspaceDiff,
       setHarnessProgress,
+      setWorkers,
+      settleWorkers,
       setContextUsage,
       setSelectedQuestionOpts,
       setCustomQuestionAnswer,
@@ -156,6 +167,9 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
           toolName: p.tool_name,
           summary: p.summary,
           preview: p.preview,
+          allowances: p.allowances,
+          always: p.always,
+          askedBy: p.asked_by,
         }, p.session_id);
         return true;
       }
@@ -193,6 +207,15 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         setHarnessProgress(prev => ({ ...prev, [p.session_id]: p }));
         return;
       }
+      if (p.type === "worker_updated") {
+        setWorkers((prev) => {
+          const known = prev[p.session_id] ?? [];
+          const at = known.findIndex((worker) => worker.id === p.worker.id);
+          const next = at < 0 ? [...known, p.worker] : known.map((worker, i) => i === at ? p.worker : worker);
+          return { ...prev, [p.session_id]: next };
+        });
+        return;
+      }
       if (p.type === "context_usage") {
         setContextUsage((prev) => ({ ...prev, [p.session_id]: p }));
         return;
@@ -204,6 +227,7 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
         for (const m of runningTurns.current.get(p.session_id)?.messages ?? []) thinkingSince.delete(m.id);
         setTurnOutcomes(prev => ({ ...prev, [p.session_id]: p }));
         clearHarnessProgress(p.session_id);
+        settleWorkers(p.session_id);
         setPermissionReq(null, p.session_id);
         setPendingQuestion(null, p.session_id);
       } else if (p.type === "tool_finished") {

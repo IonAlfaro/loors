@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Shield } from "lucide-react";
 import hljs from "highlight.js/lib/common";
-import { canAlwaysAllow } from "./agentHelpers";
 import type { PermissionRequest } from "./useAgentEventStream";
 import { tr, type Locale } from "../../translations/translate.ts";
 
@@ -28,6 +27,10 @@ function title(tool: string, args: Record<string, unknown>, locale: Locale): str
     }
     case "browser_action":
       return tr(locale, "The agent wants to use the browser");
+    case "take_worker_changes":
+      return tr(locale, "The agent wants to bring a worker's changes into the project");
+    case "project_hooks":
+      return tr(locale, "This project wants to run its own commands while the agent works");
     default:
       return tr(locale, "The agent wants to use {tool}", { tool });
   }
@@ -54,7 +57,8 @@ function Details({ tool, args, raw, locale }: { tool: string; args: Record<strin
     return value;
   };
   const parts = [];
-  const path = ["write_file", "edit_file", "delete_file"].includes(tool) ? take("path") : null;
+  const path = ["write_file", "edit_file", "delete_file"].includes(tool) ? take("path")
+    : tool === "project_hooks" ? take("file") : null;
   if (path !== null) parts.push(<div key="path" className="permission-path">{path}</div>);
   const command = take("command");
   if (command !== null) parts.push(<Code key="command" text={command} language="bash" />);
@@ -67,6 +71,15 @@ function Details({ tool, args, raw, locale }: { tool: string; args: Record<strin
   if (tool === "write_file") {
     const content = take("content");
     if (content !== null) parts.push(<Code key="content" text={content} />);
+  }
+  if (tool === "take_worker_changes") {
+    const diff = take("diff");
+    if (Array.isArray(rest.files)) {
+      parts.push(<div key="files" className="permission-path">{rest.files.map((file) => <div key={String(file)}>{String(file)}</div>)}</div>);
+      delete rest.files;
+      delete rest.worker;
+    }
+    if (diff !== null) parts.push(<Code key="diff" text={diff} language="diff" />);
   }
   if (Object.keys(rest).length) parts.push(<Code key="rest" text={JSON.stringify(rest, null, 2)} language="json" />);
   return <>{parts}</>;
@@ -110,15 +123,16 @@ export function PermissionCard({ request, argsJson, locale, onDecide }: {
         <strong>{title(request.toolName, args ?? {}, locale)}</strong>
         <code className="permission-tool">{request.toolName}</code>
       </div>
+      {request.askedBy && <p className="permission-review">{tr(locale, "Asked by the worker {name}, in its own copy of the project.", { name: request.askedBy })}</p>}
       <Details tool={request.toolName} args={args} raw={raw} locale={locale} />
       {review && <p className="permission-review">{review}</p>}
       <div className="permission-actions">
         <button type="button" className="btn-primary" aria-keyshortcuts="Alt+Y" onClick={() => onDecide(true, false)}>
           {tr(locale, "Approve once")} <kbd>Alt Y</kbd>
         </button>
-        {canAlwaysAllow(request.toolName) && (
-          <button type="button" className="btn-secondary" onClick={() => onDecide(true, true)}>
-            {tr(locale, "Always allow {toolName} in this session", { toolName: request.toolName })}
+        {request.always.length > 0 && (
+          <button type="button" className="btn-secondary permission-always" title={request.always.join("\n")} onClick={() => onDecide(true, true)}>
+            {tr(locale, "Always allow in this session:")} <code>{request.always.join(", ")}</code>
           </button>
         )}
         <button type="button" className="permission-reject" aria-keyshortcuts="Alt+N" onClick={() => onDecide(false, false)}>

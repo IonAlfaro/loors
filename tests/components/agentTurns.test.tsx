@@ -114,7 +114,7 @@ describe("agent turns", () => {
       turnId, session: result.current.session, events: [], seq: 3, elapsedMs: 10,
       request: {
         type: "permission_requested", session_id: id, message_id: "a", call_id: "c", request_id: "r",
-        tool_name: "delete_file", summary: "Delete", preview: "{}",
+        tool_name: "delete_file", summary: "Delete", preview: "{}", allowances: [], always: [],
       },
     });
     await act(async () => { listeners.get("loors://events-missed")?.({ payload: null }); });

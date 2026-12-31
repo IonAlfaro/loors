@@ -1,6 +1,15 @@
 /** Spanish of the English texts in the code (see `translate.ts`). */
 export const agent = {
   " left": " restantes",
+  "Changed an existing test": "Cambió un test que ya existía",
+  "Changed {changed} existing tests": "Cambió {changed} tests que ya existían",
+  "Check command": "Comando de comprobación",
+  "Check finished work": "Comprobar el trabajo terminado",
+  "Checked by Loors": "Comprobado por Loors",
+  "Found automatically, or a command such as npm test": "Se busca solo, o un comando como npm test",
+  "Loors runs the project's tests when the agent says it is done, and gives any failure back to it.":
+    "Loors ejecuta los tests del proyecto cuando el agente dice que ha terminado y le devuelve los fallos.",
+  "The check fails": "La comprobación falla",
   "{added} lines added": "{added} líneas añadidas",
   "{count} attached file(s)}": "{count} archivo(s) adjunto(s)",
   "{inputTokens} in · {outputTokens} out · {requests} requests":
@@ -22,7 +31,7 @@ export const agent = {
     "Añade un mapa del proyecto y permite buscar fragmentos relevantes en sus archivos.",
   "Agent iterations": "Iteraciones del agente",
   "Agent limits": "Límites del agente",
-  "Always allow {toolName} in this session": "Permitir siempre {toolName} en esta sesión",
+  "Always allow in this session:": "Permitir siempre en esta sesión:",
   "Another answer": "Otra respuesta",
   "Applies starting with the next turn. Leave a field blank to use its environment setting or built-in default.":
     "Se aplican a partir del siguiente turno. Deja un campo vacío para usar el ajuste del entorno o su valor predeterminado.",
@@ -127,7 +136,40 @@ export const agent = {
   "Local models (GGUF)": "Modelos locales (GGUF)",
   "Loors Agent": "Agente Loors",
   "Metrics": "Métricas",
+  "A local model does this side work without spending cloud usage.":
+    "Un modelo local hace este trabajo secundario sin gastar uso de la nube.",
+  "If the check still fails at the end": "Si al final la comprobación sigue fallando",
+  "Leave the work as it is": "Dejar el trabajo como está",
+  "Undo it and start over, up to {count} attempts": "Deshacerlo y empezar de nuevo, hasta {count} intentos",
+  "Undoing needs a git repository. Files that git ignores are not undone, and what each attempt wrote is kept.":
+    "Para deshacer hace falta un repositorio git. Los archivos que git ignora no se deshacen, y lo que escribió cada intento se conserva.",
+  "on attempt {attempt}": "en el intento {attempt}",
   "Model default": "Del modelo",
+  "Turn into a workflow": "Convertir en flujo de trabajo",
+  "Review changes and report the problems they bring": "Revisar cambios y avisar de los problemas que traen",
+  "Write or improve the AGENTS.md of the project": "Escribir o mejorar el AGENTS.md del proyecto",
+  "Go back or fork": "Volver atrás o bifurcar",
+  "Go back here": "Volver aquí",
+  "Go back here and undo the file changes": "Volver aquí y deshacer los cambios en archivos",
+  "Go back here and keep the files": "Volver aquí y dejar los archivos como están",
+  "Go on from here in a new conversation": "Seguir desde aquí en una conversación nueva",
+  "You went back 1 message.": "Has vuelto 1 mensaje atrás.",
+  "You went back {n} messages.": "Has vuelto {n} mensajes atrás.",
+  "Until you send another, they can be brought back.": "Hasta que envíes otro, puedes recuperar lo retirado.",
+  "Bring back": "Recuperar",
+  "What the agent's commands did is not undone.": "Lo que hicieron los comandos del agente no se deshace.",
+  "These files stay as they are, because they changed afterwards or could not be put back:":
+    "Estos archivos se quedan como están, porque cambiaron después o no se pudieron restaurar:",
+  "This is a first version made from the conversation. Look at the task, the instructions and the tools before you run it: nobody will be asked before each action.":
+    "Es una primera versión hecha a partir de la conversación. Revisa la tarea, las instrucciones y las herramientas antes de ejecutarla: no se preguntará antes de cada acción.",
+  "No check passed in the conversation, so the workflow has none; add a command that proves the result.":
+    "En la conversación no pasó ninguna comprobación, así que el flujo no tiene; añade un comando que demuestre el resultado.",
+  "The MCP servers it used are not included.": "No se incluyen los servidores MCP que usó.",
+  "The files attached to it are not included.": "No se incluyen los archivos que tenía adjuntos.",
+  "Model for subagents and command reviews": "Modelo para subagentes y revisión de comandos",
+  "Only one local model runs at a time, so a conversation with a local model can only use one in the cloud here.":
+    "Solo funciona un modelo local a la vez, así que una conversación con un modelo local aquí solo puede usar uno en la nube.",
+  "Same as the conversation": "El mismo de la conversación",
   "Network": "Red",
   "New chat": "Nuevo chat",
   "New conversation in {projName}": "Nueva conversación en {projName}",
@@ -175,6 +217,7 @@ export const agent = {
   "Raw JSON": "JSON original",
   "Reasoning effort": "Esfuerzo de razonamiento",
   "Recover backup as new conversation": "Recuperar copia como conversación nueva",
+  "Summarizing the conversation to make room…": "Resumiendo la conversación para hacer sitio…",
   "Recovering strategy…": "Replanteando estrategia…",
   "Recovery attempts": "Intentos de recuperación",
   "Refills in {body}": "Se recarga en {body}",
@@ -266,5 +309,23 @@ export const agent = {
   "Working…": "Trabajando…",
   "Writing…": "Escribiendo…",
   "Yes, undo": "Sí, deshacer",
+  "Format edited files": "Dar formato a lo editado",
+  "With the formatter the project has set up, and only files that already followed it.":
+    "Con el formateador que tenga configurado el proyecto, y solo en archivos que ya lo seguían.",
+  "Workers": "Subagentes",
+  "It could not do its work": "No ha podido hacer su trabajo",
+  "Its changes are in the project": "Sus cambios ya están en el proyecto",
+  "Working in its own copy of the project": "Trabajando en su copia del proyecto",
+  "It changed no files": "No ha cambiado ningún archivo",
+  "1 file that is not in the project yet": "1 archivo que aún no está en el proyecto",
+  "{n} files that are not in the project yet": "{n} archivos que aún no están en el proyecto",
+  "check passed": "comprobación superada",
+  "check failed": "comprobación fallida",
+  "The agent wants to bring a worker's changes into the project":
+    "El agente quiere traer al proyecto los cambios de un subagente",
+  "This project wants to run its own commands while the agent works":
+    "Este proyecto quiere ejecutar sus propios comandos mientras el agente trabaja",
+  "Asked by the worker {name}, in its own copy of the project.":
+    "Lo pide el subagente {name}, en su copia del proyecto.",
   "Your messages": "Tus mensajes",
 };

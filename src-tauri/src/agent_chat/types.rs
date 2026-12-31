@@ -94,6 +94,9 @@ pub struct AgentChatMessage {
     pub id: String,
     pub role: String,
     pub content: String,
+    /// What the command that the user wrote in `content` asks for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expanded: Option<String>,
     #[serde(default)]
     pub thinking: String,
     #[serde(default)]
@@ -118,6 +121,16 @@ pub struct AgentChatMessage {
     pub prompt_tokens: Option<u64>,
     #[serde(default)]
     pub context_capacity: Option<u32>,
+    /// How the work of the turn was checked; on its last message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<WorkCheck>,
+}
+
+impl AgentChatMessage {
+    /// The text as the model reads it.
+    pub(super) fn text_for_model(&self) -> &str {
+        self.expanded.as_deref().unwrap_or(&self.content)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +150,28 @@ pub struct AgentSession {
     pub agent_limits: Option<AgentLimits>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// The model for subagents and for reviewing commands; `None` is the session's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper_model: Option<String>,
+    /// The command that checks the work of each turn; `None` finds it and `"off"` makes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_check: Option<String>,
+    /// `false` leaves what the agent edits as it wrote it; otherwise the project's formatter
+    /// goes over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_edits: Option<bool>,
+    /// Set in the session of a worker. It is not kept with it, nor taken from outside.
+    #[serde(skip)]
+    pub works_for: Option<WorksFor>,
+    /// How many times a request may be tried until its check passes.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub attempts: u32,
+    /// What replaced the beginning of the conversation when it no longer fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<HistoryDigest>,
+    /// What going back to an earlier message took out, until the next one is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewound: Option<Box<Rewound>>,
     #[serde(default)]
     pub enabled_skills: Vec<String>,
     #[serde(default)]
@@ -153,6 +188,14 @@ pub struct AgentSession {
     pub updated_at: u64,
     #[serde(default)]
     pub revision: u64,
+}
+
+fn one() -> u32 {
+    1
+}
+
+fn is_one(attempts: &u32) -> bool {
+    *attempts == 1
 }
 
 pub(super) fn default_true() -> bool {
@@ -232,6 +275,17 @@ pub enum AgentChatEvent {
         tool_name: String,
         summary: String,
         preview: String,
+        /// What "always allow" would allow, as it is kept in the session and as it is shown.
+        /// Empty when this has to be asked every time.
+        allowances: Vec<String>,
+        always: Vec<String>,
+        /// The worker that wants to do it, when it is not the agent itself.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        asked_by: Option<String>,
+    },
+    WorkerUpdated {
+        session_id: String,
+        worker: WorkerView,
     },
     QuestionRequested {
         session_id: String,
@@ -267,6 +321,8 @@ pub enum AgentChatEvent {
         context_used_chars: usize,
         context_max_tokens: u32,
         summary: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        check: Option<WorkCheck>,
     },
 }
 
@@ -429,7 +485,8 @@ impl AgentChatState {
                 None => self.isolated_reviews.clear_all(),
             }
             for (session_id, turn) in turns.iter() {
-                if id.is_none() || id == Some(session_id.as_str()) {
+                let asked = |id| session_id == id || super::workers::is_worker_of(session_id, id);
+                if id.is_none_or(asked) {
                     turn.cancel.store(true, Ordering::SeqCst);
                 }
             }
@@ -449,8 +506,16 @@ impl AgentChatState {
         let turns = self.turns.lock().map_err(|_| "Agent lock poisoned")?;
         let turn = match id {
             Some(id) => turns.get(id),
-            None if turns.len() == 1 => turns.values().next(),
-            None => None,
+            None => {
+                let mut own = turns.iter().filter(|(id, _)| {
+                    !turns
+                        .keys()
+                        .any(|boss| super::workers::is_worker_of(id, boss))
+                });
+                own.next()
+                    .filter(|_| own.next().is_none())
+                    .map(|(_, turn)| turn)
+            }
         };
         turn.cloned()
             .ok_or_else(|| "Specify an active conversation.".into())
@@ -569,6 +634,8 @@ pub(super) struct AgentTurnState {
     pub(super) todo_items: Mutex<Option<Vec<AgentTodoItem>>>,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) pending_permission: Mutex<Option<(String, oneshot::Sender<PermissionDecision>)>>,
+    /// Held while somebody is asked, because workers ask in the turn they work for.
+    pub(super) asking: tokio::sync::Mutex<()>,
     pub(super) pending_question: Mutex<Option<(String, oneshot::Sender<QuestionDecision>)>>,
     /// The permission or question the turn is waiting on, as it was sent, for a client that
     /// lost the event.

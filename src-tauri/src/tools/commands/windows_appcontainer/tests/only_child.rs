@@ -294,13 +294,11 @@ pub(super) async fn native_input_is_delivered_and_eof_is_observed() {
                 "$s=[Console]::OpenStandardInput(); $m=New-Object IO.MemoryStream; $s.CopyTo($m); [Console]::Write($m.Length)"])
                 .current_dir(root.path());
     super::super::super::restrict_shell_environment(&mut command);
-    let (directory, line, environment) = shell_launch_spec(&command).unwrap();
+    let launch = shell_launch_spec(&command).unwrap();
     let bytes = vec![b'x'; 256 * 1024];
     let out = native_input_output(
         &native_powershell().unwrap(),
-        &directory,
-        line,
-        environment,
+        launch,
         15,
         1024,
         Some(&bytes),
@@ -325,19 +323,11 @@ pub(super) async fn native_input_cannot_block_timeout_when_child_does_not_read()
         ])
         .current_dir(root.path());
     super::super::super::restrict_shell_environment(&mut command);
-    let (directory, line, environment) = shell_launch_spec(&command).unwrap();
+    let launch = shell_launch_spec(&command).unwrap();
     let bytes = vec![0u8; 4 * 1024 * 1024];
-    let error = native_input_output(
-        &native_powershell().unwrap(),
-        &directory,
-        line,
-        environment,
-        1,
-        1024,
-        Some(&bytes),
-    )
-    .await
-    .unwrap_err();
+    let error = native_input_output(&native_powershell().unwrap(), launch, 1, 1024, Some(&bytes))
+        .await
+        .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
 }
 
@@ -353,9 +343,10 @@ pub(super) fn native_shell_preserves_script_and_explicit_environment() {
         .env_clear()
         .env("PATH", "test-path")
         .env("ASAN_OPTIONS", "test-options");
-    let (directory, line, environment) = shell_launch_spec(&command).unwrap();
-    assert_eq!(directory, root.path());
-    let text = String::from_utf16(&line[..line.len() - 1]).unwrap();
+    let launch = shell_launch_spec(&command).unwrap();
+    assert_eq!(launch.directory, root.path());
+    assert!(launch.token.is_none());
+    let text = String::from_utf16(&launch.line[..launch.line.len() - 1]).unwrap();
     let encoded = text.split_whitespace().last().unwrap();
     let bytes = STANDARD.decode(encoded).unwrap();
     let decoded = String::from_utf16(
@@ -369,7 +360,7 @@ pub(super) fn native_shell_preserves_script_and_explicit_environment() {
     .unwrap();
     assert_eq!(decoded, script);
     assert_eq!(
-        String::from_utf16(&environment).unwrap(),
+        String::from_utf16(&launch.environment).unwrap(),
         "ASAN_OPTIONS=test-options\0PATH=test-path\0\0"
     );
     let mut wrong = tokio::process::Command::new("cmd.exe");

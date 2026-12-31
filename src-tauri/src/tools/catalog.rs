@@ -14,7 +14,7 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": "Relative path (default '.')" },
-                        "recursive": { "type": "boolean", "description": "If true, lists subfolders, ignoring node_modules/target/.git" }
+                        "recursive": { "type": "boolean", "description": "If true, lists subfolders, without what .gitignore leaves out" }
                     }
                 }
             }
@@ -30,7 +30,7 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "pattern": { "type": "string", "description": "Substring or extension (e.g. '.rs', 'App.tsx', 'test')" }
+                        "pattern": { "type": "string", "description": "Part of the path (e.g. '.rs', 'App.tsx', 'test') or a pattern with wildcards (e.g. 'src/**/*.test.ts')" }
                     },
                     "required": ["pattern"]
                 }
@@ -43,12 +43,16 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "grep_search",
-                "description": "Searches for text or regular expressions (case-insensitive regex) in a file or folder of the workspace and returns file:line: content.",
+                "description": "Searches for text or a regular expression in the files of the workspace and returns file:line: content. Files left out by .gitignore are not searched unless you ask.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "pattern": { "type": "string", "description": "Text or regex (e.g. 'boundsCheck|checkBounds', 'WasmBoundsCheckValue')" },
-                        "path": { "type": "string", "description": "Optional file or subfolder to search in" }
+                        "path": { "type": "string", "description": "Optional file or subfolder to search in" },
+                        "glob": { "type": "string", "description": "Only files with these names, e.g. '*.rs', '*.{ts,tsx}', 'src/**/*.py, !*_test.py'" },
+                        "context": { "type": "integer", "description": "Lines to show before and after each match (0 to 5, default 0)" },
+                        "case_sensitive": { "type": "boolean", "description": "Default false" },
+                        "include_ignored": { "type": "boolean", "description": "Also search files left out by .gitignore (default false)" }
                     },
                     "required": ["pattern"]
                 }
@@ -174,13 +178,14 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Edits a file surgically by replacing old_text with new_text exactly.",
+                "description": "Edits a file surgically by replacing old_text with new_text exactly. old_text must be in a single place of the file; if it is in several, nothing changes and their lines are returned.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": "Relative path of the file" },
-                        "old_text": { "type": "string", "description": "Exact existing fragment to replace" },
-                        "new_text": { "type": "string", "description": "New replacement content" }
+                        "old_text": { "type": "string", "description": "Exact existing fragment to replace, with enough lines around it to be unique" },
+                        "new_text": { "type": "string", "description": "New replacement content" },
+                        "replace_all": { "type": "boolean", "description": "Replace every place where old_text is, such as when renaming (default false)" }
                     },
                     "required": ["path", "old_text", "new_text"]
                 }
@@ -248,7 +253,7 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                     "type": "object",
                     "properties": {
                         "command": { "type": "string", "description": "If the user gave an exact command, use that text without adding wrappers." },
-                        "timeout": { "type": "integer", "description": "Seconds to wait before stopping the command (1-900, default 300)." }
+                        "timeout": { "type": "integer", "description": "Seconds to wait for it (1-900, default 300). A command that takes longer goes on in the background and you are told when it ends." }
                     },
                     "required": ["command"]
                 }

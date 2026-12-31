@@ -25,9 +25,8 @@ pub(super) fn parse_safety_verdict(raw: &str) -> (bool, String) {
 }
 
 pub(super) async fn llm_check_tool_safety(
-    llama: &LlamaCppManager,
-    port: Option<u16>,
-    model_path: &str,
+    helpers: &Helpers<'_>,
+    state: &AgentTurnState,
     workspace: &str,
     tool_name: &str,
     args_json: &str,
@@ -53,6 +52,7 @@ pub(super) async fn llm_check_tool_safety(
                 tool_calls: None,
                 tool_call_id: None,
                 image_paths: Vec::new(),
+                reasoning: None,
             },
             ChatMessage {
                 role: "user".to_string(),
@@ -62,6 +62,7 @@ pub(super) async fn llm_check_tool_safety(
                 tool_calls: None,
                 tool_call_id: None,
                 image_paths: Vec::new(),
+                reasoning: None,
             },
         ],
         tools: Vec::new(),
@@ -74,13 +75,11 @@ pub(super) async fn llm_check_tool_safety(
         reasoning_effort: Some("low".to_string()),
     };
 
-    let res = if let Some(p) = port {
-        llama.chat_stream(p, req, Some(cancel), |_, _| {}).await
-    } else {
-        crate::inference::cloud::chat_stream_cloud(model_path, req, Some(cancel), |_, _| {}).await
+    let reviewer = match helpers.open(state, cancel).await {
+        Ok(model) => model,
+        Err(error) => return (false, error),
     };
-
-    match res {
+    match reviewer.ask(req, cancel).await {
         Ok(resp) => parse_safety_verdict(&resp.content),
         Err(_) => (false, "Error querying the AI security check".to_string()),
     }

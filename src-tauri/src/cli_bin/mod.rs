@@ -1,4 +1,5 @@
 //! The command line of `loors`: every subcommand, without opening a window.
+mod acp;
 #[path = "../cli_agent_command.rs"]
 mod agent_command;
 #[path = "../cli_bin/args.rs"]

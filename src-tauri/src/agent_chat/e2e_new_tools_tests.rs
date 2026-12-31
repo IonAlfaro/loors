@@ -43,6 +43,14 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
         undone: false,
     };
 
+    let helpers = Helpers {
+        llama: &llama,
+        binary_path: "",
+        model_path: "",
+        port: None,
+        chosen: None,
+    };
+
     // 1. Live Todo List
     let mut r1 = make_rec("update_todo_list");
     let out1 = dispatch_agent_tool(
@@ -50,9 +58,7 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
         "c1",
         "sess-1",
         &ws_str,
-        "",
-        &llama,
-        None,
+        &helpers,
         "update_todo_list",
         &json!({
             "items": [
@@ -77,9 +83,7 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
         "c2",
         "sess-1",
         &ws_str,
-        "",
-        &llama,
-        None,
+        &helpers,
         "write_artifact",
         &json!({
             "filename": "report.md",
@@ -103,9 +107,7 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
         "c2b",
         "sess-1",
         &ws_str,
-        "",
-        &llama,
-        None,
+        &helpers,
         "write_artifact",
         &json!({
             "filename": "widget.html",
@@ -127,9 +129,7 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
         "c3",
         "sess-1",
         &ws_str,
-        "",
-        &llama,
-        None,
+        &helpers,
         "list_artifacts",
         &json!({}),
         &mut r3,
@@ -169,9 +169,7 @@ async fn e2e_todo_artifacts_question_bg_and_scheduler_tools() {
         "c4",
         "sess-1",
         &ws_str,
-        "",
-        &llama,
-        None,
+        &helpers,
         "ask_question",
         &json!({
             "question": "Pick database?",

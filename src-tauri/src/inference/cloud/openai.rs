@@ -8,6 +8,36 @@ pub(super) fn openai_chat_url(base_url: &str) -> String {
     }
 }
 
+/// Providers that count the tokens of a streamed answer only when they are asked to. Others may
+/// reject the question.
+fn tells_usage_when_asked(base_url: &str) -> bool {
+    [
+        "https://api.openai.com/",
+        "https://api.deepseek.com/",
+        "https://openrouter.ai/",
+        "https://api.groq.com/",
+        "https://api.x.ai/",
+    ]
+    .iter()
+    .any(|provider| base_url.starts_with(provider))
+}
+
+/// A message with the reasoning that led to its calls, for the providers that gave it: DeepSeek,
+/// Kimi or GLM go on from it, and some of them refuse the call without it.
+fn message_with_reasoning(message: &ChatMessage, model_id: &str) -> Result<Value, String> {
+    let mut json = message.to_openai_json()?;
+    let reasoning = message.reasoning.as_ref();
+    if let Some(reasoning) = reasoning.filter(|_| message.tool_calls.is_some()) {
+        if let Some(text) = reasoning.for_model(model_id, ReasoningKind::Text) {
+            json["reasoning_content"] = text.clone();
+        }
+        if let Some(details) = reasoning.for_model(model_id, ReasoningKind::Details) {
+            json["reasoning_details"] = details.clone();
+        }
+    }
+    Ok(json)
+}
+
 /// Request body for an OpenAI-compatible chat completion (reasoning models take a different
 /// set of parameters).
 pub(super) fn openai_request_body(
@@ -18,19 +48,23 @@ pub(super) fn openai_request_body(
     let serialized_messages: Vec<Value> = request
         .messages
         .iter()
-        .map(ChatMessage::to_openai_json)
+        .map(|message| message_with_reasoning(message, model_id))
         .collect::<Result<_, _>>()?;
 
     let lower_model = model_id.to_ascii_lowercase();
-    let is_openai_reasoning = lower_model.starts_with("o1")
-        || lower_model.starts_with("o3")
-        || lower_model.starts_with("o4");
+    let is_openai_reasoning = ["o1", "o3", "o4", "gpt-5"]
+        .iter()
+        .any(|family| lower_model.starts_with(family))
+        && !lower_model.contains("-chat");
 
     let mut body = json!({
         "model": model_id,
         "messages": serialized_messages,
         "stream": true,
     });
+    if tells_usage_when_asked(base_url) {
+        body["stream_options"] = json!({ "include_usage": true });
+    }
 
     if !is_openai_reasoning {
         body["temperature"] = json!(request.temperature);
@@ -74,6 +108,8 @@ pub(super) struct OpenAiStreamState {
     prompt_tokens: Option<u64>,
     completion_tokens: Option<u64>,
     tool_calls_map: BTreeMap<usize, ToolCall>,
+    reasoning_text: String,
+    reasoning_details: Vec<Value>,
 }
 
 impl OpenAiStreamState {
@@ -110,6 +146,12 @@ impl OpenAiStreamState {
         let Some(delta) = choice.get("delta") else {
             return Ok(());
         };
+        if let Some(text) = delta.get("reasoning_content").and_then(Value::as_str) {
+            self.reasoning_text.push_str(text);
+        }
+        for detail in delta["reasoning_details"].as_array().into_iter().flatten() {
+            self.add_reasoning_detail(detail)?;
+        }
         if let Some(reason_tok) = delta
             .get("reasoning_content")
             .or_else(|| delta.get("reasoning"))
@@ -133,6 +175,43 @@ impl OpenAiStreamState {
             }
         }
         Ok(())
+    }
+
+    /// The details arrive in pieces: those of the same index are one.
+    fn add_reasoning_detail(&mut self, piece: &Value) -> Result<(), String> {
+        charge_cloud_output(&mut self.generated_bytes, piece.to_string().len())?;
+        let same = |detail: &&mut Value| {
+            detail["index"] == piece["index"] && detail["type"] == piece["type"]
+        };
+        let Some(detail) = self.reasoning_details.iter_mut().rev().find(same) else {
+            self.reasoning_details.push(piece.clone());
+            return Ok(());
+        };
+        for (field, value) in piece.as_object().into_iter().flatten() {
+            let grows = matches!(field.as_str(), "text" | "summary" | "data");
+            match (&mut detail[field], value) {
+                (Value::String(so_far), Value::String(more)) if grows => so_far.push_str(more),
+                (_, Value::Null) => {}
+                (kept, value) => *kept = value.clone(),
+            }
+        }
+        Ok(())
+    }
+
+    fn reasoning(&mut self, model_id: &str) -> Option<Reasoning> {
+        let (kind, value) = if !self.reasoning_details.is_empty() {
+            let details = std::mem::take(&mut self.reasoning_details);
+            (ReasoningKind::Details, Value::Array(details))
+        } else if !self.reasoning_text.is_empty() {
+            (ReasoningKind::Text, json!(self.reasoning_text))
+        } else {
+            return None;
+        };
+        Some(Reasoning {
+            model: model_id.to_string(),
+            kind,
+            value,
+        })
     }
 
     fn apply_tool_call_delta(&mut self, tc: &Value, fallback_idx: usize) -> Result<(), String> {
@@ -206,6 +285,7 @@ impl OpenAiStreamState {
             self.completion_tokens,
             self.generated_bytes,
         );
+        let reasoning = self.reasoning(model_id);
         Ok(ChatResponse {
             tokens_per_second: None,
             prefill_ms: None,
@@ -214,6 +294,7 @@ impl OpenAiStreamState {
             content: self.full_content,
             tool_calls: self.tool_calls_map.into_values().collect(),
             finish_reason: self.finish_reason,
+            reasoning,
         })
     }
 }
@@ -253,10 +334,9 @@ where
 
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(format!(
-            "API error {status} ({model_id}){}",
-            retry_after_note(resp.headers())
-        ));
+        let wait = retry_after_note(resp.headers());
+        let reason = cloud_wait(rejection_reason(resp), cancel).await?;
+        return Err(format!("API error {status} ({model_id}){wait}{reason}"));
     }
     super::usage::record_rate_limits(resp.headers());
 

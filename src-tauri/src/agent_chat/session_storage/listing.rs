@@ -374,6 +374,12 @@ pub fn recover_session_in(dir: &Path, id: &str) -> Result<AgentSession, String> 
     Ok(recovered)
 }
 
+pub(in super::super) fn new_session_id(prefix: &str) -> Result<String, String> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| "Cannot create session identifier")?;
+    Ok(format!("{prefix}-{}", hex::encode(nonce)))
+}
+
 // Give a conversation from another source a fresh identity. Grants, undo
 // receipts and checkpoints belong to the original conversation and machine,
 // so they are never carried over.
@@ -381,14 +387,16 @@ pub(in super::super) fn detach_session_identity(
     session: &mut AgentSession,
     prefix: &str,
 ) -> Result<(), String> {
-    let mut nonce = [0u8; 16];
-    getrandom::fill(&mut nonce).map_err(|_| "Cannot create session identifier")?;
-    session.id = format!("{prefix}-{}", hex::encode(nonce));
+    session.id = new_session_id(prefix)?;
     session.revision = 0;
     session.pinned = false;
     session.permission_mode = PermissionMode::Ask;
     session.allowed_session_tools.clear();
     session.execution_checkpoint = None;
+    session.rewound = None;
+    // It is a command, and it would run here.
+    session.final_check = session.final_check.take().filter(|check| check == "off");
+    session.helper_model = None;
     for message in &mut session.messages {
         for call in &mut message.tool_calls {
             call.undo_expected_state = None;
@@ -524,6 +532,10 @@ pub fn delete_session_in(dir: &Path, id: &str) -> Result<(), String> {
     let p = session_file_path(dir, id)?;
     let _lock = lock_session_storage(dir, id)?;
     crate::tools::cancel_session_bg_tasks(id)?;
+    crate::tools::forget_outputs(id);
+    super::super::conversation::forget_conversation(id);
+    let _ = fs::remove_dir_all(super::super::attempts::attempts_dir(id));
+    super::super::workers::forget_workers(id);
     crate::tools::cancel_session_scheduled_tasks(id)?;
     let backup = session_backup_path(dir, id)?;
     // Publish the deletion intent first. If cleanup is interrupted, neither

@@ -12,6 +12,9 @@ const MODELS_URL: &str = "https://api.openai.com/v1/models";
 /// Usage of the plan is not billed per token: recorded under this prefix, priced at zero.
 pub(super) const PLAN_COST_PREFIX: &str = "chatgpt-plan/";
 
+/// The plan route said no to giving the reasoning: it is not asked again in this run.
+static REASONING_REFUSED: AtomicBool = AtomicBool::new(false);
+
 fn user_content(message: &ChatMessage) -> Result<Value, String> {
     let text = message.content.clone().unwrap_or_default();
     if message.image_paths.is_empty() {
@@ -44,6 +47,12 @@ pub(super) fn responses_body(model_id: &str, request: &ChatRequest) -> Result<Va
                 }
             }
             "assistant" => {
+                let reasoning = message.reasoning.as_ref();
+                if let Some(Value::Array(items)) =
+                    reasoning.and_then(|r| r.for_model(model_id, ReasoningKind::Items))
+                {
+                    input.extend(items.iter().cloned());
+                }
                 if let Some(text) = message.content.as_deref().filter(|t| !t.is_empty()) {
                     input.push(json!({ "role": "assistant", "content": text }));
                 }
@@ -70,6 +79,10 @@ pub(super) fn responses_body(model_id: &str, request: &ChatRequest) -> Result<Va
         "store": false,
         "stream": true,
     });
+    // Nothing is stored there, so the reasoning travels with the conversation, encrypted.
+    if !REASONING_REFUSED.load(Ordering::Relaxed) {
+        body["include"] = json!(["reasoning.encrypted_content"]);
+    }
     if !instructions.is_empty() {
         body["instructions"] = json!(instructions.join("\n\n"));
     }
@@ -151,6 +164,7 @@ pub(super) struct ResponsesStreamState {
     content: String,
     generated_bytes: usize,
     tool_calls: BTreeMap<usize, ToolCall>,
+    reasoning_items: Vec<Value>,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     completed: bool,
@@ -192,6 +206,15 @@ impl ResponsesStreamState {
                 let Some(item) = event.get("item") else {
                     return Ok(());
                 };
+                if item["type"] == "reasoning" && item["encrypted_content"].is_string() {
+                    charge_cloud_output(&mut self.generated_bytes, item.to_string().len())?;
+                    self.reasoning_items.push(json!({
+                        "type": "reasoning",
+                        "id": item["id"],
+                        "summary": item.get("summary").cloned().unwrap_or_else(|| json!([])),
+                        "encrypted_content": item["encrypted_content"],
+                    }));
+                }
                 if item.get("type").and_then(Value::as_str) != Some("function_call") {
                     return Ok(());
                 }
@@ -282,6 +305,11 @@ impl ResponsesStreamState {
             content: self.content,
             tool_calls: self.tool_calls.into_values().collect(),
             finish_reason: Some(finish_reason.into()),
+            reasoning: (!self.reasoning_items.is_empty()).then(|| Reasoning {
+                model: model_id.to_string(),
+                kind: ReasoningKind::Items,
+                value: Value::Array(self.reasoning_items),
+            }),
         })
     }
 }
@@ -316,25 +344,32 @@ pub(super) async fn stream_chatgpt_plan<F>(
 where
     F: FnMut(bool, &str),
 {
-    let body = responses_body(model_id, &request)?;
     let client = plan_client()?;
-    let response = cloud_wait(
-        client
-            .post(RESPONSES_URL)
-            .bearer_auth(access_token)
-            .json(&body)
-            .send(),
-        cancel,
-    )
-    .await?
-    .map_err(|e| format!("Could not connect to the API ({RESPONSES_URL}): {e}"))?;
-    if !response.status().is_success() {
+    let response = loop {
+        let body = responses_body(model_id, &request)?;
+        let response = cloud_wait(
+            client
+                .post(RESPONSES_URL)
+                .bearer_auth(access_token)
+                .json(&body)
+                .send(),
+            cancel,
+        )
+        .await?
+        .map_err(|e| format!("Could not connect to the API ({RESPONSES_URL}): {e}"))?;
+        if response.status().is_success() {
+            break response;
+        }
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             // The next request refreshes the access token instead of sending it again.
             forget_access_token();
         }
-        return Err(http_error(response).await);
-    }
+        let error = http_error(response).await;
+        let about_reasoning = error.contains("include") || error.contains("encrypted_content");
+        if !about_reasoning || REASONING_REFUSED.swap(true, Ordering::Relaxed) {
+            return Err(error);
+        }
+    };
     let mut stream = response.bytes_stream();
     let mut line_buf = Vec::new();
     let mut received = 0usize;

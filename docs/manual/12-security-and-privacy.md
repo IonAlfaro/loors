@@ -26,6 +26,9 @@ Loors assumes a trusted internal network (or VPN), one server per organisation, 
 ## Execution safety
 
 - Agent permission levels and shell isolation ([chapter 3](03-agent-mode.md)); Linux credential masking; `LOORS_REQUIRE_ISOLATED_TOOLS=1` with `LOORS_ISOLATED_WORKSPACE` enforces Isolated Workflow mode (strict workspace containment, audited node types and agent tool allow-list, MCP/skills/RAG/HTTP/database disabled).
+- On Windows the command sandbox is off until you choose it. It stops commands from changing anything outside the project, but not from reading your files or sending them over the network: keep the permission levels for that.
+- Agent Mode checks finished work with the command it finds in the project. That command is code of the project: in **Turbo** it runs without asking, like any other.
+- Agent Mode follows the `AGENTS.md` or `CLAUDE.md` of the workspace ([chapter 3](03-agent-mode.md#project-instructions)). It is text from the project: it cannot change permissions, and a link to a file outside the project, or to one that is not Markdown, is ignored. It is not loaded in Isolated Workflow mode.
 - Database nodes: read-only by default, static parameterised SQL, host allow-list and TLS policy.
 - Paths for templates, documents, artifacts and downloads are confined to their folder; symlinks are never followed.
 - Deleted-session markers on Windows expire after 7 days (`LOORS_DELETION_MARKER_DAYS`).

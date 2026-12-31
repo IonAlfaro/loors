@@ -1,5 +1,5 @@
 import { memo, useMemo, useState, useRef, useLayoutEffect, type ComponentProps } from "react";
-import { AgentUserMessage } from "./AgentUserMessage";
+import { AgentUserMessage, type FromMessage } from "./AgentUserMessage";
 import { AgentAssistantMessage } from "./AgentAssistantMessage";
 import type { AgentChatMessage } from "../types/graph";
 import { tr, type Locale } from "../translations/translate.ts";
@@ -19,6 +19,7 @@ interface Props {
   expandedTools: AssistantProps["expandedTools"];
   savedShots: AssistantProps["savedShots"];
   onRetry: (msg: AgentChatMessage) => void;
+  onFrom?: (msg: AgentChatMessage, where: FromMessage) => void;
   onCopy: AssistantProps["onCopy"];
   onToggleThinking: AssistantProps["onToggleThinking"];
   onToggleTool: AssistantProps["onToggleTool"];
@@ -36,11 +37,12 @@ interface Row {
 }
 
 export const AgentHistory = memo(function AgentHistory(props: Props) {
-  const { messages, sessionId, running, locale, modelPath, expandedThinking, copiedId, modelLoadProgress, awaitingCallId, expandedTools, savedShots, onRetry, onCopy, onToggleThinking, onToggleTool, onUndo } = props;
+  const { messages, sessionId, running, locale, modelPath, expandedThinking, copiedId, modelLoadProgress, awaitingCallId, expandedTools, savedShots, onRetry, onFrom, onCopy, onToggleThinking, onToggleTool, onUndo } = props;
   const lastUserIndex = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") return i;
     return -1;
   }, [messages]);
+  const lastEditIndex = useMemo(() => messages.reduce((last, m, at) => (m.toolCalls.some((call) => call.filePath && call.status === "success" && !call.undone) ? at : last), -1), [messages]);
   // Consecutive tool-only steps collapse into one block: a single Activity
   // card and one reasoning row, instead of a heading + card per step.
   // A block whose steps did not change keeps its object, so only the live one draws again.
@@ -100,7 +102,7 @@ export const AgentHistory = memo(function AgentHistory(props: Props) {
     const idx = start + offset;
     const deferred = idx < rows.length - 20;
     const last = idx === rows.length - 1;
-    if (msg.role === "user") return <AgentUserMessage key={`user:${index}`} index={index} live={running} msg={msg} locale={locale} canRetry={index === lastUserIndex && !running && !messages.slice(index + 1).some(m => m.toolCalls.length > 0)} deferred={deferred} onRetry={onRetry} />;
+    if (msg.role === "user") return <AgentUserMessage key={`user:${index}`} index={index} live={running} msg={msg} locale={locale} canRetry={index === lastUserIndex && !running && !messages.slice(index + 1).some(m => m.toolCalls.length > 0)} deferred={deferred} onRetry={onRetry} onFrom={running ? undefined : onFrom} editsAfter={index < lastEditIndex} />;
     return <AgentAssistantMessage key={msg.id} msg={msg} sessionId={sessionId} active={running && last} continuation={index > 0 && messages[index - 1].role === "assistant"} callOwners={owners} ownThinking={ownThinking} ownCalls={ownCalls} ownThinkingMs={ownThinkingMs} awaitingCallId={running && last ? awaitingCallId : undefined} deferred={deferred} locale={locale} modelPath={modelPath} thinkingOpen={expandedThinking[msg.id] ?? false} copied={copiedId === msg.id} modelLoadProgress={last ? modelLoadProgress : null} expandedTools={expandedTools} savedShots={savedShots} onCopy={onCopy} onToggleThinking={onToggleThinking} onToggleTool={onToggleTool} onUndo={onUndo} />;
   })}</>;
 });

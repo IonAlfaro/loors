@@ -78,6 +78,9 @@ impl TurnLog {
             | "todo_updated" | "artifact_updated" => self
                 .events
                 .retain(|e| e["type"] != event["type"] || e["call_id"] != event["call_id"]),
+            "worker_updated" => self.events.retain(|e| {
+                e["type"] != event["type"] || e["worker"]["id"] != event["worker"]["id"]
+            }),
             "tool_finished" => {
                 let call = event["call"]["id"].clone();
                 self.events

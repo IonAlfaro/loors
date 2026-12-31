@@ -103,6 +103,58 @@ pub struct ChatMessage {
     /// Optional local image paths (for multimodal VLM models with --mmproj)
     #[serde(skip)]
     pub image_paths: Vec<String>,
+    /// What the model reasoned before this message of its own.
+    #[serde(skip)]
+    pub reasoning: Option<Reasoning>,
+}
+
+/// What a model reasoned, as its provider wants it back while the work goes on. Without it the
+/// model starts thinking from nothing after every tool call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reasoning {
+    /// Only this model can use it.
+    pub model: String,
+    pub kind: ReasoningKind,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningKind {
+    /// The `reasoning_content` text of an OpenAI-style message.
+    Text,
+    /// The `reasoning_details` of OpenRouter.
+    Details,
+    /// Every block of a Claude message, in its order: the API checks that they are untouched.
+    Blocks,
+    /// The reasoning items of the Responses API that go before the message.
+    Items,
+}
+
+impl Reasoning {
+    /// The value, if it is of this kind and `model` wrote it.
+    pub fn for_model(&self, model: &str, kind: ReasoningKind) -> Option<&Value> {
+        (self.kind == kind && self.model == model).then_some(&self.value)
+    }
+
+    /// Bytes it adds to a request, besides the text and the calls of its message.
+    pub fn bytes(&self) -> usize {
+        fn texts(value: &Value) -> usize {
+            match value {
+                Value::String(text) => text.len(),
+                Value::Array(items) => items.iter().map(texts).sum(),
+                Value::Object(fields) => fields.values().map(texts).sum(),
+                _ => 0,
+            }
+        }
+        match (self.kind, &self.value) {
+            (ReasoningKind::Blocks, Value::Array(blocks)) => blocks
+                .iter()
+                .filter(|block| !matches!(block["type"].as_str(), Some("text" | "tool_use")))
+                .map(texts)
+                .sum(),
+            (_, value) => texts(value),
+        }
+    }
 }
 
 #[test]
@@ -152,6 +204,19 @@ impl ChatMessage {
             tool_calls: None,
             tool_call_id: None,
             image_paths: Vec::new(),
+            reasoning: None,
+        }
+    }
+
+    /// What a model answered, to go on from it.
+    pub fn answer(response: &ChatResponse, tool_calls: Vec<ToolCall>) -> Self {
+        Self {
+            role: "assistant".to_string(),
+            content: (!response.content.is_empty()).then(|| response.content.clone()),
+            tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
+            tool_call_id: None,
+            image_paths: Vec::new(),
+            reasoning: response.reasoning.clone(),
         }
     }
 

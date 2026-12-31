@@ -334,6 +334,7 @@ pub(super) fn chat_message(role: impl Into<String>, content: Option<String>) -> 
         tool_calls: None,
         tool_call_id: None,
         image_paths: Vec::new(),
+        reasoning: None,
     }
 }
 

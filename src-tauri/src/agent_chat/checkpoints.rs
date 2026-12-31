@@ -40,26 +40,9 @@ pub(super) fn needs_interrupted_file_check(
     false
 }
 
-pub fn undo_tool_call_in_dir(
-    dir: &Path,
-    session_id: &str,
-    message_id: &str,
-    call_id: &str,
-) -> Result<AgentSession, String> {
+/// Puts a file back as it was before an edit, if nothing changed it since.
+pub(super) fn undo_call(ws: &str, call: &AgentToolCallRecord) -> Result<(), String> {
     let isolated = crate::tools::commands::isolated_tools_required();
-    let mut session = load_session_in(dir, session_id)?;
-    let ws = session.workspace.clone();
-    let msg = session
-        .messages
-        .iter_mut()
-        .find(|m| m.id == message_id)
-        .ok_or_else(|| "Message not found.".to_string())?;
-    let call = msg
-        .tool_calls
-        .iter_mut()
-        .find(|c| c.id == call_id)
-        .ok_or_else(|| "Tool call not found.".to_string())?;
-
     if call.undone {
         return Err("That change was already undone.".to_string());
     }
@@ -99,16 +82,38 @@ pub fn undo_tool_call_in_dir(
             _ => return Err("Invalid isolated undo receipt".into()),
         }
         #[cfg(target_os = "linux")]
-        crate::tools::undo_isolated_mutation(&ws, rel, expected, previous)?;
+        crate::tools::undo_isolated_mutation(ws, rel, expected, previous)?;
         #[cfg(not(target_os = "linux"))]
         return Err("Isolated undo is not supported on this platform".into());
     } else {
         if expected.starts_with("isolated:") {
             return Err("Enable the isolated tools policy to restore an isolated mutation".into());
         }
-        crate::tools::restore_file_state(&ws, rel, expected, previous)?;
+        crate::tools::restore_file_state(ws, rel, expected, previous)?;
     }
+    Ok(())
+}
 
+pub fn undo_tool_call_in_dir(
+    dir: &Path,
+    session_id: &str,
+    message_id: &str,
+    call_id: &str,
+) -> Result<AgentSession, String> {
+    let mut session = load_session_in(dir, session_id)?;
+    let ws = session.workspace.clone();
+    let msg = session
+        .messages
+        .iter_mut()
+        .find(|m| m.id == message_id)
+        .ok_or_else(|| "Message not found.".to_string())?;
+    let call = msg
+        .tool_calls
+        .iter_mut()
+        .find(|c| c.id == call_id)
+        .ok_or_else(|| "Tool call not found.".to_string())?;
+
+    undo_call(&ws, call)?;
     call.undone = true;
     session.updated_at = now_epoch_secs();
     save_session_in(dir, &mut session)?;

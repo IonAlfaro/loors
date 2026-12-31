@@ -7,14 +7,9 @@ pub(super) fn code_symbols(workspace: &str, args: &Value) -> ToolResult {
     let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
     match resolve_safe_path(workspace, rel) {
         Ok(start_dir) => {
-            let mut files = Vec::new();
-            walk_files(
-                &start_dir,
-                &start_dir,
-                &mut files,
-                0,
-                PROJECT_SCAN_MAX_FILES,
-            );
+            let files = search::walk_project(&start_dir, search::Scope::Project).files;
+            let folder = rel.replace('\\', "/");
+            let folder = folder.trim_start_matches("./").trim_matches('/');
             let mut defs_found = Vec::new();
             let mut refs_found = Vec::new();
             let def_keywords = [
@@ -38,6 +33,10 @@ pub(super) fn code_symbols(workspace: &str, args: &Value) -> ToolResult {
                     break;
                 }
                 let full = start_dir.join(&rel_file);
+                let rel_file = match folder {
+                    "" | "." => rel_file,
+                    folder => format!("{folder}/{rel_file}"),
+                };
                 let Ok(meta) = fs::metadata(&full) else {
                     continue;
                 };

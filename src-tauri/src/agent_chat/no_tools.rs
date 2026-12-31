@@ -11,6 +11,7 @@ where
             tool_calls: None,
             tool_call_id: None,
             image_paths: Vec::new(),
+            reasoning: None,
         });
     }
 
@@ -57,6 +58,11 @@ where
         // The model stopped calling tools, so the turn is over: a free loop, like a person at
         // the keyboard. The one thing worth a reminder is work it changed and never ran
         // successfully.
+        if let Some(failure) = self.check.failure() {
+            self.execution.finish(TurnOutcome::Unverified);
+            self.final_summary = failure;
+            return Ok(StepFlow::Next(()));
+        }
         if self.work_mode == AgentWorkMode::Agent && self.unchecked_edits {
             if !self.verify_reminded
                 && step < self.max_steps

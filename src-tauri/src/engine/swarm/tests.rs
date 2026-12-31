@@ -154,6 +154,7 @@ fn old_tool_output_is_cut_first_when_over_budget() {
         tool_calls: None,
         tool_call_id: None,
         image_paths: Vec::new(),
+        reasoning: None,
     };
     let mut m = vec![
         msg("system", "s".repeat(100)),

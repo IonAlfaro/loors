@@ -502,6 +502,7 @@ pub struct ChatResponse {
     pub content: String,
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: Option<String>,
+    pub reasoning: Option<Reasoning>,
 }
 
 pub(super) static INFERENCE_CALLS_TOTAL: std::sync::atomic::AtomicU64 =

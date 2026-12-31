@@ -315,6 +315,32 @@ pub(in super::super) fn readonly_list(
     Ok((names, partial))
 }
 
+/// Opens a folder of Loors, which it makes if it is missing. Windows ignores the case of names, and
+/// the installer writes `Loors` where this code says `loors`: the path returned has the real one,
+/// which is what the checks compare.
+#[cfg(windows)]
+pub(in super::super) fn application_folder(
+    parent: &Path,
+    name: &str,
+    create: bool,
+) -> io::Result<(std::path::PathBuf, std::fs::File)> {
+    let asked = parent.join(name);
+    if create {
+        match std::fs::create_dir(&asked) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => (),
+        }
+    }
+    plain_directory(&asked)?;
+    let path = asked.canonicalize()?;
+    let same = |real: &std::ffi::OsStr| real.eq_ignore_ascii_case(name);
+    if path.parent() != Some(parent) || !path.file_name().is_some_and(same) {
+        return Err(invalid());
+    }
+    let folder = open_native_directory(&path)?;
+    Ok((path, folder))
+}
+
 // Only the fixed application recovery directory is created. Keep the
 // verified ancestors open until journaling and the file write finish.
 #[cfg(windows)]
@@ -336,16 +362,15 @@ pub(in super::super) fn prepare_recovery_directory(
     let mut handles = vec![open_native_directory(&base)?];
     let mut path = base;
     for component in ["loors", "appcontainer-recovery"] {
-        path.push(component);
-        if path.starts_with(project) {
+        if path.join(component).starts_with(project) {
             return Err(invalid());
         }
-        match std::fs::create_dir(&path) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(error),
-        }
-        handles.push(open_native_directory(&path)?);
+        let (real, folder) = application_folder(&path, component, true)?;
+        path = real;
+        handles.push(folder);
+    }
+    if path.starts_with(project) || project.starts_with(&path) {
+        return Err(invalid());
     }
     Ok((path, handles))
 }

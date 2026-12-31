@@ -22,7 +22,7 @@ loors (src-tauri/src/bin/loors.rs) ─────► loors_lib::headless
 
 | Module | Responsibility |
 | :--- | :--- |
-| `agent_chat/` | The Agent Mode loop, sessions, permissions, sub-agents, plan, checkpoints |
+| `agent_chat/` | The Agent Mode loop, sessions, permissions, sub-agents, plan, checkpoints, the check of finished work (`work_check.rs`), several attempts (`attempts.rs`) and turning a session into a workflow (`as_workflow.rs`) |
 | `engine/` | The workflow executor and everything a node needs (gates, verifier, kernel, ingest, research store, data rules, artifacts, resume, eval, swarm) |
 | `architect/` | The Workflow Designer: prompt, `skill.md`, JSON validation of the workflows it proposes |
 | `inference/` | `llama_cpp/` (runtime load, monitor, chat), `cloud/`, GGUF metadata, embeddings |

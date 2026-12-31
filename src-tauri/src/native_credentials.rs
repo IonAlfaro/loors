@@ -47,7 +47,54 @@ pub(crate) mod windows {
         Ok(target.encode_utf16().chain(Some(0)).collect())
     }
 
+    /// The store fails now and then while several sessions use it at once: a read is refused, or
+    /// a write that was accepted is lost. Another try a moment later works.
+    const ATTEMPTS: u32 = 7;
+
+    fn wait_before_retry(attempt: u32) {
+        std::thread::sleep(std::time::Duration::from_millis(10 << attempt));
+    }
+
+    /// Loors itself uses the store one operation at a time.
+    static STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn store() -> std::sync::MutexGuard<'static, ()> {
+        STORE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub(crate) fn read(target: &str) -> Result<Option<Vec<u8>>, String> {
+        let _store = store();
+        let mut result = read_once(target);
+        for attempt in 1..ATTEMPTS {
+            if result.is_ok() {
+                break;
+            }
+            wait_before_retry(attempt);
+            result = read_once(target);
+        }
+        result
+    }
+
+    /// Writes and reads back until the store really holds the bytes.
+    pub(crate) fn write_and_confirm(target: &str, bytes: &[u8]) -> Result<(), String> {
+        let _store = store();
+        let mut failure = String::new();
+        for attempt in 0..ATTEMPTS {
+            if attempt > 0 {
+                wait_before_retry(attempt);
+            }
+            match write_once(target, bytes).and_then(|()| read_once(target)) {
+                Ok(Some(stored)) if stored == bytes => return Ok(()),
+                Ok(_) => failure = "Windows Credential Manager lost what was stored".into(),
+                Err(error) => failure = error,
+            }
+        }
+        Err(failure)
+    }
+
+    fn read_once(target: &str) -> Result<Option<Vec<u8>>, String> {
         let target = wide(target)?;
         let mut raw: *mut CREDENTIALW = std::ptr::null_mut();
         // SAFETY: `target` is a NUL-terminated UTF-16 string that outlives the call and `raw`
@@ -93,6 +140,11 @@ pub(crate) mod windows {
     }
 
     pub(crate) fn write(target: &str, bytes: &[u8]) -> Result<(), String> {
+        let _store = store();
+        write_once(target, bytes)
+    }
+
+    fn write_once(target: &str, bytes: &[u8]) -> Result<(), String> {
         if bytes.is_empty() || bytes.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
             return Err("Credential exceeds Windows Credential Manager limits".into());
         }
@@ -183,6 +235,7 @@ pub(crate) mod windows {
     }
 
     pub(crate) fn remove(target: &str) -> Result<(), String> {
+        let _store = store();
         let target = wide(target)?;
         // SAFETY: `target` is a NUL-terminated UTF-16 string that outlives the call.
         if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0

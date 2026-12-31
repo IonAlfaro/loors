@@ -17,6 +17,7 @@ pub(super) async fn async_main(args: Vec<String>) -> i32 {
 
     match args[0].as_str() {
         "agent" => cmd_agent(&args).await,
+        "acp" => super::acp::command(&args[1..]).await,
         "run" => cmd_run(&args).await,
         "up" => match parse_service_args(&args[1..], false) {
             Ok(opts) => run_workflow_services(opts).await,

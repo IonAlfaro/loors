@@ -75,14 +75,3 @@ export function saveStoredProjects(list: string[], storageKey = "loors_agent_pro
     // ignore
   }
 }
-
-
-
-/** Mirrors the backend: these are asked every time, so "always allow" would do nothing. */
-export const ALWAYS_ASK_TOOLS = new Set([
-  "run_isolated_cmd", "docker_exec", "sql_query", "debug_crash", "differential_test",
-  "schedule_task", "cancel_scheduled_task", "kill_bg_task", "delete_file", "browser_action",
-]);
-export function canAlwaysAllow(toolName: string): boolean {
-  return !toolName.startsWith("mcp__") && !ALWAYS_ASK_TOOLS.has(toolName);
-}

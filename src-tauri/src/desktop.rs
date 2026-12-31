@@ -6,10 +6,11 @@ use self::settings_cmds::*;
 use self::trigger_cmds::*;
 use crate::agent_chat::{
     clear_workspace_memory_file as do_clear_workspace_memory_file, delete_session_in,
-    list_sessions_checked, load_session_in, recover_session_in,
-    run_agent_turn_with_retry as do_run_agent_turn, save_session_in, sessions_dir,
-    undo_tool_call_in_dir, AgentChatState, AgentSession, AgentSessionSummary, PermissionDecision,
-    QuestionDecision,
+    fork_session_in, list_commands, list_sessions_checked, load_session_in, recover_session_in,
+    restore_rewound_in, rewind_session_in, run_agent_turn_with_retry as do_run_agent_turn,
+    save_session_in, sessions_dir, undo_tool_call_in_dir, workflow_of_session, AgentChatState,
+    AgentSession, AgentSessionSummary, CommandSummary, PermissionDecision, QuestionDecision,
+    RewindResult, SessionWorkflow,
 };
 use crate::engine::{self, EngineManager, WorkflowGraph};
 use crate::hardware::{detect_hardware_profile, HardwareProfile, RuntimeBackendKind};

@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Bash cannot run scripts with the line endings of Windows
+*.sh text eol=lf

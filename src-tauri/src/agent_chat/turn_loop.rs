@@ -6,21 +6,29 @@ where
 {
     pub(super) _spanish: bool,
     pub(super) adaptive_tools: bool,
+    pub(super) attempts: Attempts,
+    pub(super) binary_path: String,
     pub(super) bounded_context: bool,
     pub(super) cancel: Arc<AtomicBool>,
+    pub(super) check: WorkCheckState,
     pub(super) command_verification: TurnCommandVerification,
     pub(super) context_size: u32,
+    pub(super) crew: Crew<'a>,
     pub(super) degenerate_retries: u32,
     pub(super) desktop_broker: bool,
     pub(super) dir: PathBuf,
     pub(super) effective_compact_budget: u32,
-    pub(super) emit: F,
+    pub(super) emit: Arc<F>,
     pub(super) execution: ExecutionState,
     pub(super) failed_commands: HashSet<(Option<String>, String)>,
     pub(super) streamed_downloads: HashMap<String, u32>,
     pub(super) final_summary: String,
+    /// The files that the project's formatter has left as they are now.
+    pub(super) formatted: HashMap<PathBuf, String>,
     pub(super) has_mmproj: bool,
     pub(super) has_workspace: bool,
+    /// Read when the first tool is about to run.
+    pub(super) hooks: Option<Hooks>,
     pub(super) is_cloud: bool,
     pub(super) isolated_command_selected: bool,
     pub(super) isolated_review_pending: bool,
@@ -50,6 +58,8 @@ where
     pub(super) transient_retries: u32,
     pub(super) retried_tool_summary: bool,
     pub(super) stagnant: bool,
+    /// The files taken from a worker by the call under way, each as an edit of its own.
+    pub(super) taken_edits: Vec<AgentToolCallRecord>,
     pub(super) state: &'a AgentTurnState,
     pub(super) strict_isolation: bool,
     pub(super) tool_catalog: tool_catalog::ToolCatalog,
@@ -62,9 +72,20 @@ where
     pub(super) work_mode: AgentWorkMode,
     /// The model was told that this is its last round.
     pub(super) wrapping_up: bool,
-    /// A stricter threshold than the budget, once the tokenizer counted more than was estimated.
-    /// It stays for the turn: a new one at each step would move the beginning of the prompt.
-    pub(super) tightened_budget: Option<u32>,
+    /// The request being worked on, as it is without a digest before it, and its place.
+    pub(super) request: ChatMessage,
+    pub(super) request_at: usize,
+    /// What took the place of the beginning of the conversation.
+    pub(super) digest: Option<String>,
+    /// The state of the turn that the model was last told.
+    pub(super) turn_state_said: String,
+    /// Tokens of the last request: estimated here, and as they are taken to be.
+    pub(super) last_request: (usize, usize),
+    /// Tokens of the last answered request: estimated here, and counted by its provider.
+    pub(super) counted_request: Option<(usize, usize)>,
+    /// The model already said once that the conversation did not fit.
+    pub(super) overflowed: bool,
+    pub(super) beginning: conversation::Beginning,
 }
 
 /// Outcome of a loop phase that may end or skip the current iteration.

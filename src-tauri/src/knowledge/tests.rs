@@ -34,6 +34,26 @@ fn isolated_index_ignores_external_links_and_untrusted_cache() {
 }
 
 #[test]
+fn the_index_is_not_a_change_for_git() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let git = |args: &[&str]| {
+        let run = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output();
+        String::from_utf8(run.unwrap().stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    fs::create_dir_all(root.join(".loors/skills")).unwrap();
+    fs::write(root.join(".loors/skills/mine.md"), "a skill").unwrap();
+    build_or_update_index(root.to_str().unwrap(), ".").unwrap();
+    assert!(root.join(".loors/rag-index.json").is_file());
+    let seen = git(&["status", "--porcelain", "-uall"]);
+    assert_eq!(seen.trim(), "?? .loors/skills/mine.md");
+}
+
+#[test]
 fn tokenizes_camel_and_snake_case() {
     let toks = tokenize("parseWasmFunction bounds_check");
     assert!(toks.contains(&"parsewasmfunction".to_string()));

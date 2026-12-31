@@ -94,6 +94,7 @@ pub(super) fn isolated_grep(
     root: &Path,
     requested: &Path,
     pattern: &str,
+    wanted: Option<&search::NameFilter>,
 ) -> Result<String, String> {
     const MAX_FILES: usize = 256;
     const MAX_ATTEMPTED_BYTES: u64 = 32 * 1024 * 1024;
@@ -125,6 +126,10 @@ pub(super) fn isolated_grep(
             names
                 .into_iter()
                 .map(|name| requested.join(name))
+                .filter(|path| {
+                    let path = path.to_string_lossy().replace('\\', "/");
+                    wanted.is_none_or(|filter| filter.matches(path.trim_start_matches("./")))
+                })
                 .collect::<Vec<_>>(),
             partial,
         ),
@@ -199,16 +204,16 @@ pub(super) fn isolated_grep_matches_nested_text_but_not_linked_external_content(
     fs::write(root.join("nested/local.txt"), "needle visible").unwrap();
     fs::write(outside.path().join("secret.txt"), "needle external").unwrap();
     symlink(outside.path().join("secret.txt"), root.join("escape.txt")).unwrap();
-    let output = isolated_grep(&root, Path::new("."), "NEEDLE").unwrap();
+    let output = isolated_grep(&root, Path::new("."), "NEEDLE", None).unwrap();
     assert!(output.contains("needle visible"));
     assert!(!output.contains("needle external"));
     assert!(
-        isolated_grep(&root, Path::new("nested/local.txt"), "visible")
+        isolated_grep(&root, Path::new("nested/local.txt"), "visible", None)
             .unwrap()
             .contains("needle visible")
     );
-    assert!(isolated_grep(&root, Path::new(".."), "needle").is_err());
-    assert!(isolated_grep(&root, Path::new("."), "[").is_err());
+    assert!(isolated_grep(&root, Path::new(".."), "needle", None).is_err());
+    assert!(isolated_grep(&root, Path::new("."), "[", None).is_err());
 }
 
 // Mutations of existing files run inside the Linux sandbox, not the host.
@@ -243,7 +248,7 @@ pub(crate) async fn isolated_mutate_text(
     {
         return Err("Invalid isolated mutation path".into());
     }
-    if operation == "edit" && old.is_empty() {
+    if matches!(operation, "edit" | "edit_all") && old.is_empty() {
         return Err("old_text must not be empty".into());
     }
     let payload =
@@ -314,7 +319,7 @@ try:
         print('{"previous":null,"expected":null}')
     else:
         original, content = snapshot()
-    if data["operation"] in ("edit", "undo_edit"):
+    if data["operation"] in ("edit", "edit_all", "undo_edit"):
         text = content.decode("utf-8")
         old, new = data["old"], data["new"]
         if data["operation"] == "undo_edit":
@@ -322,9 +327,11 @@ try:
                 raise ValueError("file changed after editing")
             updated = new.encode("utf-8")
         else:
-            if not old or text.count(old) != 1:
+            every = data["operation"] == "edit_all"
+            first = text.find(old) if old else -1
+            if first < 0 or (not every and text.find(old, first + 1) >= 0):
                 raise ValueError("old_text must match exactly once")
-            updated = text.replace(old, new, 1).encode("utf-8")
+            updated = text.replace(old, new).encode("utf-8")
         if len(updated) > MAX:
             raise ValueError("replacement exceeds limit")
         temp = ".loors-edit-" + secrets.token_hex(16)
@@ -342,7 +349,7 @@ try:
             raise ValueError("temporary file changed")
         os.replace(temp, name, src_dir_fd=parent, dst_dir_fd=parent)
         temp = None
-        if data["operation"] == "edit":
+        if data["operation"] != "undo_edit":
             emit_snapshot(content, digest(updated))
         else:
             print('{"previous":null,"expected":null}')
@@ -586,14 +593,6 @@ pub(in super::super) async fn read_file_result(
         .get("path")
         .and_then(Value::as_str)
         .ok_or("Missing required parameter 'path'.")?;
-    let start = args
-        .get("start_line")
-        .and_then(Value::as_u64)
-        .map(|line| line.max(1) as usize);
-    let end = args
-        .get("end_line")
-        .and_then(Value::as_u64)
-        .map(|line| line as usize);
     let start_page = args
         .get("start_page")
         .and_then(Value::as_u64)
@@ -638,6 +637,13 @@ pub(in super::super) async fn read_file_result(
             .map_err(|error| format!("Could not read '{rel}': {error}"))?
     };
     let content = docs::slice_document_pages(&content, start_page, end_page);
+    Ok(numbered_lines(&content, args))
+}
+
+/// The lines asked for with `start_line` and `end_line`, numbered; the first 200 by default.
+pub(in super::super) fn numbered_lines(content: &str, args: &Value) -> String {
+    let line = |name: &str| args.get(name).and_then(Value::as_u64).map(|n| n as usize);
+    let (start, end) = (line("start_line"), line("end_line"));
     let lines: Vec<_> = content.lines().collect();
     let total = lines.len();
     let start = start.unwrap_or(1).saturating_sub(1).min(total);
@@ -663,5 +669,5 @@ pub(in super::super) async fn read_file_result(
         output.truncate(output.floor_char_boundary(18_000));
         output.push_str("\n... [truncated at 18KB; use start_line/end_line]");
     }
-    Ok(output)
+    output
 }

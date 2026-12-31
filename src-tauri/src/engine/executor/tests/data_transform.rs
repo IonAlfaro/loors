@@ -219,6 +219,7 @@ pub(super) fn tool_schemas_can_trigger_compaction_in_a_short_history() {
             tool_calls: None,
             tool_call_id: None,
             image_paths: Vec::new(),
+            reasoning: None,
         })
         .collect();
     assert!(!compact_agent_messages(&mut messages, 0, 500));
@@ -241,6 +242,7 @@ pub(super) fn local_compaction_keeps_terminal_diagnostics() {
         tool_calls: None,
         tool_call_id: Some("check-1".into()),
         image_paths: Vec::new(),
+        reasoning: None,
     }];
     let mut local = original.clone();
     let before = chat_prompt_tokens(&original, 0);

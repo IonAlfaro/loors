@@ -16,7 +16,7 @@ import { Reveal, useFollowScroll } from "../../lib/motion";
 import { tr } from "../../translations/translate.ts";
 
 export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
-  const { locale, session, error, setError, gpuBusyPrompt, setGpuBusyPrompt, copiedId, expandedThinking, expandedTools, turnOutcomes, savedShots, showJumpToLatest, setShowJumpToLatest, modelLoadProgress, runningTurns, isCurrentRunning, refreshWorkspaceDiff, permissionReq, feedRef, stickToBottomRef, activeSessionIdRef, sendTurn, handlePermission, retryUserMessage, assistantCopy, assistantUndo, assistantToggleThinking, assistantToggleTool, fileOpener } = ctx;
+  const { locale, session, error, setError, gpuBusyPrompt, setGpuBusyPrompt, copiedId, expandedThinking, expandedTools, turnOutcomes, savedShots, showJumpToLatest, setShowJumpToLatest, modelLoadProgress, runningTurns, isCurrentRunning, refreshWorkspaceDiff, permissionReq, feedRef, stickToBottomRef, activeSessionIdRef, sendTurn, handlePermission, retryUserMessage, fromUserMessage, assistantCopy, assistantUndo, assistantToggleThinking, assistantToggleTool, fileOpener } = ctx;
   const followFeed = useFollowScroll({
     feedRef, stickRef: stickToBottomRef, resetKey: session.id, active: isCurrentRunning,
     onStickChange: (stuck) => setShowJumpToLatest(!stuck),
@@ -37,7 +37,7 @@ export function WorkspaceFeed({ ctx }: { ctx: AgentWorkspaceCtx }) {
               )}
 
               <FileOpenerContext.Provider value={fileOpener}>
-                <AgentHistory key={`history:${session.id}`} sessionId={session.id} messages={session.messages} running={isCurrentRunning} locale={locale} modelPath={session.modelPath} expandedThinking={expandedThinking} copiedId={copiedId} modelLoadProgress={modelLoadProgress} awaitingCallId={permissionReq?.callId} expandedTools={expandedTools} savedShots={savedShots} onRetry={retryUserMessage} onCopy={assistantCopy} onToggleThinking={assistantToggleThinking} onToggleTool={assistantToggleTool} onUndo={assistantUndo} />
+                <AgentHistory key={`history:${session.id}`} sessionId={session.id} messages={session.messages} running={isCurrentRunning} locale={locale} modelPath={session.modelPath} expandedThinking={expandedThinking} copiedId={copiedId} modelLoadProgress={modelLoadProgress} awaitingCallId={permissionReq?.callId} expandedTools={expandedTools} savedShots={savedShots} onRetry={retryUserMessage} onFrom={fromUserMessage} onCopy={assistantCopy} onToggleThinking={assistantToggleThinking} onToggleTool={assistantToggleTool} onUndo={assistantUndo} />
               </FileOpenerContext.Provider>
 
               <IsolatedChangeReview key={`review:${session.id}`} sessionId={session.id} running={isCurrentRunning}

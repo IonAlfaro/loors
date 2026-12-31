@@ -592,3 +592,14 @@ pub(super) fn recovery_names_are_exact_and_cannot_escape_directory() {
         assert!(!recovery_filename(name), "{name}");
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn the_folder_that_the_installer_made_is_used() {
+    let (base, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::create_dir(base.path().join("Loors")).unwrap();
+    let project = project.path().canonicalize().unwrap();
+    let (folder, _open) = prepare_recovery_directory(base.path(), &project).unwrap();
+    assert!(folder.ends_with("Loors\\appcontainer-recovery"));
+    assert!(prepare_recovery_directory(base.path(), &folder).is_err());
+}

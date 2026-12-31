@@ -282,45 +282,6 @@ pub async fn execute_tool(workspace: &str, name: &str, args: &Value) -> String {
         .into_message()
 }
 
-/// Deep enough for the source folders of a Java or Kotlin app inside a larger project.
-const MAX_WALK_DEPTH: usize = 24;
-
-pub(super) fn walk_files(
-    root: &Path,
-    dir: &Path,
-    out: &mut Vec<String>,
-    depth: usize,
-    limit: usize,
-) {
-    if depth > MAX_WALK_DEPTH || out.len() >= limit {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if out.len() >= limit {
-            break;
-        }
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() {
-            if IGNORED_DIRS.iter().any(|d| *d == name) {
-                continue;
-            }
-            walk_files(root, &path, out, depth + 1, limit);
-        } else if let Ok(rel) = path.strip_prefix(root) {
-            out.push(rel.to_string_lossy().replace('\\', "/"));
-        }
-    }
-}
-
 /// Most files the Files panel lists for one project.
 pub const PROJECT_SCAN_MAX_FILES: usize = 5000;
 /// Most directory entries one scan reads before it stops (a guard for huge trees).
@@ -329,7 +290,7 @@ const PROJECT_SCAN_MAX_ENTRIES: usize = 60_000;
 /// Hidden folders the Files panel leaves out: version control, Loors's own folders and the
 /// caches tools rebuild by themselves. Every other hidden folder is listed, so files left
 /// behind in a project (by a run, a script, a person) are never invisible.
-const SCAN_SKIPPED_HIDDEN_DIRS: &[&str] = &[
+pub(super) const SCAN_SKIPPED_HIDDEN_DIRS: &[&str] = &[
     ".hg",
     ".svn",
     ".loors",
@@ -404,9 +365,7 @@ pub(super) fn missing_path(root: &Path, rel: &str) -> String {
     let wanted = rel.replace('\\', "/").to_lowercase();
     let wanted = wanted.trim_matches('/').trim_start_matches("./");
     let name = wanted.rsplit('/').next().unwrap_or_default();
-    let mut files = Vec::new();
-    walk_files(root, root, &mut files, 0, PROJECT_SCAN_MAX_FILES);
-    let partial = files.len() >= PROJECT_SCAN_MAX_FILES;
+    let search::Walked { files, partial } = search::walk_project(root, search::Scope::WithIgnored);
     let mut found = std::collections::BTreeSet::new();
     for file in &files {
         // The file itself and each of the folders it is in.
@@ -444,73 +403,126 @@ fn finish_scan(mut out: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Why an edit was not applied. Nothing is written in either case.
+#[derive(Debug, PartialEq)]
+pub(crate) enum EditMismatch {
+    NotFound,
+    /// The text is in more than one place: the 1-based line where each one starts.
+    Ambiguous(Vec<usize>),
+}
+
+/// An edit worked out in memory, ready to be saved.
+#[derive(Debug, PartialEq)]
+pub(crate) struct AppliedEdit {
+    pub text: String,
+    /// 0-based line of the first replacement.
+    pub first_line: usize,
+    pub replacements: usize,
+}
+
+/// 1-based lines where `needle` starts. Overlapping matches count too: in `}\n}\n}` the block
+/// `}\n}` is in two places, and which one was meant cannot be known.
+fn match_lines(haystack: &str, needle: &str) -> Vec<usize> {
+    let step = needle.chars().next().map_or(1, char::len_utf8);
+    let mut lines = Vec::new();
+    let (mut from, mut line, mut counted) = (0, 1, 0);
+    while let Some(found) = haystack[from..].find(needle) {
+        let pos = from + found;
+        line += haystack[counted..pos].matches('\n').count();
+        counted = pos;
+        lines.push(line);
+        from = pos + step;
+    }
+    lines
+}
+
+fn replace_matches(
+    content: &str,
+    old_text: &str,
+    new_text: &str,
+    replace_all: bool,
+) -> Option<Result<AppliedEdit, EditMismatch>> {
+    let lines = match_lines(content, old_text);
+    let first_line = lines.first()? - 1;
+    if lines.len() > 1 && !replace_all {
+        return Some(Err(EditMismatch::Ambiguous(lines)));
+    }
+    Some(Ok(AppliedEdit {
+        text: content.replace(old_text, new_text),
+        first_line,
+        replacements: content.matches(old_text).count(),
+    }))
+}
+
+/// Replaces `old_text` where it is the only match, or every match with `replace_all`. When the
+/// exact text is not there it ignores line endings, then the indentation of each line.
 pub(crate) fn apply_fuzzy_edit(
     content: &str,
     old_text: &str,
     new_text: &str,
-) -> Option<(String, usize)> {
-    if let Some(pos) = content.find(old_text) {
-        let line_idx = content[..pos].matches('\n').count();
-        return Some((content.replacen(old_text, new_text, 1), line_idx));
+    replace_all: bool,
+) -> Result<AppliedEdit, EditMismatch> {
+    if old_text.is_empty() {
+        return Err(EditMismatch::NotFound);
+    }
+    if let Some(result) = replace_matches(content, old_text, new_text, replace_all) {
+        return result;
     }
 
     let uses_crlf = content.contains("\r\n");
+    let restore_endings = |text: String| {
+        if uses_crlf {
+            text.replace('\n', "\r\n")
+        } else {
+            text
+        }
+    };
     let norm_content = content.replace("\r\n", "\n");
     let norm_old = old_text.replace("\r\n", "\n");
     let norm_new = new_text.replace("\r\n", "\n");
 
-    if let Some(pos) = norm_content.find(&norm_old) {
-        let line_idx = norm_content[..pos].matches('\n').count();
-        let replaced = norm_content.replacen(&norm_old, &norm_new, 1);
-        let final_txt = if uses_crlf {
-            replaced.replace('\n', "\r\n")
-        } else {
-            replaced
-        };
-        return Some((final_txt, line_idx));
+    if let Some(result) = replace_matches(&norm_content, &norm_old, &norm_new, replace_all) {
+        return result.map(|edit| AppliedEdit {
+            text: restore_endings(edit.text),
+            ..edit
+        });
     }
 
     // Fallback: unique line-trimmed block match
     let file_lines: Vec<&str> = norm_content.lines().collect();
     let old_lines: Vec<&str> = norm_old.lines().collect();
     if old_lines.is_empty() || old_lines.len() > file_lines.len() {
-        return None;
+        return Err(EditMismatch::NotFound);
     }
-
-    let mut matched_starts = Vec::new();
-    for i in 0..=file_lines.len() - old_lines.len() {
-        let all_eq = old_lines
-            .iter()
-            .enumerate()
-            .all(|(j, ol)| file_lines[i + j].trim() == ol.trim());
-        if all_eq {
-            matched_starts.push(i);
-        }
-    }
-
-    if matched_starts.len() != 1 {
-        return None;
-    }
-
-    let start_idx = matched_starts[0];
-    let mut result_lines: Vec<String> = file_lines[..start_idx]
-        .iter()
-        .map(|s| s.to_string())
+    let matched_starts: Vec<usize> = (0..=file_lines.len() - old_lines.len())
+        .filter(|&start| {
+            old_lines
+                .iter()
+                .zip(&file_lines[start..])
+                .all(|(old, line)| line.trim() == old.trim())
+        })
         .collect();
-    for nl in norm_new.lines() {
-        result_lines.push(nl.to_string());
-    }
-    for after in &file_lines[start_idx + old_lines.len()..] {
-        result_lines.push((*after).to_string());
-    }
+    // Indentation differs here, so even `replace_all` changes nothing until the text is exact.
+    let start_idx = match matched_starts[..] {
+        [] => return Err(EditMismatch::NotFound),
+        [only] => only,
+        _ => {
+            return Err(EditMismatch::Ambiguous(
+                matched_starts.iter().map(|start| start + 1).collect(),
+            ))
+        }
+    };
+
+    let mut result_lines: Vec<&str> = file_lines[..start_idx].to_vec();
+    result_lines.extend(norm_new.lines());
+    result_lines.extend(&file_lines[start_idx + old_lines.len()..]);
     let mut joined = result_lines.join("\n");
     if norm_content.ends_with('\n') {
         joined.push('\n');
     }
-    let final_txt = if uses_crlf {
-        joined.replace('\n', "\r\n")
-    } else {
-        joined
-    };
-    Some((final_txt, start_idx))
+    Ok(AppliedEdit {
+        text: restore_endings(joined),
+        first_line: start_idx,
+        replacements: 1,
+    })
 }

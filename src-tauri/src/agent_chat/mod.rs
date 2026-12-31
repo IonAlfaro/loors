@@ -1,4 +1,6 @@
+mod compaction;
 pub(crate) mod context;
+mod conversation;
 mod loop_inference;
 mod loop_steps;
 mod no_tools;
@@ -11,33 +13,62 @@ mod tool_catalog;
 mod tool_handlers;
 mod turn_loop;
 mod turn_setup;
+#[cfg(test)]
+mod turn_tests;
+mod work_check;
 use self::tool_handlers::*;
 use self::turn_loop::*;
 use self::turn_setup::*;
 
+mod as_workflow;
+mod attempts;
 mod checkpoints;
+pub(crate) mod command_rules;
 mod command_tracking;
+mod custom;
+mod formatting;
+mod helper_model;
 mod history;
+mod hooks;
 #[cfg(any(target_os = "linux", windows))]
 mod isolated;
 mod permissions;
 mod plan;
+mod rewind;
 mod session_storage;
+mod side_command;
 mod subagent;
 mod tool_safety;
 mod types;
+mod workers;
 mod workspace_memory;
+pub use self::as_workflow::workflow_of_session;
+#[cfg(feature = "desktop")]
+pub use self::as_workflow::SessionWorkflow;
+use self::attempts::Attempts;
 pub use self::checkpoints::*;
 use self::command_tracking::*;
+use self::compaction::turn_compact_budget;
+pub use self::compaction::HistoryDigest;
+pub use self::custom::{list_commands, CommandSummary};
+use self::formatting::take_in_change;
+use self::helper_model::*;
 use self::history::*;
+use self::hooks::Hooks;
 #[cfg(any(target_os = "linux", windows))]
 use self::isolated::*;
 pub use self::permissions::*;
 use self::plan::*;
+pub use self::rewind::*;
 pub use self::session_storage::*;
+use self::side_command::SideCommand;
 use self::subagent::*;
 use self::tool_safety::*;
 pub use self::types::*;
+pub use self::work_check::WorkCheck;
+use self::work_check::WorkCheckState;
+use self::workers::{crew, dir_of, Crew};
+pub use self::workers::{WorkerView, WorksFor};
 pub use self::workspace_memory::*;
 
 use crate::engine::executor::parse_inline_tool_calls;
@@ -182,8 +213,8 @@ where
     let original_request_id = original_request_id(&session, resume_requested);
     let (context_size, has_mmproj, profile, runtime) = resolve_turn_runtime(
         llama,
-        binary_path,
-        &session,
+        binary_path.clone(),
+        &session.model_path,
         override_ctx,
         local_api,
         is_cloud,
@@ -222,7 +253,7 @@ where
     let mut rag_index: Option<KnowledgeIndex> = None;
     let mut system_prompt = base_system_prompt(&session, has_workspace, is_cloud);
 
-    append_system_prompt_context(
+    let repository_map = append_system_prompt_context(
         &mut system_prompt,
         &session,
         &turn,
@@ -236,27 +267,6 @@ where
         &mut rag_index,
     )
     .await?;
-    let mut base_system_prompt = system_prompt.clone();
-    // Build LLM messages: frozen system prompt + compact historical turns + current user turn
-    let mut llm_messages = vec![ChatMessage {
-        role: "system".to_string(),
-        content: Some(system_prompt),
-        tool_calls: None,
-        tool_call_id: None,
-        image_paths: Vec::new(),
-    }];
-
-    append_history_messages(
-        &session,
-        &mut llm_messages,
-        &mut base_system_prompt,
-        bounded_context,
-        context_size,
-        &isolated_references,
-        has_mmproj,
-    )
-    .await;
-
     let ToolSetup {
         tool_defs,
         mcp_sessions,
@@ -275,49 +285,91 @@ where
     let effective_compact_budget =
         turn_compact_budget(&session, &profile, bounded_context, context_size);
     let adaptive_tools = bounded_context && work_mode == AgentWorkMode::Agent;
+    let mut base_system_prompt = system_prompt;
     append_policy_prompt(
         &mut base_system_prompt,
         strict_isolation,
         adaptive_tools,
         work_mode,
     );
+    if work_mode == AgentWorkMode::Agent
+        && has_workspace
+        && !strict_isolation
+        && work_check::check_applies(&session)
+    {
+        base_system_prompt.push_str(work_check::INSTRUCTIONS);
+    }
 
     let command_verification =
         command_verification_for(&session, resume_requested, &trimmed_prompt)?;
-    let initial_tools = initial_tool_names(&command_verification);
+    let mut initial_tools: Vec<&str> = initial_tool_names(&command_verification);
+    let History {
+        llm_messages,
+        request,
+        beginning,
+        mut conversation,
+    } = turn_history(
+        &session,
+        base_system_prompt,
+        &repository_map,
+        &tool_defs,
+        HistoryLimits {
+            bounded_context,
+            context_size,
+            strict_isolation,
+            has_mmproj,
+        },
+        &isolated_references,
+    )
+    .await;
+    let shown = conversation
+        .as_mut()
+        .map(|c| std::mem::take(&mut c.visible_tools))
+        .unwrap_or_default();
+    initial_tools.extend(shown.iter().map(String::as_str));
+    let digest = match &conversation {
+        Some(conversation) => conversation.digest.clone(),
+        None => session
+            .digest
+            .as_ref()
+            .filter(|_| covered_by_digest(&session) > 0)
+            .map(|digest| digest.text.clone()),
+    };
     let tool_catalog = tool_catalog::ToolCatalog::new(tool_defs, adaptive_tools, &initial_tools);
     let execution = ExecutionState::new(max_steps);
     let final_summary =
         format!("Iteration budget exhausted ({max_steps}); work may be incomplete. Send a follow-up to continue, or raise the limit in the conversation settings under \"Agent limits\".");
 
-    // Freeze the system prompt once before the loop so local KV-cache and
-    // provider prompt-cache prefixes remain invariant across steps.
-    if let Some(system) = llm_messages.first_mut().filter(|m| m.role == "system") {
-        system.content = Some(base_system_prompt);
-    }
-
+    let request_at = llm_messages.len() - 1;
+    let at_once = state.subagent_parallelism.load(Ordering::Acquire);
+    let (crew, workers) = crew(override_ctx, at_once);
     let mut lp = TurnLoop {
         prefetched: HashMap::new(),
         transient_retries: 0,
         _spanish,
         adaptive_tools,
+        attempts: Attempts::of(&session, work_mode),
         bounded_context,
         cancel,
+        check: WorkCheckState::default(),
         command_verification,
         context_size,
+        crew,
         // A response that ran out of tokens without output (reasoning loop) is retried with
         // less reasoning and a firmer repeat penalty.
         degenerate_retries: 0,
         desktop_broker,
         dir,
         effective_compact_budget,
-        emit,
+        emit: Arc::new(emit),
         execution,
         failed_commands: HashSet::new(),
         streamed_downloads: HashMap::new(),
         final_summary,
+        formatted: HashMap::new(),
         has_mmproj,
         has_workspace,
+        hooks: None,
         is_cloud,
         // Once the isolated execution boundary is selected, the turn never falls back to host
         // tools. Only the Windows isolated-execution path sets these two.
@@ -344,6 +396,7 @@ where
         replans: 0,
         retried_tool_summary: false,
         stagnant: false,
+        taken_edits: Vec::new(),
         state,
         strict_isolation,
         tool_catalog,
@@ -351,12 +404,25 @@ where
         used_chars: 0,
         work_mode,
         wrapping_up: false,
-        tightened_budget: None,
+        request,
+        request_at,
+        digest,
+        turn_state_said: conversation
+            .map(|conversation| conversation.turn_state_said)
+            .unwrap_or_default(),
+        last_request: (0, 0),
+        counted_request: None,
+        overflowed: false,
+        beginning,
+        binary_path,
     };
-    for step in 1..=lp.max_steps {
-        if let StepFlow::Break = lp.run_round(step, &assistant_msg_id, &mut session).await? {
-            break;
-        }
+    lp.remember_start(&session);
+    let work = lp.run_rounds(&assistant_msg_id, &mut session);
+    tokio::select! {
+        biased;
+        ended = work => ended?,
+        // It never ends by itself: it is what the workers run in.
+        () = workers => {}
     }
     // Whatever arrives from now on is a turn of its own; the UI keeps undelivered messages
     // in its queue.
@@ -383,25 +449,6 @@ async fn subagent_parallelism(
         _ => 1,
     };
     n.clamp(1, 4) as usize
-}
-
-/// Token count at which the history of this turn is compacted.
-fn turn_compact_budget(
-    session: &AgentSession,
-    profile: &crate::inference::ModelTuningProfile,
-    bounded_context: bool,
-    context_size: u32,
-) -> u32 {
-    let target = if session.compact_at_tokens > 0 {
-        session.compact_at_tokens
-    } else {
-        profile.compact_at_tokens
-    };
-    if bounded_context || context_size > 0 {
-        local_compaction_threshold(context_size, target, Some(profile.max_tokens))
-    } else {
-        compaction_threshold(context_size, target)
-    }
 }
 
 /// Tools offered from the first step even when the catalog is adaptive.
@@ -472,7 +519,7 @@ fn begin_turn_session<'a>(
     check_history_is_current(session, retry_message_id)?;
     let is_cloud = crate::inference::cloud::is_cloud_model(&session.model_path);
     let local_api = crate::inference::cloud::is_local_api_model(&session.model_path);
-    let dir = sessions_dir();
+    let dir = dir_of(session);
     let (work_mode, prompt_body) = AgentWorkMode::from_prompt(user_prompt.trim());
     let trimmed_prompt = prompt_body.to_string();
     if let Some(ref id) = retry_message_id {
@@ -496,9 +543,11 @@ fn begin_turn_session<'a>(
     } else {
         session.execution_checkpoint = None;
     }
+    session.rewound = None;
 
     if retry_message_id.is_none() && (!trimmed_prompt.is_empty() || !attachments.is_empty()) {
-        append_user_message(session, &trimmed_prompt, attachments);
+        let expanded = custom::expand_command(&session.workspace, &trimmed_prompt);
+        append_user_message(session, &trimmed_prompt, expanded, attachments);
     }
 
     session.updated_at = now_epoch_secs();
@@ -558,7 +607,8 @@ async fn prepare_tools(input: ToolSetupInput<'_>) -> ToolSetup {
     // connect first and filter its advertised tools afterwards.
     let use_mcp = !strict_isolation
         && work_mode == AgentWorkMode::Agent
-        && session.permission_mode != PermissionMode::ReadOnly;
+        && session.permission_mode != PermissionMode::ReadOnly
+        && session.works_for.is_none();
     if use_mcp {
         connect_mcp_servers(
             session,
@@ -572,6 +622,7 @@ async fn prepare_tools(input: ToolSetupInput<'_>) -> ToolSetup {
     tool_defs.retain(|tool| {
         tool["function"]["name"].as_str().is_some_and(|name| {
             work_mode.allows_tool(name)
+                && workers::allowed_for(session, name)
                 && (!strict_isolation || isolated_agent_tool_allowed(name, desktop_broker))
         })
     });

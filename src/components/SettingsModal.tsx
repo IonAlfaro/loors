@@ -232,30 +232,34 @@ export function SettingsModal({
     { id: "system", label: tr(locale, "System"), icon: <Monitor size={14} /> },
   ];
 
+  const onWindows = shell?.platform === "windows";
   const shellModes: { id: ShellIsolation; label: string; icon: React.ReactNode; description: string }[] = [
     {
       id: "sandbox",
-      label: tr(locale, "Sandbox (recommended)"),
+      label: onWindows ? tr(locale, "Sandbox") : tr(locale, "Sandbox (recommended)"),
       icon: <ShieldCheck size={14} />,
-      description: tr(locale, "Commands can read the system, use your toolchains (cargo, npm, Homebrew…) and the network, but only write to the project, temporary files and package caches."),
+      description: onWindows
+        ? tr(locale, "Commands can read your files and use the network, but Windows only lets them change the project, temporary files and package caches of their own. The first command of a project marks its files, which are unmarked when you turn this off. The programs of Git Bash do not run in it.")
+        : tr(locale, "Commands can read the system, use your toolchains (cargo, npm, Homebrew…) and the network, but only write to the project, temporary files and package caches."),
     },
     {
       id: "host",
       label: tr(locale, "No sandbox"),
       icon: <ShieldOff size={14} />,
-      description: tr(locale, "Commands run directly on your system, as on Windows. Maximum compatibility; relies on per-command approvals."),
+      description: tr(locale, "Commands run directly on your system. Maximum compatibility; relies on per-command approvals."),
     },
-    {
+  ];
+  // On Windows the strict one is not chosen here: Loors has to be started for it.
+  if (!onWindows) {
+    shellModes.push({
       id: "strict",
       label: tr(locale, "Strict"),
       icon: <Shield size={14} />,
       description: tr(locale, "System tools only, no network and no access to your home folder. Many development tools will not work."),
-    },
-  ];
-  const showShellSetting = shell !== null && shell.platform !== "windows";
-  // Windows has no selectable shell sandbox: explain what protects commands instead.
-  const showWindowsShellInfo = shell !== null && shell.platform === "windows";
-  const windowsStrict = !!shell?.isolatedToolsRequired;
+    });
+  }
+  const windowsStrict = onWindows && !!shell?.isolatedToolsRequired;
+  const showShellSetting = shell !== null && !windowsStrict;
 
   const languages: { code: AppLocale; label: string }[] = [
     { code: "en", label: "English" },
@@ -485,33 +489,20 @@ export function SettingsModal({
                   </div>
                 )}
 
-                {showWindowsShellInfo && (
+                {windowsStrict && (
                   <div className="settings-group settings-preference-row">
                     <div className="settings-group-title">
                       {tr(locale, "Agent command execution")}
                     </div>
-                    <div className={`settings-shell-info ${windowsStrict ? "is-strict" : ""}`}>
+                    <div className="settings-shell-info is-strict">
                       <span className="settings-shell-info-icon" aria-hidden="true">
-                        {windowsStrict ? <ShieldCheck size={16} /> : <ShieldOff size={16} />}
+                        <ShieldCheck size={16} />
                       </span>
                       <span className="settings-shell-info-body">
-                        <strong>
-                          {windowsStrict
-                            ? tr(locale, "Strict isolation (AppContainer) active")
-                            : tr(locale, "No sandbox on Windows")}
-                        </strong>
+                        <strong>{tr(locale, "Strict isolation (AppContainer) active")}</strong>
                         <small>
-                          {windowsStrict
-                            ? tr(locale, "The agent runs commands in an AppContainer on a copy of the project, and you review the changes before they are applied. Many tools (regular commands, MCP…) are disabled in this mode.")
-                            : tr(locale, "Agent commands run directly on your system. Per-command approvals are the protection: check what the agent asks to run before allowing it.")}
+                          {tr(locale, "The agent runs commands in an AppContainer on a copy of the project, and you review the changes before they are applied. Many tools (regular commands, MCP…) are disabled in this mode.")}
                         </small>
-                        {!windowsStrict && (
-                          <small>
-                            {tr(locale, "For strict isolation, start Loors with ")}
-                            <code>LOORS_REQUIRE_ISOLATED_TOOLS=1</code>
-                            {tr(locale, ". The agent will work on a copy of the project, but with far fewer tools.")}
-                          </small>
-                        )}
                       </span>
                     </div>
                   </div>

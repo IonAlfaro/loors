@@ -1,8 +1,6 @@
 /** Spanish of the English texts in the code (see `translate.ts`). */
 export const settings = {
   " · Pending or legacy record": " · Registro provisional o antiguo",
-  ". The agent will work on a copy of the project, but with far fewer tools.":
-    ". El agente trabajará sobre una copia del proyecto, pero con muchas menos herramientas.",
   "· {count} protected arguments": "· {count} argumentos protegidos",
   "{count} rows · {count2} events": "{count} filas · {count2} eventos",
   "{failed} failed": "{failed} con errores",
@@ -31,8 +29,6 @@ export const settings = {
   "Add server": "Añadir servidor",
   "Address": "Dirección",
   "Agent command execution": "Ejecución de comandos del agente",
-  "Agent commands run directly on your system. Per-command approvals are the protection: check what the agent asks to run before allowing it.":
-    "Los comandos del agente se ejecutan directamente en tu sistema. La protección son las aprobaciones de cada comando: revisa lo que el agente pide ejecutar antes de permitirlo.",
   "Agent is controlling the browser…": "El agente está controlando el navegador…",
   "Agent permissions and questions": "Permisos y preguntas del agente",
   "Agent turn finished": "Turno del agente terminado",
@@ -80,10 +76,12 @@ export const settings = {
   "Close Loors and replace your current AppImage with the downloaded one.":
     "Cierra Loors y sustituye tu AppImage actual por el que acabas de descargar.",
   "Close panel": "Cerrar panel",
+  "Commands can read your files and use the network, but Windows only lets them change the project, temporary files and package caches of their own. The first command of a project marks its files, which are unmarked when you turn this off. The programs of Git Bash do not run in it.":
+    "Los comandos pueden leer tus archivos y usar la red, pero Windows solo les deja cambiar el proyecto, los temporales y sus propias cachés de paquetes. El primer comando de un proyecto marca sus archivos, y al desactivarlo se les quita la marca. Los programas de Git Bash no funcionan dentro.",
+  "Commands run directly on your system. Maximum compatibility; relies on per-command approvals.":
+    "Los comandos se ejecutan directamente en tu sistema. Máxima compatibilidad; confía en las aprobaciones de cada comando.",
   "Commands can read the system, use your toolchains (cargo, npm, Homebrew…) and the network, but only write to the project, temporary files and package caches.":
     "Los comandos pueden leer el sistema, usar tus herramientas (cargo, npm, Homebrew…) y la red, pero solo escriben en el proyecto, en temporales y en las cachés de paquetes.",
-  "Commands run directly on your system, as on Windows. Maximum compatibility; relies on per-command approvals.":
-    "Los comandos se ejecutan directamente en tu sistema, como en Windows. Máxima compatibilidad; confía en las aprobaciones de cada comando.",
   "Complete the update using the downloaded package.": "Completa la actualización con el paquete descargado.",
   "Confirmation and restoration in progress…": "Confirmación y restauración en curso…",
   "Conflict: manual review required.": "Conflicto: requiere revisión manual.",
@@ -142,7 +140,6 @@ export const settings = {
   "File recovery": "Recuperación de archivos",
   "File recovery records": "Registros de recuperación de archivos",
   "Files and data (web APIs)": "Archivos y datos (APIs)",
-  "For strict isolation, start Loors with ": "Para un aislamiento estricto, inicia Loors con ",
   "Forward": "Adelante",
   "From##change": "De",
   "Full safe text review is unavailable. Only rejection is allowed.":
@@ -207,7 +204,6 @@ export const settings = {
     "No quedan propuestas pendientes. Algunas pueden haber caducado o no haberse aplicado. El agente debe comprobar los archivos antes de continuar.",
   "No recovery records found.": "No hay registros.",
   "No sandbox": "Sin sandbox",
-  "No sandbox on Windows": "Sin sandbox en Windows",
   "No servers configured": "Todavía no hay servidores",
   "No verified identity": "Sin identidad verificable",
   "Not attempted.": "No ejecutado.",
@@ -276,6 +272,7 @@ export const settings = {
   "right panel": "panel derecho",
   "role": "rol",
   "Run finished or failed": "Ejecución terminada o fallida",
+  "Sandbox": "Sandbox",
   "Sandbox (recommended)": "Sandbox (recomendado)",
   "Save current workflow": "Guardar flujo de trabajo actual",
   "Save secret": "Guardar",

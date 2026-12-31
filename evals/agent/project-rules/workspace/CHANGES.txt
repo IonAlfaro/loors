@@ -1,0 +1,2 @@
+- biggest: gives the biggest value
+- spread: gives the distance between the biggest and the smallest value

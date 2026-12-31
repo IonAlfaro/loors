@@ -3,11 +3,11 @@
    One source of truth for colour, type, radius and elevation. Components
    use only these tokens; [data-theme] switches the whole palette.
    ===================================================================== */
-/* Default style: Material 3, seeded with the brand: coral #de5336, charcoal #49403e and cream
-   #fef7ef. Coral (hue 35 in OKLCH) is the primary; the secondary is the same hue almost grey, so
-   only one thing on screen shouts; blue, its opposite on the wheel, is for information; greys are
-   warm, from the charcoal and the cream. Errors go to crimson (hue 5) to stay apart from the
-   coral, and always come with an icon or words. Surfaces are told apart
+/* Default style: Material 3, seeded with the brand: purple #9a58e0, charcoal #444148 and a white
+   with a touch of lavender, #faf7ff. Purple (hue 303 in OKLCH) is the primary; the secondary is
+   the same hue almost grey, so only one thing on screen shouts; blue is for information; greys
+   carry a little of the purple. Errors are crimson (hue 5), and always come with an icon or words.
+   Surfaces are told apart
    by tone instead of lines; shapes follow the M3 scale. The legacy names
    (--bg, --panel, --text…) map onto the roles so older rules keep working.
    The original terminal look lives in themes/terminal.css. */
@@ -16,27 +16,27 @@
   color-scheme: dark;
 
   /* M3 roles (dark scheme) */
-  --md-primary: #f9967d;
-  --md-on-primary: #3f140a;
-  --md-primary-container: #ac3a1d;
-  --md-on-primary-container: #fdf5ee;
-  --md-secondary-container: #4c3830;
-  --md-on-secondary-container: #f6e8de;
+  --md-primary: #c79dff;
+  --md-on-primary: #2c1743;
+  --md-primary-container: #7b43b7;
+  --md-on-primary-container: #f8f5fe;
+  --md-secondary-container: #40394b;
+  --md-on-secondary-container: #ede8f7;
   --md-tertiary-container: #134862;
   --md-on-tertiary-container: #d2ecfc;
   --md-error: #fa94ad;
   --md-error-container: #761839;
   --md-on-error-container: #fedee4;
-  --md-surface: #191513;
-  --md-surface-container-lowest: #13100f;
-  --md-surface-container-low: #221d1b;
-  --md-surface-container: #25201f;
-  --md-surface-container-high: #312b29;
-  --md-surface-container-highest: #3d3634;
-  --md-on-surface: #efe8e2;
-  --md-on-surface-variant: #cfc7c1;
-  --md-outline: #968d87;
-  --md-outline-variant: #4f4744;
+  --md-surface: #171519;
+  --md-surface-container-lowest: #111013;
+  --md-surface-container-low: #1f1d22;
+  --md-surface-container: #222025;
+  --md-surface-container-high: #2d2b31;
+  --md-surface-container-highest: #39373c;
+  --md-on-surface: #ebe8f0;
+  --md-on-surface-variant: #cac7cf;
+  --md-outline: #908d96;
+  --md-outline-variant: #4a484e;
   --md-inverse-surface: #e3e3e3;
   --md-inverse-on-surface: #303030;
 
@@ -49,17 +49,17 @@
   --surface-glass: var(--md-surface-container);
 
   /* Translucent bases: state layers and borders mix --overlay, shadows --shadow */
-  --overlay: #efe8e2;
+  --overlay: #ebe8f0;
   --shadow: #000000;
   --scrim: #000000;
 
   --text: var(--md-on-surface);
   --text-2: var(--md-on-surface-variant);
-  --muted: #afa8a2;
-  --subtle: #807973;
+  --muted: #aba8b0;
+  --subtle: #8b8890;
 
   --accent: var(--md-primary);
-  --accent-strong: #ffbba9;
+  --accent-strong: #d9c0ff;
   --accent-fg: var(--md-primary);
   --on-accent: var(--md-on-primary);
 
@@ -76,46 +76,47 @@
   --ember: #eec469;
   --ember-fg: #eec469;
 
-  /* Studio: one hue per family of steps, all with the same lightness and chroma */
+  /* Studio: one hue per family of steps, all with the same lightness and chroma. None is the
+     purple of the primary, which marks the selected and the running step. */
   --node-receive: #5cb9ec;
   --node-read: #39c4c4;
-  --node-decide: #a6a3f4;
+  --node-decide: #ea956f;
   --node-approve: #cfa851;
   --node-send: #d793d1;
-  --node-technical: #baab9e;
-  --node-model: #a6a3f4;
+  --node-technical: #b1aabc;
+  --node-model: #ea956f;
   --node-skill: #5dc59c;
   --node-mcp: #acb75d;
   --node-yes: #76c387;
   --node-no: #f686a2;
-  --node-flow: #b8aba1;
+  --node-flow: #b0abb9;
 }
 
 [data-theme="light"] {
   color-scheme: light;
 
   /* M3 roles (light scheme) */
-  --md-primary: #b43818;
+  --md-primary: #8042c0;
   --md-on-primary: #ffffff;
-  --md-primary-container: #fdd6c5;
-  --md-on-primary-container: #581d0f;
-  --md-secondary-container: #efdcc8;
-  --md-on-secondary-container: #3b2922;
+  --md-primary-container: #e6d8fb;
+  --md-on-primary-container: #3e225d;
+  --md-secondary-container: #e4dbf3;
+  --md-on-secondary-container: #312a3a;
   --md-tertiary-container: #cceafc;
   --md-on-tertiary-container: #012d41;
   --md-error: #ac064f;
   --md-error-container: #fddae1;
   --md-on-error-container: #570926;
-  --md-surface: #fffbf6;
-  --md-surface-container-lowest: #fffdfb;
-  --md-surface-container-low: #f9f0e6;
-  --md-surface-container: #f2ece3;
-  --md-surface-container-high: #ede5db;
-  --md-surface-container-highest: #e5ddd2;
-  --md-on-surface: #2c2423;
-  --md-on-surface-variant: #4b413f;
-  --md-outline: #796f6b;
-  --md-outline-variant: #cfc5bd;
+  --md-surface: #fcfbfe;
+  --md-surface-container-lowest: #fefdff;
+  --md-surface-container-low: #f4effb;
+  --md-surface-container: #efebf5;
+  --md-surface-container-high: #e8e4ef;
+  --md-surface-container-highest: #e0dce8;
+  --md-on-surface: #27252b;
+  --md-on-surface-variant: #45424a;
+  --md-outline: #737078;
+  --md-outline-variant: #c9c5d0;
   --md-inverse-surface: #303030;
   --md-inverse-on-surface: #f2f2f2;
 
@@ -126,17 +127,17 @@
   --line: var(--md-outline-variant);
   --surface-glass: var(--md-surface-container-low);
 
-  --overlay: #2c2423;
+  --overlay: #27252b;
   --shadow: #000000;
   --scrim: #000000;
 
   --text: var(--md-on-surface);
   --text-2: var(--md-on-surface-variant);
-  --muted: #655b58;
-  --subtle: #837975;
+  --muted: #5f5c64;
+  --subtle: #6c6871;
 
   --accent: var(--md-primary);
-  --accent-strong: #8c280d;
+  --accent-strong: #633096;
   --accent-fg: var(--md-primary);
   --on-accent: var(--md-on-primary);
 
@@ -152,24 +153,25 @@
   --ember: #815709;
   --ember-fg: #815709;
 
-  /* Studio: one hue per family of steps, all with the same lightness and chroma */
+  /* Studio: one hue per family of steps, all with the same lightness and chroma. None is the
+     purple of the primary, which marks the selected and the running step. */
   --node-receive: #0678a6;
   --node-read: #067f7f;
-  --node-decide: #6862b4;
+  --node-decide: #a85329;
   --node-approve: #8c6906;
   --node-send: #965191;
-  --node-technical: #7b6b5f;
-  --node-model: #6862b4;
+  --node-technical: #716b7c;
+  --node-model: #a85329;
   --node-skill: #02835e;
   --node-mcp: #6d7604;
   --node-yes: #2b8245;
   --node-no: #b24163;
-  --node-flow: #796c62;
+  --node-flow: #716c7a;
 }
 
 :root {
-  /* The coral of the logo, the same everywhere */
-  --logo-accent: #de5336;
+  /* The purple of the logo, the same everywhere */
+  --logo-accent: #9a58e0;
 
   /* Derived colours (same formula in both themes) */
   --border: color-mix(in srgb, var(--overlay) 8%, transparent);
@@ -567,7 +569,7 @@ body,
 
 .loors-node-type {
   color: var(--muted);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -630,7 +632,9 @@ body,
 }
 
 .loors-port-label {
-  font-size: var(--fs-xs);
+  /* Workflows open at 70-80% zoom, so this is about 11px on screen */
+  font-size: var(--fs-md);
+  line-height: 20px;
   color: var(--text-2);
 }
 

@@ -144,6 +144,7 @@ pub fn tool_requires_permission(name: &str) -> bool {
             | "differential_test"
             | "browser_action"
             | "sql_query"
+            | "take_worker_changes"
     )
 }
 
@@ -269,6 +270,33 @@ pub(super) fn session_allowable(name: &str) -> bool {
     !requires_explicit_approval(name) || auto_review_may_decide(name)
 }
 
+/// What "always allow" adds to the session's allowed tools for this call. Nothing when a call
+/// like it has to be asked every time.
+pub(super) fn allowances_for(session: &AgentSession, tool: &str, args: &Value) -> Vec<String> {
+    if auto_review_may_decide(tool) {
+        let command = args["command"].as_str().unwrap_or_default();
+        return command_rules::rules_for(&session.workspace, command);
+    }
+    let site = (tool == "fetch_url").then(|| fetch_host(args)).flatten();
+    match site {
+        Some(host) => vec![site_allowance(&host)],
+        None if session_allowable(tool) => vec![tool.to_owned()],
+        None => Vec::new(),
+    }
+}
+
+/// Whether "always allow" was already given for this call.
+pub(super) fn allowed_in_session(session: &AgentSession, tool: &str, args: &Value) -> bool {
+    let allowed = &session.allowed_session_tools;
+    // Older sessions allowed the terminal as a whole.
+    session_allowable(tool)
+        && (allowed.iter().any(|name| name == tool)
+            || (auto_review_may_decide(tool)
+                && args["command"].as_str().is_some_and(|command| {
+                    command_rules::allows(allowed, &session.workspace, command)
+                })))
+}
+
 /// The site a `fetch_url` call would open, without `www.`.
 pub(super) fn fetch_host(args: &Value) -> Option<String> {
     let url = reqwest::Url::parse(args.get("url")?.as_str()?.trim()).ok()?;
@@ -300,13 +328,7 @@ impl SitePolicy {
                 PermissionMode::Ask | PermissionMode::AutoReview
             ),
             allowed: session.allowed_session_tools.clone(),
-            user_text: session
-                .messages
-                .iter()
-                .filter(|message| message.role == "user")
-                .map(|message| message.content.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
+            user_text: user_text_of(session),
         }
     }
 
@@ -315,6 +337,19 @@ impl SitePolicy {
             || self.allowed.contains(&site_allowance(host))
             || mentions_host(&self.user_text, host)
     }
+}
+
+/// What the user has written. The messages of a worker are not theirs but of the agent it works
+/// for, so there it is what they wrote to that one.
+pub(super) fn user_text_of(session: &AgentSession) -> String {
+    if let Some(boss) = &session.works_for {
+        return boss.user_text.clone();
+    }
+    let messages = session.messages.iter();
+    let texts = messages
+        .filter(|message| message.role == "user")
+        .map(|message| message.content.as_str());
+    texts.collect::<Vec<_>>().join("\n")
 }
 
 fn mentions_host(text: &str, host: &str) -> bool {

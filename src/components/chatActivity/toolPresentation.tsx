@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import { FileCode2, FileText, FolderSearch, Globe, Search, Terminal, Wrench } from "lucide-react";
+import { Bot, FileCode2, FileText, FolderSearch, GitMerge, Globe, Search, Terminal, Wrench } from "lucide-react";
 import { type Locale } from "../../translations/translate.ts";
 
 export interface ActivityToolItem {
@@ -53,6 +53,10 @@ export function summarizeToolArgs(argsJson: string): string {
     if (typeof obj.action === "string") {
       return `${obj.action}${typeof obj.selector === "string" ? ` (${obj.selector})` : ""}`;
     }
+    // What a worker is called, or its id, or what it has to do.
+    for (const key of ["name", "worker", "task"]) {
+      if (typeof obj[key] === "string" && obj[key].trim()) return obj[key].trim().slice(0, 80);
+    }
     const compact = argsJson.trim();
     return compact === "{}" ? "" : compact.slice(0, 80);
   } catch {
@@ -71,6 +75,8 @@ export const TOOL_VERBS: Record<string, { en: [string, string]; es: [string, str
   web: { en: ["Browsing", "Browsed"], es: ["Navegando", "Navegado"] },
   capabilities: { en: ["Checking capabilities", "Checked capabilities"], es: ["Revisando capacidades", "Capacidades revisadas"] },
   analyze: { en: ["Analyzing", "Analyzed"], es: ["Analizando", "Analizado"] },
+  worker: { en: ["Starting worker", "Started worker"], es: ["Lanzando subagente", "Subagente lanzado"] },
+  take: { en: ["Taking changes of", "Took changes of"], es: ["Trayendo los cambios de", "Cambios traídos de"] },
 };
 
 export function getToolPresentation(
@@ -113,6 +119,10 @@ export function getToolPresentation(
     case "binary_inspect":
     case "debug_crash":
       return { verb: verb("analyze"), icon: <Wrench size={s} /> };
+    case "start_worker":
+      return { verb: verb("worker"), icon: <Bot size={s} /> };
+    case "take_worker_changes":
+      return { verb: verb("take"), icon: <GitMerge size={s} /> };
     default:
       return { verb: name, icon: <Wrench size={s} /> };
   }

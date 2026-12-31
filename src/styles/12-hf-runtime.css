@@ -94,19 +94,6 @@
   background: var(--accent-fg);
 }
 
-.composer-work-mode-menu {
-  left: 0;
-  right: auto;
-  min-width: 218px;
-}
-
-.composer-work-mode-menu .effort-pop-item {
-  display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) 12px;
-  justify-content: normal;
-  gap: 9px;
-}
-
 .agent-composer-shell,
 .agent-composer-aux {
   max-width: 860px;
@@ -132,11 +119,6 @@
 
 .composer-left .composer-model-btn {
   max-width: 100%;
-}
-
-.composer-work-mode-menu .effort-pop-item-text {
-  grid-column: 2;
-  min-width: 0;
 }
 
 .cloud-row-header:focus-visible {

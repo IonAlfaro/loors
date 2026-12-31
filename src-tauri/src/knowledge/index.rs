@@ -115,6 +115,7 @@ pub fn build_or_update_index(
     if reindexed_files > 0 || !cache_path.exists() {
         if let Some(parent) = cache_path.parent() {
             let _ = fs::create_dir_all(parent);
+            keep_out_of_git(parent);
         }
         if let Ok(serialized) = serde_json::to_string(&index) {
             let _ = fs::write(&cache_path, serialized);
@@ -127,6 +128,16 @@ pub fn build_or_update_index(
         total_chunks,
     };
     Ok((index, stats))
+}
+
+/// The index is a copy of the project, so Git does not have to see it. The rest of `.loors`, such
+/// as the skills, may be there to share. A `.gitignore` that is already there stays as it is.
+fn keep_out_of_git(folder: &Path) {
+    use std::io::Write;
+    let made = fs::File::create_new(folder.join(".gitignore"));
+    if let Ok(mut file) = made {
+        let _ = file.write_all(b"rag-index.json\n.gitignore\n");
+    }
 }
 
 pub(super) fn char_4grams(tokens: &[String]) -> HashSet<String> {

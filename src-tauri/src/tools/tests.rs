@@ -643,3 +643,229 @@ async fn searches_reach_deep_folders_and_a_missing_path_says_where_it_is() {
     let gone = run("read_file", json!({ "path": "src/Removed.java" })).await;
     assert!(gone.contains("nothing with that name"), "{gone}");
 }
+
+#[test]
+fn an_edit_with_several_matches_changes_nothing_until_it_says_which() {
+    let code = "fn a() {\n    return 0;\n}\nfn b() {\n    return 0;\n}\n";
+    assert_eq!(
+        apply_fuzzy_edit(code, "    return 0;", "    return 1;", false),
+        Err(EditMismatch::Ambiguous(vec![2, 5]))
+    );
+    let one = apply_fuzzy_edit(
+        code,
+        "fn b() {\n    return 0;",
+        "fn b() {\n    return 1;",
+        false,
+    );
+    assert_eq!(
+        one,
+        Ok(AppliedEdit {
+            text: "fn a() {\n    return 0;\n}\nfn b() {\n    return 1;\n}\n".into(),
+            first_line: 3,
+            replacements: 1,
+        })
+    );
+    let all = apply_fuzzy_edit(code, "return 0", "return 1", true).unwrap();
+    assert_eq!(all.text, code.replace("return 0", "return 1"));
+    assert_eq!((all.first_line, all.replacements), (1, 2));
+}
+
+#[test]
+fn ambiguous_edits_are_found_in_every_way_of_matching() {
+    // Copies that overlap are still two places.
+    assert_eq!(
+        apply_fuzzy_edit("}\n}\n}\n", "}\n}\n", "}\n", false),
+        Err(EditMismatch::Ambiguous(vec![1, 2]))
+    );
+    // Line endings that differ from the file.
+    let crlf = "a\r\nb\r\na\r\nb\r\n";
+    assert_eq!(
+        apply_fuzzy_edit(crlf, "a\nb", "c", false),
+        Err(EditMismatch::Ambiguous(vec![1, 3]))
+    );
+    assert_eq!(
+        apply_fuzzy_edit(crlf, "a\nb", "c", true).unwrap().text,
+        "c\r\nc\r\n"
+    );
+    // Indentation that differs: only a single place is accepted, also with replace_all.
+    let indented = "if x:\n    go()\n    end()\nif y:\n        go()\n        end()\n";
+    for all in [false, true] {
+        assert_eq!(
+            apply_fuzzy_edit(indented, "go()\n  end()", "stop()", all),
+            Err(EditMismatch::Ambiguous(vec![2, 5]))
+        );
+    }
+    assert_eq!(
+        apply_fuzzy_edit("ñandú ñandú", "ñandú", "x", false),
+        Err(EditMismatch::Ambiguous(vec![1, 1]))
+    );
+    for missing in ["zzz", ""] {
+        assert_eq!(
+            apply_fuzzy_edit("abc\n", missing, "x", true),
+            Err(EditMismatch::NotFound)
+        );
+    }
+}
+
+#[tokio::test]
+async fn edit_file_lists_the_places_and_replaces_them_all_only_on_request() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().to_str().unwrap();
+    let file = root.path().join("main.c");
+    let before = "int a(void) {\n    return 0;\n}\nint b(void) {\n    return 0;\n}\n";
+    std::fs::write(&file, before).unwrap();
+    let mut args = json!({
+        "path": "main.c", "old_text": "return 0;", "new_text": "return 1;"
+    });
+
+    let refused = execute_tool_result_cancellable(workspace, "edit_file", &args, None).await;
+    assert_eq!(refused.status, ToolStatus::Failed);
+    let reason = refused.error.unwrap();
+    assert!(reason.contains("in 2 places"), "{reason}");
+    assert!(reason.contains("   2 |     return 0;"));
+    assert!(reason.contains("   5 |     return 0;"));
+    assert!(reason.contains("replace_all"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+    args["replace_all"] = json!(true);
+    let done = execute_tool_result_cancellable(workspace, "edit_file", &args, None).await;
+    assert_eq!(done.status, ToolStatus::Success);
+    assert!(done.output.contains("2 matches replaced"));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        before.replace("return 0;", "return 1;")
+    );
+}
+
+/// A small project with ignored files, a build folder and two languages.
+fn project_with_ignored_files(git: bool) -> tempfile::TempDir {
+    let project = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = project.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    if git {
+        std::fs::create_dir(project.path().join(".git")).unwrap();
+        write("build/tool.py", "needle in a tracked folder\n");
+    }
+    write(".gitignore", "*.log\n/generated/\n");
+    write("src/.gitignore", "local.rs\n");
+    write("src/main.rs", "one\ntwo\nlet needle = 1;\nfour\nfive\n");
+    write("src/local.rs", "needle ignored below\n");
+    write("src/web/app.ts", "const Needle = 2\n");
+    write("trace.log", "needle in a log\n");
+    write("generated/api.rs", "needle generated\n");
+    write("node_modules/pkg/index.js", "needle in a package\n");
+    project
+}
+
+#[tokio::test]
+async fn searches_leave_out_what_the_project_ignores_unless_asked() {
+    for git in [true, false] {
+        let project = project_with_ignored_files(git);
+        let root = project.path().to_str().unwrap();
+        let search = |args: Value| async move { execute_tool(root, "grep_search", &args).await };
+
+        let found = search(json!({"pattern": "needle"})).await;
+        assert!(found.contains("src/main.rs:3: let needle = 1;"), "{found}");
+        assert!(found.contains("src/web/app.ts:1:"), "{found}");
+        assert_eq!(found.contains("build/tool.py"), git, "{found}");
+        for left_out in ["local.rs", "trace.log", "generated", "node_modules"] {
+            assert!(!found.contains(left_out), "git {git}, {left_out}: {found}");
+        }
+        let all = search(json!({"pattern": "needle", "include_ignored": true})).await;
+        assert!(all.contains("trace.log:1:") && all.contains("generated/api.rs:1:"));
+        assert!(!all.contains("node_modules"), "{all}");
+
+        // Nothing found says that something was not looked at.
+        let none = search(json!({"pattern": "in a log"})).await;
+        assert!(none.contains("No matches") && none.contains("include_ignored"));
+        // A folder asked for by name is searched, whatever the rules say about it.
+        let inside = search(json!({"pattern": "needle", "path": "generated"})).await;
+        assert!(inside.contains("generated/api.rs:1:"), "{inside}");
+
+        let ignored = execute_tool(root, "find_files", &json!({"pattern": "trace"})).await;
+        assert!(ignored.contains("left out by .gitignore") && ignored.contains("trace.log"));
+        let listed = execute_tool(root, "list_files", &json!({"recursive": true})).await;
+        assert!(listed.contains("src/main.rs") && !listed.contains("trace.log"));
+    }
+}
+
+#[tokio::test]
+async fn searches_can_be_narrowed_by_name_case_and_show_the_lines_around() {
+    let project = project_with_ignored_files(true);
+    let root = project.path().to_str().unwrap();
+    let search = |args: Value| async move { execute_tool(root, "grep_search", &args).await };
+
+    let rust = search(json!({"pattern": "needle", "glob": "*.{rs,py}, !build"})).await;
+    assert!(rust.contains("main.rs") && !rust.contains("app.ts") && !rust.contains("tool.py"));
+    let nested = search(json!({"pattern": "needle", "path": "src", "glob": "src/**/*.ts"})).await;
+    assert!(nested.starts_with("src/web/app.ts:1:"), "{nested}");
+    let exact = search(json!({"pattern": "Needle", "case_sensitive": true})).await;
+    assert!(
+        exact.contains("app.ts") && !exact.contains("main.rs"),
+        "{exact}"
+    );
+    let around = search(json!({"pattern": "let needle", "context": 1})).await;
+    assert_eq!(
+        around,
+        "src/main.rs-2- two\nsrc/main.rs:3: let needle = 1;\nsrc/main.rs-4- four"
+    );
+    // Not a valid expression: it is searched as it is written.
+    std::fs::write(project.path().join("odd.txt"), "call foo(bar\n").unwrap();
+    assert!(search(json!({"pattern": "foo(bar"}))
+        .await
+        .contains("odd.txt:1:"));
+
+    let found = execute_tool(root, "find_files", &json!({"pattern": "src/**/*.ts"})).await;
+    assert_eq!(found, "src/web/app.ts");
+    let wrong = execute_tool(root, "find_files", &json!({"pattern": "src/{a"})).await;
+    assert!(wrong.contains("Invalid file pattern"), "{wrong}");
+}
+
+#[tokio::test]
+async fn searches_read_other_encodings_and_cut_long_lines_around_the_match() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().to_str().unwrap();
+    let (old, _, _) = encoding_rs::WINDOWS_1252.encode("la contraseña está aquí\n");
+    std::fs::write(project.path().join("old.txt"), &old).unwrap();
+    let mut wide = vec![0xFF, 0xFE];
+    wide.extend(
+        "contraseña ancha\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes),
+    );
+    std::fs::write(project.path().join("wide.txt"), wide).unwrap();
+    std::fs::write(project.path().join("data.bin"), b"\0\0contrase\xc3\xb1a").unwrap();
+    let long = format!("{}contraseña{}", "á".repeat(5_000), "b".repeat(5_000));
+    std::fs::write(project.path().join("min.js"), long).unwrap();
+
+    let found = execute_tool(root, "grep_search", &json!({"pattern": "contraseña"})).await;
+    assert!(
+        found.contains("old.txt:1: la contraseña está aquí"),
+        "{found}"
+    );
+    assert!(found.contains("wide.txt:1: contraseña ancha"), "{found}");
+    assert!(!found.contains("data.bin"), "{found}");
+    let cut = found
+        .lines()
+        .find(|line| line.starts_with("min.js"))
+        .unwrap();
+    assert!(
+        cut.contains("contraseña") && cut.chars().count() < 450,
+        "{cut}"
+    );
+}
+
+#[test]
+fn a_rule_of_a_folder_above_does_not_hide_a_whole_project() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join(".git")).unwrap();
+    std::fs::write(home.path().join(".gitignore"), "*\n").unwrap();
+    let project = home.path().join("project");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("src/a.rs"), "x").unwrap();
+    let walked = search::walk_project(&project, search::Scope::Project);
+    assert_eq!(walked.files, ["src/a.rs"]);
+}

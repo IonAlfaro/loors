@@ -63,6 +63,7 @@ pub(in crate::engine::executor) async fn run_llm_judge_node(
             ),
             ChatMessage {
                 image_paths: judge_images(node, ctx),
+                reasoning: None,
                 ..ChatMessage::text("user", eval_input)
             },
         ],

@@ -745,7 +745,6 @@ export const workflowNodes = {
   "Workbook (.xlsx that already exists)": "Libro (.xlsx que ya existe)",
   "Worker": "Worker",
   "Worker ID": "ID del worker",
-  "Workers": "Workers",
   "Workflow configuration exceeds the size limit.": "La configuración del workflow supera el límite de tamaño.",
   "Workflow exceeds the node or connection limit.": "El workflow supera el límite de nodos o conexiones.",
   "Workflow name must be a string.": "El nombre del workflow debe ser texto.",

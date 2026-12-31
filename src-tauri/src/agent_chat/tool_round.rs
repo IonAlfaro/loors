@@ -24,6 +24,7 @@ where
         let call_id = tc.id.clone();
         let mut record = new_call_record(tc);
 
+        self.watch_before_change(&record.name, session).await;
         self.emit_executing_progress(&session.id);
         let journaled = is_journaled_tool(&record.name);
         let needs_inspection = needs_interrupted_file_check(&session.messages, &record);
@@ -60,9 +61,10 @@ where
             )
             .await;
         if !denied {
-            if let Some(report) = self.edit_diagnostics(&record, &session.workspace).await {
+            let notes = self.after_call(&mut record, &tool_output, session).await;
+            for note in notes {
                 tool_output.push_str("\n\n");
-                tool_output.push_str(&report);
+                tool_output.push_str(&note);
             }
         }
 
@@ -90,10 +92,18 @@ where
             &mut *session,
             &tool_output,
         )?;
+        self.note_checked(&record, session).await;
+        if record.name == "run_cmd" && record.status == "timeout" {
+            for tool in ["bg_task_status", "kill_bg_task"] {
+                self.tool_catalog.reveal_rejected_tool(request_tools, tool);
+            }
+        }
         session.updated_at = now_epoch_secs();
         save_session_in(&self.dir, &mut (*session)).map_err(|error| {
                     format!("Could not confirm the tool result in session storage. Reload and inspect the target before retrying. {error}")
                 })?;
+
+        self.record_taken_edits(assistant_msg_id, session).await?;
 
         let model_tool_status = record.status.clone();
         (self.emit)(AgentChatEvent::ToolFinished {
@@ -102,7 +112,7 @@ where
             call: record,
         });
 
-        let tool_message = self.model_tool_message(tc, &tool_output);
+        let tool_message = self.model_tool_message(tc, &tool_output, &session.id);
         self.llm_messages.push(ChatMessage {
             role: "tool".to_string(),
             content: Some(format!(
@@ -111,6 +121,7 @@ where
             tool_calls: None,
             tool_call_id: Some(call_id),
             image_paths: Vec::new(),
+            reasoning: None,
         });
 
         if self.cancel.load(Ordering::SeqCst) || self.isolated_review_pending || self.plan_presented
@@ -125,6 +136,39 @@ impl<'a, F> TurnLoop<'a, F>
 where
     F: Fn(AgentChatEvent) + Send + Sync + 'static,
 {
+    /// Adds to the conversation the files that were taken from a worker, next to the call that
+    /// took them.
+    async fn record_taken_edits(
+        &mut self,
+        message_id: &str,
+        session: &mut AgentSession,
+    ) -> Result<(), String> {
+        let edits = std::mem::take(&mut self.taken_edits);
+        if edits.is_empty() {
+            return Ok(());
+        }
+        for edit in edits {
+            self.command_verification
+                .observe(&edit, &self.trimmed_prompt);
+            self.note_unchecked_edits(&edit);
+            self.note_checked(&edit, session).await;
+            if let Some(last) = session.messages.last_mut() {
+                last.tool_calls.push(edit.clone());
+            }
+            (self.emit)(AgentChatEvent::ToolStarted {
+                session_id: session.id.clone(),
+                message_id: message_id.to_owned(),
+                call: edit.clone(),
+            });
+            (self.emit)(AgentChatEvent::ToolFinished {
+                session_id: session.id.clone(),
+                message_id: message_id.to_owned(),
+                call: edit,
+            });
+        }
+        save_session_in(&self.dir, session)
+    }
+
     pub(super) fn settle_tool_record(
         &mut self,
         info: &ToolRunInfo,
@@ -201,19 +245,45 @@ where
     }
 
     /// The tool output as the model sees it, bounded to the context window.
-    fn model_tool_message(&self, tc: &crate::inference::ToolCall, tool_output: &str) -> String {
+    fn model_tool_message(
+        &self,
+        tc: &crate::inference::ToolCall,
+        tool_output: &str,
+        session_id: &str,
+    ) -> String {
         let mut tool_message =
             tool_result_for_model(tool_output, tool_result_limit(self.context_size));
-        if self.adaptive_tools
-            && tool_message != tool_output
-            && matches!(
-                tc.function.name.as_str(),
-                "read_file" | "list_files" | "grep_search"
-            )
-        {
+        if tool_message == tool_output {
+            return tool_message;
+        }
+        let narrows = matches!(
+            tc.function.name.as_str(),
+            "read_file" | "list_files" | "grep_search"
+        );
+        if !narrows && !self.strict_isolation {
+            let path = crate::tools::keep_output(session_id, tool_output);
+            tool_message.push_str(&format!("\n[Only part of this result is shown. All of it can be read with read_file (start_line, end_line) or searched with grep_search, path '{path}'. Do that instead of repeating the call.]"));
+        } else if narrows && self.adaptive_tools {
             tool_message.push_str("\n[Output shortened. Use grep_search to find a symbol or phrase, then read only the matching line range. For directory listings, scope the path.]");
         }
         tool_message
+    }
+
+    /// What happens to the work of a call once it has run: the project's formatter, its hooks
+    /// and the language server, each of which may have something to tell the model.
+    async fn after_call(
+        &mut self,
+        record: &mut AgentToolCallRecord,
+        output: &str,
+        session: &AgentSession,
+    ) -> Vec<String> {
+        let formatted = self.format_edit(record, session).await;
+        let hooks = self.hooks_after(record, output, session).await;
+        let diagnostics = self.edit_diagnostics(record, &session.workspace).await;
+        [formatted, hooks, diagnostics]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// The language server's view of a file the model just wrote or edited, so a mistake
@@ -384,7 +454,7 @@ pub(super) fn new_call_record(tc: &crate::inference::ToolCall) -> AgentToolCallR
 }
 
 /// Whether the call changes state and so gets an intent entry in the session journal.
-fn is_journaled_tool(name: &str) -> bool {
+pub(super) fn is_journaled_tool(name: &str) -> bool {
     !READONLY_TOOLS.contains(&name)
         && !matches!(
             name,

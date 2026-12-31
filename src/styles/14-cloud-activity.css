@@ -986,6 +986,10 @@
   container-name: composer;
 }
 
+@container composer (max-width: 700px) {
+  .composer-tune-btn .composer-tune-effort { display: none; }
+}
+
 @container composer (max-width: 560px) {
   .composer-bar :is(.effort-pill-btn, .composer-env-pill) > span,
   .composer-bar :is(.effort-pill-btn, .composer-env-pill) > .effort-pill-chev {
@@ -1101,6 +1105,8 @@
 .cs-row-title { font-size: var(--fs-md); font-weight: 500; color: var(--text); min-width: 0; }
 .cs-desc { font-size: var(--fs-sm); line-height: 1.4; color: var(--muted); }
 .cs-readout { font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
+.cs-text { width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--text); background: var(--panel); font-size: var(--fs-sm); }
+.cs-choice { display: grid; gap: 4px; }
 .cs-skills { display: grid; gap: 2px; }
 .cs-skills .cs-switch-row { padding-block: 5px; }
 .cs-switch-row { cursor: pointer; }

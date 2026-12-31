@@ -172,7 +172,9 @@
 }
 
 .inspector-name {
-  width: 100%;
+  /* The text, not the box of the field, lines up with the type below it */
+  width: calc(100% + 6px);
+  margin-left: -6px;
   min-width: 0;
   padding: 3px 5px;
   border: 1px solid var(--border);
@@ -554,8 +556,18 @@
 
 .agent-feed-scroll.is-empty .agent-feed-inner {
   width: 100%;
-  margin-block: auto;
-  padding-bottom: clamp(0px, 6vh, 56px);
+  margin-block: auto 0;
+}
+
+/* An empty conversation keeps the message box halfway up, under the logo. The room below it is this
+   box, which closes with the first message and lets the message box slide down. */
+.agent-chat-column::after {
+  content: "";
+  flex: 0 1 0px;
+  transition: flex-grow 320ms var(--ease-emphasized, ease-out);
+}
+@media (min-height: 560px) {
+  .agent-chat-column:has(> .agent-feed-scroll.is-empty)::after { flex-grow: 1; }
 }
 
 .agent-workspace-root .agent-zero-minimal {
@@ -766,6 +778,7 @@ button.log-node-link {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .agent-chat-column::after { transition: none; }
   .agent-workspace-root .agent-turn-status-label.is-shimmer {
     animation: none;
     background: none;

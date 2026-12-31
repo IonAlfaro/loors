@@ -6,19 +6,48 @@ All notable changes to **Loors** are documented in this file.
 
 ### Added
 
+- `loors agent` opens a multi-turn terminal session when called without a prompt. Use `--session` to continue a saved conversation.
+- `loors acp` connects ACP v1 editors to the agent over stdio, with streamed replies, one-time tool approvals and turn cancellation.
+- Agent Mode checks finished work itself: when the agent says it is done and it changed files, Loors runs the tests of the project and shows the real result, and also the existing tests that were changed, skipped or deleted. A failure goes back to the agent. Choose the command, or turn it off, in the settings of the conversation or with `--check`.
+- Several attempts: if the check still fails at the end, Loors can undo the work and start over knowing what went wrong, up to 4 times (`--attempts`). It needs a Git repository.
+- **Turn into a workflow**, in the menu of a conversation, makes a workflow with its request, its model, the tools it used and the checks that passed, to repeat it, schedule it or start it with a trigger. In the terminal, `loors agent --session <id> --save-workflow <file>`.
+- Subagents and the review of commands can use another model, such as a local one next to a conversation in the cloud, so that this work spends nothing. It is in the settings of the conversation and in `--helper-model`.
+- A sandbox for commands on Windows, in **Settings → General**: Windows only lets them change the project, temporary files and package caches of their own. It is off until you choose it, because the programs of Git Bash do not run in it.
+- `grep_search` can look only in files with certain names, show the lines around each match, tell capital letters apart and search what `.gitignore` leaves out.
+- Agent Mode follows the instructions a project keeps for agents: the `AGENTS.md` in the root of the workspace or, without one, its `CLAUDE.md`.
+- `evals/agent/run.sh` has seven more tasks, repeats them (`--times`), and gives the same ones to opencode (`--with opencode`) to compare.
+- `edit_file` can change every place where a text is (`replace_all`), such as when renaming.
+- Agents that use a Claude model read the part of the conversation they already sent from Anthropic's prompt cache, which costs a fraction of sending it again. The estimated cost still counts it at the full price.
 - Dictation in Agent Mode and in the Workflow Designer: press the microphone, speak and press it again, and what you said is written in the message for you to check and send. It uses a speech model that runs on your machine (1 GB, downloaded the first time), in the language you speak, and does not touch the chat model you have loaded.
 - Downloading a vision model also downloads its projector (`mmproj`) when the repository has one, so it can see images without fetching a second file by hand. It shows as a download of its own.
 - The Create CSV step can separate with semicolons and write decimals with a comma, which is what Excel opens in columns in Spanish and most European languages.
 
 ### Changed
 
+- The agent waits up to 5 minutes for a command, and one that takes longer goes on in the background instead of being stopped. While it runs, its card shows what it prints.
+- When a command prints more than the agent can read at once, the whole output is kept in memory for it to search. What did not fit used to be lost.
+- "Always allow" for a command covers that kind of command, such as `cargo test …`, and not the whole terminal. The button says what it will allow. A line that Loors cannot read for sure is asked every time.
+- The agent's searches skip what `.gitignore` leaves out, look in hidden folders such as `.github`, and say when they did not cover everything.
+- When a long conversation is shortened, the agent keeps a summary of the work, the files it changed and its latest steps, and what you asked for stays word for word.
 - The messages of a run (steps, log and errors) are all in English. Some were in Spanish whatever the language chosen. An agent with no system prompt of its own is told what it is in English too.
 - The status line above the composer shows the Loors logo, its blades lighting up in turn, and says "Working…" instead of repeating the "Thinking…" of the reasoning above it.
+- Loors is purple instead of coral: the main colour of every screen, the logo, the app icon and the installer, with greys that carry a touch of it. In Studio, the Decide steps and the models go from violet to orange, so that they are not taken for the selected step. The Terminal style keeps its green.
+- In Agent Mode, the mode, the reasoning effort and the permissions are one button in the message box, which says what is chosen, and one menu to change them. The permissions say "Ask before acting" instead of "Ask".
+- An empty conversation has the message box in the middle of the screen, under the logo. It moves down with the first message.
+- Workflows open closer, and the names of the ports of each step are larger.
+- The faintest grey text has enough contrast to be read, in both styles.
 
 - Custom nodes that call a web address follow the same rules as the HTTP Request node: a private or local address needs **Allow addresses on private networks** on the node (or `LOORS_HTTP_ALLOW_PRIVATE=1`), on redirects too, and answers are limited to 8 MiB.
 
 ### Fixed
 
+- Dialogs darken what is behind them once. It was done twice, which left the window almost black in the light theme.
+- The logo, the button for a new conversation and the search of Studio line up with the header next to them, and the options of Settings are centred.
+- Strict isolation (AppContainer) works on Windows when Loors was installed with its installer. Every command failed with "Invalid staged workspace manifest", because the installer writes the name of the folder with a capital letter.
+- The index that Agent Mode keeps in the project (`.loors/rag-index.json`) no longer shows as a new file in Git.
+- `edit_file` no longer changes the first match when the text to replace is in several places of the file. It changes nothing and tells the agent the lines, so that it says which one.
+- Claude models from 4.7 on work with a reasoning level, and with none. Loors asked for the reasoning and the temperature in the way of earlier models, which these reject. They also get more room to answer, because their reasoning counts towards the output limit.
+- When Anthropic rejects a request, the error says why, not only its code. When Claude declines to answer, the agent says so and stops, instead of asking again as if the answer had been cut off.
 - Parallel branches can each wait for an approval at the same time. The second one used to fail with "Another Human Gate is already pending". The Studio asks for them one after the other, and a branch that runs out of time no longer closes the approvals of the others.
 - An approval answered through Telegram, email or a link closes in the Studio too. It used to stay open and give an error when answered there. Reminders of an approval inside a parallel branch or a sub-workflow arrive as well.
 - An agent that runs out of steps shortens a conversation that no longer fits before asking for its final summary, instead of failing with the work done.

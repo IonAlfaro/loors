@@ -2,10 +2,12 @@ import { useAgentModelGroups } from "../../useAgentModelGroups";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "../../../lib/bridge";
 import { listen } from "../../../lib/bridge";
-import { isAuxiliaryModel, isCloudModelPath, parseGgufMetadata, type AgentSession, type AgentSessionSummary, type HardwareProfile, type LocalModelFile, type ModelTuningProfile, type RuntimeBackendKind, type RuntimeDownloadEvent, type RuntimeStatusSnapshot, type SkillSummary } from "../../../types/graph";
-import { saveAgentAuxMap, makeSessionId, normWs, displaySessionTitle, saveStoredProjects } from "../agentHelpers";
+import { isAuxiliaryModel, isCloudModelPath, parseGgufMetadata, parseWorkflowJson, type AgentSession, type AgentSessionSummary, type HardwareProfile, type LocalModelFile, type ModelTuningProfile, type RewindResult, type RuntimeBackendKind, type RuntimeDownloadEvent, type RuntimeStatusSnapshot, type SkillSummary } from "../../../types/graph";
+import type { FromMessage } from "../../AgentUserMessage";
+import { saveAgentAuxMap, makeSessionId, normWs, displaySessionTitle, saveStoredProjects, summarizeSession } from "../agentHelpers";
 import { useAgentEventStream } from "../useAgentEventStream";
 import type { AgentWorkspaceCore } from "./workspaceCore";
+import { useGraphStore } from "../../../store/useGraphStore";
 import { tr } from "../../../translations/translate.ts";
 
 /** Loors's own folders inside a project: .work holds a workflow's scratch runs, .loors its state. */
@@ -44,6 +46,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     modelPickerOpen,
     setModelPickerOpen,
     modelPickerQuery,
+    setInput,
     setPendingAttachments,
     attachMenuOpen,
     setAttachMenuOpen,
@@ -84,6 +87,8 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     setTurnOutcomes,
     setHarnessProgress,
     clearHarnessProgress,
+    setWorkers,
+    settleWorkers,
     setContextUsage,
     setContextProfile,
     setLiveBrowserFrame,
@@ -116,6 +121,8 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     setRtInstallProgress,
     refreshCloudProviders,
   } = prev;
+  /** What to tell about the last time the user went back; only until the conversation goes on. */
+  const [rewindNotes, setRewindNotes] = useState<{ sessionId: string; messages: number } & Pick<RewindResult, "kept" | "commands"> | null>(null);
   const refreshLocalModels = useCallback(() => {
     invoke<LocalModelFile[]>("scan_local_models")
       .then((list) => {
@@ -378,6 +385,8 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     setPermissionReq,
     setPendingQuestion,
     clearHarnessProgress,
+    setWorkers,
+    settleWorkers,
     refreshWorkspaceDiff,
     setHarnessProgress,
     setContextUsage,
@@ -471,6 +480,11 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
       useRag: session.useRag,
       compactAtTokens: session.compactAtTokens ?? 0,
       agentLimits: session.agentLimits,
+      helperModel: session.helperModel,
+      attempts: session.attempts,
+      // A command is that of its project; "off" is a choice of the person.
+      finalCheck: ws === session.workspace || session.finalCheck === "off" ? session.finalCheck : undefined,
+      formatEdits: session.formatEdits,
       reasoningEffort: session.reasoningEffort ?? "medium",
       enabledSkills: session.enabledSkills,
       pinnedFiles: [],
@@ -518,6 +532,83 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
       }
     } catch (err) {
       if (request === sessionSelection.current) setError(String(err));
+    }
+  };
+
+  /** Shows what going back, bringing back or forking gave, with its message ready to be written again. */
+  const showRewind = (result: RewindResult) => {
+    const { session: next, text, attachments, kept, commands } = result;
+    setSessions((prev) => [summarizeSession(next), ...prev.filter((summary) => summary.id !== next.id)]);
+    if (text || attachments.length > 0) {
+      const typed = drafts.current.get(next.id);
+      const draft = {
+        text: typed?.text.trim() && typed.text.trim() !== text ? `${text}\n\n${typed.text}` : text,
+        attachments: [...new Set([...attachments, ...(typed?.attachments ?? [])])],
+      };
+      drafts.current.set(next.id, draft);
+      if (activeSessionIdRef.current === next.id) {
+        setInput(draft.text);
+        setPendingAttachments(draft.attachments);
+      }
+    }
+    setRewindNotes({ sessionId: next.id, messages: next.messages.length, kept, commands });
+    showSession(next);
+    setError(null);
+  };
+
+  /** Goes back to a message or forks the conversation at it; without a message, forks all of it. */
+  const goFromMessage = async (where: FromMessage, id: string, messageId?: string) => {
+    setChatMenuId(null);
+    if (runningTurns.current.has(id)) return;
+    try {
+      await pendingSaves.current.get(id);
+      const result = where === "fork"
+        ? await invoke<RewindResult>("fork_agent_session", { id, messageId: messageId ?? null })
+        : await invoke<RewindResult>("rewind_agent_session", { id, messageId, undoFiles: where === "files" });
+      if (activeSessionIdRef.current !== id && where !== "fork") return;
+      showRewind(result);
+      if (where === "files") void refreshWorkspaceDiff(result.session.id, result.session.workspace);
+    } catch (err) {
+      if (activeSessionIdRef.current === id) setError(String(err));
+    }
+  };
+
+  const bringBack = async () => {
+    const id = activeSessionIdRef.current;
+    if (runningTurns.current.has(id)) return;
+    try {
+      await pendingSaves.current.get(id);
+      const result = await invoke<RewindResult>("restore_rewound_session", { id });
+      if (activeSessionIdRef.current !== id) return;
+      // The message is in the conversation again, so its copy leaves the composer.
+      const again = sessionRef.current.rewound?.messages[0]?.content.trim();
+      if (again && (drafts.current.get(id)?.text ?? "").trim() === again) {
+        drafts.current.delete(id);
+        setInput("");
+        setPendingAttachments([]);
+      }
+      showRewind(result);
+      void refreshWorkspaceDiff(id, result.session.workspace);
+    } catch (err) {
+      if (activeSessionIdRef.current === id) setError(String(err));
+    }
+  };
+
+  // Opens the conversation in the Studio as a new workflow, which is not saved yet.
+  const handleSessionAsWorkflow = async (id: string) => {
+    setChatMenuId(null);
+    try {
+      const { workflow, leftOut } = await invoke<{ workflow: unknown; leftOut: string[] }>("agent_session_as_workflow", { id });
+      const { importWorkflow, setAppMode } = useGraphStore.getState();
+      importWorkflow(parseWorkflowJson(JSON.stringify(workflow)), null, { dirty: true });
+      setAppMode("harness");
+      const notes = [tr(locale, "This is a first version made from the conversation. Look at the task, the instructions and the tools before you run it: nobody will be asked before each action.")];
+      if (leftOut.includes("check")) notes.push(tr(locale, "No check passed in the conversation, so the workflow has none; add a command that proves the result."));
+      if (leftOut.includes("mcp_servers")) notes.push(tr(locale, "The MCP servers it used are not included."));
+      if (leftOut.includes("attached_files")) notes.push(tr(locale, "The files attached to it are not included."));
+      window.dispatchEvent(new CustomEvent("loors:studio-notice", { detail: notes.join(" ") }));
+    } catch (err) {
+      setError(String(err));
     }
   };
 
@@ -705,22 +796,21 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     }
   };
 
+  const findProjectFiles = async (query: string): Promise<string[]> => {
+    // A chat with no project has no files of its own. The engine reads "." as the app's current
+    // folder (src-tauri in development), which is somebody else's project, so do not ask it.
+    if (!session.workspace || session.workspace === ".") return [];
+    const matches = await invoke<string[]>("find_workspace_files", { workspace: session.workspace, query });
+    return matches.filter((file) => !isHiddenProjectFile(file));
+  };
+
   const handleSearchPin = async (q: string) => {
     setPinQuery(q);
     const request = ++pinRequestId.current;
     const current = () => request === pinRequestId.current;
-    // A chat with no project has no files of its own. The engine reads "." as the app's current
-    // folder (src-tauri in development), which is somebody else's project, so do not ask it.
-    if (!session.workspace || session.workspace === ".") {
-      setPinResults([]);
-      return;
-    }
     try {
-      const matches = await invoke<string[]>("find_workspace_files", {
-        workspace: session.workspace,
-        query: q,
-      });
-      if (current()) setPinResults(matches.filter((file) => !isHiddenProjectFile(file)).slice(0, 12));
+      const matches = await findProjectFiles(q);
+      if (current()) setPinResults(matches.slice(0, 12));
     } catch {
       if (current()) setPinResults([]);
     }
@@ -754,6 +844,10 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     handleNewSession,
     handleSelectSession,
     handleRecoverSession,
+    goFromMessage,
+    bringBack,
+    rewindNotes,
+    handleSessionAsWorkflow,
     handleDeleteSession,
     handleTogglePinSession,
     handleStartRenameSession,
@@ -765,6 +859,7 @@ export function useAgentWorkspaceSessions(prev: AgentWorkspaceCore) {
     handlePickAttachFiles,
     stageExternalFiles,
     handleSearchPin,
+    findProjectFiles,
     togglePinFile,
   };
 }

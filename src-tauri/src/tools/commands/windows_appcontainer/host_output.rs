@@ -1,16 +1,25 @@
 use super::*;
 
+pub(in crate::tools::commands) struct ShellLaunch {
+    pub(super) directory: std::path::PathBuf,
+    pub(super) line: Vec<u16>,
+    pub(super) environment: Vec<u16>,
+    /// What it runs with instead of the token of Loors.
+    pub(super) token: Option<OwnedHandle>,
+}
+
 // Only the shell_command builder (which explicitly clears the inherited
 // environment) may use this adapter. Generic Command does not expose
 // whether env_clear or raw_arg was used, so do not generalize it.
 pub(in crate::tools::commands) fn shell_launch_spec(
     command: &tokio::process::Command,
-) -> io::Result<(std::path::PathBuf, Vec<u16>, Vec<u16>)> {
+) -> io::Result<ShellLaunch> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::os::windows::ffi::OsStrExt;
     let spec = command.as_std();
     let args: Vec<_> = spec.get_args().collect();
-    if spec.get_program() != std::ffi::OsStr::new("powershell")
+    let low = spec.get_program() == super::super::windows_low::PROGRAM;
+    if !(low || spec.get_program() == "powershell")
         || args.len() != 4
         || args[0] != std::ffi::OsStr::new("-NoProfile")
         || args[1] != std::ffi::OsStr::new("-NonInteractive")
@@ -45,7 +54,13 @@ pub(in crate::tools::commands) fn shell_launch_spec(
         ));
     }
 
-    Ok((directory, line, explicit_environment(spec)?))
+    let token = low.then(|| super::super::windows_low::prepare(&directory));
+    Ok(ShellLaunch {
+        token: token.transpose()?,
+        environment: explicit_environment(spec)?,
+        directory,
+        line,
+    })
 }
 
 pub(in crate::tools::commands) fn explicit_environment(
@@ -191,9 +206,12 @@ pub(in crate::tools::commands) async fn known_tool_output(
     let (executable, directory, line, environment) = known_tool_spec(command)?;
     native_input_output(
         &executable,
-        &directory,
-        line,
-        environment,
+        ShellLaunch {
+            directory,
+            line,
+            environment,
+            token: None,
+        },
         seconds,
         1_048_576,
         input,
@@ -280,9 +298,7 @@ pub(in crate::tools::commands) fn input_pipe() -> io::Result<(OwnedHandle, Owned
 
 pub(in crate::tools::commands) async fn native_input_output(
     executable: &std::path::Path,
-    directory: &std::path::Path,
-    line: Vec<u16>,
-    environment: Vec<u16>,
+    launch: ShellLaunch,
     seconds: u64,
     limit: usize,
     input: Option<&[u8]>,
@@ -303,9 +319,7 @@ pub(in crate::tools::commands) async fn native_input_output(
     };
     let (job, process, capture) = launch_job_process_with_stdio(
         executable,
-        directory,
-        line,
-        environment,
+        launch,
         super::super::WindowsJob::new()?,
         stdio,
         capture,
@@ -375,17 +389,8 @@ pub(in crate::tools::commands) async fn host_shell_output_with_input(
     limit: usize,
     input: Option<&[u8]>,
 ) -> io::Result<std::process::Output> {
-    let (directory, line, environment) = shell_launch_spec(command)?;
-    native_input_output(
-        &native_powershell()?,
-        &directory,
-        line,
-        environment,
-        seconds,
-        limit,
-        input,
-    )
-    .await
+    let launch = shell_launch_spec(command)?;
+    native_input_output(&native_powershell()?, launch, seconds, limit, input).await
 }
 
 pub(in crate::tools::commands) async fn collect_job_output(

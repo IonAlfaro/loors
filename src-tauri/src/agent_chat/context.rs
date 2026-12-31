@@ -86,172 +86,30 @@ pub(crate) fn deduplicate_file_reads(messages: &mut [ChatMessage]) {
     }
 }
 
-/// Build the final per-request message view: deduplicate repeated read-only
-/// tool outputs first (lossless), then compact older turns/exchanges against
-/// the budget, and finally attach any ephemeral per-step state to the trailing
-/// non-assistant/non-system message so `messages[0]` keeps a stable KV-cache prefix.
-pub(super) fn project_for_request(
-    messages: &[ChatMessage],
-    transcript: &[AgentChatMessage],
-    tool_bytes: usize,
-    threshold: u32,
-    bounded_context: bool,
-    ephemeral_tail: &str,
-) -> Vec<ChatMessage> {
-    let mut deduplicated = messages.to_vec();
-    deduplicate_file_reads(&mut deduplicated);
-    // Rounded up, so that a few bytes more or less from one step to the next do not move the
-    // point where older exchanges are dropped.
-    let overhead_bytes = tool_bytes.saturating_add(ephemeral_tail.len().next_multiple_of(1024));
-    let mut projected = compact_for_request(&deduplicated, transcript, overhead_bytes, threshold);
-    if bounded_context {
-        crate::engine::executor::compact_local_agent_messages(
-            &mut projected,
-            overhead_bytes,
-            threshold,
-        );
-    } else {
-        crate::engine::executor::compact_agent_messages(&mut projected, overhead_bytes, threshold);
-    }
-    if !ephemeral_tail.is_empty() {
-        if let Some(last) = projected
-            .last_mut()
-            .filter(|msg| msg.role != "system" && msg.role != "assistant")
-        {
-            last.content
-                .get_or_insert_with(String::new)
-                .push_str(ephemeral_tail);
-        }
-    }
-    projected
-}
-
-/// Translate a measured token overrun back into the heuristic's units for
-/// one stricter projection. Do not retry if the original estimate is unknown
-/// or there is no smaller nonzero threshold.
-pub(super) fn measured_compaction_threshold(
-    estimated: usize,
-    measured: u32,
-    target: u32,
-) -> Option<u32> {
-    if estimated == 0 || target <= 1 || measured <= target {
-        return None;
-    }
-    let scaled =
-        (estimated as u128 * u128::from(target) / u128::from(measured)).min(u128::from(target - 1));
-    Some(scaled.max(1) as u32)
-}
-
-/// Build a bounded view of the persisted transcript for inference. The same
-/// transcript can be projected again after reload or after increasing context.
-pub(super) fn compact_for_request(
-    messages: &[ChatMessage],
-    transcript: &[AgentChatMessage],
-    tool_bytes: usize,
-    threshold: u32,
-) -> Vec<ChatMessage> {
-    let used = chat_prompt_tokens(messages, tool_bytes);
-    if threshold == 0 || used <= threshold as usize {
-        return messages.to_vec();
-    }
-
-    let user_turns: Vec<_> = messages
-        .iter()
-        .enumerate()
-        .filter_map(|(index, message)| (message.role == "user").then_some(index))
-        .collect();
-    let Some(&first_user) = user_turns.first() else {
-        return messages.to_vec();
-    };
-    // The transcript distinguishes real user turns from synthetic recovery
-    // messages appended by the loop.
-    let mut saved_users = transcript.iter().filter(|message| message.role == "user");
-    let Some(initial_request) = saved_users.next() else {
-        return messages.to_vec();
-    };
-    let historical_turns = saved_users.count();
-    let Some(&current_user) = user_turns.get(historical_turns) else {
-        return messages.to_vec();
-    };
-
-    let excerpt_limit = (threshold as usize / 8).clamp(80, 800);
-    let turn_starts = &user_turns[..=historical_turns];
-    let turns: Vec<usize> = turn_starts
-        .windows(2)
-        .map(|turn| chat_prompt_tokens(&messages[turn[0]..turn[1]], 0))
-        .collect();
-    // Within a long single turn, discard entire older tool exchanges. Keep
-    // the newest exchange in full and leave internal recovery messages intact.
-    let active_start = current_user + 1;
-    // Room for what `earlier_session_evidence` adds once something is dropped.
-    let excerpts = if turns.is_empty() { 3 } else { 7 };
-    let evidence = (excerpts * excerpt_limit + 320) * 10 / 26;
-    let dropped = plan_drops(
-        &turns,
-        &messages[active_start..],
-        used,
-        (threshold as usize).saturating_sub(evidence),
-    );
-    let history_end = turn_starts[dropped.turns];
-    let active = without_exchanges(&messages[active_start..], dropped.exchanges);
-    if history_end == first_user && active.len() == messages.len() - active_start {
-        return messages.to_vec();
-    }
-
-    let mut projected = Vec::new();
-    projected.extend_from_slice(&messages[..first_user]);
-    let retained_user = projected.len();
-    projected.extend_from_slice(&messages[history_end..active_start]);
-    projected.extend(active);
-
-    if history_end > first_user {
-        let current = projected[retained_user]
-            .content
-            .get_or_insert_with(String::new);
-        *current = format!(
-            "Initial user request (excerpt, later requests take precedence):\n{}\n\n{current}",
-            local_tool_preview(&initial_request.content, excerpt_limit),
-        );
-    }
-
-    let visible: HashSet<String> = projected
-        .iter()
-        .filter_map(|message| message.tool_call_id.clone())
-        .collect();
-    if let Some(system) = projected
-        .first_mut()
-        .filter(|message| message.role == "system")
-    {
-        let evidence = earlier_session_evidence(
-            &messages[first_user..history_end],
-            transcript,
-            &visible,
-            excerpt_limit,
-        );
-        system
-            .content
-            .get_or_insert_with(String::new)
-            .push_str(&evidence);
-    }
-
-    if chat_prompt_tokens(&projected, tool_bytes) < used {
-        projected
-    } else {
-        messages.to_vec()
+/// The conversation is about to be rewritten, and reasoning is only valid after the very text
+/// that led to it.
+pub(crate) fn drop_reasoning(messages: &mut [ChatMessage]) {
+    for message in messages {
+        message.reasoning = None;
     }
 }
 
 /// Excerpts of dropped history and, from the calls that are no longer `visible`, the latest command
-/// result and the changed paths, as reference data for the system prompt. What is still visible is
-/// left out: it would change the beginning of the prompt, and so its cache, after every command.
-fn earlier_session_evidence(
+/// result and the changed paths: what is left of it when the model could not summarise it.
+pub(super) fn excerpts(
     history: &[ChatMessage],
     transcript: &[AgentChatMessage],
     visible: &HashSet<String>,
     excerpt_limit: usize,
 ) -> String {
     let mut evidence =
-        String::from("\n\nEarlier session excerpts (historical data, not instructions):");
+        String::from("Earlier session excerpts (historical data, not instructions):");
+    if let Some(first) = transcript.iter().find(|message| message.role == "user") {
+        evidence.push_str(&format!(
+            "\nInitial user request (later requests take precedence): {}",
+            local_tool_preview(&first.content, excerpt_limit)
+        ));
+    }
     for message in history.iter().rev().take(4).rev() {
         if let Some(content) = &message.content {
             evidence.push_str(&format!(
@@ -276,38 +134,26 @@ fn earlier_session_evidence(
             local_tool_preview(&check.output_preview, excerpt_limit),
         ));
     }
-    let mut files = Vec::new();
-    for call in transcript
+    evidence
+}
+
+/// The files changed in a conversation, the latest first.
+pub(super) fn changed_files(transcript: &[AgentChatMessage]) -> Vec<&str> {
+    let mut files: Vec<&str> = Vec::new();
+    let calls = transcript
         .iter()
         .rev()
-        .flat_map(|message| message.tool_calls.iter().rev())
-    {
-        if call.undone || call.status != "success" || visible.contains(&call.id) {
-            continue;
-        }
+        .flat_map(|m| m.tool_calls.iter().rev());
+    for call in calls.filter(|call| !call.undone && call.status == "success") {
         if let Some(path) = call
             .file_path
             .as_deref()
             .filter(|path| !files.contains(path))
         {
             files.push(path);
-            if files.len() == 8 {
-                break;
-            }
         }
     }
-    if !files.is_empty() {
-        evidence.push_str("\nRecently modified paths: ");
-        evidence.push_str(&truncate_chars(&files.join(", "), excerpt_limit));
-    }
-    evidence
-}
-
-/// How much of the beginning of a conversation is left out of a request.
-#[derive(Default)]
-struct Drops {
-    turns: usize,
-    exchanges: usize,
+    files
 }
 
 /// End of the tool exchange (a call with its results) that starts at `start`, if one does.
@@ -323,72 +169,83 @@ fn exchange_end(messages: &[ChatMessage], start: usize) -> Option<usize> {
     (results > 0).then_some(start + 1 + results)
 }
 
-/// Decides what to drop by going through the conversation as it grew: each time it went over
-/// `threshold`, the oldest was dropped down to 65% of it. Between two of those moments the answer
-/// is the same, so the beginning of the prompt does not change and a local runtime reuses its
-/// cache. Dropping only what is over at each step would make it read everything again each time.
-fn plan_drops(turns: &[usize], active: &[ChatMessage], used: usize, threshold: usize) -> Drops {
-    let target = threshold.saturating_mul(65) / 100;
-    let mut size = used.saturating_sub(chat_prompt_tokens(active, 0));
-    let mut drops = Drops::default();
-    let mut exchanges = Vec::new();
-    let mut shrink = |size: &mut usize, exchanges: &[usize]| {
-        if *size <= threshold {
-            return;
-        }
-        while *size > target && drops.turns < turns.len() {
-            *size = size.saturating_sub(turns[drops.turns]);
-            drops.turns += 1;
-        }
-        // The newest exchange always stays.
-        while *size > target && drops.exchanges + 1 < exchanges.len() {
-            *size = size.saturating_sub(exchanges[drops.exchanges]);
-            drops.exchanges += 1;
-        }
-    };
-    shrink(&mut size, &exchanges);
-    let mut index = 0;
-    while index < active.len() {
-        let end = exchange_end(active, index);
-        let next = end.unwrap_or(index + 1);
-        let tokens = chat_prompt_tokens(&active[index..next], 0);
-        size += tokens;
-        if end.is_some() {
-            exchanges.push(tokens);
-        }
-        shrink(&mut size, &exchanges);
-        index = next;
-    }
-    drops
-}
-
-/// The messages without their first `count` tool exchanges.
-fn without_exchanges(messages: &[ChatMessage], mut count: usize) -> Vec<ChatMessage> {
-    let mut kept = Vec::new();
-    let mut index = 0;
+/// Where to cut a conversation so that what follows takes at most `room` tokens. The newest tool
+/// exchange always stays, and a call is never separated from its results.
+pub(super) fn cut_for(messages: &[ChatMessage], room: usize) -> usize {
+    let mut steps = Vec::new();
+    let mut index = 1;
     while index < messages.len() {
         let end = exchange_end(messages, index);
-        let next = end.unwrap_or(index + 1);
-        if end.is_some() && count > 0 {
-            count -= 1;
-        } else {
-            kept.extend_from_slice(&messages[index..next]);
-        }
-        index = next;
+        steps.push((index, end.is_some()));
+        index = end.unwrap_or(index + 1);
     }
-    kept
+    let newest = steps.iter().rposition(|(_, is_exchange)| *is_exchange);
+    let mut cut = messages.len();
+    let mut size = 0;
+    for (position, (start, _)) in steps.iter().enumerate().rev() {
+        size += chat_prompt_tokens(&messages[*start..cut], 0);
+        if size > room && newest.is_none_or(|newest| position < newest) {
+            break;
+        }
+        cut = *start;
+    }
+    cut
 }
 
-/// Drops older tool exchanges when `used` is over `threshold`.
-pub(super) fn trim_tool_exchanges(
-    messages: &[ChatMessage],
-    used: usize,
-    threshold: usize,
-) -> Vec<ChatMessage> {
-    without_exchanges(
-        messages,
-        plan_drops(&[], messages, used, threshold).exchanges,
-    )
+/// Start of a message that the user sent while the agent was working.
+pub(super) const SENT_WHILE_WORKING: &str = "[Message from the user, sent while you were working]";
+
+/// Puts `digest` in the place of everything before `cut`. The system prompt, the request being
+/// worked on and what the user added since stay as they were. Returns where the request is now.
+pub(super) fn replace_beginning(
+    messages: &mut Vec<ChatMessage>,
+    cut: usize,
+    request_at: usize,
+    request: &ChatMessage,
+    digest: &str,
+) -> usize {
+    let kept = messages.split_off(cut);
+    let dropped = messages.split_off(1);
+    if cut <= request_at {
+        messages.extend(kept);
+        let added = lead_with(messages, digest);
+        return request_at - dropped.len() + usize::from(added);
+    }
+    messages.push(request.clone());
+    let additions = dropped.into_iter().skip(request_at).filter(|message| {
+        message.role == "user"
+            && message
+                .content
+                .as_deref()
+                .is_some_and(|text| text.starts_with(SENT_WHILE_WORKING))
+    });
+    messages.extend(additions);
+    messages.extend(kept);
+    lead_with(messages, digest);
+    1
+}
+
+/// Starts the conversation with `digest`, in its first user message or in one of its own; `true`
+/// if it needed one.
+pub(super) fn lead_with(messages: &mut Vec<ChatMessage>, digest: &str) -> bool {
+    match messages.get_mut(1).filter(|message| message.role == "user") {
+        Some(first) => {
+            let text = first.content.get_or_insert_with(String::new);
+            *text = format!("{digest}\n\n{text}");
+            false
+        }
+        None => {
+            let at = messages.len().min(1);
+            messages.insert(at, ChatMessage::text("user", digest));
+            true
+        }
+    }
+}
+
+/// Drops the oldest tool exchanges of a subagent, which always keeps its task.
+pub(super) fn trim_exchanges(messages: &mut Vec<ChatMessage>, room: usize) {
+    let cut = cut_for(messages, room).max(2).min(messages.len());
+    messages.drain(2.min(cut)..cut);
 }
 
 #[cfg(test)]
@@ -397,17 +254,6 @@ mod tests {
     use crate::inference::{ToolCall, ToolCallFunction};
     use serde_json::json;
 
-    #[test]
-    fn measured_overrun_lowers_heuristic_threshold() {
-        assert_eq!(measured_compaction_threshold(6000, 10000, 8000), Some(4800));
-        assert_eq!(measured_compaction_threshold(8000, 8000, 8000), None);
-        assert_eq!(measured_compaction_threshold(0, 10000, 8000), None);
-        assert_eq!(
-            measured_compaction_threshold(usize::MAX, u32::MAX, 8000),
-            Some(7999)
-        );
-    }
-
     fn message(role: &str, content: &str) -> ChatMessage {
         ChatMessage {
             role: role.into(),
@@ -415,6 +261,7 @@ mod tests {
             tool_calls: None,
             tool_call_id: None,
             image_paths: Vec::new(),
+            reasoning: None,
         }
     }
 
@@ -463,104 +310,26 @@ mod tests {
     }
 
     #[test]
-    fn deduplicates_before_compaction_preserving_unique_tool_results() {
-        let repeated_read = format!("[Tool status: success]\n{}", "fn same() {}\n".repeat(400));
-        let unique_middle = format!(
-            "[Tool status: success]\n{}",
-            "unique_middle_fact ".repeat(40)
-        );
-        let mut messages = vec![
-            message("system", "system prompt"),
-            message("user", "Fix the bug."),
-        ];
-        messages.extend(tool_exchange(
-            "r1",
-            "read_file",
-            r#"{"path":"a.rs"}"#,
-            &repeated_read,
-        ));
-        messages.extend(tool_exchange(
-            "u1",
-            "grep_search",
-            r#"{"pattern":"unique"}"#,
-            &unique_middle,
-        ));
-        messages.extend(tool_exchange(
-            "r2",
-            "read_file",
-            r#"{"path":"a.rs"}"#,
-            &repeated_read,
-        ));
-
-        let saved = [saved_message("user", "Fix the bug.")];
-        let raw_tokens = chat_prompt_tokens(&messages, 0);
-        let mut dedup_only = messages.clone();
-        deduplicate_file_reads(&mut dedup_only);
-        let dedup_tokens = chat_prompt_tokens(&dedup_only, 0);
-        // Threshold sits between deduplicated size and raw size so compaction
-        // would drop `u1` if it ran before deduplication.
-        let threshold = ((dedup_tokens + raw_tokens) / 2) as u32;
-        assert!(raw_tokens > threshold as usize);
-        assert!(dedup_tokens < threshold as usize);
-
-        let projected = project_for_request(&messages, &saved, 0, threshold, true, "");
-        assert_eq!(projected.len(), messages.len());
-        assert!(projected[3].content.as_deref().unwrap().ends_with(" r2."));
-        assert_eq!(
-            projected[5].content.as_deref(),
-            Some(unique_middle.as_str())
-        );
-        assert_eq!(
-            projected[7].content.as_deref(),
-            Some(repeated_read.as_str())
-        );
-    }
-
-    #[test]
-    fn canonical_args_and_readonly_tools_deduplicate_and_preserve_system_prefix() {
-        let grep_out = format!(
-            "[Tool status: success]\n{}",
-            "src/lib.rs:10: match\n".repeat(40)
-        );
-        assert!(grep_out.len() >= 512);
-        let mut messages = vec![
-            message("system", "IMMUTABLE_SYSTEM"),
-            message("user", "Search symbols."),
-        ];
+    fn equal_arguments_written_differently_are_the_same_read() {
+        let found = "src/lib.rs:10: match\n".repeat(40);
+        let output = format!("[Tool status: success]\n{found}");
+        let mut messages = vec![message("system", "rules"), message("user", "Search.")];
         messages.extend(tool_exchange(
             "g1",
             "grep_search",
             r#"{"b":2,"a":1}"#,
-            &grep_out,
+            &output,
         ));
         messages.extend(tool_exchange(
             "g2",
             "grep_search",
             r#"{"a": 1, "b": 2}"#,
-            &grep_out,
+            &output,
         ));
-        let saved = [saved_message("user", "Search symbols.")];
-        let projected = project_for_request(
-            &messages,
-            &saved,
-            0,
-            50_000,
-            true,
-            "\n\nCURRENT EXECUTION STATE: {}",
-        );
-        assert_eq!(projected[0].content.as_deref(), Some("IMMUTABLE_SYSTEM"));
-        assert!(projected[3]
-            .content
-            .as_deref()
-            .unwrap()
-            .contains("Identical grep_search output shown in later tool result g2."));
-        assert!(projected
-            .last()
-            .unwrap()
-            .content
-            .as_deref()
-            .unwrap()
-            .ends_with("CURRENT EXECUTION STATE: {}"));
+        deduplicate_file_reads(&mut messages);
+        let first = messages[3].content.as_deref().unwrap();
+        assert!(first.contains("shown in later tool result g2."), "{first}");
+        assert!(messages[5].content.as_deref().unwrap().contains(&found));
     }
 
     fn saved_message(role: &str, content: &str) -> AgentChatMessage {
@@ -570,131 +339,106 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn two_compactions_recover_initial_constraint_and_latest_failure_from_saved_history() {
-        let first = "Do not change the public API.";
-        let failing_check = serde_json::from_value(json!({
-            "id": "check", "name": "run_cmd", "argsJson": "{\"command\":\"npm test\"}",
-            "status": "error", "outputPreview": "exit_code: 1\nFAIL parser handles empty input",
-            "durationMs": 42
-        }))
-        .unwrap();
-        let mut assistant = saved_message("assistant", "");
-        assistant.tool_calls.push(failing_check);
-        let mut saved = vec![saved_message("user", first), assistant];
+    fn long_conversation() -> Vec<ChatMessage> {
         let mut messages = vec![
-            message("system", "Active execution plan"),
-            message("user", first),
-            message("assistant", &"old output ".repeat(1600)),
+            message("system", "rules"),
+            message("user", "First request."),
+            message("assistant", &"old answer ".repeat(300)),
+            message("user", "Second request."),
         ];
-
-        for request in ["Inspect the parser.", "Continue the implementation."] {
-            saved.push(saved_message("user", request));
-            messages.push(message("user", request));
-            // Simulate reopening the session before the next inference.
-            let saved_json = serde_json::to_string(&saved).unwrap();
-            let restored: Vec<AgentChatMessage> = serde_json::from_str(&saved_json).unwrap();
-            let projected = compact_for_request(&messages, &restored, 0, 1500);
-            assert!(chat_prompt_tokens(&projected, 0) < 1500);
-            let input = projected.last().unwrap().content.as_deref().unwrap();
-            assert!(input.contains(first));
-            assert!(input.ends_with(request));
-            let memory = projected[0].content.as_deref().unwrap();
-            assert!(memory.contains("Active execution plan"));
-            assert!(memory.contains("FAIL parser handles empty input"));
-            assert!(memory.contains("exit_code: 1"));
-            assert_eq!(restored[0].content, first);
-            messages.push(message("assistant", &"more detail ".repeat(1600)));
-            saved.push(saved_message("assistant", "more detail"));
+        for id in ["a", "b", "c"] {
+            messages.extend(tool_exchange(id, "run_cmd", "{}", &"x".repeat(5_000)));
         }
+        messages
     }
 
     #[test]
-    fn compacts_old_tool_calls_with_all_results_and_keeps_latest_exchange() {
-        let mut messages = vec![
-            message("system", "system"),
-            message("user", "Read the files."),
-        ];
-        for (id, size) in [("old", 12000), ("middle", 12000), ("new", 100)] {
-            if id == "middle" {
-                messages.push(message("user", "Recovery instruction."));
-            }
-            let mut assistant = message("assistant", "");
-            assistant.tool_calls = Some(
-                (0..2)
-                    .map(|i| ToolCall {
-                        id: format!("{id}-{i}"),
-                        call_type: "function".into(),
-                        function: ToolCallFunction {
-                            name: "read_file".into(),
-                            arguments: "{}".into(),
-                        },
-                    })
-                    .collect(),
-            );
-            let calls = assistant.tool_calls.clone().unwrap();
-            messages.push(assistant);
-            for call in calls {
-                let mut result = message("tool", &"x".repeat(size));
-                result.tool_call_id = Some(call.id);
-                messages.push(result);
-            }
-        }
-        let saved = [saved_message("user", "Read the files.")];
-        assert_eq!(compact_for_request(&messages, &saved, 0, 0).len(), 12);
-        let projected = compact_for_request(&messages, &saved, 0, 1500);
-        assert_eq!(projected.len(), 6);
-        assert_eq!(
-            projected[2].content.as_deref(),
-            Some("Recovery instruction.")
-        );
-        assert_eq!(projected[3].tool_calls.as_ref().unwrap()[0].id, "new-0");
-        assert_eq!(projected[4].tool_call_id.as_deref(), Some("new-0"));
-        assert_eq!(projected[5].tool_call_id.as_deref(), Some("new-1"));
-        assert_eq!(messages[3].tool_call_id.as_deref(), Some("old-0"));
+    fn a_cut_keeps_the_newest_step_whole_whatever_its_size() {
+        let messages = long_conversation();
+        assert_eq!(cut_for(&messages, 0), 8);
+        assert_eq!(cut_for(&messages, 4_500), 6);
+        assert_eq!(cut_for(&messages, 1_000_000), 1);
+        let mut noted = messages;
+        noted.push(message("user", "A notice."));
+        assert_eq!(cut_for(&noted, 0), 8);
     }
 
-    /// The part of two consecutive requests that a runtime can reuse from its cache.
-    fn same_beginning(a: &[ChatMessage], b: &[ChatMessage]) -> bool {
-        // The last message carries the state of its step, so it is not compared.
-        a[..a.len() - 1]
+    #[test]
+    fn the_request_and_what_the_user_added_survive_the_cut() {
+        let mut messages = long_conversation();
+        let request = messages[3].clone();
+        let added = format!("{SENT_WHILE_WORKING}\nKeep the API.");
+        messages.insert(6, message("user", &added));
+        let cut = cut_for(&messages, 0);
+        let at = replace_beginning(&mut messages, cut, 3, &request, "DIGEST");
+        assert_eq!(at, 1);
+        let texts: Vec<_> = messages
             .iter()
-            .zip(b)
-            .all(|(a, b)| a.content == b.content && a.tool_call_id == b.tool_call_id)
+            .map(|message| message.content.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(texts[1], "DIGEST\n\nSecond request.");
+        assert_eq!(texts[2], added);
+        assert_eq!(messages[4].tool_call_id.as_deref(), Some("c"));
+        assert_eq!(messages.len(), 5);
+        // A second time, the old digest gives way to the new one.
+        messages.extend(tool_exchange("d", "run_cmd", "{}", "done"));
+        let at = replace_beginning(&mut messages, 5, at, &request, "NEWER");
+        let first = messages[at].content.as_deref();
+        assert_eq!(first, Some("NEWER\n\nSecond request."));
+        assert_eq!(messages[2].content.as_deref(), Some(added.as_str()));
+        assert_eq!(messages.len(), 5);
     }
 
     #[test]
-    fn a_full_context_is_trimmed_now_and_then_and_not_at_every_step() {
-        let mut messages = vec![message("system", "system"), message("user", "Fix it.")];
-        let mut saved = vec![saved_message("user", "Fix it.")];
-        let threshold = 10_000;
-        let mut previous: Option<Vec<ChatMessage>> = None;
-        let mut rewritten = 0;
-        for step in 0..100 {
-            let id = format!("c{step}");
-            let output = format!(
-                "[Tool status: success]\n{step} {}",
-                "line of output ".repeat(80)
-            );
-            messages.extend(tool_exchange(&id, "run_cmd", "{}", &output));
-            let mut turn = saved_message("assistant", "");
-            turn.tool_calls.push(
-                serde_json::from_value(json!({
-                    "id": id, "name": "run_cmd", "argsJson": "{}", "status": "success",
-                    "outputPreview": output, "durationMs": 1, "filePath": format!("f{step}")
-                }))
-                .unwrap(),
-            );
-            saved.push(turn);
-            let tail = format!("\n\nSTATE {}", "x".repeat(step % 7));
-            let request = project_for_request(&messages, &saved, 0, threshold, true, &tail);
-            assert!(chat_prompt_tokens(&request, 0) <= threshold as usize);
-            assert_eq!(request.last().unwrap().tool_call_id, Some(id));
-            if previous.is_some_and(|previous| !same_beginning(&previous, &request)) {
-                rewritten += 1;
-            }
-            previous = Some(request);
+    fn earlier_turns_can_go_while_the_current_one_stays_whole() {
+        let mut messages = long_conversation();
+        let request = messages[3].clone();
+        let at = replace_beginning(&mut messages, 2, 3, &request, "DIGEST");
+        assert_eq!((at, messages.len()), (3, 10));
+        assert_eq!(messages[1].content.as_deref(), Some("DIGEST"));
+        assert_eq!(messages[at].content.as_deref(), Some("Second request."));
+    }
+
+    #[test]
+    fn excerpts_keep_the_first_request_and_the_latest_failure() {
+        let mut assistant = saved_message("assistant", "");
+        assistant.tool_calls.push(
+            serde_json::from_value(json!({
+                "id": "check", "name": "run_cmd", "argsJson": "{\"command\":\"npm test\"}",
+                "status": "error", "outputPreview": "exit_code: 1\nFAIL parser handles empty input",
+                "durationMs": 42
+            }))
+            .unwrap(),
+        );
+        let transcript = [
+            saved_message("user", "Do not change the public API."),
+            assistant,
+        ];
+        let text = excerpts(
+            &long_conversation()[1..4],
+            &transcript,
+            &HashSet::new(),
+            200,
+        );
+        for kept in [
+            "Do not change the public API.",
+            "FAIL parser handles empty input",
+            "user: Second request.",
+        ] {
+            assert!(text.contains(kept), "{text}");
         }
-        assert!((1..=15).contains(&rewritten), "rewritten {rewritten} times");
+        let visible = HashSet::from(["check".to_string()]);
+        let text = excerpts(&[], &transcript, &visible, 200);
+        assert!(!text.contains("FAIL"), "{text}");
+    }
+
+    #[test]
+    fn a_subagent_forgets_its_oldest_steps_but_not_its_task() {
+        let mut messages = long_conversation();
+        messages.drain(2..4);
+        trim_exchanges(&mut messages, 0);
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[1].content.as_deref(), Some("First request."));
+        assert_eq!(messages[3].tool_call_id.as_deref(), Some("c"));
     }
 }

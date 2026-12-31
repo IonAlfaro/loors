@@ -86,6 +86,8 @@ hyper = { version = "1", default-features = false, features = ["server", "http1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 bytes = "1"
+ignore = "0.4"
+globset = "0.4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use tokio::sync::oneshot;
 
-pub const HELP: &str = "Usage: loors agent [OPTIONS] <prompt>
+pub const HELP: &str = "Usage: loors agent [OPTIONS] [prompt]
 
 OPTIONS:
   -w, --workspace <dir>         Workspace directory (default: current directory)
@@ -16,13 +16,27 @@ OPTIONS:
       --reasoning <off|low|medium|high>
                                 Reasoning effort level
   -s, --session <id>            Resume an existing saved agent session by ID
+      --save-workflow <file>    With --session and no prompt: write that session as a
+                                workflow (.loors.json) for the Studio or loors run
+      --helper-model <path|cloud::...|same>
+                                Model for subagents and for reviewing commands in
+                                auto_review (default: the same as --model)
+      --check <auto|off|command>
+                                Check the finished work: find the project's tests (auto,
+                                the default), do not check (off), or run this command
+      --attempts <n>            Attempts until the check passes (1..=4, default 1): one that
+                                fails is undone and another begins. Needs a git repository
+      --no-format               Leave edited files as the agent wrote them instead of using the
+                                formatter of the project
       --max-iterations <n>      Max tool-loop iterations for this turn (1..=200)
       --max-inferences <n>      Max total LLM calls for this turn (1..=1000)
       --timeout <secs>          Max wall-clock seconds for this turn (exit code 2)
       --jsonl                   Stream structured JSONL events to stdout
   -q, --quiet                   Suppress stderr progress; print only assistant output
 
-Tool approvals in 'ask' mode prompt on stdin with [y/a/N] (a = always allow tool).
+Without a prompt, open a multi-turn session. Use /exit or EOF to leave.
+Tool approvals in 'ask' mode prompt on stdin with [y/a/N]. 'a' also allows, for the rest of the
+session, what the prompt names: a kind of command such as 'cargo test …', a site or a tool.
 --worktree keeps the created worktree under the Loors data dir for desktop review.";
 
 #[derive(Debug, Clone)]
@@ -37,7 +51,12 @@ pub(super) struct Options {
     pub(super) permission_mode: String,
     pub(super) permission_explicit: bool,
     pub(super) reasoning: Option<String>,
+    pub(super) helper_model: Option<String>,
+    pub(super) final_check: Option<String>,
+    pub(super) attempts: Option<u32>,
+    pub(super) no_format: bool,
     pub(super) session_id: Option<String>,
+    pub(super) save_workflow: Option<PathBuf>,
     pub(super) max_iterations: Option<usize>,
     pub(super) max_inferences: Option<usize>,
     pub(super) timeout_secs: Option<u64>,
@@ -161,7 +180,12 @@ impl Options {
             permission_mode: "ask".to_string(),
             permission_explicit: false,
             reasoning: None,
+            helper_model: None,
+            final_check: None,
+            attempts: None,
+            no_format: false,
             session_id: None,
+            save_workflow: None,
             max_iterations: None,
             max_inferences: None,
             timeout_secs: None,
@@ -200,8 +224,33 @@ impl Options {
                 "--reasoning" => {
                     options.reasoning = Some(parse_reasoning(flag_value(&mut args, arg)?)?)
                 }
+                "--helper-model" => {
+                    let model = flag_value(&mut args, arg)?.trim();
+                    if model.is_empty() {
+                        return Err("--helper-model requires a model, or same".into());
+                    }
+                    options.helper_model = Some(model.to_owned());
+                }
+                "--check" => {
+                    let check = flag_value(&mut args, arg)?.trim();
+                    if check.is_empty() {
+                        return Err("--check requires auto, off or a command".into());
+                    }
+                    options.final_check = Some(check.to_owned());
+                }
+                "--no-format" => options.no_format = true,
+                "--attempts" => {
+                    options.attempts = Some(bounded_number(
+                        flag_value(&mut args, arg)?,
+                        1..=4,
+                        "--attempts requires an integer between 1 and 4",
+                    )?);
+                }
                 "--session" | "-s" => {
                     options.session_id = Some(parse_session_id(flag_value(&mut args, arg)?)?)
+                }
+                "--save-workflow" => {
+                    options.save_workflow = Some(cwd.join(flag_value(&mut args, arg)?));
                 }
                 "--max-iterations" => {
                     options.max_iterations = Some(bounded_number(
@@ -239,9 +288,20 @@ impl Options {
             }
         }
 
-        options.prompt = prompt
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("A prompt is required")?;
+        if options.save_workflow.is_some() {
+            if options.session_id.is_none() || prompt.is_some() {
+                return Err("--save-workflow needs --session and no prompt".into());
+            }
+            return Ok(options);
+        }
+        if let Some(prompt) = prompt {
+            if prompt.trim().is_empty() {
+                return Err("A prompt cannot be empty".into());
+            }
+            options.prompt = prompt;
+        } else if options.jsonl {
+            return Err("--jsonl requires a prompt".into());
+        }
         options.check_against(&cwd)?;
         Ok(options)
     }
@@ -253,19 +313,15 @@ impl Options {
         }
 
         if self.session_id.is_none() || self.model_explicit {
-            if self.model.trim().is_empty() {
+            if self.model.trim().is_empty() && (!self.prompt.is_empty() || self.model_explicit) {
                 return Err("Select a model with --model or LOORS_MODEL. See loors models.".into());
             }
-            if !self.model.starts_with("cloud::") {
-                let path = cwd.join(&self.model);
-                if !path.is_file() {
-                    return Err(format!("Model file not found: {}", path.display()));
-                }
-                self.model = path
-                    .to_str()
-                    .ok_or("Model path must be valid UTF-8")?
-                    .to_string();
+            if !self.model.trim().is_empty() {
+                self.model = existing_model(cwd, &self.model)?;
             }
+        }
+        if let Some(model) = self.helper_model.as_mut().filter(|model| *model != "same") {
+            *model = existing_model(cwd, model)?;
         }
 
         if (self.session_id.is_none() || self.workspace_explicit) && !self.workspace.is_dir() {
@@ -276,6 +332,19 @@ impl Options {
         }
         Ok(())
     }
+}
+
+/// A model as sessions keep it: a cloud one as it is, a file by its full path.
+fn existing_model(cwd: &Path, model: &str) -> Result<String, String> {
+    if model.starts_with("cloud::") {
+        return Ok(model.to_owned());
+    }
+    let path = cwd.join(model);
+    if !path.is_file() {
+        return Err(format!("Model file not found: {}", path.display()));
+    }
+    let path = path.to_str().ok_or("Model path must be valid UTF-8")?;
+    Ok(path.to_owned())
 }
 
 pub(super) fn data_dir() -> Result<PathBuf, String> {

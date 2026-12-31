@@ -1,4 +1,5 @@
 use super::*;
+use crate::inference::{ChatMessage, Reasoning, ReasoningKind};
 
 impl LlamaCppManager {
     pub(super) async fn shared_prompt_tokens(&self, port: u16, body: &Value) -> Option<u32> {
@@ -97,7 +98,7 @@ impl LlamaCppManager {
         };
         let mut body = json!({
             "model": model_id,
-            "messages": messages.iter().map(|message| message.to_openai_json()).collect::<Result<Vec<_>, _>>()?,
+            "messages": messages.iter().map(local_message).collect::<Result<Vec<_>, _>>()?,
         });
         if !tools.is_empty() {
             body["tools"] = json!(tools);
@@ -287,6 +288,11 @@ impl LlamaCppManager {
             content: state.full_content,
             tool_calls,
             finish_reason: state.finish_reason,
+            reasoning: (!state.reasoning.is_empty()).then(|| Reasoning {
+                model: LOCAL_REASONING.into(),
+                kind: ReasoningKind::Text,
+                value: state.reasoning.into(),
+            }),
         })
     }
 
@@ -333,7 +339,7 @@ fn local_chat_body(model_id: &str, request: &mut ChatRequest) -> Result<Value, S
     let serialized_messages: Vec<Value> = request
         .messages
         .iter()
-        .map(|m| m.to_openai_json())
+        .map(local_message)
         .collect::<Result<_, _>>()?;
 
     let mut body = json!({
@@ -447,6 +453,25 @@ fn parse_prompt_progress(value: &Value) -> Option<PromptProgress> {
     })
 }
 
+/// The writer of the reasoning of any local model: a turn has only one.
+const LOCAL_REASONING: &str = "local";
+
+/// A message for llama-server, with the reasoning that led to its calls: the chat template of
+/// each model decides what to do with it, and what was generated is reused from the cache. Some
+/// templates refuse a message that has both reasoning and text.
+fn local_message(message: &ChatMessage) -> Result<Value, String> {
+    let mut json = message.to_openai_json()?;
+    let reasoning = message.reasoning.as_ref();
+    let only_calls = message.tool_calls.is_some() && message.content.is_none();
+    if let Some(text) = reasoning
+        .filter(|_| only_calls)
+        .and_then(|reasoning| reasoning.for_model(LOCAL_REASONING, ReasoningKind::Text))
+    {
+        json["reasoning_content"] = text.clone();
+    }
+    Ok(json)
+}
+
 /// What a local generation has produced so far, and how fast.
 #[derive(Default)]
 struct LocalStreamState {
@@ -455,6 +480,7 @@ struct LocalStreamState {
     generation_sample: Option<(u64, f64)>,
     prefill_sample: Option<(u64, f64)>,
     full_content: String,
+    reasoning: String,
     tool_acc: BTreeMap<usize, ToolCallParts>,
     finish_reason: Option<String>,
     generated_bytes: usize,
@@ -538,6 +564,7 @@ impl LocalStreamState {
             .and_then(|v| v.as_str())
         {
             if !thinking.is_empty() {
+                self.reasoning.push_str(thinking);
                 count_generated_bytes(&mut self.generated_bytes, thinking.len())?;
                 watchdog.progress(tokio::time::Instant::now());
                 on_token(true, thinking);

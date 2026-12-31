@@ -308,9 +308,18 @@ pub(super) fn compact_tool_history(messages: &mut [ChatMessage], budget_chars: u
     const KEEP: usize = 500;
     let total = |m: &[ChatMessage]| -> usize {
         m.iter()
-            .map(|x| x.content.as_deref().map_or(0, str::len))
+            .map(|x| {
+                x.content.as_deref().map_or(0, str::len)
+                    + x.reasoning
+                        .as_ref()
+                        .map_or(0, |reasoning| reasoning.bytes())
+            })
             .sum()
     };
+    if total(messages) <= budget_chars {
+        return;
+    }
+    crate::agent_chat::context::drop_reasoning(messages);
     let tool_idx: Vec<usize> = messages
         .iter()
         .enumerate()

@@ -78,6 +78,43 @@ export function nearestEffort(value: EffortLevel, offered: EffortLevel[]): Effor
   })[0] ?? value;
 }
 
+/** The levels to offer for a model, the one in use and a word on where they come from. */
+export function useEffortChoice(value: ReasoningEffort, modelPath: string, onChange: (next: ReasoningEffort) => void) {
+  const { locale } = useI18n();
+  const modelCaps = useReasoningCaps(modelPath);
+  const guess = modelPath
+    ? detectModelReasoningCaps(modelPath, locale)
+    : { supported: true, allowOff: true, hint: "" };
+  // The model's own template wins. Without one (cloud, unreadable file) fall back to the name
+  // guess and keep the selector available so new models can still be tuned.
+  const caps: ReasoningCapsInfo = modelCaps ?? {
+    supported: true,
+    levels: ["low", "medium", "high"],
+    canDisable: guess.supported ? guess.allowOff : true,
+    fromModel: false,
+  };
+  const noReasoning = caps.fromModel && !caps.supported;
+  const offered: EffortLevel[] = noReasoning
+    ? []
+    : [...(caps.canDisable ? (["off"] as EffortLevel[]) : []), ...caps.levels];
+  const effectiveValue = offered.length > 0 ? nearestEffort(value, offered) : value;
+  const visibleOptions = offered.map((id) => ({ id, label: EFFORT_TEXT[id][locale][0], short: EFFORT_TEXT[id][locale][0], desc: EFFORT_TEXT[id][locale][1] }));
+  const current = visibleOptions.find((o) => o.id === effectiveValue);
+  const hint = noReasoning
+    ? tr(locale, "This model has no reasoning mode")
+    : caps.fromModel
+      ? tr(locale, "Levels the model offers")
+      : guess.hint;
+
+  // Keep the stored choice valid for the model that is loaded now.
+  useEffect(() => {
+    if (modelCaps && offered.length > 0 && effectiveValue !== value) onChange(effectiveValue);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelCaps, effectiveValue, value]);
+
+  return { noReasoning, options: visibleOptions, current, effectiveValue, hint };
+}
+
 export function ReasoningEffortSelect({
   value,
   onChange,
@@ -113,38 +150,8 @@ export function ReasoningEffortSelect({
     };
   }, [open]);
 
-  const lang = locale;
   const effortLabel = tr(locale, "Reasoning effort");
-  const modelCaps = useReasoningCaps(modelPath);
-  const guess = modelPath
-    ? detectModelReasoningCaps(modelPath, locale)
-    : { supported: true, allowOff: true, hint: "" };
-  // The model's own template wins. Without one (cloud, unreadable file) fall back to the name
-  // guess and keep the selector available so new models can still be tuned.
-  const caps: ReasoningCapsInfo = modelCaps ?? {
-    supported: true,
-    levels: ["low", "medium", "high"],
-    canDisable: guess.supported ? guess.allowOff : true,
-    fromModel: false,
-  };
-  const noReasoning = caps.fromModel && !caps.supported;
-  const offered: EffortLevel[] = noReasoning
-    ? []
-    : [...(caps.canDisable ? (["off"] as EffortLevel[]) : []), ...caps.levels];
-  const effectiveValue = offered.length > 0 ? nearestEffort(value, offered) : value;
-  const visibleOptions = offered.map((id) => ({ id, label: EFFORT_TEXT[id][lang][0], short: EFFORT_TEXT[id][lang][0], desc: EFFORT_TEXT[id][lang][1] }));
-  const current = visibleOptions.find((o) => o.id === effectiveValue);
-  const hint = noReasoning
-    ? tr(locale, "This model has no reasoning mode")
-    : caps.fromModel
-      ? tr(locale, "Levels the model offers")
-      : guess.hint;
-
-  // Keep the stored choice valid for the model that is loaded now.
-  useEffect(() => {
-    if (modelCaps && offered.length > 0 && effectiveValue !== value) onChange(effectiveValue);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelCaps, effectiveValue, value]);
+  const { noReasoning, options: visibleOptions, current, effectiveValue, hint } = useEffortChoice(value, modelPath, onChange);
 
   if (noReasoning) {
     return (

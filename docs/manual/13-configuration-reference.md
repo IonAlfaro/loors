@@ -18,8 +18,11 @@ All paths are inside the data directory (`--data-dir`, `LOORS_DATA_DIR`, or the 
 | `providers.json` | Cloud provider settings | Settings → Providers |
 | `chatgpt_account.json` | ChatGPT sign-in: account email, the client id OpenAI issued and this computer's id (the tokens are in the system credential store) | Settings → Providers → ChatGPT (your plan) |
 | `agent_sessions/` | Agent Mode sessions | Agent |
+| `attempts/<session>/` | What an attempt that did not pass had written; deleted with its session | Agent |
+| `sandbox/` | Windows only: temporary files and package caches of the command sandbox, and which projects are marked for it. With the sandbox off it can be deleted | Commands |
 | tokens file (anywhere, mode `600`) | RBAC tokens | Administrator |
 | `<project>/.loors/pages/<run id>/` | PDF pages rendered as images | `read_document` |
+| `<project>/.loors/rag-index.json` | Index of the project for the agent's searches. Git ignores it, and it can be deleted | Agent |
 | `<project>/.loors/db/loors.sqlite` | Default SQLite file for `database` nodes | `database` |
 
 ## Command line
@@ -72,7 +75,7 @@ Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-fil
 
 | Variable | Purpose |
 | :--- | :--- |
-| `LOORS_SHELL_ISOLATION` | `linux-standard`, `linux`, `linux-cgroup`, `macos-standard`, `macos`, `host` |
+| `LOORS_SHELL_ISOLATION` | `linux-standard`, `linux`, `linux-cgroup`, `macos-standard`, `macos`, `windows-standard`, `host` |
 | `LOORS_REQUIRE_ISOLATED_TOOLS`, `LOORS_ISOLATED_WORKSPACE` | Isolated Workflow mode and its project root |
 | `LOORS_SANDBOX_EXPOSE_HOME_SECRETS` | `1` disables Linux `$HOME` credential masking |
 | `LOORS_LINUX_SHELL_MEMORY_MIB` | Memory limit of an isolated Linux shell (default 4096, range 256–32768; an invalid value is an error, never a fallback to the host shell) |

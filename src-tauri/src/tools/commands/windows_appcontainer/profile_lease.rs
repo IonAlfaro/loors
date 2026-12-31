@@ -1,3 +1,4 @@
+use super::super::broker_workspace;
 use super::*;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -35,20 +36,11 @@ fn directory(create: bool) -> io::Result<Option<PathBuf>> {
     }
     let mut path = base;
     for component in ["loors", "appcontainer-profiles"] {
-        path.push(component);
-        if create {
-            match std::fs::create_dir(&path) {
-                Ok(()) => (),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-                Err(error) => return Err(error),
-            }
-        }
-        match std::fs::symlink_metadata(&path) {
+        path = match broker_workspace::application_folder(&path, component, create) {
+            Ok((real, _)) => real,
             Err(error) if !create && error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
-            Ok(_) => (),
-        }
-        super::super::broker_workspace::open_native_directory(&path)?;
+        };
     }
     Ok(Some(path))
 }
@@ -62,7 +54,7 @@ fn open_marker(path: &Path, create: bool) -> io::Result<File> {
         .create_new(create)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    super::super::broker_workspace::verify_native_handle(&file, path, false)?;
+    broker_workspace::verify_native_handle(&file, path, false)?;
     Ok(file)
 }
 
@@ -96,7 +88,7 @@ impl Lease {
         }
         let directory =
             directory(true)?.ok_or_else(|| io::Error::other("Profile registry unavailable"))?;
-        let directory_handle = super::super::broker_workspace::open_native_directory(&directory)?;
+        let directory_handle = broker_workspace::open_native_directory(&directory)?;
         let file = open_marker(&directory.join(format!("profile-{nonce}.lease")), true)?;
         let mut lease = Self {
             file,
@@ -128,7 +120,7 @@ pub(super) fn cleanup() -> io::Result<usize> {
     let Some(directory) = directory(false)? else {
         return Ok(0);
     };
-    let _directory = super::super::broker_workspace::open_native_directory(&directory)?;
+    let _directory = broker_workspace::open_native_directory(&directory)?;
     cleanup_directory(&directory)
 }
 
@@ -200,8 +192,7 @@ mod tests {
         let path = root.join(format!("profile-{nonce}.lease"));
         let mut lease = Lease {
             file: open_marker(&path, true).unwrap(),
-            _directory: super::super::super::broker_workspace::open_native_directory(&root)
-                .unwrap(),
+            _directory: broker_workspace::open_native_directory(&root).unwrap(),
             name: format!("Loors.Sandbox.{nonce}"),
         };
         lease.mark(true).unwrap();
@@ -222,8 +213,7 @@ mod tests {
         let path = root.join(format!("profile-{nonce}.lease"));
         let mut lease = Lease {
             file: open_marker(&path, true).unwrap(),
-            _directory: super::super::super::broker_workspace::open_native_directory(&root)
-                .unwrap(),
+            _directory: broker_workspace::open_native_directory(&root).unwrap(),
             name: format!("Loors.Sandbox.{nonce}"),
         };
         lease.mark(true).unwrap();

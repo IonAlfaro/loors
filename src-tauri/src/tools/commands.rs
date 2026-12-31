@@ -43,6 +43,8 @@ mod windows_appcontainer;
 mod windows_job;
 #[cfg(all(test, windows))]
 mod windows_job_tests;
+#[cfg(windows)]
+mod windows_low;
 #[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
 pub use self::appcontainer_diagnostics::*;
 #[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.

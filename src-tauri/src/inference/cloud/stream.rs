@@ -383,6 +383,7 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
 
     let is_openai_official = parsed_provider_url(base_url)?.host_str() == Some("api.openai.com");
     let mut ids: Vec<String> = Vec::new();
+    let mut windows = Vec::new();
     for item in raw_items {
         let raw_id = item
             .get("id")
@@ -411,11 +412,15 @@ pub async fn fetch_provider_models(provider: &CloudProviderConfig) -> Result<Vec
         {
             continue;
         }
+        if let Some(tokens) = super::windows::listed_window(item) {
+            windows.push((cleaned.to_string(), tokens));
+        }
         if !ids.iter().any(|existing| existing == cleaned) {
             ids.push(cleaned.to_string());
         }
     }
 
+    super::windows::remember_windows(&provider.id, &windows);
     ids.sort();
     if ids.is_empty() {
         return Err(format!(

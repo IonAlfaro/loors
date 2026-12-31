@@ -15,6 +15,15 @@ pub(super) async fn load_agent_session(id: String) -> Result<AgentSession, Strin
         .map_err(|_| "Session loading worker failed".to_string())?
 }
 
+/// The conversation as a workflow, to be opened in the Studio.
+#[tauri::command]
+pub(super) async fn agent_session_as_workflow(id: String) -> Result<SessionWorkflow, String> {
+    let convert = move || workflow_of_session(&load_session_in(&sessions_dir(), &id)?);
+    tokio::task::spawn_blocking(convert)
+        .await
+        .map_err(|_| "Session loading worker failed".to_string())?
+}
+
 // Async commands run on a runtime worker instead of the UI thread.
 #[tauri::command]
 pub(super) async fn save_agent_session(
@@ -264,6 +273,49 @@ pub(super) fn undo_agent_tool_call(
     agent_state.with_idle_session(&session_id, || {
         undo_tool_call_in_dir(&sessions_dir(), &session_id, &message_id, &call_id)
     })
+}
+
+/// The commands that can be sent in a project with `/name`.
+#[tauri::command]
+pub(super) async fn list_agent_commands(workspace: String) -> Result<Vec<CommandSummary>, String> {
+    tokio::task::spawn_blocking(move || list_commands(&workspace))
+        .await
+        .map_err(|_| "Command listing worker failed".to_string())
+}
+
+/// Goes back to a message of the user: it and what came after leave the conversation.
+#[tauri::command]
+pub(super) async fn rewind_agent_session(
+    id: String,
+    message_id: String,
+    undo_files: bool,
+    agent_state: State<'_, AgentChatState>,
+) -> Result<RewindResult, String> {
+    agent_state.with_idle_session(&id, || {
+        agent_state.invalidate_isolated_reviews(&id);
+        rewind_session_in(&sessions_dir(), &id, &message_id, undo_files)
+    })
+}
+
+/// Brings back what `rewind_agent_session` took out.
+#[tauri::command]
+pub(super) async fn restore_rewound_session(
+    id: String,
+    agent_state: State<'_, AgentChatState>,
+) -> Result<RewindResult, String> {
+    agent_state.with_idle_session(&id, || restore_rewound_in(&sessions_dir(), &id))
+}
+
+/// Copies a conversation, up to a message if one is given, into a new one.
+#[tauri::command]
+pub(super) async fn fork_agent_session(
+    id: String,
+    message_id: Option<String>,
+) -> Result<RewindResult, String> {
+    let fork = move || fork_session_in(&sessions_dir(), &id, message_id.as_deref());
+    tokio::task::spawn_blocking(fork)
+        .await
+        .map_err(|_| "Session fork worker failed".to_string())?
 }
 
 #[tauri::command]

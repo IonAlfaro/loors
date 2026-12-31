@@ -156,7 +156,7 @@ pub(super) fn command_identity(args: &str) -> String {
         .unwrap_or_else(|| args.to_owned())
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct TurnCommandVerification {
     pub(super) edited: bool,
     pub(super) pending_before_edit: HashSet<String>,

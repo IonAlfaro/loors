@@ -111,8 +111,12 @@ pub(super) fn automatic_shell_mode_selects_platform_backend_without_environment_
         "macos"
     );
     assert_eq!(
-        automatic_shell_mode("windows", ShellIsolation::default(), false),
+        automatic_shell_mode("windows", ShellIsolation::Host, false),
         "host"
+    );
+    assert_eq!(
+        automatic_shell_mode("windows", ShellIsolation::Sandbox, false),
+        "windows-standard"
     );
     assert_eq!(
         automatic_shell_mode("unknown", ShellIsolation::default(), false),
@@ -124,19 +128,33 @@ pub(super) fn automatic_shell_mode_selects_platform_backend_without_environment_
     ));
 }
 
+fn powershell_command(program: &str, script: &str) -> Command {
+    let mut cmd = crate::host_env::host(Command::new(program));
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        &powershell_host_script(script),
+    ]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
+/// The command in the sandbox of Windows.
+#[cfg(windows)]
+pub(super) fn low_shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
+    let mut cmd = powershell_command(windows_low::PROGRAM, script);
+    restrict_shell_environment(&mut cmd);
+    windows_low::set_folders(&mut cmd);
+    cmd.current_dir(host_shell_directory(root));
+    Ok(cmd)
+}
+
 pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Command, String> {
     let checked_root = authorize_workspace(root)?;
     let root = checked_root.as_path();
-    let mode = match std::env::var("LOORS_SHELL_ISOLATION") {
-        Ok(mode) => mode,
-        Err(std::env::VarError::NotPresent) => automatic_shell_mode(
-            std::env::consts::OS,
-            load_shell_isolation(),
-            isolated_tools_required(),
-        )
-        .into(),
-        Err(_) => return Err("Invalid shell isolation setting".into()),
-    };
+    let mode = current_shell_mode()?;
     if !shell_mode_allowed(&mode, isolated_tools_required()) {
         return Err("Isolated tools policy requires a supported shell sandbox".into());
     }
@@ -236,22 +254,22 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
         #[cfg(not(target_os = "linux"))]
         return Err("Linux shell sandbox is unavailable on this platform".into());
     }
+    if mode == "windows-standard" {
+        #[cfg(windows)]
+        {
+            windows_low::check_project(root)?;
+            return low_shell_command(root, script);
+        }
+        #[cfg(not(windows))]
+        return Err("Windows shell sandbox is unavailable on this platform".into());
+    }
     if mode != "host" {
         return Err(
             "No supported shell isolation backend for this platform or configuration".into(),
         );
     }
     let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = crate::host_env::host(Command::new("powershell"));
-        c.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &powershell_host_script(script),
-        ]);
-        #[cfg(target_os = "windows")]
-        c.creation_flags(0x0800_0000);
-        c
+        powershell_command("powershell", script)
     } else {
         let mut c = crate::host_env::host(Command::new("sh"));
         c.args(["-c", script]);
@@ -262,17 +280,26 @@ pub(crate) fn shell_command(root: &std::path::Path, script: &str) -> Result<Comm
     Ok(cmd)
 }
 
-tokio::task_local! {
-    /// Where a running command's output also goes while it runs, for whoever is watching.
-    static LIVE_OUTPUT: tokio::sync::mpsc::UnboundedSender<Vec<u8>>;
+/// Who waits for the commands that some work runs.
+#[derive(Clone)]
+pub(crate) struct Waiter {
+    /// Gets a copy of what they print as they print it.
+    pub(crate) live: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    /// The session that keeps, as a background task, a command that takes too long. Without
+    /// one the command is stopped.
+    pub(crate) owner: Option<String>,
 }
 
-/// Runs `work`, sending `live` a copy of what its commands print as they print it.
-pub(crate) async fn with_live_output<T>(
-    live: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
-    work: impl std::future::Future<Output = T>,
-) -> T {
-    LIVE_OUTPUT.scope(live, work).await
+tokio::task_local! {
+    static WAITER: Waiter;
+}
+
+pub(crate) async fn waited_by<T>(waiter: Waiter, work: impl std::future::Future<Output = T>) -> T {
+    WAITER.scope(waiter, work).await
+}
+
+pub(super) fn current_waiter() -> Option<Waiter> {
+    WAITER.try_with(Waiter::clone).ok()
 }
 
 /// Drain a pipe without retaining more than the configured byte limit.
@@ -290,7 +317,7 @@ pub(super) async fn bounded_read<R: tokio::io::AsyncRead + Unpin>(
         if n == 0 {
             break;
         }
-        let _ = LIVE_OUTPUT.try_with(|live| live.send(buf[..n].to_vec()));
+        let _ = WAITER.try_with(|waiter| waiter.live.send(buf[..n].to_vec()));
         let take = n.min(limit.saturating_sub(kept.len()));
         kept.extend_from_slice(&buf[..take]);
         truncated |= take < n;

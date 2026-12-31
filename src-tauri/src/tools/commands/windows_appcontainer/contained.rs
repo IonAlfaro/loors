@@ -10,12 +10,10 @@ pub(crate) struct NativeBackgroundShell {
 
 impl NativeBackgroundShell {
     pub(crate) fn start(command: &tokio::process::Command) -> io::Result<Self> {
-        let (directory, line, environment) = shell_launch_spec(command)?;
+        let launch = shell_launch_spec(command)?;
         let (job, process, capture) = launch_job_process(
             &native_powershell()?,
-            &directory,
-            line,
-            environment,
+            launch,
             super::super::WindowsJob::new()?,
         )?;
         Ok(Self {
@@ -43,6 +41,11 @@ impl NativeBackgroundShell {
             )
         }) != 0
             && member != 0
+    }
+
+    /// Whether nothing that it started can print any more.
+    pub(crate) fn output_closed(&self) -> bool {
+        self.capture.stdout.closed && self.capture.stderr.closed
     }
 
     pub(crate) fn poll(&mut self) -> io::Result<(Vec<u8>, Vec<u8>, Option<i32>)> {

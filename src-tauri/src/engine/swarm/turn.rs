@@ -38,6 +38,7 @@ fn text_message(role: &str, content: String, tool_call_id: Option<String>) -> Ch
         tool_calls: None,
         tool_call_id,
         image_paths: Vec::new(),
+        reasoning: None,
     }
 }
 
@@ -392,17 +393,8 @@ impl AgentTurn<'_> {
             return Ok(false);
         }
 
-        self.messages.push(ChatMessage {
-            role: "assistant".into(),
-            content: if resp.content.is_empty() {
-                None
-            } else {
-                Some(resp.content.clone())
-            },
-            tool_calls: Some(calls.clone()),
-            tool_call_id: None,
-            image_paths: Vec::new(),
-        });
+        self.messages
+            .push(ChatMessage::answer(&resp, calls.clone()));
 
         for call in &calls {
             if self.cancelled() {

@@ -33,6 +33,7 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
     setTurnOutcomes,
     setUnreadChats,
     clearHarnessProgress,
+    settleWorkers,
     setPermissionReq,
     stickToBottomRef,
     activeSessionIdRef,
@@ -105,6 +106,7 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
     }
     runningTurns.current.delete(id);
     clearHarnessProgress(id);
+    settleWorkers(id);
     setRunningSessionIds([...runningTurns.current.keys()]);
     const otherTurn = runningTurns.current.values().next().value;
     setAgentStatus(Boolean(otherTurn), otherTurn?.title ?? null);
@@ -294,6 +296,7 @@ export function useAgentWorkspaceTurns(prev: AgentWorkspaceCore & AgentWorkspace
 
     const turnId = crypto.randomUUID();
     clearHarnessProgress(id);
+    settleWorkers(id);
     setTurnOutcomes(prev => {
       const next = { ...prev };
       delete next[id];

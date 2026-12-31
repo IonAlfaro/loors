@@ -61,6 +61,7 @@ function describe(ctx: AgentWorkspaceCtx, prefill: ReturnType<typeof usePromptPr
   const progress = harnessProgress[session.id];
   const detail = progress?.task_title ?? undefined;
   if (progress?.phase === "verifying") return { key: "verifying", label: tr(locale, "Verifying…"), detail };
+  if (progress?.phase === "compacting") return { key: "compacting", label: tr(locale, "Summarizing the conversation to make room…") };
   if (progress?.phase === "recovering") return { key: "recovering", label: tr(locale, "Recovering strategy…"), detail };
   if (last?.role === "assistant" && last.content && !last.toolCalls.length) return { key: "writing", label: tr(locale, "Writing…"), detail };
   // Before the first phase or token the backend is evaluating the prompt, which can take long on local models.

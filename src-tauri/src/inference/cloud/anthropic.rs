@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn build_anthropic_messages(
     messages: &[ChatMessage],
+    model_id: &str,
 ) -> Result<(String, Vec<Value>), String> {
     let mut system_parts: Vec<String> = Vec::new();
     let mut out: Vec<Value> = Vec::new();
@@ -53,6 +54,10 @@ pub(super) fn build_anthropic_messages(
                 }
             }
             "assistant" => {
+                if let Some(blocks) = untouched_blocks(msg, model_id) {
+                    out.push(json!({ "role": "assistant", "content": blocks }));
+                    continue;
+                }
                 let mut blocks: Vec<Value> = Vec::new();
                 if let Some(ref txt) = msg.content {
                     if !txt.is_empty() {
@@ -99,6 +104,21 @@ pub(super) fn build_anthropic_messages(
     Ok((system_parts.join("\n\n"), out))
 }
 
+/// The message exactly as this model wrote it, with its reasoning, while its calls are the same.
+fn untouched_blocks<'a>(message: &'a ChatMessage, model_id: &str) -> Option<&'a Value> {
+    let blocks = message
+        .reasoning
+        .as_ref()?
+        .for_model(model_id, ReasoningKind::Blocks)?;
+    let written = blocks
+        .as_array()?
+        .iter()
+        .filter(|block| block["type"] == "tool_use")
+        .map(|block| block["id"].as_str().unwrap_or_default());
+    let called = message.tool_calls.iter().flatten().map(|c| c.id.as_str());
+    written.eq(called).then_some(blocks)
+}
+
 pub(super) fn convert_tools_to_anthropic(tools: &[Value]) -> Vec<Value> {
     tools
         .iter()
@@ -132,40 +152,22 @@ pub(super) fn anthropic_messages_url(base_url: &str) -> String {
     }
 }
 
-/// Request body for the Messages API, with the extended-thinking budget worked out from the
-/// requested reasoning effort and the output limit.
+/// Request body for the Messages API, in the form the model accepts.
 pub(super) fn anthropic_request_body(
     model_id: &str,
     request: &ChatRequest,
 ) -> Result<Value, String> {
-    let (system_prompt, messages) = build_anthropic_messages(&request.messages)?;
-    let explicit_limit = request.max_tokens.filter(|&v| v > 0);
-    let mut max_tokens = explicit_limit.unwrap_or(8192);
-
-    let thinking_budget = super::super::normalize_reasoning_effort(
-        request.reasoning_effort.as_deref(),
-    )
-    .and_then(|eff| match eff {
-        "low" => Some(1024u32),
-        "medium" => Some(4096u32),
-        "high" => Some(10240u32),
-        _ => None,
-    });
-
-    let thinking_budget = if let Some(limit) = explicit_limit {
-        thinking_budget
-            .map(|budget| budget.min(limit.saturating_sub(1)))
-            .filter(|&budget| budget >= 1024)
-    } else {
-        if let Some(budget) = thinking_budget {
-            max_tokens = max_tokens.max(budget + 4096);
-        }
-        thinking_budget
-    };
+    let (system_prompt, messages) = build_anthropic_messages(&request.messages, model_id)?;
+    let settings = model_settings(
+        model_id,
+        super::super::normalize_reasoning_effort(request.reasoning_effort.as_deref()),
+        request.max_tokens.filter(|&v| v > 0),
+        request.temperature,
+    );
 
     let mut body = json!({
         "model": model_id,
-        "max_tokens": max_tokens,
+        "max_tokens": settings.max_tokens,
         "messages": messages,
         "stream": true,
     });
@@ -173,16 +175,56 @@ pub(super) fn anthropic_request_body(
     if !system_prompt.is_empty() {
         body["system"] = json!(system_prompt);
     }
-    if let Some(budget) = thinking_budget {
-        body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
-    } else {
-        body["temperature"] = json!(request.temperature);
+    if let Some(thinking) = settings.thinking {
+        body["thinking"] = thinking;
+    }
+    if let Some(effort) = settings.effort {
+        body["output_config"] = json!({ "effort": effort });
+    }
+    if let Some(temperature) = settings.temperature {
+        body["temperature"] = json!(temperature);
     }
     if !request.tools.is_empty() {
         body["tools"] = json!(convert_tools_to_anthropic(&request.tools));
+        // Other models behind this API may not know the marks.
+        if claude_version(model_id).is_some() {
+            mark_cached_prefix(&mut body);
+        }
     }
     Ok(body)
 }
+
+/// What the API says was wrong with a request, as a suffix for the error. Limits and server
+/// failures are told by their status alone, which decides whether the call is repeated.
+pub(super) async fn rejection_reason(response: reqwest::Response) -> String {
+    let status = response.status();
+    if !status.is_client_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return String::new();
+    }
+    let read = bounded_provider_json(response, 64 * 1024);
+    let Ok(Ok(body)) = tokio::time::timeout(Duration::from_secs(5), read).await else {
+        return String::new();
+    };
+    let error = &body["error"];
+    let said = [&error["message"], error, &body["message"], &body["detail"]];
+    let mut reasons = said.into_iter().map(reason_suffix);
+    reasons
+        .find(|reason| !reason.is_empty())
+        .unwrap_or_default()
+}
+
+/// A text from the API as the end of an error message, in one line of at most 400 characters.
+fn reason_suffix(text: &Value) -> String {
+    let words = text.as_str().unwrap_or_default().split_whitespace();
+    let line = words.collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return String::new();
+    }
+    format!(": {}", line.chars().take(400).collect::<String>())
+}
+
+/// Blocks of one answer that are kept to be sent back.
+const MAX_ANSWER_BLOCKS: usize = 512;
 
 /// Everything accumulated while an Anthropic SSE stream is read.
 #[derive(Default)]
@@ -190,9 +232,13 @@ pub(super) struct AnthropicStreamState {
     full_content: String,
     generated_bytes: usize,
     finish_reason: Option<String>,
+    /// Why Claude declined, when it did and the API says so.
+    refusal: String,
     prompt_tokens: Option<u64>,
     completion_tokens: Option<u64>,
     tool_calls_map: BTreeMap<usize, ToolCall>,
+    /// Every block as it came, to send them back untouched.
+    blocks: BTreeMap<usize, Value>,
     received_stop: bool,
     open_tool_blocks: std::collections::HashSet<usize>,
 }
@@ -224,6 +270,7 @@ impl AnthropicStreamState {
                     .and_then(|v| v.as_str())
                 {
                     self.finish_reason = Some(sr.to_string());
+                    self.refusal = reason_suffix(&parsed["delta"]["stop_details"]["explanation"]);
                 }
                 if let Some(out) = parsed
                     .get("usage")
@@ -266,6 +313,13 @@ impl AnthropicStreamState {
         let Some(block) = parsed.get("content_block") else {
             return Ok(());
         };
+        if self.blocks.len() < MAX_ANSWER_BLOCKS {
+            charge_cloud_output(
+                &mut self.generated_bytes,
+                block["data"].as_str().map_or(0, str::len),
+            )?;
+            self.blocks.insert(idx, block.clone());
+        }
         if block.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
             return Ok(());
         }
@@ -318,13 +372,21 @@ impl AnthropicStreamState {
                 if let Some(txt) = delta.get("text").and_then(|v| v.as_str()) {
                     charge_cloud_output(&mut self.generated_bytes, txt.len())?;
                     self.full_content.push_str(txt);
+                    self.extend_block(idx, "text", txt);
                     on_token(false, txt);
                 }
             }
             "thinking_delta" => {
                 if let Some(txt) = delta.get("thinking").and_then(|v| v.as_str()) {
                     charge_cloud_output(&mut self.generated_bytes, txt.len())?;
+                    self.extend_block(idx, "thinking", txt);
                     on_token(true, txt);
+                }
+            }
+            "signature_delta" => {
+                if let Some(signature) = delta.get("signature").and_then(Value::as_str) {
+                    charge_cloud_output(&mut self.generated_bytes, signature.len())?;
+                    self.extend_block(idx, "signature", signature);
                 }
             }
             "input_json_delta" => {
@@ -348,9 +410,68 @@ impl AnthropicStreamState {
         Ok(())
     }
 
+    fn extend_block(&mut self, index: usize, field: &str, text: &str) {
+        let Some(Value::Object(block)) = self.blocks.get_mut(&index) else {
+            return;
+        };
+        match block.get_mut(field) {
+            Some(Value::String(so_far)) => so_far.push_str(text),
+            _ => {
+                block.insert(field.into(), json!(text));
+            }
+        }
+    }
+
+    /// The whole answer in its order, when the model reasoned: it is asked back untouched.
+    fn reasoning(&mut self, model_id: &str) -> Option<Reasoning> {
+        let blocks = std::mem::take(&mut self.blocks);
+        let reasoned = |block: &Value| {
+            matches!(
+                block["type"].as_str(),
+                Some("thinking" | "redacted_thinking")
+            )
+        };
+        if !blocks.values().any(reasoned) {
+            return None;
+        }
+        let mut content = Vec::new();
+        for (index, mut block) in blocks {
+            if let Some(call) = self.tool_calls_map.get(&index) {
+                block["input"] = serde_json::from_str(&call.function.arguments).ok()?;
+            }
+            // The API rejects an empty text.
+            if block["type"] != "text" || block["text"].as_str() != Some("") {
+                content.push(block);
+            }
+        }
+        Some(Reasoning {
+            model: model_id.to_string(),
+            kind: ReasoningKind::Blocks,
+            value: Value::Array(content),
+        })
+    }
+
     /// Checks the stream ended cleanly, records usage and builds the response.
     fn finish(mut self, base_url: &str, model_id: &str) -> Result<ChatResponse, String> {
-        if self.finish_reason.as_deref() == Some("max_tokens") {
+        // A declined answer is not to be used, not even the tool calls already written, and asking
+        // again gets the same reply. It is billed like any other.
+        if self.received_stop && self.finish_reason.as_deref() == Some("refusal") {
+            record_stream_usage(
+                base_url,
+                model_id,
+                self.prompt_tokens,
+                self.completion_tokens,
+                self.generated_bytes,
+            );
+            return Err(format!(
+                "Claude declined to answer this request ({model_id}){}",
+                self.refusal
+            ));
+        }
+        if matches!(
+            self.finish_reason.as_deref(),
+            Some("max_tokens" | "model_context_window_exceeded")
+        ) {
             self.finish_reason = Some("length".into());
             self.open_tool_blocks.clear();
             self.tool_calls_map.clear();
@@ -380,6 +501,8 @@ impl AnthropicStreamState {
             self.completion_tokens,
             self.generated_bytes,
         );
+        let cut = self.finish_reason.as_deref() == Some("length");
+        let reasoning = if cut { None } else { self.reasoning(model_id) };
         Ok(ChatResponse {
             tokens_per_second: None,
             prefill_ms: None,
@@ -388,6 +511,7 @@ impl AnthropicStreamState {
             content: self.full_content,
             tool_calls: self.tool_calls_map.into_values().collect(),
             finish_reason: self.finish_reason,
+            reasoning,
         })
     }
 }
@@ -427,9 +551,10 @@ where
 
     if !resp.status().is_success() {
         let status = resp.status();
+        let wait = retry_after_note(resp.headers());
+        let reason = cloud_wait(rejection_reason(resp), cancel).await?;
         return Err(format!(
-            "Anthropic API error {status} ({model_id}){}",
-            retry_after_note(resp.headers())
+            "Anthropic API error {status} ({model_id}){wait}{reason}"
         ));
     }
     super::usage::record_rate_limits(resp.headers());

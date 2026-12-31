@@ -679,11 +679,11 @@ pub(super) fn write_anchor(path: &std::path::Path, anchor: &RevisionAnchor) -> R
         .lock()
         .unwrap()
         .push(path.to_path_buf());
-    crate::native_credentials::windows::write(&windows_anchor_target(path), &anchor.encode())?;
-    if read_anchor(path)?.as_ref() != Some(anchor) {
-        return Err("Cannot verify native session revision anchor".into());
-    }
-    Ok(())
+    crate::native_credentials::windows::write_and_confirm(
+        &windows_anchor_target(path),
+        &anchor.encode(),
+    )
+    .map_err(|error| format!("Cannot verify native session revision anchor: {error}"))
 }
 
 #[cfg(target_os = "linux")]

@@ -553,6 +553,7 @@ pub(super) fn a_users_role_is_capped_by_the_token_the_proxy_uses() {
     assert_eq!(RpcAccess::Full.cap(map.role_for(None)), RpcAccess::ReadOnly);
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 async fn the_app_checks_a_server_and_its_token() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

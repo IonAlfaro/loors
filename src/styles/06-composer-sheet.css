@@ -1040,13 +1040,13 @@
 .ctx-mem-dot.is-weights { background: var(--accent); }
 .ctx-mem-dot.is-cache { background: var(--info); }
 
-/* The empty conversation shows only the logo, centred */
+/* The empty conversation shows only the logo, over the message box */
 .agent-workspace-root .agent-zero-minimal {
   justify-items: center;
 }
 
 .agent-zero-logo {
-  width: min(300px, 65%);
+  width: min(190px, 60%);
   height: auto;
   color: var(--text);
 }

@@ -17,77 +17,24 @@ where
             self.work_mode,
             self.adaptive_tools,
         )?;
+        self.say_turn_state(ephemeral_state);
         let request_tools = self.tool_catalog.request_tools();
-        let tool_bytes = chat_tool_bytes(&request_tools);
-        let mut request_messages = context::project_for_request(
-            &self.llm_messages,
-            &session.messages,
-            tool_bytes,
-            self.tightened_budget
-                .unwrap_or(self.effective_compact_budget),
-            self.bounded_context,
-            &ephemeral_state,
-        );
-        let mut measured_tokens = None;
-        if let Some(p) = self.port {
-            // The runtime lease acquired above keeps the tokenizer and
-            // generation on the same loaded model.
-            measured_tokens = self
-                .llama
-                .count_chat_prompt(
-                    p,
-                    &request_messages,
-                    &request_tools,
-                    session.reasoning_effort.as_deref(),
-                    Some(&self.cancel),
-                )
-                .await
-                .ok()
-                .flatten();
-            if let Some(measured) = measured_tokens {
-                if let Some(threshold) = context::measured_compaction_threshold(
-                    chat_prompt_tokens(&request_messages, tool_bytes),
-                    measured,
-                    self.effective_compact_budget,
-                ) {
-                    let candidate = context::project_for_request(
-                        &self.llm_messages,
-                        &session.messages,
-                        tool_bytes,
-                        threshold,
-                        self.bounded_context,
-                        &ephemeral_state,
-                    );
-                    // Accept a stricter projection only if the model's own
-                    // tokenizer confirms it is shorter. Never edit the transcript.
-                    if let Ok(Some(tokens)) = self
-                        .llama
-                        .count_chat_prompt(
-                            p,
-                            &candidate,
-                            &request_tools,
-                            session.reasoning_effort.as_deref(),
-                            Some(&self.cancel),
-                        )
-                        .await
-                    {
-                        if tokens < measured {
-                            request_messages = candidate;
-                            self.tightened_budget = Some(threshold);
-                            measured_tokens = Some(tokens);
-                        }
-                    }
-                }
-            }
+        let effort = session.reasoning_effort.clone();
+        let budget = self.effective_compact_budget as usize;
+        let (mut used, mut counted) = self.count_prompt(&request_tools, effort.as_deref()).await;
+        if budget > 0 && used > budget {
+            self.make_room(used, &request_tools, session).await;
+            (used, counted) = self.count_prompt(&request_tools, effort.as_deref()).await;
         }
         if self.cancel.load(Ordering::SeqCst) {
             self.execution.finish(TurnOutcome::Cancelled);
             self.final_summary = "Stopped by the user.".to_string();
             return Ok(None);
         }
-        let prompt_tokens = measured_tokens
-            .map(|n| n as usize)
-            .unwrap_or_else(|| chat_prompt_tokens(&request_messages, tool_bytes));
+        let prompt_tokens = used;
+        let request_messages = self.llm_messages.clone();
+        let estimated = chat_prompt_tokens(&request_messages, chat_tool_bytes(&request_tools));
+        self.last_request = (estimated, prompt_tokens);
         self.used_chars = request_messages
             .iter()
             .filter_map(|message| message.content.as_ref())
@@ -101,11 +48,11 @@ where
             compact_at_tokens: self.effective_compact_budget,
         });
         if self.context_size > 0
-            && (self.is_cloud || measured_tokens.is_some())
+            && (self.is_cloud || counted)
             && prompt_tokens >= self.context_size as usize
         {
             self.execution.finish(TurnOutcome::Error);
-            let source = if measured_tokens.is_some() {
+            let source = if counted {
                 "measured by the tokenizer"
             } else {
                 "estimated"
@@ -129,6 +76,24 @@ where
         }
         Ok(Some((request_tools, request_messages, prompt_tokens)))
     }
+
+    /// Adds what changed in the state of the turn to the newest message, where it stays: taking it
+    /// away in the next request would rewrite the conversation.
+    fn say_turn_state(&mut self, state: String) {
+        if state == self.turn_state_said {
+            return;
+        }
+        if let Some(last) = self
+            .llm_messages
+            .last_mut()
+            .filter(|message| message.role != "system" && message.role != "assistant")
+        {
+            last.content
+                .get_or_insert_with(String::new)
+                .push_str(&state);
+            self.turn_state_said = state;
+        }
+    }
 }
 
 impl<'a, F> TurnLoop<'a, F>
@@ -150,7 +115,7 @@ where
         let inference_start = Instant::now();
         let mut sink = TokenSink {
             session: &mut *session,
-            emit: &self.emit,
+            emit: &*self.emit,
             session_id,
             message_id: assistant_msg_id.to_string(),
             step,
@@ -210,7 +175,7 @@ where
         Ok(StepFlow::Next(resp))
     }
 
-    fn chat_request(
+    pub(super) fn chat_request(
         &self,
         request_messages: Vec<ChatMessage>,
         request_tools: &[Value],
@@ -225,7 +190,12 @@ where
             max_tokens: output_limit(
                 self.profile.max_tokens,
                 self.degenerate_retries,
-                self.context_size,
+                // A cloud model has an output limit of its own, far below what is left.
+                if self.bounded_context {
+                    self.context_size
+                } else {
+                    0
+                },
                 prompt_tokens,
             ),
             min_p: Some(self.profile.min_p),
@@ -282,6 +252,7 @@ where
                     tool_calls: None,
                     tool_call_id: None,
                     image_paths: Vec::new(),
+                    reasoning: None,
                 });
                 return StepFlow::Continue;
             }
@@ -299,6 +270,9 @@ where
                 "user",
                 format!("{err}. No tool from that response was executed. Send the call again with arguments that follow the tool's schema."),
             );
+            return StepFlow::Continue;
+        }
+        if step < self.max_steps && self.learn_from_overflow(&err, session) {
             return StepFlow::Continue;
         }
         // The connection dropped or the provider was busy: the same step is asked again, as a

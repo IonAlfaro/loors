@@ -50,8 +50,12 @@ pub(super) fn chat_prompt_bytes(messages: &[ChatMessage], tool_bytes: usize) -> 
                         })
                         .sum::<usize>()
                 });
+                let reasoning = message.reasoning.as_ref().map_or(0, |r| r.bytes());
                 // Allow for role markers and separators in the chat template.
-                16 + content + calls + message.tool_call_id.as_ref().map_or(0, String::len)
+                16 + content
+                    + reasoning
+                    + calls
+                    + message.tool_call_id.as_ref().map_or(0, String::len)
             })
             .sum::<usize>()
 }

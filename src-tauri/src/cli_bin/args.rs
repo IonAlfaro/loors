@@ -13,7 +13,8 @@ USAGE:
   loors [--data-dir <dir>] <COMMAND> [OPTIONS]
 
 COMMANDS:
-  agent [OPTIONS] <prompt>         Run an interactive or automated agent turn
+  agent [OPTIONS] [prompt]        Open an agent session or run a single prompt
+  acp                            Serve the Agent Client Protocol over stdio
       --help                       Show agent options
 
   test <suite.json>                Test a workflow against fixtures (JUnit with --junit)

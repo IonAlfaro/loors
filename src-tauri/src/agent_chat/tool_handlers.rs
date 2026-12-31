@@ -234,81 +234,76 @@ pub(super) async fn tool_generate_image(
 pub(super) async fn tool_spawn_parallel_subagents(
     state: &AgentTurnState,
     workspace: &str,
-    model_path: &str,
-    llama: &LlamaCppManager,
-    port: Option<u16>,
+    helpers: &Helpers<'_>,
     parsed_args: &Value,
     record: &mut AgentToolCallRecord,
     rag_index: &Option<KnowledgeIndex>,
     cancel: &Arc<AtomicBool>,
 ) -> String {
-    let tasks = parsed_args
-        .get("tasks")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    if tasks.is_empty() || tasks.len() > 4 {
+    let asked: Vec<&Value> = parsed_args["tasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    if asked.is_empty() || asked.len() > 4 {
         record.status = "error".to_string();
         return "spawn_parallel_subagents requires between one and four tasks; no tasks started."
             .to_string();
     }
-    if tasks.iter().any(|item| {
-        item.get("task")
-            .and_then(Value::as_str)
-            .is_none_or(|task| task.trim().is_empty())
-    }) {
-        record.status = "error".to_string();
-        return "Every parallel subagent requires a non-empty task; no tasks started.".into();
-    }
+    let read = asked.iter().map(|args| SubagentTask::read(workspace, args));
+    let tasks = match read.collect::<Result<Vec<_>, String>>() {
+        Ok(tasks) => tasks,
+        Err(error) => {
+            record.status = "error".to_string();
+            return error;
+        }
+    };
+    run_subagents(state, workspace, helpers, tasks, record, rag_index, cancel).await
+}
+
+/// Runs subagents, as many at once as their model serves, and gives their reports in order.
+async fn run_subagents(
+    state: &AgentTurnState,
+    workspace: &str,
+    helpers: &Helpers<'_>,
+    tasks: Vec<SubagentTask>,
+    record: &mut AgentToolCallRecord,
+    rag_index: &Option<KnowledgeIndex>,
+    cancel: &Arc<AtomicBool>,
+) -> String {
     if cancel.load(Ordering::Acquire) {
         record.status = "cancelled".into();
-        return "Parallel subagents cancelled before dispatch.".into();
+        return "Subagents cancelled before dispatch.".into();
     }
-    let mut futs = Vec::new();
-    for item in tasks {
-        let role = item
-            .get("role")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Research Subagent")
-            .to_string();
-        let task_str = item
-            .get("task")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let max_steps = item
-            .get("max_steps")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(15)
-            .clamp(2, 30) as usize;
-        let ws = workspace.to_string();
-        let mp = model_path.to_string();
-        let llama_clone = llama.clone();
-        let rag_ref = rag_index.clone();
-        let cancel_clone = cancel.clone();
-        futs.push(async move {
-            run_subagent_loop(
-                &ws,
-                &mp,
-                &llama_clone,
-                port,
-                &role,
-                &task_str,
-                max_steps,
-                &rag_ref,
-                &cancel_clone,
-                state,
-            )
-            .await
-        });
+    // One for each model that is asked for, which is nearly always the same.
+    let mut models: Vec<(Option<&str>, HelperModel<'_>)> = Vec::new();
+    for task in &tasks {
+        let asked = task.model.as_deref();
+        if models.iter().any(|(path, _)| *path == asked) {
+            continue;
+        }
+        match helpers.with(asked).open(state, cancel).await {
+            Ok(model) => models.push((asked, model)),
+            Err(error) => {
+                record.status = "error".into();
+                return error;
+            }
+        }
     }
-    let parallelism = state
-        .subagent_parallelism
-        .load(Ordering::Acquire)
-        .clamp(1, 4);
+    let parallelism = models.iter().map(|(_, model)| model.parallelism).min();
+    let mut running = Vec::new();
+    for task in &tasks {
+        let opened = models
+            .iter()
+            .find(|(path, _)| *path == task.model.as_deref());
+        let model = &opened.expect("every model was opened").1;
+        running.push(run_subagent_loop(
+            workspace, model, task, rag_index, cancel, state,
+        ));
+    }
     use futures_util::StreamExt;
-    let reports: Vec<SubagentReport> = futures_util::stream::iter(futs)
-        .buffered(parallelism)
+    let reports: Vec<SubagentReport> = futures_util::stream::iter(running)
+        .buffered(parallelism.unwrap_or(1).clamp(1, 4))
         .collect()
         .await;
     if cancel.load(Ordering::Acquire) {
@@ -316,11 +311,8 @@ pub(super) async fn tool_spawn_parallel_subagents(
     } else if reports.iter().any(|report| !report.completed) {
         record.status = "error".into();
     }
-    reports
-        .into_iter()
-        .map(|report| report.text)
-        .collect::<Vec<_>>()
-        .join("\n\n---\n\n")
+    let texts: Vec<_> = reports.into_iter().map(|report| report.text).collect();
+    texts.join("\n\n---\n\n")
 }
 
 pub(super) async fn tool_update_todo_list<F>(
@@ -351,39 +343,19 @@ where
 pub(super) async fn tool_spawn_subagent(
     state: &AgentTurnState,
     workspace: &str,
-    model_path: &str,
-    llama: &LlamaCppManager,
-    port: Option<u16>,
+    helpers: &Helpers<'_>,
     parsed_args: &Value,
     record: &mut AgentToolCallRecord,
     rag_index: &Option<KnowledgeIndex>,
     cancel: &Arc<AtomicBool>,
 ) -> String {
-    let role = parsed_args
-        .get("role")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Research Subagent");
-    let task = parsed_args
-        .get("task")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let max_steps = parsed_args
-        .get("max_steps")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(15)
-        .clamp(2, 30) as usize;
-    if task.trim().is_empty() {
-        record.status = "error".to_string();
-        return "spawn_subagent requires a non-empty 'task'.".to_string();
-    }
-    let report = run_subagent_loop(
-        workspace, model_path, llama, port, role, task, max_steps, rag_index, cancel, state,
-    )
-    .await;
-    if cancel.load(Ordering::Acquire) {
-        record.status = "cancelled".into();
-    } else if !report.completed {
-        record.status = "error".into();
-    }
-    report.text
+    let task = match SubagentTask::read(workspace, parsed_args) {
+        Ok(task) => task,
+        Err(error) => {
+            record.status = "error".to_string();
+            return error;
+        }
+    };
+    let tasks = vec![task];
+    run_subagents(state, workspace, helpers, tasks, record, rag_index, cancel).await
 }

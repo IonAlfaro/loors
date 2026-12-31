@@ -849,7 +849,7 @@
 }
 
 .loors-canvas .react-flow__edge.is-connected-to-selection .react-flow__edge-path {
-  filter: drop-shadow(0 0 2px var(--accent-fg));
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--overlay) 30%, transparent));
 }
 
 .loors-node.is-selected .loors-port-label,
@@ -858,7 +858,6 @@
 }
 
 .loors-node.is-selected .loors-port-label {
-  font-size: var(--fs-sm);
   font-weight: 600;
 }
 

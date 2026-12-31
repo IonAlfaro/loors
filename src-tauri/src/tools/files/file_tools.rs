@@ -31,6 +31,8 @@ const MAX_LISTED_FILES: usize = 250;
 const MAX_LISTED_ENTRIES: usize = 200;
 const MAX_FOUND_FILES: usize = 100;
 const MAX_GREP_HITS: usize = 80;
+const MAX_GREP_CONTEXT: u64 = 5;
+const MAX_SEARCHED_DOCUMENTS: usize = 40;
 
 /// A list that was cut must not pass for a complete one.
 fn partial_list(shown: usize) -> String {
@@ -61,11 +63,12 @@ pub(super) fn tool_list_files(workspace: &str, args: &Value) -> ToolResult {
     match resolve_safe_path(workspace, rel) {
         Ok(dir) => {
             if recursive {
-                let mut out = Vec::new();
-                walk_files(&dir, &dir, &mut out, 0, MAX_LISTED_FILES);
-                let partial = out.len() >= MAX_LISTED_FILES;
-                out.sort();
-                if partial {
+                let mut out = search::walk_project(&dir, search::Scope::Project).files;
+                if out.len() > MAX_LISTED_FILES {
+                    // The top folders say more about a project than the first deep one.
+                    out.sort_by_key(|path| path.matches('/').count());
+                    out.truncate(MAX_LISTED_FILES);
+                    out.sort();
                     out.push(partial_list(MAX_LISTED_FILES));
                 }
                 ToolResult::success(out.join("\n"))
@@ -101,8 +104,11 @@ pub(super) fn tool_list_files(workspace: &str, args: &Value) -> ToolResult {
 }
 
 /// A search that did not see everything must not pass for one that found nothing.
-fn partial_search() -> String {
-    format!("[Partial: only the first {PROJECT_SCAN_MAX_FILES} files were searched. Search inside a folder to cover the rest.]")
+const PARTIAL_SEARCH: &str =
+    "[Partial: the project is too large to search whole. Search inside a folder to cover the rest.]";
+
+fn flag(args: &Value, name: &str) -> bool {
+    args.get(name).and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// Finds files whose path contains the pattern, case-insensitively.
@@ -128,33 +134,45 @@ pub(super) fn tool_find_files(workspace: &str, args: &Value) -> ToolResult {
             Err(e) => ToolResult::failed(format!("Error: {e}")),
         };
     }
-    match workspace_root(workspace) {
-        Ok(root) => {
-            let mut all = Vec::new();
-            if let Err(error) = fs::read_dir(&root) {
-                return ToolResult::failed(format!("Could not list the workspace: {error}"));
-            }
-            walk_files(&root, &root, &mut all, 0, PROJECT_SCAN_MAX_FILES);
-            let partial = all.len() >= PROJECT_SCAN_MAX_FILES;
-            let mut matches: Vec<String> = all
-                .into_iter()
-                .filter(|p| p.to_lowercase().contains(&needle))
-                .take(MAX_FOUND_FILES + 1)
-                .collect();
-            if matches.is_empty() {
-                matches.push(format!("No files found matching '{pattern}'."));
-            }
-            if matches.len() > MAX_FOUND_FILES {
-                matches.truncate(MAX_FOUND_FILES);
-                matches.push(partial_list(MAX_FOUND_FILES));
-            }
-            if partial {
-                matches.push(partial_search());
-            }
-            ToolResult::success(matches.join("\n"))
-        }
-        Err(e) => typed_read(Err(e)),
+    let root = match workspace_root(workspace) {
+        Ok(root) => root,
+        Err(e) => return typed_read(Err(e)),
+    };
+    if let Err(error) = fs::read_dir(&root) {
+        return ToolResult::failed(format!("Could not list the workspace: {error}"));
     }
+    let names = match pattern.contains(['*', '?', '{']) {
+        true => match search::NameFilter::new(pattern) {
+            Ok(filter) => Some(filter),
+            Err(error) => return ToolResult::failed(error),
+        },
+        false => None,
+    };
+    let matching = |walked: search::Walked| -> (Vec<String>, bool) {
+        let matches = |path: &String| match &names {
+            Some(filter) => filter.matches(path),
+            None => path.to_lowercase().contains(&needle),
+        };
+        let found = walked.files.into_iter().filter(matches).collect();
+        (found, walked.partial)
+    };
+    let (mut found, mut partial) = matching(search::walk_project(&root, search::Scope::Project));
+    if found.is_empty() {
+        (found, partial) = matching(search::walk_project(&root, search::Scope::WithIgnored));
+        if found.is_empty() {
+            found.push(format!("No files found matching '{pattern}'."));
+        } else {
+            found.insert(0, "[These files are left out by .gitignore]".into());
+        }
+    }
+    if found.len() > MAX_FOUND_FILES {
+        found.truncate(MAX_FOUND_FILES);
+        found.push(partial_list(MAX_FOUND_FILES));
+    }
+    if partial {
+        found.push(PARTIAL_SEARCH.into());
+    }
+    ToolResult::success(found.join("\n"))
 }
 
 /// Searches file contents and rich documents for a pattern (a regex, or plain text if it does not compile).
@@ -163,142 +181,222 @@ pub(super) async fn tool_grep_search(workspace: &str, args: &Value) -> ToolResul
         return ToolResult::failed("Missing required parameter 'pattern'.");
     };
     let rel = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+    let names = match args.get("glob").and_then(Value::as_str).map(str::trim) {
+        Some(glob) if !glob.is_empty() => match search::NameFilter::new(glob) {
+            Ok(filter) => Some(filter),
+            Err(error) => return ToolResult::failed(error),
+        },
+        _ => None,
+    };
     #[cfg(any(target_os = "linux", windows))]
     if commands::isolated_tools_required() {
-        let root = match workspace_root(workspace) {
-            Ok(root) => root,
-            Err(e) => return ToolResult::failed(format!("Error: {e}")),
-        };
-        let path = PathBuf::from(rel);
-        let pattern = pattern.to_owned();
-        return match tokio::task::spawn_blocking(move || isolated_grep(&root, &path, &pattern))
-            .await
-        {
-            Ok(Ok(output)) => ToolResult::success(output),
-            Ok(Err(e)) => ToolResult::failed(format!("Error: {e}")),
-            Err(_) => ToolResult::failed("Error: isolated search worker failed"),
-        };
+        return isolated_grep_search(workspace, rel, pattern, names).await;
     }
-    let compiled_re = regex::RegexBuilder::new(pattern)
-        .case_insensitive(true)
-        .build()
-        .ok();
-    let needle_lower = pattern.to_lowercase();
+    let query = match search_query(pattern, args) {
+        Ok(query) => query,
+        Err(error) => return ToolResult::failed(error),
+    };
+    let target = match resolve_safe_path(workspace, rel) {
+        Ok(target) => target,
+        Err(e) => return typed_read(Err(e)),
+    };
+    let scope = if flag(args, "include_ignored") {
+        search::Scope::WithIgnored
+    } else {
+        search::Scope::Project
+    };
+    let rel = rel.to_owned();
+    let work = tokio::task::spawn_blocking(move || {
+        let (files, partial) = files_to_search(&target, &rel, names.as_ref(), scope);
+        let (documents, texts): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|(_, path)| docs::is_rich_document_ext(&extension_of(path)));
+        let mut found = search::search_files(&texts, &query);
+        found.partial |= partial;
+        (documents, query, found)
+    });
+    let Ok((documents, query, mut found)) = work.await else {
+        return ToolResult::failed("The search stopped unexpectedly.");
+    };
+    search_documents(documents, &query, &mut found).await;
+    ToolResult::success(search_report(found, pattern, scope))
+}
 
-    match resolve_safe_path(workspace, rel) {
-        Ok(target_path) => {
-            let mut partial = false;
-            let file_pairs: Vec<(String, PathBuf)> = if target_path.is_file() {
-                vec![(rel.to_string(), target_path)]
-            } else {
-                let mut files = Vec::new();
-                walk_files(
-                    &target_path,
-                    &target_path,
-                    &mut files,
-                    0,
-                    PROJECT_SCAN_MAX_FILES,
-                );
-                partial = files.len() >= PROJECT_SCAN_MAX_FILES;
-                files
-                    .into_iter()
-                    .map(|f| {
-                        let full = target_path.join(&f);
-                        (f, full)
-                    })
-                    .collect()
-            };
+fn search_query(pattern: &str, args: &Value) -> Result<search::Query, String> {
+    let context = args.get("context").and_then(Value::as_u64).unwrap_or(0);
+    search::Query::new(
+        pattern,
+        flag(args, "case_sensitive"),
+        context.min(MAX_GREP_CONTEXT) as usize,
+        MAX_GREP_HITS,
+    )
+}
 
-            let mut hits = Vec::new();
-            let mut rich_docs_scanned = 0usize;
-            for (display_name, full) in file_pairs {
-                if hits.len() > MAX_GREP_HITS {
-                    break;
-                }
-                let Ok(meta) = fs::metadata(&full) else {
-                    continue;
-                };
-                if !meta.is_file() {
-                    continue;
-                }
-                let ext = full
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|s| s.to_lowercase())
-                    .unwrap_or_default();
-                let is_rich = docs::is_rich_document_ext(&ext);
-                let content = if is_rich {
-                    if rich_docs_scanned >= 40 || meta.len() > docs::MAX_DOCUMENT_FILE_SIZE {
-                        continue;
-                    }
-                    rich_docs_scanned += 1;
-                    let Ok(extracted) = docs::read_document_or_text(&full).await else {
-                        continue;
-                    };
-                    extracted
-                } else {
-                    if meta.len() > 1024 * 1024 {
-                        continue;
-                    }
-                    let Ok(raw) = fs::read_to_string(&full) else {
-                        continue;
-                    };
-                    raw
-                };
-                let mut current_page_tag: Option<String> = None;
-                for (idx, line) in content.lines().enumerate() {
-                    let trimmed = line.trim();
-                    if is_rich
-                        && (trimmed.starts_with("--- [Page ") || trimmed.starts_with("## Slide "))
-                    {
-                        current_page_tag = Some(
-                            trimmed
-                                .trim_start_matches("---")
-                                .trim_end_matches("---")
-                                .trim()
-                                .to_string(),
-                        );
-                    }
-                    let matched = match &compiled_re {
-                        Some(re) => re.is_match(line),
-                        None => line.to_lowercase().contains(&needle_lower),
-                    };
-                    if matched {
-                        let preview: String = trimmed.chars().take(2048).collect();
-                        if let Some(ref ptag) = current_page_tag {
-                            hits.push(format!(
-                                "{}:{}: {} {}",
-                                display_name,
-                                idx + 1,
-                                ptag,
-                                preview
-                            ));
-                        } else {
-                            hits.push(format!("{}:{}: {}", display_name, idx + 1, preview));
-                        }
-                        if hits.len() > MAX_GREP_HITS {
-                            break;
-                        }
-                    }
-                }
-            }
-            if hits.is_empty() {
-                hits.push(format!("No matches for '{pattern}'."));
-            }
-            if hits.len() > MAX_GREP_HITS {
-                hits.truncate(MAX_GREP_HITS);
-                hits.push(partial_list(MAX_GREP_HITS));
-            }
-            if partial {
-                hits.push(partial_search());
-            }
-            ToolResult::success(hits.join("\n"))
+/// The same search in a text that is not a file of the workspace.
+pub(in super::super) fn search_text(name: &str, text: &str, args: &Value) -> ToolResult {
+    let Some(pattern) = args.get("pattern").and_then(|v| v.as_str()) else {
+        return ToolResult::failed("Missing required parameter 'pattern'.");
+    };
+    match search_query(pattern, args) {
+        Ok(query) => {
+            let mut found = search::Found::default();
+            query.search(name, text, |_| None, &mut found);
+            ToolResult::success(search_report(found, pattern, search::Scope::WithIgnored))
         }
-        Err(e) => typed_read(Err(e)),
+        Err(error) => ToolResult::failed(error),
     }
 }
 
-/// Replaces one block of text in a file, tolerating line-ending and whitespace differences.
+/// The files under the searched path, named from the workspace so that they can be read as shown.
+fn files_to_search(
+    target: &Path,
+    rel: &str,
+    names: Option<&search::NameFilter>,
+    scope: search::Scope,
+) -> (Vec<(String, PathBuf)>, bool) {
+    if target.is_file() {
+        return (vec![(rel.to_owned(), target.to_owned())], false);
+    }
+    let folder = rel.replace('\\', "/");
+    let folder = folder.trim_start_matches("./").trim_matches('/');
+    let walked = search::walk_project(target, scope);
+    let files = walked.files.into_iter().filter_map(|file| {
+        let name = match folder {
+            "" | "." => file.clone(),
+            folder => format!("{folder}/{file}"),
+        };
+        names
+            .is_none_or(|filter| filter.matches(&name) || filter.matches(&file))
+            .then(|| (name, target.join(file)))
+    });
+    (files.collect(), walked.partial)
+}
+
+fn extension_of(path: &Path) -> String {
+    let extension = path.extension().and_then(|e| e.to_str());
+    extension.unwrap_or_default().to_lowercase()
+}
+
+/// Adds the matches in PDF, Office and similar files, whose text has to be extracted first.
+async fn search_documents(
+    documents: Vec<(String, PathBuf)>,
+    query: &search::Query,
+    found: &mut search::Found,
+) {
+    let page = |line: &str| {
+        (line.starts_with("--- [Page ") || line.starts_with("## Slide "))
+            .then(|| line.trim_matches('-').trim().to_owned())
+    };
+    for (at, (name, path)) in documents.into_iter().enumerate() {
+        if found.cut {
+            return;
+        }
+        if at >= MAX_SEARCHED_DOCUMENTS {
+            found.partial = true;
+            return;
+        }
+        if fs::metadata(&path).is_ok_and(|meta| meta.len() > docs::MAX_DOCUMENT_FILE_SIZE) {
+            found.too_large += 1;
+            continue;
+        }
+        if let Ok(text) = docs::read_document_or_text(&path).await {
+            query.search(&name, &text, page, found);
+        }
+    }
+}
+
+fn search_report(found: search::Found, pattern: &str, scope: search::Scope) -> String {
+    let mut lines = found.lines;
+    if lines.is_empty() {
+        lines.push(format!("No matches for '{pattern}'."));
+        if scope == search::Scope::Project {
+            lines.push("[Files left out by .gitignore were not searched; set include_ignored to true to search them too.]".into());
+        }
+    }
+    if found.cut {
+        lines.push(partial_list(MAX_GREP_HITS));
+    }
+    if found.partial {
+        lines.push(PARTIAL_SEARCH.into());
+    }
+    if found.too_large > 0 {
+        lines.push(format!(
+            "[{} files were not searched because they are too large.]",
+            found.too_large
+        ));
+    }
+    lines.join("\n")
+}
+
+/// The search of the isolated mode, which reads each file through its own checks.
+#[cfg(any(target_os = "linux", windows))]
+async fn isolated_grep_search(
+    workspace: &str,
+    rel: &str,
+    pattern: &str,
+    names: Option<search::NameFilter>,
+) -> ToolResult {
+    let root = match workspace_root(workspace) {
+        Ok(root) => root,
+        Err(e) => return ToolResult::failed(format!("Error: {e}")),
+    };
+    let (path, pattern) = (PathBuf::from(rel), pattern.to_owned());
+    match tokio::task::spawn_blocking(move || isolated_grep(&root, &path, &pattern, names.as_ref()))
+        .await
+    {
+        Ok(Ok(output)) => ToolResult::success(output),
+        Ok(Err(e)) => ToolResult::failed(format!("Error: {e}")),
+        Err(_) => ToolResult::failed("Error: isolated search worker failed"),
+    }
+}
+
+/// Whether an `edit_file` call asked to change every match instead of a single one.
+pub(crate) fn edit_replaces_all(args: &Value) -> bool {
+    args.get("replace_all").and_then(Value::as_bool) == Some(true)
+}
+
+/// Tells the model why nothing was changed and what to send instead.
+fn edit_mismatch_message(
+    rel: &str,
+    content: &str,
+    mismatch: EditMismatch,
+    replace_all: bool,
+) -> String {
+    const SHOWN: usize = 5;
+    let lines = match mismatch {
+        EditMismatch::NotFound => {
+            return format!(
+                "The 'old_text' block was not found in '{rel}' (neither with CRLF normalisation nor line by line). Read the file first with read_file."
+            )
+        }
+        EditMismatch::Ambiguous(lines) => lines,
+    };
+    let file_lines: Vec<&str> = content.lines().collect();
+    let mut places: Vec<String> = lines
+        .iter()
+        .take(SHOWN)
+        .map(|&line| {
+            let text = file_lines.get(line - 1).copied().unwrap_or_default();
+            format!("{line:>4} | {}", text.chars().take(160).collect::<String>())
+        })
+        .collect();
+    if lines.len() > SHOWN {
+        places.push(format!("... and {} more", lines.len() - SHOWN));
+    }
+    let advice = if replace_all {
+        "They differ in their indentation: with replace_all, old_text must be the exact text of the file."
+    } else {
+        "Add the lines around the one you mean to old_text, until only that place matches, or set replace_all to true to change them all."
+    };
+    format!(
+        "Nothing was changed: 'old_text' is in {} places of '{rel}'. {advice} It starts at these lines:\n{}",
+        lines.len(),
+        places.join("\n")
+    )
+}
+
+/// Replaces one block of text in a file, or every copy of it with `replace_all`, tolerating
+/// line-ending and whitespace differences.
 pub(super) async fn tool_edit_file(workspace: &str, args: &Value) -> ToolResult {
     let Some(rel) = args.get("path").and_then(|v| v.as_str()) else {
         return ToolResult::failed("Missing required parameter 'path'.");
@@ -309,10 +407,12 @@ pub(super) async fn tool_edit_file(workspace: &str, args: &Value) -> ToolResult 
     let Some(new_text) = args.get("new_text").and_then(|v| v.as_str()) else {
         return ToolResult::failed("Missing required parameter 'new_text'.");
     };
+    let replace_all = edit_replaces_all(args);
 
     #[cfg(target_os = "linux")]
     if commands::isolated_tools_required() {
-        return match isolated_mutate_text(workspace, rel, "edit", old_text, new_text).await {
+        let operation = if replace_all { "edit_all" } else { "edit" };
+        return match isolated_mutate_text(workspace, rel, operation, old_text, new_text).await {
             Ok(_) => ToolResult::success(format!("File '{rel}' edited successfully.")),
             Err(e) => ToolResult::failed(format!("Error: {e}")),
         };
@@ -327,11 +427,20 @@ pub(super) async fn tool_edit_file(workspace: &str, args: &Value) -> ToolResult 
     match resolve_safe_path(workspace, rel) {
         Ok(path) => match read_editable_file(&path) {
             Ok(content) => {
-                let Some((updated, match_line)) = apply_fuzzy_edit(&content, old_text, new_text)
-                else {
-                    return ToolResult::failed(format!(
-                        "The 'old_text' block was not found in '{rel}' (neither with CRLF normalisation nor line by line). Read the file first with read_file."
-                    ));
+                let AppliedEdit {
+                    text: updated,
+                    first_line: match_line,
+                    replacements,
+                } = match apply_fuzzy_edit(&content, old_text, new_text, replace_all) {
+                    Ok(edit) => edit,
+                    Err(mismatch) => {
+                        return ToolResult::failed(edit_mismatch_message(
+                            rel,
+                            &content,
+                            mismatch,
+                            replace_all,
+                        ))
+                    }
                 };
                 match atomic_write_workspace_file_checked(&path, &updated, Some(&content)) {
                     Ok(_) => {
@@ -345,8 +454,13 @@ pub(super) async fn tool_edit_file(workspace: &str, args: &Value) -> ToolResult 
                             .map(|(i, l)| format!("{:>4} | {l}", snippet_start + i + 1))
                             .collect::<Vec<_>>()
                             .join("\n");
+                        let times = if replacements > 1 {
+                            format!(" {replacements} matches replaced; the first one is shown.")
+                        } else {
+                            String::new()
+                        };
                         ToolResult::success(format!(
-                            "File '{rel}' edited successfully.\nUpdated lines ({}..{}):\n{snippet}",
+                            "File '{rel}' edited successfully.{times}\nUpdated lines ({}..{}):\n{snippet}",
                             snippet_start + 1,
                             snippet_end
                         ))

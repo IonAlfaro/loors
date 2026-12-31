@@ -5,6 +5,49 @@ pub(super) struct SubagentReport {
     pub(super) text: String,
 }
 
+/// What a subagent is asked for.
+pub(super) struct SubagentTask {
+    pub(super) role: String,
+    pub(super) task: String,
+    /// What the agent of the project that was named says of itself.
+    pub(super) instructions: String,
+    /// The model that agent asks for.
+    pub(super) model: Option<String>,
+    pub(super) max_steps: usize,
+}
+
+impl SubagentTask {
+    pub(super) fn read(workspace: &str, args: &Value) -> Result<Self, String> {
+        let text = |key: &str| args[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let task = text("task").ok_or("A subagent requires a non-empty 'task'; none started.")?;
+        let agent = text("agent")
+            .map(|name| custom::find_agent(workspace, name))
+            .transpose()?;
+        let named = agent.as_ref().map(|agent| agent.name.clone());
+        let role = text("role").map(str::to_owned).or(named);
+        let (instructions, model) = agent
+            .map(|agent| (agent.instructions, agent.model))
+            .unwrap_or_default();
+        Ok(Self {
+            role: role.unwrap_or_else(|| "Research Subagent".into()),
+            task: task.to_owned(),
+            instructions,
+            model,
+            max_steps: args["max_steps"].as_u64().unwrap_or(15).clamp(2, 30) as usize,
+        })
+    }
+
+    /// The first message of the subagent.
+    pub(super) fn request(&self) -> String {
+        let instructions = match self.instructions.as_str() {
+            "" => String::new(),
+            text => format!("Your instructions:\n{text}\n\n"),
+        };
+        let Self { role, task, .. } = self;
+        format!("Your role: {role}\n\n{instructions}Task:\n{task}")
+    }
+}
+
 /// A report for a subagent that stopped before it had an answer.
 fn stopped(role: &str, why: impl std::fmt::Display) -> SubagentReport {
     SubagentReport {
@@ -67,15 +110,14 @@ fn plain_message(role: &str, content: String) -> ChatMessage {
         tool_calls: None,
         tool_call_id: None,
         image_paths: Vec::new(),
+        reasoning: None,
     }
 }
 
 /// One subagent's setup: what it may use and how much room it has.
 struct Subagent<'a> {
     workspace: &'a str,
-    model_path: &'a str,
-    llama: &'a LlamaCppManager,
-    port: Option<u16>,
+    model: &'a HelperModel<'a>,
     role: &'a str,
     rag_index: &'a Option<KnowledgeIndex>,
     cancel: &'a Arc<AtomicBool>,
@@ -97,45 +139,37 @@ impl Subagent<'_> {
     /// answer may take. `Err` is the report to give when nothing more fits.
     async fn next_request(
         &self,
-        messages: &[ChatMessage],
+        messages: &mut Vec<ChatMessage>,
         output_limit: u32,
     ) -> Result<ChatRequest, SubagentReport> {
-        let mut projected = messages.to_vec();
-        context::deduplicate_file_reads(&mut projected);
         let capacity = self.capacity;
         let mut max_tokens = output_limit;
         if capacity > 0 {
             let target = capacity.saturating_sub(output_limit);
-            projected = context::trim_tool_exchanges(
-                &projected,
-                chat_prompt_tokens(&projected, self.tool_bytes),
-                target as usize,
-            );
-            compact_local_agent_messages(&mut projected, self.tool_bytes, target);
-            let counted = match self.port {
-                Some(port) => self
-                    .llama
-                    .count_chat_prompt(
-                        port,
-                        &projected,
-                        &self.tools,
-                        self.reasoning.as_deref(),
-                        Some(self.cancel),
-                    )
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|tokens| tokens as usize),
-                None => None,
-            };
-            let used = counted.unwrap_or_else(|| chat_prompt_tokens(&projected, self.tool_bytes));
+            // Until then it only grows, so that caches and reasoning stay valid.
+            if chat_prompt_tokens(messages, self.tool_bytes) > target as usize {
+                context::deduplicate_file_reads(messages);
+                context::drop_reasoning(messages);
+                let fixed = chat_prompt_tokens(&messages[..2], self.tool_bytes);
+                context::trim_exchanges(
+                    messages,
+                    (target as usize * 65 / 100).saturating_sub(fixed),
+                );
+                compact_local_agent_messages(messages, self.tool_bytes, target);
+            }
+            let reasoning = self.reasoning.as_deref();
+            let counted = self
+                .model
+                .count(messages, &self.tools, reasoning, self.cancel)
+                .await;
+            let used = counted.unwrap_or_else(|| chat_prompt_tokens(messages, self.tool_bytes));
             if used >= capacity as usize {
                 return Err(stopped(self.role, "Context exhausted."));
             }
             max_tokens = max_tokens.min(capacity - used as u32);
         }
         Ok(ChatRequest {
-            messages: projected,
+            messages: messages.clone(),
             tools: self.tools.clone(),
             temperature: 0.2,
             top_p: Some(0.95),
@@ -145,22 +179,6 @@ impl Subagent<'_> {
             seed: None,
             reasoning_effort: self.reasoning.clone(),
         })
-    }
-
-    async fn ask(&self, req: ChatRequest) -> Result<crate::inference::ChatResponse, String> {
-        if let Some(p) = self.port {
-            self.llama
-                .chat_stream(p, req, Some(self.cancel), |_, _| {})
-                .await
-        } else {
-            crate::inference::cloud::chat_stream_cloud(
-                self.model_path,
-                req,
-                Some(self.cancel),
-                |_, _| {},
-            )
-            .await
-        }
     }
 
     /// Runs one tool call and returns the message that carries its result. Anything that could
@@ -219,19 +237,15 @@ impl Subagent<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_subagent_loop(
     workspace: &str,
-    model_path: &str,
-    llama: &LlamaCppManager,
-    port: Option<u16>,
-    role: &str,
-    task: &str,
-    max_steps: usize,
+    model: &HelperModel<'_>,
+    asked: &SubagentTask,
     rag_index: &Option<KnowledgeIndex>,
     cancel: &Arc<AtomicBool>,
     state: &AgentTurnState,
 ) -> SubagentReport {
+    let (role, max_steps) = (asked.role.as_str(), asked.max_steps);
     let strict_isolation = crate::tools::commands::isolated_tools_required();
     if strict_isolation && !cfg!(target_os = "linux") {
         return stopped(
@@ -240,7 +254,7 @@ pub(super) async fn run_subagent_loop(
         );
     }
     let tools = subagent_tools(role, rag_index.is_some(), strict_isolation);
-    let capacity = state.context_capacity.load(Ordering::Relaxed);
+    let capacity = model.capacity;
     let reasoning = match state
         .reasoning_effort
         .lock()
@@ -251,14 +265,12 @@ pub(super) async fn run_subagent_loop(
         .as_deref()
     {
         Some("off" | "none") => Some("off".to_string()),
-        _ if port.is_some() => Some("low".to_string()),
+        _ if model.is_local() => Some("low".to_string()),
         _ => None,
     };
     let agent = Subagent {
         workspace,
-        model_path,
-        llama,
-        port,
+        model,
         role,
         rag_index,
         cancel,
@@ -286,7 +298,7 @@ pub(super) async fn run_subagent_loop(
                  Use your tools to investigate thoroughly and return a concise, factual report with exact file paths and line numbers."
             ),
         ),
-        plain_message("user", format!("Your role: {role}\n\nTask:\n{task}")),
+        plain_message("user", asked.request()),
     ];
 
     let mut final_reply = String::new();
@@ -298,11 +310,11 @@ pub(super) async fn run_subagent_loop(
         if !agent.state.reserve_inference() {
             return stopped(role, "Global inference budget exhausted.");
         }
-        let req = match agent.next_request(&messages, agent.output_limit).await {
+        let req = match agent.next_request(&mut messages, agent.output_limit).await {
             Ok(req) => req,
             Err(report) => return report,
         };
-        let res = agent.ask(req).await;
+        let res = agent.model.ask(req, cancel).await;
 
         if agent.cancelled() {
             return stopped(role, "Cancelled.");
@@ -326,12 +338,7 @@ pub(super) async fn run_subagent_loop(
             break;
         }
 
-        let mut asked = plain_message("assistant", resp.content);
-        if asked.content.as_deref() == Some("") {
-            asked.content = None;
-        }
-        asked.tool_calls = Some(tcs.clone());
-        messages.push(asked);
+        messages.push(ChatMessage::answer(&resp, tcs.clone()));
 
         // Every tool a subagent has only reads, so the calls of one reply run together.
         let results =
@@ -357,11 +364,11 @@ pub(super) async fn run_subagent_loop(
         // Only the report is wanted now, so no room goes to reasoning, and a report cut at the
         // end is still worth more than none.
         let limit = agent.output_limit.saturating_mul(2);
-        match agent.next_request(&messages, limit).await {
+        match agent.next_request(&mut messages, limit).await {
             Ok(mut req) => {
                 req.tools = Vec::new();
                 req.reasoning_effort = Some("off".into());
-                match agent.ask(req).await {
+                match agent.model.ask(req, cancel).await {
                     Ok(resp) if resp.tool_calls.is_empty() => final_reply = resp.content,
                     Ok(_) => problem = "it kept calling tools".into(),
                     Err(error) => problem = error,

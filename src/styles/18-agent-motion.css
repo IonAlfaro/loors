@@ -222,6 +222,8 @@
 .turn-recap-item, .turn-recap-actions { display: inline-flex; align-items: center; gap: 6px; }
 .turn-recap-item.is-passed > svg { color: var(--success); }
 .turn-recap-item.is-failed { color: var(--danger-fg); }
+.turn-recap-item.is-warning > svg { color: var(--warning); }
+.turn-recap-command { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); }
 .turn-recap-actions { gap: 4px; margin-left: auto; }
 .turn-recap .micro-action-btn.is-danger { color: var(--danger-fg); }
 
@@ -350,3 +352,50 @@ button.activity-tool-target:hover { color: var(--accent-fg); text-decoration: un
 @media (prefers-reduced-motion: reduce) {
   .dictation button.is-recording { animation: none; }
 }
+
+/* Going back to a message, or on from it in another conversation */
+.agent-user-row { align-items: flex-end; gap: 6px; }
+.agent-user-from { opacity: 0; transition: opacity 140ms ease; }
+.agent-user-row:hover .agent-user-from,
+.agent-user-from:focus-visible { opacity: 1; }
+@media (hover: none) { .agent-user-from { opacity: 1; } }
+.agent-rewound .agent-aux-head { justify-content: space-between; }
+.agent-rewound .btn-secondary { flex: none; }
+.agent-rewound p { margin: 0; overflow-wrap: anywhere; }
+.agent-rewound code { margin-right: 6px; }
+
+/* Commands and files suggested while writing */
+.composer-suggest-anchor { position: relative; display: grid; }
+.composer-suggest {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  max-height: 40vh;
+  overflow-y: auto;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 28%);
+}
+.composer-suggest li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.composer-suggest li[aria-selected="true"] { background: var(--panel-3); }
+.composer-suggest code { flex: none; max-width: 100%; overflow-wrap: anywhere; background: none; padding: 0; }
+
+/* Workers in copies of the project */
+.agent-workers strong { color: var(--text); font-weight: 500; }
+.agent-workers li > span:nth-child(2) { flex: none; max-width: 45%; overflow-wrap: anywhere; }
+.agent-workers li > .muted { min-width: 0; font-weight: 400; text-decoration: none; }
+.agent-workers li.is-done { text-decoration: none; }

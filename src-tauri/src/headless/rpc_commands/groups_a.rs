@@ -471,6 +471,10 @@ pub(in super::super) async fn rpc_group_3(
             let id = get_str(args, &["id"]);
             Ok(json!(load_session_in(&sessions_dir(), &id)?))
         }
+        "agent_session_as_workflow" => {
+            let session = load_session_in(&sessions_dir(), &get_str(args, &["id"]))?;
+            Ok(json!(workflow_of_session(&session)?))
+        }
         "save_agent_session" => {
             let mut session: AgentSession =
                 serde_json::from_value(args.get("session").cloned().unwrap_or(Value::Null))
@@ -570,6 +574,29 @@ pub(in super::super) async fn rpc_group_3(
                 undo_tool_call_in_dir(&sessions_dir(), &session_id, &message_id, &call_id)
             })?;
             Ok(json!(updated))
+        }
+        "list_agent_commands" => Ok(json!(list_commands(&get_str(args, &["workspace"])))),
+        "rewind_agent_session" => {
+            let id = get_str(args, &["id"]);
+            let message_id = get_str(args, &["messageId", "message_id"]);
+            let undo_files = args["undoFiles"].as_bool().unwrap_or(false);
+            let back = state.agent.with_idle_session(&id, || {
+                rewind_session_in(&sessions_dir(), &id, &message_id, undo_files)
+            })?;
+            Ok(json!(back))
+        }
+        "restore_rewound_session" => {
+            let id = get_str(args, &["id"]);
+            let whole = state
+                .agent
+                .with_idle_session(&id, || restore_rewound_in(&sessions_dir(), &id))?;
+            Ok(json!(whole))
+        }
+        "fork_agent_session" => {
+            let id = get_str(args, &["id"]);
+            let message_id = get_opt_str(args, &["messageId", "message_id"]);
+            let fork = fork_session_in(&sessions_dir(), &id, message_id.as_deref())?;
+            Ok(json!(fork))
         }
         "read_workspace_memory_files" => {
             let workspace = get_str(args, &["workspace"]);

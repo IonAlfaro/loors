@@ -4,7 +4,7 @@ import { invoke } from "../../../lib/bridge";
 import { useGraphStore } from "../../../store/useGraphStore";
 import { useI18n } from "../../../i18n";
 import { type QueuedMessageItem } from "../../ChatActivity";
-import { type AgentArtifactPreview, type AgentChatEvent, type AgentSession, type AgentSessionSummary, type AgentTodoItem, type PendingAgentQuestion, type BrowserFrameEvent, type CloudProviderConfig, type LocalModelFile, type ModelTuningProfile, type RuntimeDownloadEvent, type SkillSummary } from "../../../types/graph";
+import { type AgentArtifactPreview, type AgentChatEvent, type AgentSession, type AgentSessionSummary, type AgentTodoItem, type AgentWorker, type PendingAgentQuestion, type BrowserFrameEvent, type CloudProviderConfig, type LocalModelFile, type ModelTuningProfile, type RuntimeDownloadEvent, type SkillSummary } from "../../../types/graph";
 import { loadAgentAuxMap, makeSessionId, normWs, loadStoredProjects, saveStoredProjects } from "../agentHelpers";
 import { type PermissionRequest, type AttachTurn } from "../useAgentEventStream";
 import { useModelShortlist, usePanelWidths } from "../useAgentWorkspaceLayout";
@@ -58,7 +58,6 @@ export function useAgentWorkspaceCore() {
   const [compactPopoverOpen, setCompactPopoverOpen] = useState(false);
   const [compactDraft, setCompactDraft] = useState<{ key: string; tokens: number } | null>(null);
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
-  const [permMenuOpen, setPermMenuOpen] = useState(false);
   const [todoItems, setTodoItems] = useState<AgentTodoItem[]>([]);
   const [initialTodos] = useState(() => loadAgentAuxMap<AgentTodoItem[]>("loors_agent_todos_v1"));
   const todosBySession = useRef(initialTodos);
@@ -106,17 +105,11 @@ export function useAgentWorkspaceCore() {
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const [input, setInput] = useState("");
   const [workMode, setWorkMode] = useState<"chat" | "plan" | "agent">("agent");
-  const [workModeMenuOpen, setWorkModeMenuOpen] = useState(false);
-  const workModeMenuRef = useRef<HTMLDivElement>(null);
-  const workModeButtonRef = useRef<HTMLButtonElement>(null);
-  const workModeLabel = tr(locale, "Work mode");
   const workModes = [
     { id: "chat", label: "Chat", icon: MessageSquare, description: tr(locale, "Chat without tools") },
     { id: "plan", label: "Plan", icon: ListChecks, description: tr(locale, "Inspect and prepare a plan") },
     { id: "agent", label: tr(locale, "Agent"), icon: Bot, description: tr(locale, "Carry out tasks within the current permissions") },
   ] as const;
-  const activeWorkMode = workModes.find((mode) => mode.id === workMode) ?? workModes[2];
-  const WorkModeIcon = activeWorkMode.icon;
   const composerPlaceholder = workMode === "chat" ? t("agent.composerPlaceholder")
     : workMode === "plan" ? (tr(locale, "What would you like to plan?"))
       : (tr(locale, "Describe the task…"));
@@ -196,6 +189,10 @@ export function useAgentWorkspaceCore() {
     delete next[id];
     return next;
   });
+  const [workers, setWorkers] = useState<Record<string, AgentWorker[]>>({});
+  const settleWorkers = (id: string) => setWorkers((prev) => prev[id]
+    ? { ...prev, [id]: prev[id].filter((worker) => worker.state === "finished" && worker.files) }
+    : prev);
   const [contextUsage, setContextUsage] = useState<
     Record<string, Extract<AgentChatEvent, { type: "context_usage" }>>
   >({});
@@ -229,7 +226,6 @@ export function useAgentWorkspaceCore() {
   const attachMenuRef = useRef<HTMLDivElement>(null);
   const compactPopoverRef = useRef<HTMLDivElement>(null);
   const wsMenuRef = useRef<HTMLDivElement>(null);
-  const permMenuRef = useRef<HTMLDivElement>(null);
   const activeSessionIdRef = useRef(session.id);
   activeSessionIdRef.current = session.id;
   const sessionRef = useRef(session);
@@ -379,8 +375,6 @@ export function useAgentWorkspaceCore() {
     setCompactDraft,
     wsMenuOpen,
     setWsMenuOpen,
-    permMenuOpen,
-    setPermMenuOpen,
     todoItems,
     setTodoItems,
     initialTodos,
@@ -416,14 +410,7 @@ export function useAgentWorkspaceCore() {
     setInput,
     workMode,
     setWorkMode,
-    workModeMenuOpen,
-    setWorkModeMenuOpen,
-    workModeMenuRef,
-    workModeButtonRef,
-    workModeLabel,
     workModes,
-    activeWorkMode,
-    WorkModeIcon,
     composerPlaceholder,
     composerPrompt,
     runningTurns,
@@ -491,6 +478,9 @@ export function useAgentWorkspaceCore() {
     harnessProgress,
     setHarnessProgress,
     clearHarnessProgress,
+    workers,
+    setWorkers,
+    settleWorkers,
     contextUsage,
     setContextUsage,
     contextProfile,
@@ -520,7 +510,6 @@ export function useAgentWorkspaceCore() {
     attachMenuRef,
     compactPopoverRef,
     wsMenuRef,
-    permMenuRef,
     activeSessionIdRef,
     sessionRef,
     pausedQueues,

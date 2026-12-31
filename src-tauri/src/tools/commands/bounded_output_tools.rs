@@ -215,85 +215,48 @@ pub(in super::super) async fn execute_command_result(
             Ok(p) if p.is_dir() => p,
             _ => return ToolResult::failed("Error: invalid workspace directory"),
         };
-    let cmd = match shell_command(&workspace_dir, cmd_str) {
-        Ok(cmd) => cmd,
-        Err(e) => return ToolResult::failed(format!("Error: {e}")),
-    };
-    #[cfg(target_os = "linux")]
-    let _scope = LinuxScopeGuard::for_command(&cmd);
     let limit = args
         .get("max_output")
         .and_then(Value::as_u64)
-        .unwrap_or(1_048_576)
-        .clamp(1, 1_048_576) as usize;
+        .map(|limit| limit.clamp(1, 1_048_576) as usize);
     let timeout = command_timeout_secs(args);
-    #[cfg(windows)]
-    {
-        return match windows_appcontainer::host_shell_output(&cmd, timeout, limit).await {
-            Ok(out) => ToolResult::command(
-                out.status.code(),
+    let waiter = current_waiter();
+    let ran = super::super::bg_tasks::run_and_wait(
+        waiter,
+        &workspace_dir,
+        cmd_str,
+        std::time::Duration::from_secs(timeout),
+        limit,
+    )
+    .await;
+    use super::super::bg_tasks::Ran;
+    match ran {
+        Ok(Ran::Ended {
+            code,
+            stdout,
+            stderr,
+        }) => {
+            let mode = current_shell_mode().unwrap_or_default();
+            let note = sandbox_note(&mode, code, &format!("{stdout}\n{stderr}"));
+            ToolResult::command(
+                code,
                 format!(
-                    "exit_code: {}\nstdout:\n{}\nstderr:\n{}",
-                    out.status.code().unwrap_or(-1),
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
+                    "exit_code: {}\nstdout:\n{stdout}\nstderr:\n{stderr}{note}",
+                    code.unwrap_or(-1)
                 ),
-            ),
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-                ToolResult::timeout("Error: timeout executing command")
-            }
-            Err(error) => ToolResult::failed(format!("Error executing command: {error}")),
-        };
-    }
-    #[cfg(not(windows))]
-    {
-        let mut cmd = cmd;
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        #[cfg(unix)]
-        cmd.process_group(0);
-        let spawned = cmd.spawn();
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(e) => return ToolResult::failed(format!("Error executing command: {e}")),
-        };
-        #[cfg(unix)]
-        let mut group = ProcessGroupGuard(child.id());
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
-        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout), async {
-            tokio::try_join!(
-                child.wait(),
-                bounded_read(stdout, limit),
-                bounded_read(stderr, limit)
             )
-        })
-        .await;
-        match result {
-            Ok(Ok((status, stdout, stderr))) => {
-                #[cfg(unix)]
-                {
-                    group.0 = None;
-                }
-                ToolResult::command(
-                    status.code(),
-                    format!(
-                        "exit_code: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-                        status.code().unwrap_or(-1)
-                    ),
-                )
-            }
-            Ok(Err(e)) => {
-                let _ = child.kill().await;
-                ToolResult::failed(format!("Error executing command: {e}"))
-            }
-            Err(_) => {
-                let _ = child.kill().await;
-                ToolResult::timeout("Error: timeout executing command")
-            }
         }
+        Ok(Ran::Moved {
+            task_id,
+            stdout,
+            stderr,
+        }) => ToolResult::timeout(format!(
+            "Still running after {timeout} s, so it goes on in the background as task '{task_id}'. You will be told when it ends: do not start it again or wait for it. kill_bg_task(task_id='{task_id}') stops it.\nstdout so far:\n{stdout}\nstderr so far:\n{stderr}"
+        )),
+        Ok(Ran::Stopped { stdout, stderr }) => ToolResult::timeout(format!(
+            "Error: timeout executing command. It was stopped after {timeout} s.\nstdout so far:\n{stdout}\nstderr so far:\n{stderr}"
+        )),
+        Err(error) => ToolResult::failed(format!("Error executing command: {error}")),
     }
 }
 
@@ -367,7 +330,7 @@ pub(crate) async fn bounded_output_with_input(
     #[cfg(windows)]
     {
         let program = cmd.as_std().get_program().to_str().unwrap_or("").to_owned();
-        if program == "powershell" {
+        if matches!(program.as_str(), "powershell" | windows_low::PROGRAM) {
             // Callers of shell_command already authorize the workspace and
             // build an explicitly cleared environment.
             return windows_appcontainer::host_shell_output_with_input(

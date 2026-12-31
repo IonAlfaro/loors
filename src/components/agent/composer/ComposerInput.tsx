@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { AgentExecutionCheckpoint } from "../../AgentExecutionCheckpoint";
 import { AgentLimitSettings } from "../../AgentLimitSettings";
-import { AgentPermissionPicker } from "../../AgentPermissionPicker";
+import { FinalCheckSettings } from "../../FinalCheckSettings";
+import { FormatEditsSetting } from "../../FormatEditsSetting";
+import { HelperModelSettings } from "../../HelperModelSettings";
 import { AgentModelList } from "../../AgentModelList";
 import { AgentModelSearch } from "../../AgentModelSearch";
 import { AgentModelPickerTrigger } from "../../AgentModelPickerTrigger";
@@ -9,21 +11,31 @@ import { AgentComposerActions } from "../../AgentComposerActions";
 import { AgentComposerAttachments } from "../../AgentComposerAttachments";
 import { AgentComposerInput } from "../../AgentComposerInput";
 import { DictationButton } from "../../DictationButton";
-import { Check, ChevronUp, FileText, Paperclip, Plus, Search, Settings } from "lucide-react";
-import { MessageQueueTray, ReasoningEffortSelect } from "../../ChatActivity";
-import { type RuntimeBackendKind } from "../../../types/graph";
+import { Check, FileText, Paperclip, Plus, Search, Settings } from "lucide-react";
+import { MessageQueueTray } from "../../ChatActivity";
+import { type AgentCommand, type RuntimeBackendKind } from "../../../types/graph";
 import { invoke } from "../../../lib/bridge";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
 import type { PermissionMode } from "../../../types/graph";
+import { ComposerTuneMenu } from "./ComposerTuneMenu";
 import { ProviderUsageSection } from "./ProviderUsageSection";
 import { cloudProviderOf, useProviderUsage } from "./providerUsage";
-import { tr } from "../../../translations/translate.ts";
+import { tr, type Locale } from "../../../translations/translate.ts";
 
 
 /** Short name of a runtime backend for the chips. */
 function backendShortName(bk: RuntimeBackendKind): string {
   return bk === "vulkan" ? "Vulkan" : bk === "metal" ? "Metal" : bk === "rocm" ? "ROCm" : bk === "auto" ? "Auto" : bk.toUpperCase();
 }
+
+/** The commands that come with Loors are described in the language of the interface. */
+function describeCommand(command: AgentCommand, locale: Locale): string {
+  if (command.source !== "loors") return command.description;
+  if (command.name === "review") return tr(locale, "Review changes and report the problems they bring");
+  if (command.name === "init") return tr(locale, "Write or improve the AGENTS.md of the project");
+  return command.description;
+}
+
 export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const {
     locale,
@@ -40,16 +52,12 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     compactPopoverOpen,
     setCompactPopoverOpen,
     setCompactDraft,
-    permMenuOpen,
-    setPermMenuOpen,
     skills,
     session,
     input,
     setInput,
     workMode,
     setWorkMode,
-    workModeMenuOpen,
-    setWorkModeMenuOpen,
     queuedMessages,
     setMessageQueue,
     pinnedModels,
@@ -69,12 +77,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     setActiveModelPath,
     stagingFiles,
     composerInputRef,
-    workModeMenuRef,
-    workModeButtonRef,
-    workModeLabel,
     workModes,
-    activeWorkMode,
-    WorkModeIcon,
     composerPlaceholder,
     composerPrompt,
     runningTurns,
@@ -83,7 +86,6 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     modelPickerRef,
     attachMenuRef,
     compactPopoverRef,
-    permMenuRef,
     activeSessionIdRef,
     sessionRef,
     drafts,
@@ -96,6 +98,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     handlePickAttachFiles,
     stageExternalFiles,
     handleSearchPin,
+    findProjectFiles,
     togglePinFile,
     sendTurn,
     handleStop,
@@ -161,7 +164,10 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   locale={locale} disabled={!session.modelPath || Boolean(input.trim()) || pendingAttachments.length > 0}
                   onContinue={(command) => void sendTurn(command, false, [])} />
               )}
-              <AgentComposerInput inputRef={composerInputRef} value={input} placeholder={isCurrentRunning ? t("agent.composerQueuePlaceholder") : composerPlaceholder} label={composerPlaceholder} onChange={setInput} onFiles={(files) => void stageExternalFiles(files)} onSend={() => void sendTurn(composerPrompt())} />
+              <AgentComposerInput inputRef={composerInputRef} value={input} placeholder={isCurrentRunning ? t("agent.composerQueuePlaceholder") : composerPlaceholder} label={composerPlaceholder} onChange={setInput} onFiles={(files) => void stageExternalFiles(files)} onSend={() => void sendTurn(composerPrompt())}
+                loadCommands={() => invoke<AgentCommand[]>("list_agent_commands", { workspace: session.workspace || "" })}
+                findFiles={(query) => findProjectFiles(query)}
+                describe={(command) => describeCommand(command, locale)} />
 
               <div className="composer-bar">
                 <div className="composer-left">
@@ -316,65 +322,24 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                 </div>
 
                 <div className="composer-right">
-                <div className="composer-tune-group" role="group" aria-label={tr(locale, "Effort, mode and permissions")}>
-                <ReasoningEffortSelect
-                  value={session.reasoningEffort ?? "medium"}
+                <ComposerTuneMenu
+                  workMode={workMode}
+                  workModes={workModes}
+                  onWorkMode={setWorkMode}
+                  effort={session.reasoningEffort ?? "medium"}
                   modelPath={session.modelPath}
-                  onChange={(next) =>
-                    void persistSession({ ...sessionRef.current, reasoningEffort: next })
-                  }
-                />
-                <div className="effort-pop-wrap" ref={workModeMenuRef}>
-                  <button
-                    ref={workModeButtonRef}
-                    type="button"
-                    className={`composer-env-pill ${workModeMenuOpen ? "is-open" : ""}`}
-                    aria-label={`${workModeLabel}: ${activeWorkMode.label}`}
-                    aria-expanded={workModeMenuOpen}
-                    title={workModeLabel}
-                    onClick={() => {
-                      setPermMenuOpen(false);
-                      setWorkModeMenuOpen((open) => !open);
-                    }}
-                  >
-                    <WorkModeIcon size={12} />
-                    <span>{activeWorkMode.label}</span>
-                    <ChevronUp size={12} className="effort-pill-chev" />
-                  </button>
-                  {workModeMenuOpen && (
-                    <div className="effort-popover composer-work-mode-menu" role="group" aria-label={workModeLabel}>
-                      <div className="effort-popover-title">{workModeLabel}</div>
-                      {workModes.map(({ id, label, icon: Icon, description }) => (
-                        <button key={id} type="button" aria-pressed={id === workMode}
-                          className={`effort-pop-item ${id === workMode ? "active" : ""}`}
-                          onClick={() => {
-                            setWorkMode(id);
-                            setWorkModeMenuOpen(false);
-                            workModeButtonRef.current?.focus();
-                          }}>
-                          <Icon size={14} />
-                          <span className="effort-pop-item-text">
-                            <span className="effort-pop-item-label">{label}</span>
-                            <span className="effort-pop-item-desc">{description}</span>
-                          </span>
-                          {id === workMode && <Check size={12} />}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <div className="effort-pop-wrap" ref={permMenuRef}>
-                  <AgentPermissionPicker mode={session.permissionMode} pendingMode={pendingForSession} permMenuOpen={permMenuOpen} onToggle={() => { setWorkModeMenuOpen(false); setPermMenuOpen(v => !v); }} onSelect={mode => {
-                    setPermMenuOpen(false);
+                  onEffort={(next) => void persistSession({ ...sessionRef.current, reasoningEffort: next })}
+                  permission={session.permissionMode}
+                  pendingPermission={pendingForSession}
+                  onPermission={(mode) => {
                     if (isCurrentRunning) {
                       setPendingMode(mode === session.permissionMode ? null : { sessionId: session.id, mode });
                       return;
                     }
                     setPendingMode(null);
                     void persistSession({ ...sessionRef.current, permissionMode: mode });
-                  }} />
-                </div>
-                </div>
+                  }}
+                />
                 <div className="composer-model-wrap" ref={compactPopoverRef}>
                   <button
                     type="button"
@@ -464,6 +429,30 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                           />
                         </label>
                       </section>
+
+                      <FinalCheckSettings
+                        value={session.finalCheck}
+                        attempts={session.attempts}
+                        disabled={isCurrentRunning}
+                        onAttempts={(attempts) => void persistSession({ ...sessionRef.current, attempts })}
+                        onSave={(finalCheck) => void persistSession({ ...sessionRef.current, finalCheck })}
+                      />
+
+                      <FormatEditsSetting
+                        value={session.formatEdits}
+                        disabled={isCurrentRunning}
+                        onSave={(formatEdits) => void persistSession({ ...sessionRef.current, formatEdits })}
+                      />
+
+                      <HelperModelSettings
+                        value={session.helperModel}
+                        sessionModel={session.modelPath}
+                        localModels={localModels}
+                        cloudProviders={cloudProviders}
+                        hiddenModels={hiddenModels}
+                        disabled={isCurrentRunning}
+                        onSave={(helperModel) => void persistSession({ ...sessionRef.current, helperModel })}
+                      />
 
                       <AgentLimitSettings
                         key={session.id}

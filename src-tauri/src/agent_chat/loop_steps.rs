@@ -33,6 +33,7 @@ where
                         tool_calls: None,
                         tool_call_id: None,
                         image_paths: Vec::new(),
+                        reasoning: None,
                     });
             } else {
                 self.execution.finish(TurnOutcome::Incomplete);
@@ -48,6 +49,14 @@ impl<'a, F> TurnLoop<'a, F>
 where
     F: Fn(AgentChatEvent) + Send + Sync + 'static,
 {
+    /// Whether the limits of the turn leave room for another round.
+    pub(super) fn can_go_on(&self, step: usize) -> bool {
+        step < self.max_steps
+            && !self.wrapping_up
+            && self.state.inference_count.load(Ordering::SeqCst)
+                < self.state.budget.total_inferences
+    }
+
     /// Tells the UI a model call is starting, with the plan task in progress.
     pub(super) fn emit_progress(&self, session_id: &str) {
         (self.emit)(AgentChatEvent::HarnessProgress {
@@ -96,6 +105,7 @@ where
                 tool_calls: None,
                 tool_call_id: None,
                 image_paths: attach_shots,
+                reasoning: None,
             });
         }
 
@@ -109,6 +119,7 @@ where
                 tool_calls: None,
                 tool_call_id: None,
                 image_paths: Vec::new(),
+                reasoning: None,
             });
             self.repeat_count = 0;
         }
@@ -131,10 +142,7 @@ where
             session.messages.push(message.clone());
             self.push_chat_text(
                 "user",
-                format!(
-                    "[Message from the user, sent while you were working]\n{}",
-                    note.text
-                ),
+                format!("{}\n{}", context::SENT_WHILE_WORKING, note.text),
             );
             (self.emit)(AgentChatEvent::UserMessageInjected {
                 session_id: session.id.clone(),
@@ -205,8 +213,17 @@ where
                 }),
             );
         }
+        let check = self
+            .check
+            .result
+            .take()
+            .filter(|_| self.execution.outcome() != TurnOutcome::Cancelled);
+        if let Some(last) = session.messages.last_mut() {
+            last.check = check.clone();
+        }
         session.updated_at = now_epoch_secs();
         save_session_in(&self.dir, session)?;
+        self.keep_conversation(session);
 
         (self.emit)(AgentChatEvent::TurnFinished {
             session_id: session.id.clone(),
@@ -214,6 +231,7 @@ where
             context_used_chars: self.used_chars,
             context_max_tokens: self.context_size,
             summary: self.final_summary,
+            check,
         });
         Ok(())
     }
@@ -223,6 +241,27 @@ impl<'a, F> TurnLoop<'a, F>
 where
     F: Fn(AgentChatEvent) + Send + Sync + 'static,
 {
+    /// The rounds of the turn, with as many attempts as it takes.
+    pub(super) async fn run_rounds(
+        &mut self,
+        base_msg_id: &str,
+        session: &mut AgentSession,
+    ) -> Result<(), String> {
+        let mut step = 0;
+        loop {
+            while step < self.max_steps {
+                step += 1;
+                let round = self.run_round(step, base_msg_id, session).await?;
+                if let StepFlow::Break = round {
+                    break;
+                }
+            }
+            if !self.start_over(session).await {
+                return Ok(());
+            }
+        }
+    }
+
     /// One model round: budget checks, a model call, then either the final answer or its tool
     /// calls. `Break` ends the turn; `Next` and `Continue` both go on to the next round.
     pub(super) async fn run_round(
@@ -250,6 +289,7 @@ where
         // The first step answers into the message created with the turn, so steering waits
         // for the second, where it lands between two assistant messages.
         if step > 1 {
+            self.hear_workers(session);
             self.deliver_steering(&mut *session);
         }
         // Without this the turn is cut in the middle and what it found out is never told.
@@ -301,6 +341,9 @@ where
             last.prompt_tokens = resp.prompt_tokens;
             last.context_capacity = (self.context_size > 0).then_some(self.context_size);
         }
+        if let Some(counted) = resp.prompt_tokens.filter(|&tokens| tokens > 0) {
+            self.counted_request = Some((self.last_request.0, counted as usize));
+        }
         let output_truncated = resp.finish_reason.as_deref() == Some("length");
         let mut tool_calls = if output_truncated {
             Vec::new()
@@ -327,7 +370,41 @@ where
                 self.push_chat_text("assistant", resp.content.clone());
                 return Ok(StepFlow::Continue);
             }
+            // The work of its workers is part of the turn.
+            if !output_truncated
+                && !resp.content.trim().is_empty()
+                && self.crew.has_news_to_come()
+                && self.can_go_on(step)
+            {
+                self.push_chat_text("assistant", resp.content.clone());
+                self.wait_for_news().await;
+                return Ok(StepFlow::Continue);
+            }
+            if !output_truncated && !resp.content.trim().is_empty() {
+                match self
+                    .check_work(
+                        step,
+                        &assistant_msg_id,
+                        &resp.content,
+                        &request_tools,
+                        &mut *session,
+                    )
+                    .await?
+                {
+                    StepFlow::Next(()) => {}
+                    StepFlow::Break => return Ok(StepFlow::Break),
+                    StepFlow::Continue => return Ok(StepFlow::Continue),
+                }
+                let after = self.hooks_after_turn(step, &resp.content, session).await;
+                if let StepFlow::Continue = after {
+                    return Ok(StepFlow::Continue);
+                }
+            }
             match self.finish_without_tool_calls(step, output_truncated, &resp)? {
+                StepFlow::Next(()) if !output_truncated => {
+                    self.llm_messages
+                        .push(ChatMessage::answer(&resp, Vec::new()));
+                }
                 StepFlow::Next(()) => {}
                 StepFlow::Break => return Ok(StepFlow::Break),
                 StepFlow::Continue => return Ok(StepFlow::Continue),
@@ -335,17 +412,8 @@ where
             return Ok(StepFlow::Break);
         }
 
-        self.llm_messages.push(ChatMessage {
-            role: "assistant".to_string(),
-            content: if resp.content.is_empty() {
-                None
-            } else {
-                Some(resp.content.clone())
-            },
-            tool_calls: Some(tool_calls.clone()),
-            tool_call_id: None,
-            image_paths: Vec::new(),
-        });
+        self.llm_messages
+            .push(ChatMessage::answer(&resp, tool_calls.clone()));
 
         self.note_call_signature(&tool_calls);
 
@@ -377,6 +445,7 @@ where
                             tool_calls: None,
                             tool_call_id: Some(skipped.id),
                             image_paths: Vec::new(),
+                            reasoning: None,
                         });
                     }
                     break;

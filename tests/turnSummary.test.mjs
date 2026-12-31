@@ -21,3 +21,13 @@ test("tests that ran before the last edit say nothing about it", () => {
   assert.equal(summarizeTurn(turn(run(0), edit("1"))).tests, null);
   assert.equal(summarizeTurn(turn(edit("1"), run(1))).tests, "failed");
 });
+
+test("what Loors checked goes with the last message, and undoing an edit makes it old", () => {
+  const check = { status: "passed", commands: ["npm test"], detail: "", changedTests: ["a.test.ts"] };
+  const messages = turn(edit("1"));
+  messages.at(-1).check = check;
+  assert.deepEqual(summarizeTurn(messages).check, check);
+  messages.at(-1).toolCalls.push(edit("2", { undone: true }));
+  assert.equal(summarizeTurn(messages).check, null);
+  assert.equal(summarizeTurn(turn(edit("1"))).check, null);
+});

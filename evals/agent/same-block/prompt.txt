@@ -1,0 +1,1 @@
+In services.py, the reports service gives up too soon. Raise its timeout to 90 seconds. Nothing else may change.

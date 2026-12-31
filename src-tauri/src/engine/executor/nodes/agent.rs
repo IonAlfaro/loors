@@ -169,6 +169,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
             ChatMessage::text("system", system_prompt),
             ChatMessage {
                 image_paths: self.input_images(ctx),
+                reasoning: None,
                 ..ChatMessage::text("user", ctx.current_prompt.clone())
             },
         ];
@@ -239,11 +240,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 continue;
             }
 
-            messages.push(ChatMessage {
-                content: (!answer.content.is_empty()).then_some(answer.content),
-                tool_calls: Some(calls.clone()),
-                ..ChatMessage::text("assistant", "")
-            });
+            messages.push(ChatMessage::answer(&answer, calls.clone()));
             let signature = calls
                 .iter()
                 .map(|call| format!("{}:{}", call.function.name, call.function.arguments))
@@ -421,6 +418,11 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         };
         let tool_bytes = chat_tool_bytes(tools);
         let mut fitted = messages.to_vec();
+        if budget == 0 || chat_prompt_tokens(&fitted, tool_bytes) <= budget as usize {
+            return fitted;
+        }
+        crate::agent_chat::context::drop_reasoning(messages);
+        crate::agent_chat::context::drop_reasoning(&mut fitted);
         crate::agent_chat::context::deduplicate_file_reads(&mut fitted);
         if compact(&mut fitted, tool_bytes, budget) {
             compact(messages, tool_bytes, budget);
@@ -570,6 +572,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         if let Some(path) = screenshot {
             messages.push(ChatMessage {
                 image_paths: vec![path],
+                reasoning: None,
                 ..ChatMessage::text(
                     "user",
                     "[Current browser screenshot attached for VLM visual inspection]",

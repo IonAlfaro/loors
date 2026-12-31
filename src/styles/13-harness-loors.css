@@ -452,7 +452,7 @@
 }
 
 .react-flow .loors-node .loors-node-title {
-  font-size: var(--fs-lg);
+  font-size: 16px;
   font-weight: 600;
 }
 

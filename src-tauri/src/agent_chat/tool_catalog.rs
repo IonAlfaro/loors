@@ -62,6 +62,11 @@ impl ToolCatalog {
         }
     }
 
+    /// The tools shown so far, when they are loaded on demand.
+    pub(super) fn visible_names(&self) -> Vec<String> {
+        self.visible.iter().flatten().cloned().collect()
+    }
+
     pub(super) fn request_tools(&self) -> Vec<Value> {
         let Some(visible) = &self.visible else {
             return self.definitions.clone();

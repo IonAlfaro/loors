@@ -6,8 +6,28 @@ Agent Mode is a workspace for longer coding and research tasks: you chat with an
 
 - **Project context**: file tree, live Git diff, pinned files, attachments and screenshots, and a **context meter** showing how much of the model's window is used. Older turns are compacted automatically to stay inside it.
 - **Shared browser**: a Chrome DevTools Protocol browser built in Rust, with tabs and an address bar. You and the agent share the profile, so you can sign in and let the agent continue.
-- **Planning and verification**: a live task list, subagents working in parallel, background processes, scheduled tasks and questions back to you. When a background command ends, the agent is told and continues on its own, even if its turn had finished (at most 10 times in a row without a message from you; **Stop** ends the commands). The **Terminals** tab of the project panel shows each command and its output. A command runs for at most 6 hours and only while Loors is open. The agent runs checks after changes and records whether they passed. Denied permissions and failing checks count as blockers, not as success.
+- **Planning and verification**: a live task list, subagents working in parallel, background processes, scheduled tasks and questions back to you. When a background command ends, the agent is told and continues on its own, even if its turn had finished (at most 10 times in a row without a message from you; **Stop** ends the commands). The **Terminals** tab of the project panel shows each command and its output. A command runs for at most 6 hours and only while Loors is open. Denied permissions and failing checks count as blockers, not as success.
 - **Sessions**: saved under `agent_sessions/` and resumable (`loors agent --session <id>`).
+
+## Long commands
+
+The agent waits up to 5 minutes for a command, or up to 15 if it asks for more. One that takes longer is not stopped: it goes on in the background and the agent is told when it ends. When a command prints more than the agent can read at once, it gets the beginning and the end, and Loors keeps the whole of it in memory, never on disk, for it to search until you close Loors (the latest 64 MB).
+
+## Checking finished work
+
+When the agent says it is done and it changed files, Loors runs the check of the project itself: `cargo test`, the `test` or type check script of `package.json`, `pytest`, `go test` and others, in the part of the project that changed. If the agent already ran it after its last change, it is not repeated. A failure goes back to the agent, and under its answer you see the real result, with the existing tests that it changed, skipped or deleted.
+
+In the settings of the conversation, **Check finished work** turns it off or takes the command you write, such as `npm test`. In **Read-only** nothing is run, and in **Ask before acting** the check asks for permission like any other command. A check can take 15 minutes at most.
+
+**If the check still fails at the end** chooses between leaving the work as it is and undoing it to start over, up to 4 attempts. Each attempt is told what the one before did and why it failed. Undoing needs a Git repository: your own uncommitted changes from before the turn are kept, and files that Git ignores are not undone. If the last attempt fails too, its work stays.
+
+From the CLI: `--check <auto|off|command>` and `--attempts <1–4>`.
+
+## Turning a conversation into a workflow
+
+**Turn into a workflow**, in the menu of a conversation, opens a new workflow in the Studio with the request and the model of that conversation, the tools it used and the checks that passed. If a check fails, the agent tries again, up to 3 times. A workflow does not ask before each command, so look at its tools before running it. From there you can change it, schedule it or start it with a trigger. A command that may hold a password or a token is left out, and a notice says what else could not be carried over.
+
+From the CLI: `loors agent --session <id> --save-workflow <file>.loors.json`. It never replaces a file.
 
 ## Closing the web panel
 
@@ -27,20 +47,30 @@ Per-session caps on iterations, model calls (including subagents and reviews), r
 
 ## Permission levels
 
+The message box has one button for the work mode, the reasoning effort and the permissions. It shows what is chosen, and its menu changes any of the three.
+
 | Level | Behaviour |
 | :--- | :--- |
 | **Read-only** | Inspects and searches; never edits or runs commands |
-| **Ask** *(default)* | Asks before every edit or command |
+| **Ask before acting** *(default)* | Asks before every edit or command |
 | **Auto** | An AI reviewer checks each command and asks only when it looks risky |
 | **Turbo** | Runs edits and commands immediately |
 
 CLI names: `read_only`, `ask`, `auto_review`, `full_auto` (`--permission-mode`).
+
+**Always allow** lasts for the conversation and covers what the button names: a kind of command (`cargo test …`), one exact command, a site or a tool. A line whose effect cannot be told for sure, such as one that builds the command as it goes, is asked every time.
+
+## A model for the side work
+
+Subagents, and the reviewer of the **Auto** level, use the model of the conversation unless you choose another in **Model for subagents and command reviews**, in the settings of the conversation. With a local one next to a conversation in the cloud, that work spends nothing. Only one local model runs at a time, so a conversation with a local model can only use one in the cloud here. From the CLI: `--helper-model`.
 
 ## Tools
 
 Files (`list_files`, `find_files`, `read_file`, `compare_documents`, `edit_file`, `write_file`, `delete_file`), search and code structure (`grep_search`, `code_symbols`), execution and Git (`run_cmd`, `git_diff`, `git_log`), analysis (`binary_inspect`, `debug_crash`, `differential_test`), web (`web_search`, `fetch_url`, `browser_action`) and data/containers (`sql_query`, `docker_exec`). Workflow agents (not Agent Mode) can also use a research notebook, `research_record` and `research_recall` ([chapter 5](05-node-reference.md#research-notes)), and `python_exec`, Python in a session that keeps its variables ([chapter 5](05-node-reference.md#python-kernel)). In a workflow, an `agent` node gets only the tools you list for it: give each node the least it needs.
 
 In the desktop app, **Settings → General → Agent web page requests** sets the User-Agent and the optional `Accept` and `Accept-Language` headers for `fetch_url`. These preferences apply to every site. If an older configuration includes another header, requests use the default Accept and language preferences until you save supported values.
+
+Searches leave out what `.gitignore` does, and folders that tools rebuild such as `node_modules` and `target`. The agent can ask to include the ignored files.
 
 ## Shell isolation
 
@@ -52,7 +82,26 @@ Commands run in a sandbox on Linux (`bubblewrap`) and macOS (`sandbox-exec`). Ch
 | **Strict** | System binaries only, no network, no home folder |
 | **Host** | No sandbox |
 
-On Windows, Settings explains how commands run and how to enable AppContainer isolation. `LOORS_SANDBOX_EXPOSE_HOME_SECRETS=1` turns off the Linux masking (avoid it).
+On Windows commands run without a sandbox until you choose **Sandbox** in **Settings → General**:
+
+- They can read your files and use the network, but Windows only lets them change the project, temporary files and package caches that Loors keeps apart. The first time, those caches are empty and packages are downloaded again.
+- The first command of a project marks its files as ones that a restricted program may change. In a very big project it takes some seconds. Choosing **No sandbox** unmarks them. Files that you move into the project from another folder keep their own mark, so commands cannot change them.
+- The programs of Git Bash (`sh`, `ssh`) do not run in it. PowerShell, Git, Python, Node.js, Cargo and the like do.
+- The project has to be in an NTFS disk, and cannot be a whole disk, your user folder or a system folder.
+
+It protects against mistakes, not against a program made to escape.
+
+For the strict one, start Loors with `LOORS_REQUIRE_ISOLATED_TOOLS=1`: the agent runs commands in an AppContainer on a copy of the project, with far fewer tools.
+
+`LOORS_SANDBOX_EXPOSE_HOME_SECRETS=1` turns off the Linux masking (avoid it).
+
+## Project instructions
+
+If the root of the workspace has an `AGENTS.md`, the agent reads it at the start of every turn and follows it: how to build and test, code style, what not to touch. Without one it uses `CLAUDE.md`. What you ask for comes first, and the file cannot change the permission level.
+
+With a hosted model up to 32,000 characters are included; with a local one, about an eighth of its context. If the file is longer, the agent is told to read the rest. It is also told to read the `AGENTS.md` or `CLAUDE.md` of a folder before changing files there.
+
+These files are written by whoever wrote the project: look at them before you use **Turbo** on one you do not know. In Isolated Workflow mode they are not loaded.
 
 ## Extending the agent
 

@@ -12,6 +12,7 @@ pub use browser::{
     shutdown_browser, BrowserInteractRequest,
 };
 pub use catalog::tool_definitions;
+pub(crate) use files::edit_replaces_all;
 #[cfg(target_os = "linux")]
 pub(crate) use files::{
     isolated_list_paths, isolated_mutate_text, isolated_read_text_with_limit,
@@ -32,6 +33,8 @@ pub use web::{load_web_fetch_settings, save_web_fetch_settings, WebFetchSettings
 #[cfg(test)]
 mod atomic_write_tests;
 pub mod bg_tasks;
+mod kept_output;
+pub(crate) use kept_output::{forget_outputs, keep_output, read_kept_output};
 mod binary;
 mod browser;
 mod catalog;
@@ -49,6 +52,7 @@ pub(crate) mod python;
 pub(crate) mod report;
 pub(crate) mod research;
 pub mod scheduler;
+pub(crate) mod search;
 pub(crate) mod spreadsheet;
 #[cfg(test)]
 mod spreadsheet_tests;

@@ -202,6 +202,7 @@ pub(super) fn planning_and_delegation_tools() -> Vec<Value> {
                         "properties": {
                             "role": { "type": "string", "description": "Short role title, e.g. 'Codebase Researcher'" },
                             "task": { "type": "string", "description": "Detailed research prompt and what to return" },
+                            "agent": { "type": "string", "description": "One of the agents of the project, when there are any" },
                             "max_steps": { "type": "integer", "description": "Max tool steps (default 15, max 30)" }
                         },
                         "required": ["role", "task"]
@@ -224,6 +225,7 @@ pub(super) fn planning_and_delegation_tools() -> Vec<Value> {
                                     "properties": {
                                         "role": { "type": "string" },
                                         "task": { "type": "string" },
+                                        "agent": { "type": "string" },
                                         "max_steps": { "type": "integer" }
                                     },
                                     "required": ["role", "task"]
@@ -231,6 +233,38 @@ pub(super) fn planning_and_delegation_tools() -> Vec<Value> {
                             }
                         },
                         "required": ["tasks"]
+                    }
+                }
+        }),
+        // Agents that write, each in a copy of the project
+        json!({
+                "type": "function",
+                "function": {
+                    "name": "start_worker",
+                    "description": "Starts an agent that can edit files and run commands in its own copy of the project while you go on with something else. Use it for a separate piece of work with many steps that does not touch the files you are changing, or to do several such pieces at once. You are told when it ends, with its answer and its changes, which reach the project only with take_worker_changes. It knows nothing of this conversation: the task has to say everything it needs. For research, use spawn_subagent.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "task": { "type": "string", "description": "What to do, the files and decisions it needs to know about, and how to tell that it is done" },
+                            "name": { "type": "string", "description": "A few words for the user, e.g. 'Tests for the parser'" },
+                            "agent": { "type": "string", "description": "One of the agents of the project, when there are any" },
+                            "worker": { "type": "string", "description": "The id of a worker that has ended, to ask it for something else in the same copy" }
+                        },
+                        "required": ["task"]
+                    }
+                }
+        }),
+        json!({
+                "type": "function",
+                "function": {
+                    "name": "take_worker_changes",
+                    "description": "Puts the changes of a worker that has ended in the project, together with what has changed there since it started. Read them first. Files where both changed the same lines are left out and listed.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "worker": { "type": "string", "description": "The id of the worker, e.g. 'w1'" }
+                        },
+                        "required": ["worker"]
                     }
                 }
         }),

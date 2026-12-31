@@ -207,6 +207,10 @@ where
     let mut pii_map = crate::pii::TokenMap::default();
     let protect = policy.applies_to(&provider.id, is_local_url);
     if protect {
+        // The reasoning goes back untouched or not at all, so it cannot be redacted.
+        for message in &mut request.messages {
+            message.reasoning = None;
+        }
         apply_pii_policy(&policy, &provider.name, &mut request.messages, &mut pii_map)?;
     }
 
@@ -331,6 +335,7 @@ mod pii_policy_tests {
             tool_calls: None,
             tool_call_id: None,
             image_paths: vec![],
+            reasoning: None,
         }
     }
 

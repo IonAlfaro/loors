@@ -44,7 +44,9 @@ async fn next_background_notice(
 pub async fn run(args: &[String]) -> Result<i32, String> {
     let options = Options::parse(args)?;
     let state = HeadlessState::new_local();
-    let usage_before = inference_usage_snapshot();
+    if let (Some(id), Some(file)) = (&options.session_id, &options.save_workflow) {
+        return save_as_workflow(&state, id, file, options.quiet).await;
+    }
 
     let (id, mut session_json) = open_session(&state, &options).await?;
     apply_agent_limits(
@@ -53,6 +55,64 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
         options.max_inferences,
     );
 
+    let status = if options.prompt.is_empty() {
+        interactive(&state, &id, &mut session_json, &options).await
+    } else {
+        run_prompt(
+            &state,
+            &id,
+            &mut session_json,
+            &options,
+            options.prompt.clone(),
+        )
+        .await
+    };
+    let _ = dispatch_rpc(state.clone(), "stop_agent_turn", json!({ "sessionId": id })).await;
+    state.shutdown_agent_runtime().await;
+    status
+}
+
+async fn interactive(
+    state: &Arc<HeadlessState>,
+    id: &str,
+    session: &mut Value,
+    options: &Options,
+) -> Result<i32, String> {
+    loop {
+        let line = tokio::select! {
+            line = answer("loors> ".into()) => line,
+            _ = shutdown_signal() => return Ok(130),
+        };
+        let prompt = line.trim();
+        match prompt {
+            "/exit" | "/quit" => return Ok(0),
+            "" if line.is_empty() => return Ok(0),
+            "" => continue,
+            _ => {}
+        }
+        if session["modelPath"]
+            .as_str()
+            .is_none_or(|model| model.trim().is_empty())
+        {
+            eprintln!("Select a model with --model or LOORS_MODEL. See loors models.");
+            continue;
+        }
+        match run_prompt(state, id, session, options, prompt.to_owned()).await {
+            Ok(130) => return Ok(130),
+            Ok(_) => {}
+            Err(error) => eprintln!("error: {error}"),
+        }
+    }
+}
+
+async fn run_prompt(
+    state: &Arc<HeadlessState>,
+    id: &str,
+    session_json: &mut Value,
+    options: &Options,
+    mut prompt: String,
+) -> Result<i32, String> {
+    let usage_before = inference_usage_snapshot();
     let jsonl = options.jsonl;
     let quiet = options.quiet;
     let timeout_fut = async {
@@ -64,13 +124,12 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
     tokio::pin!(timeout_fut);
 
     // One turn for the prompt, then one for each background task that ends afterwards.
-    let mut prompt = options.prompt.clone();
     let mut wake_ups = 0;
     let status = loop {
         let mut updated_session = None;
         let turn_id = generate_random_token();
         let rpc_args = json!({
-            "session": session_json,
+            "session": &*session_json,
             "userPrompt": prompt,
             "backend": options.backend,
             "slotContext": options.context,
@@ -128,7 +187,7 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
             tokio::select! {
                 biased;
                 res = &mut interaction => {
-                    state.agent.stop_turn(Some(&id));
+                    state.agent.stop_turn(Some(id));
                     let _ = (&mut turn).await;
                     res.map(|_| 1)
                 }
@@ -140,12 +199,12 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
                     if !jsonl {
                         eprintln!("\n[loors] Turn timeout reached — cancelling...");
                     }
-                    state.agent.stop_turn(Some(&id));
+                    state.agent.stop_turn(Some(id));
                     let _ = tokio::time::timeout(Duration::from_secs(5), &mut turn).await;
                     Ok(2)
                 }
                 _ = shutdown_signal() => {
-                    state.agent.stop_turn(Some(&id));
+                    state.agent.stop_turn(Some(id));
                     let _ = tokio::time::timeout(Duration::from_secs(5), &mut turn).await;
                     Ok(130)
                 }
@@ -154,14 +213,20 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
 
         let captured = captured_finish.lock().ok().and_then(|mut g| g.take());
         let status = finish_turn(result, captured, &mut events, jsonl);
-        let (Ok(0), Some(session)) = (&status, updated_session) else {
+        if let Some(session) = updated_session {
+            *session_json = session;
+        }
+        if !matches!(status, Ok(0)) {
             break status;
-        };
+        }
         if wake_ups == MAX_WAKE_UPS {
             break status;
         }
         let notice = tokio::select! {
-            notice = next_background_notice(&state, &id) => notice?,
+            notice = next_background_notice(state, id) => match notice {
+                Ok(notice) => notice,
+                Err(error) => break Err(error),
+            },
             _ = &mut timeout_fut => break Ok(2),
             _ = shutdown_signal() => break Ok(130),
         };
@@ -169,13 +234,9 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
             break status;
         };
         wake_ups += 1;
-        session_json = session;
         prompt = notice;
     };
 
-    // Nothing this command started may outlive it.
-    let _ = dispatch_rpc(state.clone(), "stop_agent_turn", json!({ "sessionId": id })).await;
-    state.shutdown_agent_runtime().await;
     let usage = inference_usage_snapshot().delta(usage_before);
     print_usage(
         usage.calls,
@@ -186,6 +247,43 @@ pub async fn run(args: &[String]) -> Result<i32, String> {
         quiet,
     );
     status
+}
+
+/// Writes a session as a workflow file. It never replaces a file.
+async fn save_as_workflow(
+    state: &Arc<HeadlessState>,
+    id: &str,
+    file: &Path,
+    quiet: bool,
+) -> Result<i32, String> {
+    let made = dispatch_rpc(
+        state.clone(),
+        "agent_session_as_workflow",
+        json!({ "id": id }),
+    )
+    .await?;
+    let text = serde_json::to_string_pretty(&made["workflow"]).map_err(|err| err.to_string())?;
+    let create = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file);
+    create
+        .and_then(|mut out| std::io::Write::write_all(&mut out, text.as_bytes()))
+        .map_err(|err| format!("Could not write '{}': {err}", file.display()))?;
+    if !quiet {
+        eprintln!("Workflow saved: {}", file.display());
+        for left_out in made["leftOut"].as_array().into_iter().flatten() {
+            eprintln!(
+                "Not included: {}",
+                match left_out.as_str() {
+                    Some("check") => "a check, because none passed in the session",
+                    Some("mcp_servers") => "the MCP servers it used",
+                    _ => "the files attached to it",
+                }
+            );
+        }
+    }
+    Ok(0)
 }
 
 /// Loads the session named by `--session`, or creates the one this run will use.
@@ -218,6 +316,7 @@ pub(super) async fn open_session(
             if let Some(ref reasoning) = options.reasoning {
                 obj.insert("reasoningEffort".into(), json!(reasoning));
             }
+            insert_turn_options(obj, options);
         }
         let ws = loaded["workspace"].as_str().unwrap_or("");
         if !Path::new(ws).is_dir() {
@@ -263,7 +362,27 @@ pub(super) async fn open_session(
         if let (Some(reasoning), Some(obj)) = (&options.reasoning, session.as_object_mut()) {
             obj.insert("reasoningEffort".into(), json!(reasoning));
         }
+        if let Some(obj) = session.as_object_mut() {
+            insert_turn_options(obj, options);
+        }
         Ok((id, session))
+    }
+}
+
+/// Options that a new session and a resumed one take in the same way.
+fn insert_turn_options(session: &mut serde_json::Map<String, Value>, options: &Options) {
+    if let Some(check) = &options.final_check {
+        session.insert("finalCheck".into(), json!(check));
+    }
+    if options.no_format {
+        session.insert("formatEdits".into(), json!(false));
+    }
+    if let Some(attempts) = options.attempts {
+        session.insert("attempts".into(), json!(attempts));
+    }
+    if let Some(model) = &options.helper_model {
+        let model = (model != "same").then_some(model);
+        session.insert("helperModel".into(), json!(model));
     }
 }
 
@@ -330,6 +449,11 @@ pub(super) async fn react_to_event(
             return None;
         }
         Some("turn_finished") => {
+            if !jsonl && !quiet {
+                if let Some(report) = check_report(&event["check"]) {
+                    eprintln!("\n{report}");
+                }
+            }
             if let Ok(mut guard) = captured_finish.lock() {
                 *guard = Some(status_from_turn_finished(event));
             }
@@ -338,9 +462,16 @@ pub(super) async fn react_to_event(
         Some("permission_requested") => {
             let tool = event["tool_name"].as_str().unwrap_or_default();
             let preview = event["preview"].as_str().unwrap_or_default();
-            let response = answer(format!("\n{tool} {preview}\nAllow? [y(es)/a(lways)/N] ")).await;
+            let kinds = event["always"].as_array().into_iter().flatten();
+            let kinds: Vec<_> = kinds.filter_map(Value::as_str).collect();
+            let choice = if kinds.is_empty() {
+                "[y(es)/N]".to_owned()
+            } else {
+                format!("[y(es)/a(lways: {})/N]", kinds.join(", "))
+            };
+            let response = answer(format!("\n{tool} {preview}\nAllow? {choice} ")).await;
             let trimmed = response.trim().to_ascii_lowercase();
-            let always = matches!(trimmed.as_str(), "a" | "always");
+            let always = !kinds.is_empty() && matches!(trimmed.as_str(), "a" | "always");
             let approved = always || matches!(trimmed.as_str(), "y" | "yes");
             (
                 "resolve_agent_permission",
@@ -365,6 +496,33 @@ pub(super) async fn react_to_event(
         }
         _ => return None,
     })
+}
+
+/// How the finished work was checked, in one or two lines.
+fn check_report(check: &Value) -> Option<String> {
+    let list = |key: &str| {
+        let items = check[key].as_array().into_iter().flatten();
+        items
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let (commands, detail) = (list("commands"), check["detail"].as_str().unwrap_or(""));
+    let mut report = match check["status"].as_str()? {
+        "passed" => format!("[check] Passed: {commands}"),
+        "failed" => format!("[check] Failed ({detail}): {commands}"),
+        _ if commands.is_empty() => format!("[check] Not run: {detail}"),
+        _ => format!("[check] Not run, {detail}: {commands}"),
+    };
+    let attempt = check["attempt"].as_u64().unwrap_or(1);
+    if attempt > 1 {
+        report.push_str(&format!("\n[check] This is attempt {attempt}"));
+    }
+    let changed = list("changedTests");
+    if !changed.is_empty() {
+        report.push_str(&format!("\n[check] Existing tests changed: {changed}"));
+    }
+    Some(report)
 }
 
 pub(super) fn finish_turn(
@@ -408,6 +566,25 @@ pub(super) fn finish_turn(
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_check_of_the_work_is_told_in_plain_lines() {
+        let check = json!({"status": "failed", "commands": ["cargo test"], "detail": "exit code 101",
+            "changedTests": ["tests/a.rs", "tests/b.rs"]});
+        assert_eq!(
+            check_report(&check).unwrap(),
+            "[check] Failed (exit code 101): cargo test\n[check] Existing tests changed: tests/a.rs, tests/b.rs"
+        );
+        let later = json!({"status": "passed", "commands": ["npm test"], "attempt": 2});
+        assert_eq!(
+            check_report(&later).unwrap(),
+            "[check] Passed: npm test\n[check] This is attempt 2"
+        );
+        let missing =
+            json!({"status": "not_run", "commands": [], "detail": "why", "changedTests": []});
+        assert_eq!(check_report(&missing).unwrap(), "[check] Not run: why");
+        assert!(check_report(&Value::Null).is_none());
+    }
+
     fn vec_s(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
     }
@@ -424,6 +601,9 @@ mod tests {
             "--max-iterations=12",
             "--max-inferences=40",
             "--timeout=90",
+            "--attempts=3",
+            "--no-format",
+            "--helper-model=cloud::openai::gpt-4o-nano",
             "--jsonl",
             "Summarize this repo",
         ]))
@@ -434,6 +614,19 @@ mod tests {
         assert_eq!(opts.max_iterations, Some(12));
         assert_eq!(opts.max_inferences, Some(40));
         assert_eq!(opts.timeout_secs, Some(90));
+        let parse = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            Options::parse(&args)
+        };
+        let saved = parse(&["-s", "abc", "--save-workflow", "a.loors.json"]).unwrap();
+        assert!(saved.save_workflow.unwrap().ends_with("a.loors.json"));
+        assert!(parse(&["--save-workflow", "a.loors.json"]).is_err());
+        assert!(parse(&["-s", "abc", "--save-workflow=a.json", "and go on"]).is_err());
+        let mut session = serde_json::Map::new();
+        insert_turn_options(&mut session, &opts);
+        assert_eq!(session["attempts"], 3);
+        assert_eq!(session["formatEdits"], false);
+        assert_eq!(session["helperModel"], "cloud::openai::gpt-4o-nano");
         assert!(opts.jsonl);
         assert_eq!(opts.prompt, "Summarize this repo");
 

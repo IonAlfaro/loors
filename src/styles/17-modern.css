@@ -113,6 +113,21 @@
   padding: 0 12px;
   background: transparent;
 }
+/* The sheets start --sheet-gap below the top of the window. What sits on the chrome starts there too,
+   so the logo, this row and the header of the sheet share one line. */
+:root[data-ui="modern"] :is(.sidebar-top-action, .loors-sidebar .sidebar-search) {
+  height: calc(var(--header-h) + var(--sheet-gap));
+  min-height: calc(var(--header-h) + var(--sheet-gap));
+  max-height: calc(var(--header-h) + var(--sheet-gap));
+  padding-top: var(--sheet-gap);
+  padding-bottom: 0;
+}
+:root[data-ui="modern"] .loors-sidebar .sidebar-search-icon {
+  top: calc(50% + var(--sheet-gap) / 2);
+}
+:root[data-ui="modern"] .app-rail {
+  padding-top: calc(var(--sheet-gap) + (var(--header-h) - 34px) / 2);
+}
 
 /* ---- Navigation rail: the icon sits in a pill indicator, the label below */
 :root[data-ui="modern"] .app-rail-btn {
@@ -190,6 +205,14 @@
 :root[data-ui="modern"] :is(.sidebar-new-conv-btn, .agent-workspace-root .sidebar-new-conv-btn.is-secondary):hover {
   background: color-mix(in srgb, var(--md-on-primary-container) 8%, var(--md-primary-container));
   box-shadow: var(--elev-2);
+}
+/* The container of the light scheme is pale; there the main action takes the primary itself */
+:root[data-theme="light"][data-ui="modern"] :is(.sidebar-new-conv-btn, .agent-workspace-root .sidebar-new-conv-btn.is-secondary) {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+:root[data-theme="light"][data-ui="modern"] :is(.sidebar-new-conv-btn, .agent-workspace-root .sidebar-new-conv-btn.is-secondary):hover {
+  background: var(--accent-strong);
 }
 :root[data-ui="modern"] :is(.panel-title, .projects-title) {
   font-size: var(--fs-sm);
@@ -405,8 +428,11 @@
 /* =====================================================================
    Dialogs, menus, tooltips
    ===================================================================== */
-:root[data-ui="modern"] :is(.modal-backdrop, dialog.loors-dialog::backdrop) {
-  background: color-mix(in srgb, var(--scrim) 40%, transparent);
+/* The backdrop of a dialog darkens the page, once: the dialog itself fills the window and stays clear.
+   `::backdrop` cannot go inside :is(), which drops it without a warning. */
+:root[data-ui="modern"] .modal-backdrop:not(.loors-dialog),
+:root[data-ui="modern"] dialog.loors-dialog:not(.web-auth-dialog)::backdrop {
+  background: color-mix(in srgb, var(--scrim) 50%, transparent);
 }
 :root[data-ui="modern"] .modal-card {
   background: var(--md-surface-container-high);
@@ -547,16 +573,7 @@
 :root[data-ui="modern"] .floating-composer:focus-within {
   box-shadow: inset 0 0 0 1px var(--md-outline);
 }
-/* Pickers in the composer are assist chips; grouped ones keep their gap */
-:root[data-ui="modern"] :is(.composer-tune-group) {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  gap: 6px;
-}
-:root[data-ui="modern"] .composer-tune-group > * + * {
-  border-left: 0;
-}
+/* Pickers in the composer are assist chips */
 :root[data-ui="modern"] :is(.composer-model-btn, .effort-pill-btn) {
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--chip-r);
@@ -790,7 +807,7 @@
    ===================================================================== */
 :root[data-ui="modern"] :is(.model-popover, .effort-popover, .effort-pop, .ctx-menu, .model-chip-pop,
   .inspector-node-menu, .chat-row-menu, .tab-add-pop, .tab-add-menu, .quick-add-menu,
-  .composer-work-mode-menu, .composer-pin-popover, .attach-menu, .pin-dropdown, .cs-popover,
+  .composer-pin-popover, .attach-menu, .pin-dropdown, .cs-popover,
   .compact-popover) {
   background: var(--md-surface-container);
   border: 0;
@@ -1271,9 +1288,10 @@
   font-weight: 500;
   color: var(--md-primary);
 }
-/* Comfortable reading width on wide windows */
+/* Comfortable reading width on wide windows, centred. The padding does it, so that the scrollbar
+   stays at the edge of the sheet. */
 :root[data-ui="modern"] .settings-main-body {
-  max-width: 760px;
+  padding-inline: max(clamp(17px, 3vw, 36px), (100% - 688px) / 2);
 }
 :root[data-ui="modern"] .settings-main-title {
   font-size: 22px;

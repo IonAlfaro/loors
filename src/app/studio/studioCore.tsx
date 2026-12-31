@@ -37,11 +37,13 @@ export function useStudioCore() {
     if (!graphNodes.length) return;
     const bounds = getNodesBounds(graphNodes);
     const pad = 56;
-    const fitZoom = Math.min((width - pad * 2) / bounds.width, (height - pad * 2) / bounds.height);
+    // Narrower at the sides, where nothing covers the canvas: the text of the steps opens larger.
+    const side = 32;
+    const fitZoom = Math.min((width - side * 2) / bounds.width, (height - pad * 2) / bounds.height);
     const zoom = Math.min(1, Math.max(0.55, fitZoom));
-    const x = bounds.width * zoom <= width - pad * 2
+    const x = bounds.width * zoom <= width - side * 2
       ? (width - bounds.width * zoom) / 2 - bounds.x * zoom
-      : pad - bounds.x * zoom;
+      : side - bounds.x * zoom;
     const y = bounds.height * zoom <= height - pad * 2
       ? (height - bounds.height * zoom) / 2 - bounds.y * zoom
       : pad - bounds.y * zoom;
@@ -192,6 +194,13 @@ export function useStudioCore() {
     window.addEventListener("loors:quick-add-after", onQuickAddAfter);
     return () => window.removeEventListener("loors:quick-add-after", onQuickAddAfter);
   }, [screenToFlowPosition]);
+
+  // Something to know about a workflow that another view has just opened here.
+  useEffect(() => {
+    const onNotice = (event: Event) => setBanner((event as CustomEvent<string>).detail);
+    window.addEventListener("loors:studio-notice", onNotice);
+    return () => window.removeEventListener("loors:studio-notice", onNotice);
+  }, [setBanner]);
 
   // Read again when a new workflow may be about to start and when one is saved.
   useEffect(() => {

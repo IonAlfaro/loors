@@ -6,9 +6,7 @@ pub(super) async fn dispatch_agent_tool<F>(
     call_id: &str,
     session_id: &str,
     workspace: &str,
-    model_path: &str,
-    llama: &LlamaCppManager,
-    port: Option<u16>,
+    helpers: &Helpers<'_>,
     name: &str,
     parsed_args: &Value,
     record: &mut AgentToolCallRecord,
@@ -58,9 +56,7 @@ where
         return tool_spawn_parallel_subagents(
             state,
             workspace,
-            model_path,
-            llama,
-            port,
+            helpers,
             parsed_args,
             record,
             rag_index,
@@ -91,9 +87,7 @@ where
         return tool_spawn_subagent(
             state,
             workspace,
-            model_path,
-            llama,
-            port,
+            helpers,
             parsed_args,
             record,
             rag_index,
@@ -209,6 +203,9 @@ pub(super) async fn run_single_tool(
     if let Some(output) = knowledge_tool(name, parsed_args, rag_index, record) {
         return output;
     }
+    if let Some(result) = crate::tools::read_kept_output(name, parsed_args) {
+        return record.apply_tool_result(result);
+    }
     // Isolated edit/delete receipts come from the same sandbox process that
     // performed the mutation. Never send the original snapshot to the model.
     #[cfg(target_os = "linux")]
@@ -227,7 +224,12 @@ pub(super) async fn run_single_tool(
                 record.status = "error".into();
                 return "Error: missing edit arguments".into();
             };
-            ("edit", old, new)
+            let operation = if crate::tools::edit_replaces_all(parsed_args) {
+                "edit_all"
+            } else {
+                "edit"
+            };
+            (operation, old, new)
         } else {
             ("delete", "", "")
         };
@@ -252,10 +254,10 @@ pub(super) async fn run_single_tool(
                         record.undo_expected_state = Some(format!("isolated:{expected}"));
                     }
                 }
-                if operation == "edit" {
-                    format!("File '{rel}' edited successfully.")
-                } else {
+                if operation == "delete" {
                     format!("File '{rel}' deleted.")
+                } else {
+                    format!("File '{rel}' edited successfully.")
                 }
             }
             Err(e) => {
@@ -397,7 +399,10 @@ fn record_mutation_receipt(
                 "edit_file" => prev_content.as_deref().and_then(|before| {
                     let old = parsed_args.get("old_text").and_then(Value::as_str)?;
                     let new = parsed_args.get("new_text").and_then(Value::as_str)?;
-                    crate::tools::apply_fuzzy_edit(before, old, new).map(|(text, _)| Some(text))
+                    let all = crate::tools::edit_replaces_all(parsed_args);
+                    crate::tools::apply_fuzzy_edit(before, old, new, all)
+                        .ok()
+                        .map(|edit| Some(edit.text))
                 }),
                 "delete_file" if prev_content.is_some() => Some(None),
                 _ => None,

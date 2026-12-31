@@ -9,7 +9,7 @@
 
 ## Reasoning effort
 
-Nodes that call a model (agent, custom, judge, dispatcher, swarm workers) and the chats have a thinking level: Off, Minimal, Low, Medium, High, Extra high or Max. A node without one uses Medium. A local model offers the levels its own chat template defines, and the selectors list only those; a level the model lacks runs on the closest one it offers (the lower one on a tie), and the node's field says so. Qwen4, for example, defines Low, High and Extra high, so Medium runs on Low. Cloud models receive the level as it is.
+Nodes that call a model (agent, custom, judge, dispatcher, swarm workers) and the chats have a thinking level: Off, Minimal, Low, Medium, High, Extra high or Max. A node without one uses Medium. A local model offers the levels its own chat template defines, and the selectors list only those; a level the model lacks runs on the closest one it offers (the lower one on a tie), and the node's field says so. Qwen4, for example, defines Low, High and Extra high, so Medium runs on Low. Cloud models receive the level as it is. Claude models from 5.5 on, except Haiku, and every Fable always reason: with Off they run on Low, their least.
 
 ## Several models at once
 
@@ -54,7 +54,7 @@ An `agent`, `llm_judge` or Prompt-mode custom node with `outputSchema` (JSON Sch
 
 ## Usage, cost and budgets
 
-Every model call records node, model, tokens and an *estimated* cost (reference list prices; local and unknown models count as $0). See [chapter 11](11-testing-and-operations.md#usage-cost-and-budgets).
+Every model call records node, model, tokens and an *estimated* cost (reference list prices; local and unknown models count as $0; text that Claude reads from its prompt cache is counted at the full price, so the real cost of a long conversation is lower). See [chapter 11](11-testing-and-operations.md#usage-cost-and-budgets).
 
 ## Vision
 

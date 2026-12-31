@@ -1,0 +1,1 @@
+How many times does this project try to upload a photo before it gives up, and in which file is that set? Answer only; do not change any file.

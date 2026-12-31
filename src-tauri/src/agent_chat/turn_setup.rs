@@ -1,6 +1,7 @@
 use super::*;
 
 mod history;
+mod instructions;
 mod prompt;
 mod tool_definitions;
 #[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.

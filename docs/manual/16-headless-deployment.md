@@ -80,7 +80,13 @@ loors run ./fix-tests.loors.json \
 
 ### 3. Interactive or Automated Agent (`agent`)
 
-Run an agent turn with explicit permission mode, iteration/inference budgets, and session persistence:
+Run `loors agent` without a prompt to open a conversation in the terminal. Set
+`LOORS_MODEL` or pass `--model`, then enter one prompt per line. Each turn keeps
+the same conversation history. Use `/exit`, `/quit` or EOF to leave. Resume with
+`loors agent --session <id>`, using the ID printed when the session starts.
+
+Pass a quoted prompt to run a single turn with explicit permissions and budgets.
+`--jsonl` requires a prompt.
 
 ```bash
 loors agent \
@@ -99,6 +105,24 @@ loors agent \
 - `-s, --session <id>` resumes an existing session saved in `<data-dir>/agent_sessions/`.
 - `-p, --permission-mode <read_only|ask|auto_review|full_auto>` sets tool approval policy (in `ask` mode, stdin accepts `y`, `a` for always-allow, or `N`).
 - `--max-iterations <1..=200>` and `--max-inferences <1..=1000>` enforce per-turn loop and model call limits.
+- `--check <auto|off|command>` checks the finished work with the tests of the project (the default), with nothing, or with your command, and `--attempts <1..=4>` undoes work that does not pass and starts over ([chapter 3](03-agent-mode.md#checking-finished-work)).
+- `--helper-model <path|cloud::provider::model>` gives subagents and command reviews another model.
+- `--save-workflow <file>`, with `--session` and no prompt, writes that session as a workflow for `loors run`.
+
+#### Editor integration (`acp`)
+
+In an ACP-compatible editor, register a custom agent with executable `loors`
+(or its absolute path), argument `acp`, and environment variable `LOORS_MODEL`
+set to an absolute GGUF path or a configured `cloud::provider::model` URI.
+The editor starts the process and exchanges ACP v1 messages over stdin and
+stdout. It provides the workspace directory, displays streamed replies and
+asks for one-time tool approval when needed. The stop button cancels the
+current turn. Each connection handles one active turn at a time. The adapter
+accepts text and resource links. Session loading and editor-provided MCP
+servers are currently unsupported.
+
+See the [ACP v1 specification](https://agentclientprotocol.com/protocol/v1/overview)
+and the [Spanish guide](17-terminal-y-editores.es.md).
 
 ### 4. Self-Contained Background Workflow Services (`up` & `daemon`)
 
@@ -362,7 +386,7 @@ WantedBy=multi-user.target
 | `LOORS_OTLP_SERVICE_NAME` | `service.name` of exported traces (default `loors`) |
 | `LOORS_TRIGGER_MAX_ATTEMPTS` | Attempts per trigger event before it goes to the dead-letter queue (default `1`; the trigger node's `maxAttempts` wins) |
 | `LOORS_MODEL` | Default model path or `cloud::provider::model` URI for `loors agent` |
-| `LOORS_SHELL_ISOLATION` | Override shell isolation backend (`linux-standard`, `linux`, `linux-cgroup`, `macos-standard`, `macos`, `host`) |
+| `LOORS_SHELL_ISOLATION` | Override shell isolation backend (`linux-standard`, `linux`, `linux-cgroup`, `macos-standard`, `macos`, `windows-standard`, `host`) |
 | `LOORS_REQUIRE_ISOLATED_TOOLS` | Set `1` to enforce strict shell sandbox & audited workflow isolation policy |
 | `LOORS_SANDBOX_EXPOSE_HOME_SECRETS` | Set `1` to disable `$HOME` credential masking in Linux `bubblewrap` |
 | `LOORS_ISOLATED_WORKSPACE` | Authorized project root when strict isolated workflow mode is active |

@@ -24,6 +24,8 @@ export interface AgentChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  /** What the command written in `content` asks for. */
+  expanded?: string;
   thinking: string;
   attachments?: string[];
   toolCalls: AgentToolCallRecord[];
@@ -37,6 +39,19 @@ export interface AgentChatMessage {
   generationMs?: number | null;
   promptTokens?: number | null;
   contextCapacity?: number | null;
+  /** How the work of the turn was checked; on its last message. */
+  check?: WorkCheck | null;
+}
+
+/** What Loors found out by itself about the work of a turn. */
+export interface WorkCheck {
+  status: "passed" | "failed" | "not_run";
+  commands: string[];
+  detail: string;
+  /** Tests that existed before the turn and were changed, skipped or deleted. */
+  changedTests: string[];
+  /** Which attempt it is about, when earlier ones did not pass and were undone. */
+  attempt?: number;
 }
 
 export interface AgentLimits {
@@ -56,6 +71,14 @@ export interface AgentSession {
   compactAtTokens?: number;
   agentLimits?: AgentLimits;
   reasoningEffort?: ReasoningEffort;
+  /** How many times a request may be tried until its check passes; one when missing. */
+  attempts?: number;
+  /** The model for subagents and for reviewing commands; none is the conversation's own. */
+  helperModel?: string;
+  /** The command that checks the work of each turn; none finds it and "off" makes no check. */
+  finalCheck?: string;
+  /** `false` leaves the files the agent edits without the project's own formatter. */
+  formatEdits?: boolean;
   enabledSkills: string[];
   pinnedFiles: string[];
   pinned?: boolean;
@@ -63,7 +86,43 @@ export interface AgentSession {
   messages: AgentChatMessage[];
   executionCheckpoint?: unknown;
   revision?: number;
+  /** What going back to an earlier message took out, until the next one is sent. */
+  rewound?: { messages: AgentChatMessage[]; files: { path: string }[] };
   updatedAt: number;
+}
+
+/** What going back to a message, bringing back what that took out, or forking gives. */
+export interface RewindResult {
+  session: AgentSession;
+  /** The message that was gone back to, to write it again. */
+  text: string;
+  attachments: string[];
+  /** Files left as they are, and why. */
+  kept: { path: string; reason: string }[];
+  /** How many commands ran after it: what they did stays. */
+  commands: number;
+}
+
+/** A request that is written once and sent with `/name`. */
+export interface AgentCommand {
+  name: string;
+  description: string;
+  /** What can be written after it. */
+  hint: string;
+  source: "loors" | "project" | "user";
+}
+
+/** An agent that works for another one in a copy of the project. */
+export interface AgentWorker {
+  id: string;
+  name: string;
+  state: "working" | "finished" | "failed" | "taken";
+  /** The tool it is using, and on what; or the error that ended it. */
+  tool: string;
+  note: string;
+  /** The files whose changes are not in the project, once it has ended. */
+  files: number | null;
+  check: WorkCheck["status"] | null;
 }
 
 export interface AgentSessionSummary {
@@ -179,6 +238,16 @@ export type AgentChatEvent = { turn_id?: string | null; seq?: number } & (
       tool_name: string;
       summary: string;
       preview: string;
+      /** What "always allow" would allow, as the session keeps it and as it is shown. */
+      allowances: string[];
+      always: string[];
+      /** The worker that wants to do it, when it is not the agent itself. */
+      asked_by?: string;
+    }
+  | {
+      type: "worker_updated";
+      session_id: string;
+      worker: AgentWorker;
     }
   | {
       type: "context_usage";
@@ -201,6 +270,7 @@ export type AgentChatEvent = { turn_id?: string | null; seq?: number } & (
       context_used_chars: number;
       context_max_tokens: number;
       summary: string;
+      check?: WorkCheck;
     });
 
 export interface BrowserFrameEvent {
