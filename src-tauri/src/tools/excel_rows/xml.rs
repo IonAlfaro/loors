@@ -79,7 +79,7 @@ pub(super) fn elements(xml: &str, name: &str) -> Result<Vec<Element>, String> {
 /// The text inside every element with this local name.
 pub(super) fn text_of(xml: &str, name: &str) -> Result<String, String> {
     let mut reader = quick_xml::Reader::from_str(xml);
-    let (mut out, mut depth) = (String::new(), 0usize);
+    let (mut out, mut depth, mut phonetic) = (String::new(), 0usize, 0usize);
     loop {
         match reader
             .read_event()
@@ -87,7 +87,12 @@ pub(super) fn text_of(xml: &str, name: &str) -> Result<String, String> {
         {
             Event::Start(tag) if local(tag.name().as_ref()) == name => depth += 1,
             Event::End(tag) if local(tag.name().as_ref()) == name => depth -= 1,
+            // How Japanese text is read aloud, beside the text itself.
+            Event::Start(tag) if local(tag.name().as_ref()) == "rPh" => phonetic += 1,
+            Event::End(tag) if local(tag.name().as_ref()) == "rPh" => phonetic -= 1,
+            _ if phonetic > 0 => {}
             Event::Text(text) if depth > 0 => out.push_str(&text),
+            Event::CData(text) if depth > 0 => out.push_str(&text),
             Event::GeneralRef(r) if depth > 0 => {
                 if r.is_char_ref() {
                     if let Ok(Some(ch)) = r.resolve_char_ref() {
@@ -114,6 +119,7 @@ pub(super) fn shared_strings(xml: &str) -> Result<Vec<String>, String> {
     elements(xml, "si")?
         .iter()
         .map(|si| text_of(&xml[si.start..si.end], "t"))
+        .map(|text| text.map(|t| super::super::docs::unescape_text(&t)))
         .collect()
 }
 
@@ -209,6 +215,29 @@ pub(super) fn column_letters(mut index: usize) -> String {
     }
     letters.reverse();
     String::from_utf8_lossy(&letters).into_owned()
+}
+
+/// Text for a cell. What XML cannot hold goes as Excel writes it, `_x000B_`, and text that already
+/// looks like that has its underscore escaped, or it would turn into another character.
+pub(super) fn escape_cell(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, ch) in text.char_indices() {
+        let looks_escaped = ch == '_'
+            && text.as_bytes().get(at..at + 7).is_some_and(|code| {
+                code[1] == b'x' && code[2..6].iter().all(u8::is_ascii_hexdigit) && code[6] == b'_'
+            });
+        match ch {
+            '_' if looks_escaped => out.push_str("_x005F_"),
+            c if (c < ' ' && !matches!(c, '\t' | '\n' | '\r'))
+                || c == '\u{fffe}'
+                || c == '\u{ffff}' =>
+            {
+                out.push_str(&format!("_x{:04X}_", c as u32));
+            }
+            c => out.push_str(&escape(c.encode_utf8(&mut [0; 4]))),
+        }
+    }
+    out
 }
 
 pub(super) fn escape(text: &str) -> String {

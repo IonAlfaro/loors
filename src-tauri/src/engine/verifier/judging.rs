@@ -297,14 +297,15 @@ pub(crate) async fn fetch_page(url: &str, allow_private: bool) -> Result<String,
 /// Fetches a page or file with the outbound guard (private addresses refused unless allowed,
 /// every redirect re-checked, 8 MiB limit) and returns it as it came.
 pub(crate) async fn fetch_bytes(url: &str, allow_private: bool) -> Result<Vec<u8>, String> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("loors-verifier/0.1")
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
+    let outbound = super::super::executor::Outbound::new(allow_private);
+    let client = outbound
+        .client(
+            reqwest::Client::builder()
+                .user_agent("loors-verifier/0.1")
+                .timeout(std::time::Duration::from_secs(30)),
+        )
         .map_err(|e| format!("Could not start the HTTP client: {e}"))?;
-    let mut current =
-        super::super::executor::validate_outbound_http_url(url, allow_private).await?;
+    let mut current = outbound.check(url).await?;
     for _ in 0..=MAX_REDIRECTS {
         let mut response = client
             .get(current.clone())
@@ -321,9 +322,7 @@ pub(crate) async fn fetch_bytes(url: &str, allow_private: bool) -> Result<Vec<u8
             let next = current
                 .join(location)
                 .map_err(|e| format!("bad redirect: {e}"))?;
-            current =
-                super::super::executor::validate_outbound_http_url(next.as_str(), allow_private)
-                    .await?;
+            current = outbound.check(next.as_str()).await?;
             continue;
         }
         if !response.status().is_success() {

@@ -9,7 +9,7 @@ const MAX_HTTP_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 struct HttpPlan {
     headers: Vec<(String, String)>,
     connection: Option<String>,
-    allow_private: bool,
+    outbound: Outbound,
 }
 
 /// Status, success flag and body of a finished request, or why it failed.
@@ -78,41 +78,45 @@ pub(super) async fn send_guarded(
     connection: Option<String>,
     body: Option<String>,
 ) -> HttpOutcome {
-    let force_block_private = std::env::var("LOORS_HTTP_BLOCK_PRIVATE")
-        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    let node_allow_private = node
-        .data
-        .config
-        .get("allowPrivateNetwork")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let allow_private = !force_block_private && (env_http_allow_private() || node_allow_private);
-    let initial_url = validate_outbound_http_url(url, allow_private)
+    let outbound = Outbound::new(private_network_allowed(config_bool(
+        node,
+        "allowPrivateNetwork",
+        false,
+    )));
+    let initial_url = outbound
+        .check(url)
         .await
         .map_err(|err| format!("HTTP error (blocked by the SSRF policy): {err}"))?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("loors-studio/0.1")
-        .timeout(Duration::from_secs(30))
-        .build()
+    let client = outbound
+        .client(
+            reqwest::Client::builder()
+                .user_agent("loors-studio/0.1")
+                .timeout(Duration::from_secs(30)),
+        )
         .map_err(|_| "Could not initialise the HTTP client.".to_string())?;
     let plan = HttpPlan {
-        headers: parse_header_object(headers_json),
+        headers: parse_header_object(headers_json)?,
         connection,
-        allow_private,
+        outbound,
     };
     send_following_redirects(&client, &plan, initial_url, method, body).await
 }
 
-/// The string-valued entries of a JSON object; anything else yields no headers.
-fn parse_header_object(raw: &str) -> Vec<(String, String)> {
-    match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(serde_json::Value::Object(map)) => map
-            .into_iter()
-            .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string())))
-            .collect(),
-        _ => Vec::new(),
+/// The headers of a JSON object. A request sent without the ones it was meant to carry could
+/// reach the service with no credentials, so anything else is an error (which never quotes them).
+fn parse_header_object(raw: &str) -> Result<Vec<(String, String)>, String> {
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
     }
+    let map: serde_json::Map<String, Value> = serde_json::from_str(raw)
+        .map_err(|_| "The headers are not a JSON object such as {\"Name\": \"value\"}.")?;
+    map.into_iter()
+        .map(|(name, value)| match value {
+            Value::String(text) => Ok((name, text)),
+            Value::Number(_) | Value::Bool(_) => Ok((name, value.to_string())),
+            _ => Err(format!("The value of the header '{name}' must be a text.")),
+        })
+        .collect()
 }
 
 /// Sends the request and follows redirects by hand, so each hop passes the SSRF policy and the
@@ -184,9 +188,7 @@ async fn send_following_redirects(
             let Ok(next_url) = current_url.join(loc) else {
                 return Err("Invalid HTTP redirect target".to_string());
             };
-            if let Err(err) =
-                validate_outbound_http_url(next_url.as_str(), plan.allow_private).await
-            {
+            if let Err(err) = plan.outbound.check(next_url.as_str()).await {
                 return Err(format!("Redirect blocked by SSRF policy: {err}"));
             }
             if status == 303
@@ -210,7 +212,11 @@ async fn send_following_redirects(
         }
         let ok = resp.status().is_success();
         let mut bytes = Vec::new();
-        while let Ok(Some(chunk)) = resp.chunk().await {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|err| format!("HTTP response cut short: {}", request_error(err)))?
+        {
             if bytes.len().saturating_add(chunk.len()) > MAX_HTTP_RESPONSE_BYTES {
                 return Err("HTTP response exceeds 8 MiB limit".to_string());
             }

@@ -22,8 +22,10 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     }
 
     let input_tpl = config_str(node, "inputTemplate", "{{current_prompt}}");
-    let fail = |msg: String| {
-        log(iter, LogStreamKind::Stderr, msg);
+    let fail = |ctx: &mut ExecutionContext, msg: String| {
+        log(iter, LogStreamKind::Stderr, msg.clone());
+        forget_node_output(ctx, node);
+        ctx.last_stderr = msg;
         NodeStepOutcome::Continue("error".to_string())
     };
     // A published workflow carries its sub-workflows; on this machine they are files.
@@ -38,18 +40,25 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     });
     let mut sub_graph: WorkflowGraph = match loaded {
         Ok(graph) => graph,
-        Err(e) => return fail(e),
+        Err(e) => return fail(ctx, e),
     };
 
     // Inject parent's rendered prompt and workspace into sub-workflow task_input
     let injected_prompt = ctx.render_template(&input_tpl);
+    // A workflow made for a trigger has no task input: what it is given is the trigger's payload.
+    let (entry_kind, input_setting) = if sub_graph.nodes.iter().any(|n| n.data.kind == "task_input")
+    {
+        ("task_input", "prompt")
+    } else {
+        ("trigger", "payloadTemplate")
+    };
     if let Some(sub_in) = sub_graph
         .nodes
         .iter_mut()
-        .find(|n| n.data.kind == "task_input")
+        .find(|n| n.data.kind == entry_kind)
     {
         sub_in.data.config.insert(
-            "prompt".to_string(),
+            input_setting.to_string(),
             serde_json::Value::String(injected_prompt),
         );
         if !ctx.workspace.trim().is_empty() && ctx.workspace != "." {
@@ -81,6 +90,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
             sub_emit(ev);
         }
     });
+    let results = ResumeSlot::default();
     let sub_outcome = execute_graph_with_depth(
         sub_run_id,
         sub_graph,
@@ -91,9 +101,10 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
         sub_emitter,
         depth + 1,
         None,
-        None,
+        Some(results.clone()),
     )
     .await;
+    forget_node_output(ctx, node);
 
     match sub_outcome {
         RunOutcomeKind::Exhausted => {
@@ -105,6 +116,11 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
                 LogStreamKind::System,
                 "Sub-workflow completed successfully.".into(),
             );
+            let last = results.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(output) = last.and_then(final_output) {
+                ctx.node_outputs.insert(node.id.clone(), output.clone());
+                ctx.node_outputs.insert(node.data.title.clone(), output);
+            }
             NodeStepOutcome::Continue("ok".to_string())
         }
         RunOutcomeKind::Cancelled => NodeStepOutcome::Finish(
@@ -112,12 +128,22 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
             "Sub-workflow cancelled.".to_string(),
         ),
         other => {
-            log(
-                iter,
-                LogStreamKind::Stderr,
-                format!("Sub-workflow finished with status {:?}.", other),
-            );
+            let why = format!("Sub-workflow finished with status {other:?}.");
+            log(iter, LogStreamKind::Stderr, why.clone());
+            ctx.last_stderr = why;
             NodeStepOutcome::Continue("error".to_string())
         }
     }
+}
+
+/// What a workflow run by another one gives back: its last agent answer, or else the last output
+/// of a step or a command.
+fn final_output(state: LastRunSnapshot) -> Option<String> {
+    [
+        state.last_agent_output,
+        state.last_custom_output,
+        state.last_stdout,
+    ]
+    .into_iter()
+    .find(|text| !text.trim().is_empty())
 }

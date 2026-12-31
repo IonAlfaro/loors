@@ -179,7 +179,7 @@ pub(super) async fn run_ingest_node(
     let site = IngestSite {
         root: &root,
         folder_path: &folder_path,
-        allow_private: config_bool(node, "allowPrivateNetwork", false) || env_http_allow_private(),
+        allow_private: private_network_allowed(config_bool(node, "allowPrivateNetwork", false)),
         cancel,
     };
     let store = crate::engine::research_store::current();

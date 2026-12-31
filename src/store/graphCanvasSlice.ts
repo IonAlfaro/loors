@@ -3,22 +3,41 @@ import type { StateCreator } from "zustand";
 import { getDispatcherRoutes, isResourceKind, NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
 import { GraphDocumentHistory, type GraphDocumentSnapshot } from "./graphDocumentHistory.ts";
 import type { GraphStoreState } from "./useGraphStore";
+import { tr } from "../translations/translate.ts";
 
 type GraphEdit = Partial<GraphDocumentSnapshot & Pick<GraphStoreState, "selectedNodeId">>;
 type GraphCanvasActions = Pick<GraphStoreState,
   | "onNodesChange" | "onEdgesChange" | "onConnect" | "addNode" | "addNodeConnected" | "autoLayout"
-  | "deleteNode" | "deleteGraphElements" | "duplicateNode" | "addCustomNodeToCanvas" | "attachResourceToNode" | "undoGraphEdit" | "redoGraphEdit" | "updateNodeTitle" | "updateNodeConfig"
+  | "deleteNode" | "deleteGraphElements" | "duplicateNode" | "addCustomNodeToCanvas" | "attachResourceToNode" | "undoGraphEdit" | "redoGraphEdit" | "updateNodeTitle" | "updateNodeConfig" | "setNodeModel"
 >;
 type VisiblePorts = { inputs: { id: string }[]; outputs: { id: string; kind?: string }[] };
 type GetVisibleNodePorts = (id: string, data: LoorsFlowNode["data"], edges: LoorsFlowEdge[]) => VisiblePorts;
+
+/** Two nodes added in the same millisecond need different ids. */
+const newNodeId = (prefix: string) =>
+  `${prefix}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+/** The name of a model as a node title: `cloud::provider::model` or the path of a file. */
+export function modelTitle(modelPath: string): string {
+  return modelPath.startsWith("cloud::")
+    ? modelPath.split("::").slice(2).join("::")
+    : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") ?? "";
+}
+
+/** Whether a Model node still has no model chosen: empty, or the example it is created with. */
+export function lacksModel(node: LoorsFlowNode): boolean {
+  if (node.data.kind !== "local_model") return false;
+  const path = String(node.data.config.modelPath ?? "").trim();
+  return !path || path === NODE_BLUEPRINTS.local_model.defaultConfig.modelPath;
+}
 
 export const graphDocumentHistory = new GraphDocumentHistory();
 
 export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts): StateCreator<GraphStoreState, [], [], GraphCanvasActions> => (set, get) => {
   const graphSnapshot = ({ nodes, edges }: Pick<GraphStoreState, "nodes" | "edges">): GraphDocumentSnapshot => ({ nodes, edges });
-  const editGraph = (patch: GraphEdit, before?: GraphDocumentSnapshot) => {
+  const editGraph = (patch: GraphEdit, before?: GraphDocumentSnapshot, field?: string) => {
     const state = get();
-    graphDocumentHistory.record(state.activeHarnessTabId, graphSnapshot(state), before);
+    graphDocumentHistory.record(state.activeHarnessTabId, graphSnapshot(state), before, field);
     set({ ...patch, dirty: true });
   };
   const restoreGraphEdit = (direction: "undo" | "redo") => {
@@ -133,7 +152,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
     if (!get().activeHarnessTabId) return;
     const bp = NODE_BLUEPRINTS[kind];
     const count = get().nodes.length;
-    const id = `${kind}-${Date.now().toString(36)}`;
+    const id = newNodeId(kind);
     const newNode: LoorsFlowNode = {
       id,
       type: "loorsNode",
@@ -186,7 +205,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
     while (occupied(y)) y += 140;
 
     const bp = NODE_BLUEPRINTS[kind];
-    const id = `${kind}-${Date.now().toString(36)}`;
+    const id = newNodeId(kind);
     const newNode: LoorsFlowNode = {
       id,
       type: "loorsNode",
@@ -278,7 +297,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
     if (!target || target.data.title === title) return;
     editGraph({
       nodes: nodes.map((node) => node === target ? { ...node, data: { ...node.data, title } } : node),
-    });
+    }, undefined, `${id}:title`);
   },
 
   updateNodeConfig: (id, patch, renamePort) => {
@@ -317,13 +336,28 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
           : node
       ),
       ...(nextEdges !== edges ? { edges: nextEdges } : {}),
-    });
+      // A checkbox is a decision, and so is losing a connection: each is undone on its own.
+    }, undefined, nextEdges === edges && Object.values(patch).every((value) => typeof value !== "boolean")
+      ? `${id}:${Object.keys(patch).sort().join()}`
+      : undefined);
+  },
+
+  setNodeModel: (id, modelPath) => {
+    const { nodes } = get();
+    const target = nodes.find((node) => node.id === id);
+    if (!target || target.data.config.modelPath === modelPath) return;
+    const data = {
+      ...target.data,
+      title: modelTitle(modelPath) || "Model",
+      config: { ...target.data.config, modelPath },
+    };
+    editGraph({ nodes: nodes.map((node) => node === target ? { ...node, data } : node) });
   },
 
   duplicateNode: (id) => {
     const src = get().nodes.find((n) => n.id === id);
     if (!src) return;
-    const copyId = `${src.data.kind}-${Date.now().toString(36)}`;
+    const copyId = newNodeId(src.data.kind);
     const copy: LoorsFlowNode = {
       ...src,
       id: copyId,
@@ -331,7 +365,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
       selected: false,
       data: {
         ...src.data,
-        title: `${src.data.title} (copia)`,
+        title: tr(get().locale, "{title} (copy)", { title: src.data.title }),
         status: "idle",
         statusMessage: null,
         config: { ...src.data.config },
@@ -345,7 +379,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
 
   addCustomNodeToCanvas: (def) => {
     const count = get().nodes.length;
-    const id = `custom-${def.id}-${Date.now().toString(36)}`;
+    const id = newNodeId(`custom-${def.id}`);
     const fieldDefaults: Record<string, unknown> = {};
     for (const f of def.fields) {
       fieldDefaults[f.key] = f.fieldType === "number" ? Number(f.defaultValue || 0) : f.defaultValue;
@@ -404,7 +438,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
     ).length;
 
     const bp = NODE_BLUEPRINTS[resourceKind];
-    const id = `${resourceKind}-${Date.now().toString(36)}`;
+    const id = newNodeId(resourceKind);
     const config = { ...bp.defaultConfig };
     if (resourceKind === "local_model" && state.activeModelPath) {
       config.modelPath = state.activeModelPath;

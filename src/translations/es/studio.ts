@@ -258,4 +258,6 @@ export const studio = {
     "Las diferencias del espacio de trabajo solo están disponibles en la app de escritorio.",
   "Zoom in": "Acercar",
   "Zoom out": "Alejar",
+  "{title} (copy)": "{title} (copia)",
+  "\"{name}\" was already open": "«{name}» ya estaba abierto",
 };

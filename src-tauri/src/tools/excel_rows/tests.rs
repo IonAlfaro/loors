@@ -229,3 +229,104 @@ fn a_key_finer_than_a_millisecond_is_found_in_a_date_column() {
     assert_eq!(write(), (2, 0));
     assert_eq!(write(), (0, 2));
 }
+
+#[test]
+fn long_numbers_that_differ_in_the_last_digit_are_different_keys() {
+    assert_ne!(
+        normal("21000418401234567891"),
+        normal("21000418401234567892")
+    );
+    assert_ne!(normal("-9007199254740993"), normal("-9007199254740992"));
+    assert_eq!(normal(" 0042 "), normal("42.0"));
+    assert_eq!(normal("1.1000000000000001"), normal("1.1"));
+
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Account</t></is></c><c r="B1" t="inlineStr"><is><t>Total</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>21000418401234567891</t></is></c><c r="B2"><v>1</v></c></row></sheetData></worksheet>"#;
+    let edit = edit_sheet(
+        sheet,
+        &[],
+        &BTreeSet::new(),
+        "Account",
+        &objects(json!([{"Account": "21000418401234567892", "Total": 5}])),
+    )
+    .unwrap();
+    assert_eq!((edit.added, edit.updated), (1, 0));
+    assert!(
+        edit.xml.contains(r#"<c r="B2"><v>1</v></c>"#),
+        "{}",
+        edit.xml
+    );
+}
+
+#[test]
+fn text_that_looks_like_an_excel_escape_stays_as_it_is() {
+    assert_eq!(
+        escape_cell("a_x0041_ <b>\u{b}\n"),
+        "a_x005F_x0041_ &lt;b&gt;_x000B_\n"
+    );
+    let shared = shared_strings(
+        "<sst><si><t>a_x005F_x0041_</t><rPh sb=\"0\" eb=\"1\"><t>kana</t></rPh></si><si><t><![CDATA[x<y]]></t></si></sst>",
+    )
+    .unwrap();
+    assert_eq!(shared, ["a_x0041_", "x<y"]);
+}
+
+#[test]
+fn dates_are_not_written_four_years_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mac.xlsx");
+    let mut out = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    for (name, body) in [
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns:r="r"><workbookPr date1904="1"/><sheets><sheet name="S" sheetId="1" r:id="r1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Day</t></is></c></row></sheetData></worksheet>"#,
+        ),
+    ] {
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(body.as_bytes()).unwrap();
+    }
+    out.finish().unwrap();
+    let error = edit_file(&file, "", "", &objects(json!([{"Day": "2026-03-15"}]))).unwrap_err();
+    assert!(error.contains("1904"), "{error}");
+    assert!(edit_file(&file, "", "", &objects(json!([{"Day": "Monday"}]))).is_ok());
+}
+
+#[test]
+fn a_time_of_day_is_made_of_digits() {
+    use crate::tools::spreadsheet::parse_iso_date;
+    for text in [
+        "2026-03-15Tnan:00",
+        "2026-03-15T-1:30",
+        "2026-03-15T1e1:30",
+        "2026-03-15T10:inf",
+        "2026-03-15T10:30:+5",
+        "2026-03-15T10:30:5.",
+        "2026-03-15T10.5:30",
+    ] {
+        assert_eq!(parse_iso_date(text), None, "{text}");
+    }
+    assert_eq!(
+        parse_iso_date("2026-03-15T12:00:00.000Z"),
+        parse_iso_date("2026-03-15 12:00")
+    );
+    assert!(parse_iso_date("2026-03-15T08:30:15.25").is_some());
+}
+
+#[tokio::test]
+async fn two_sheets_whose_names_differ_only_in_case_are_refused() {
+    let ws = tempfile::tempdir().unwrap();
+    let sheets = json!([{"name": "Año", "rows": []}, {"name": "AÑO", "rows": []}]);
+    let error =
+        crate::tools::spreadsheet::create_workbook(ws.path().to_str().unwrap(), "a.xlsx", sheets)
+            .await
+            .unwrap_err();
+    assert!(error.contains("repeated"), "{error}");
+}

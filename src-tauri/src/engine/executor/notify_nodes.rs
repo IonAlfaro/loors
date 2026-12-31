@@ -33,12 +33,12 @@ pub(super) async fn deliver(
     log: &impl Fn(u32, LogStreamKind, String),
 ) {
     let channel = config_str(node, "channel", "telegram");
-    let client = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("loors-studio/0.1")
-        .timeout(Duration::from_secs(20))
-        .build()
-    {
+    let outbound = Outbound::new(private_network_allowed(false));
+    let client = match outbound.client(
+        reqwest::Client::builder()
+            .user_agent("loors-studio/0.1")
+            .timeout(Duration::from_secs(20)),
+    ) {
         Ok(c) => c,
         Err(e) => {
             log(
@@ -52,6 +52,7 @@ pub(super) async fn deliver(
     let job = NotifyJob {
         node,
         graph,
+        outbound,
         client,
         message,
         iter,
@@ -74,6 +75,7 @@ pub(super) async fn deliver(
 struct NotifyJob<'a, L: Fn(u32, LogStreamKind, String)> {
     node: &'a GraphNode,
     graph: &'a WorkflowGraph,
+    outbound: Outbound,
     client: reqwest::Client,
     message: String,
     iter: u32,
@@ -95,9 +97,7 @@ impl<L: Fn(u32, LogStreamKind, String)> NotifyJob<'_, L> {
             self.say(LogStreamKind::Stderr, skipped);
             return false;
         }
-        if let Err(err) =
-            validate_outbound_http_url(self.webhook_url.trim(), env_http_allow_private()).await
-        {
+        if let Err(err) = self.outbound.check(&self.webhook_url).await {
             self.say(LogStreamKind::Stderr, format!("{blocked}: {err}"));
             return false;
         }
@@ -431,6 +431,7 @@ mod tests {
         let job = NotifyJob {
             node: &node,
             graph: &graph,
+            outbound: Outbound::new(false),
             // Nothing listens there, so every delivery fails without leaving this computer.
             client: reqwest::Client::builder()
                 .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())

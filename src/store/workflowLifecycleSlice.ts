@@ -1,13 +1,12 @@
 import type { StateCreator } from "zustand";
-import { NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
 import { HARNESS_TEMPLATES } from "../templates/harnesses.ts";
-import { graphDocumentHistory } from "./graphCanvasSlice.ts";
+import { modelTitle } from "./graphCanvasSlice.ts";
 import { freeName } from "../lib/freeName.ts";
 import { snapshotActiveTab } from "./harnessRunState.ts";
 import { takenWorkflowNames } from "./harnessTabsSlice.ts";
 import type { GraphStoreState } from "./useGraphStore";
 
-type WorkflowLifecycleActions = Pick<GraphStoreState, "newWorkflow" | "loadTemplate" | "setWorkflowName">;
+type WorkflowLifecycleActions = Pick<GraphStoreState, "loadTemplate" | "setWorkflowName">;
 
 export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [], WorkflowLifecycleActions> = (set, get) => ({
   setWorkflowName: (workflowName) => {
@@ -139,8 +138,7 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
       (prevNodeModel && prevNodeModel !== "models/qwen2.5-coder-7b-instruct-q4_k_m.gguf"
         ? prevNodeModel
         : "");
-    const shortModelTitle =
-      effectivePrevModel.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "";
+    const shortModelTitle = modelTitle(effectivePrevModel);
     const prevWorkspace = String(
       prevNodes.find((n) => n.data.kind === "task_input")?.data.config.workspace ?? ""
     );

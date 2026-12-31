@@ -76,7 +76,15 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
             ctx.last_git_diff = capture_git_diff(&node_ws).await;
         }
         "snapshot" => {
-            let hash = run_git(&node_ws, &["stash", "create"]).await;
+            let hash = match try_git(&node_ws, &["stash", "create"]).await {
+                Ok(hash) => hash,
+                Err(err) => {
+                    return NodeStepOutcome::Finish(
+                        RunOutcomeKind::Failed,
+                        format!("Git Snapshot: the changes could not be saved: {err}"),
+                    )
+                }
+            };
             let diff = capture_git_diff(&node_ws).await;
             ctx.last_git_diff = diff;
             let label = if hash.trim().is_empty() {

@@ -25,7 +25,7 @@ pub(super) fn write_response_opts(
         ("x-frame-options".to_string(), "DENY".to_string()),
         (
             "content-security-policy".to_string(),
-            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'".to_string(),
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'".to_string(),
         ),
     ];
     if opts.hsts {
@@ -327,6 +327,12 @@ struct RequestConn {
     close_opts: ResponseOptions,
 }
 
+/// The client behind a request: a configured token, or one obtained by pairing.
+pub(super) fn identify(req: &ParsedRequest, state: &HeadlessState) -> Option<AuthenticatedClient> {
+    authenticate_request(req, &state.auth_tokens, state.rpc_access)
+        .or_else(|| super::enroll::authenticate(req, state.rpc_access))
+}
+
 /// The protected endpoints (`/api/*` and `/metrics`): authenticate, then route.
 async fn serve_api(
     req: &ParsedRequest,
@@ -342,9 +348,7 @@ async fn serve_api(
         resp_opts,
         close_opts,
     } = conn;
-    let client = authenticate_request(req, &state.auth_tokens, state.rpc_access)
-        .or_else(|| super::enroll::authenticate(req, state.rpc_access));
-    let Some(client) = client else {
+    let Some(client) = identify(req, state) else {
         state
             .metrics
             .auth_failures_total

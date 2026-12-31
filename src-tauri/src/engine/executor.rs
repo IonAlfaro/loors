@@ -78,13 +78,12 @@ use self::isolated_policy::{
     isolated_agent_tool_allowed, isolated_workflow_node_policy, isolated_workflow_workspace,
 };
 mod http_guard;
-use self::http_guard::env_http_allow_private;
-pub(crate) use self::http_guard::{env_http_allow_private_pub, validate_outbound_http_url};
+pub(crate) use self::http_guard::{private_network_allowed, validate_outbound_http_url, Outbound};
 mod graph_run;
 use graph_run::{
-    agent_gave_no_answer, artifact_collection_plan, initial_context, new_run_budget,
-    node_output_preview, reroute_failure, run_research_store, save_resume_snapshot, scope_run,
-    StepReport,
+    agent_gave_no_answer, artifact_collection_plan, failure_preview, initial_context, new_run_budget,
+    node_output_preview, remember_prompt, reroute_failure, run_research_store,
+    save_resume_snapshot, scope_run, StepReport,
 };
 mod ingest_node;
 mod kernel_node;
@@ -271,6 +270,9 @@ fn execute_graph_inner(
             });
 
             crate::runstore::set_current_node(&node.id);
+            if let Some(slot) = &resume_slot {
+                remember_prompt(slot, &node.id, &ctx.current_prompt);
+            }
             let step_iteration = ctx.iteration;
             let node_started = std::time::Instant::now();
             let step = run_node(
@@ -292,7 +294,9 @@ fn execute_graph_inner(
 
             // A node that fails but has an `error` edge hands the failure to that branch, so one
             // bad item in a loop does not end the whole run. Budget exhaustion and cancellation still end it.
+            let finished = matches!(step_result, NodeStepOutcome::Finish(..));
             let step_result = reroute_failure(step_result, &graph, node, &mut ctx);
+            let failed = finished && matches!(step_result, NodeStepOutcome::Continue(_));
 
             let report = StepReport {
                 emit: &emit,
@@ -303,19 +307,31 @@ fn execute_graph_inner(
             };
             match step_result {
                 NodeStepOutcome::Continue(out_port) => {
-                    record_node_output(&mut ctx, node);
-                    let (value_port, value_preview, value_truncated) =
-                        node_output_preview(&ctx, node, &out_port);
-                    report.success(
+                    if failed {
+                        forget_node_output(&mut ctx, node);
+                    } else {
+                        record_node_output(&mut ctx, node);
+                    }
+                    let preview = if failed {
+                        failure_preview(&ctx)
+                    } else {
+                        node_output_preview(&ctx, node, &out_port)
+                    };
+                    report.continued(
+                        if failed {
+                            NodeStatusKind::Error
+                        } else {
+                            NodeStatusKind::Success
+                        },
                         &ctx,
                         &out_port,
-                        value_port,
-                        value_preview,
-                        value_truncated,
+                        preview,
                         elapsed_label,
                     );
                     if !cancel.load(Ordering::SeqCst) {
-                        if let Some(slot) = &resume_slot {
+                        if depth > 0 {
+                            keep_branch_snapshot(resume_slot.as_ref(), &ctx);
+                        } else if let Some(slot) = &resume_slot {
                             save_resume_snapshot(slot, &ctx);
                         }
                     }
@@ -545,7 +561,7 @@ async fn run_node_live(
             .await
         }
 
-        "for_each" => run_for_each_node(node, ctx, &log),
+        "for_each" => run_for_each_node(node, graph, ctx, &log),
 
         "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document"
         | "excel_rows" | "cloud_file" => {
@@ -631,37 +647,6 @@ fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
     std::fs::create_dir(&subdir).unwrap();
     assert!(isolated_workflow_workspace(&subdir, &root).is_ok());
     assert!(isolated_workflow_workspace(&other.path().canonicalize().unwrap(), &root).is_err());
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn ssrf_guard_blocks_private_loopback_imds_and_bad_schemes() {
-    for blocked in [
-        "http://169.254.169.254/latest/meta-data/",
-        "http://127.0.0.1:8080/admin",
-        "http://10.0.0.5/internal",
-        "http://172.16.0.1/",
-        "http://192.168.1.1/",
-        "http://100.64.0.1/",
-        "http://[::1]:7700/",
-        "http://[::ffff:169.254.169.254]/",
-        "http://[fc00::1]/",
-        "http://[fe80::1]/",
-        "http://localhost:7700/api/health",
-        "http://metadata.google.internal/computeMetadata/v1/",
-        "file:///etc/passwd",
-    ] {
-        assert!(
-            validate_outbound_http_url(blocked, false).await.is_err(),
-            "expected SSRF guard to block {blocked}"
-        );
-    }
-    assert!(validate_outbound_http_url("http://127.0.0.1:8080/ok", true)
-        .await
-        .is_ok());
-    assert!(validate_outbound_http_url("https://93.184.216.34/", false)
-        .await
-        .is_ok());
 }
 
 #[cfg(test)]

@@ -8,6 +8,9 @@ use std::time::Duration;
 
 pub(crate) const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 
+/// For moving a whole file, up to 50 MiB: on a home line that is minutes, not one.
+pub(crate) const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 pub(crate) struct Graph<'a> {
     base: &'a str,
     account: &'a str,
@@ -115,6 +118,7 @@ impl<'a> Graph<'a> {
         let mut response = self
             .request(Method::GET, &url)
             .await?
+            .timeout(TRANSFER_TIMEOUT)
             .send()
             .await
             .map_err(unreachable)?;
@@ -125,7 +129,13 @@ impl<'a> Graph<'a> {
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok())
                 .ok_or("Microsoft did not say where the file is")?;
-            response = self.client.get(next).send().await.map_err(unreachable)?;
+            response = self
+                .client
+                .get(next)
+                .timeout(TRANSFER_TIMEOUT)
+                .send()
+                .await
+                .map_err(unreachable)?;
         }
         let mut response = check(response).await?;
         let mut bytes = Vec::new();
@@ -193,6 +203,9 @@ impl<'a> Graph<'a> {
         request: RequestBuilder,
         bytes: Vec<u8>,
     ) -> Result<Upload, String> {
+        if bytes.is_empty() {
+            return Err("OneDrive does not take an empty file this way".into());
+        }
         let response = request.send().await.map_err(unreachable)?;
         if response.status() == StatusCode::PRECONDITION_FAILED {
             return Ok(Upload::Stale);
@@ -210,9 +223,10 @@ impl<'a> Graph<'a> {
         let response = self
             .client
             .put(target)
+            .timeout(TRANSFER_TIMEOUT)
             .header(
                 header::CONTENT_RANGE,
-                format!("bytes 0-{}/{length}", length.saturating_sub(1)),
+                format!("bytes 0-{}/{length}", length - 1),
             )
             .body(bytes)
             .send()

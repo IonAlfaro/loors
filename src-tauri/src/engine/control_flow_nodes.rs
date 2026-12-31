@@ -1,6 +1,7 @@
 //! Deterministic state transitions for loop and collection nodes.
-use super::types::{ExecutionContext, GraphNode};
+use super::types::{ExecutionContext, GraphNode, WorkflowGraph};
 use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ForEachProgress {
@@ -65,6 +66,50 @@ pub(crate) fn advance_for_each(node: &GraphNode, ctx: &mut ExecutionContext) -> 
         ctx.for_each_queues.remove(&node.id);
         ctx.for_each_index.remove(&node.id);
         ForEachProgress::Done { total }
+    }
+}
+
+/// The steps reachable from `port` of `node` without going through `node` again.
+fn steps_after<'a>(graph: &'a WorkflowGraph, node: &GraphNode, port: &str) -> HashSet<&'a str> {
+    let mut found = HashSet::new();
+    let mut pending: Vec<&str> = graph
+        .edges
+        .iter()
+        .filter(|e| e.source == node.id && e.source_handle.as_deref() == Some(port))
+        .map(|e| e.target.as_str())
+        .collect();
+    while let Some(id) = pending.pop() {
+        if id == node.id || !found.insert(id) {
+            continue;
+        }
+        pending.extend(
+            graph
+                .edges
+                .iter()
+                .filter(|e| e.source == id)
+                .map(|e| e.target.as_str()),
+        );
+    }
+    found
+}
+
+/// Every item starts the loops inside its `for_each` afresh: the attempts one item used up are
+/// not taken from the next, and a list left half way is not carried on with. A loop that also
+/// goes on after the `for_each` is not its own, so it is left alone.
+pub(crate) fn restart_inner_loops(
+    node: &GraphNode,
+    graph: &WorkflowGraph,
+    ctx: &mut ExecutionContext,
+) {
+    let after = steps_after(graph, node, "done");
+    let mut retried = false;
+    for id in steps_after(graph, node, "each").difference(&after) {
+        retried |= ctx.loop_counts.remove(*id).is_some();
+        ctx.for_each_queues.remove(*id);
+        ctx.for_each_index.remove(*id);
+    }
+    if retried {
+        ctx.iteration = 1;
     }
 }
 
@@ -404,6 +449,33 @@ mod tests {
             advance_loop_guard(&whole_run, &mut ctx);
         }
         assert_eq!(ctx.loop_counts["whole"], 2, "a plain guard keeps counting");
+    }
+
+    #[test]
+    fn each_item_gets_the_attempts_of_the_loops_inside() {
+        let graph: WorkflowGraph = serde_json::from_value(json!({
+            "nodes": [
+                {"id": "outer", "data": {"kind": "loop_guard", "title": "Outer"}},
+                {"id": "items", "data": {"kind": "for_each", "title": "Items"}},
+                {"id": "work", "data": {"kind": "shell", "title": "Work"}},
+                {"id": "inner", "data": {"kind": "loop_guard", "title": "Inner"}}
+            ],
+            "edges": [
+                {"id": "1", "source": "items", "sourceHandle": "each", "target": "work"},
+                {"id": "2", "source": "work", "sourceHandle": "exec", "target": "inner"},
+                {"id": "3", "source": "inner", "sourceHandle": "retry", "target": "work"},
+                {"id": "4", "source": "inner", "sourceHandle": "exhausted", "target": "items"},
+                {"id": "5", "source": "items", "sourceHandle": "done", "target": "outer"},
+                {"id": "6", "source": "outer", "sourceHandle": "retry", "target": "items"}
+            ]
+        }))
+        .unwrap();
+        let mut ctx = context("");
+        ctx.iteration = 3;
+        ctx.loop_counts = [("inner".to_string(), 2), ("outer".to_string(), 1)].into();
+        restart_inner_loops(&graph.nodes[1], &graph, &mut ctx);
+        assert_eq!(ctx.loop_counts, [("outer".to_string(), 1)].into());
+        assert_eq!(ctx.iteration, 1);
     }
 
     #[test]

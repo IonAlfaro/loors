@@ -8,6 +8,6 @@ mod product;
 mod tests;
 pub use self::compare_html::*;
 pub use self::limits::*;
-pub(crate) use self::markdown::is_date_code;
+pub(crate) use self::markdown::{is_date_code, unescape_text};
 pub use self::pdf_ocr::*;
 pub use self::product::*;

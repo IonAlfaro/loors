@@ -2,10 +2,11 @@
 //!
 //! URL: `mssql://user:password@host:1433/database?encrypt=required&trust_server_certificate=false`.
 //! Placeholders are `@P1`, `@P2`, ... SQL Server has no read-only session, so read mode runs
-//! inside a transaction that is always rolled back and accepts only `SELECT`/`WITH`; give
+//! inside a transaction that is always rolled back and accepts a lone `SELECT`/`WITH`; give
 //! the login only the permissions the workflow needs.
 
 use super::policy::{redact, strip_statement};
+use super::request::unique_columns;
 use super::{DbRequest, DbResult, MAX_OUTPUT_BYTES, MAX_ROWS_HARD};
 use futures_util::TryStreamExt;
 use reqwest::Url;
@@ -100,6 +101,74 @@ pub(super) fn is_read_statement(sql: &str) -> bool {
     matches!(word.to_ascii_lowercase().as_str(), "select" | "with")
 }
 
+/// What follows the text, quoted name or comment that `sql` starts with, if it starts with one.
+fn after_quoted(sql: &str) -> Option<&str> {
+    if let Some(comment) = sql.strip_prefix("--") {
+        return Some(comment.split_once('\n').map_or("", |(_, tail)| tail));
+    }
+    if sql.starts_with("/*") {
+        // SQL Server nests comments.
+        let (mut depth, mut rest) = (0usize, sql);
+        while !rest.is_empty() {
+            if let Some(tail) = rest.strip_prefix("/*") {
+                (depth, rest) = (depth + 1, tail);
+            } else if let Some(tail) = rest.strip_prefix("*/") {
+                (depth, rest) = (depth - 1, tail);
+                if depth == 0 {
+                    break;
+                }
+            } else {
+                rest = &rest[rest.chars().next().map_or(1, char::len_utf8)..];
+            }
+        }
+        return Some(rest);
+    }
+    let close = match sql.chars().next()? {
+        '[' => ']',
+        quote @ ('\'' | '"') => quote,
+        _ => return None,
+    };
+    let mut rest = &sql[1..];
+    loop {
+        rest = rest.split_once(close).map_or("", |(_, tail)| tail);
+        // Doubled, it is part of the text.
+        match rest.strip_prefix(close) {
+            Some(tail) => rest = tail,
+            None => return Some(rest),
+        }
+    }
+}
+
+/// T-SQL needs no `;` between statements, so `SELECT 1 DELETE FROM t COMMIT` would start like a
+/// query and still write. Returns the first word a query cannot have. These are reserved words: a
+/// column with such a name has to be written `[like this]`, which is not looked at.
+pub(super) fn forbidden_word(sql: &str) -> Option<String> {
+    const FORBIDDEN: &[&str] = &[
+        "alter", "backup", "begin", "commit", "create", "dbcc", "delete", "deny", "drop", "exec",
+        "execute", "grant", "insert", "into", "kill", "restore", "revoke", "rollback", "save",
+        "shutdown", "truncate", "update",
+    ];
+    let mut rest = sql;
+    while let Some(first) = rest.chars().next() {
+        if let Some(tail) = after_quoted(rest) {
+            rest = tail;
+            continue;
+        }
+        let word_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '@' | '#' | '$');
+        if !word_char(first) {
+            rest = &rest[first.len_utf8()..];
+            continue;
+        }
+        let end = rest.find(|c| !word_char(c)).unwrap_or(rest.len());
+        let word = rest[..end].to_ascii_lowercase();
+        if FORBIDDEN.contains(&word.as_str()) {
+            return Some(word.to_uppercase());
+        }
+        rest = &rest[end..];
+    }
+    None
+}
+
 fn describe(e: &tiberius::error::Error, url: &Url) -> String {
     redact(&e.to_string(), url)
 }
@@ -186,6 +255,11 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
     if !req.write && !is_read_statement(&sql) {
         return Err("Read-only mode only allows SELECT or WITH queries.".into());
     }
+    if let Some(word) = forbidden_word(&sql).filter(|_| !req.write) {
+        return Err(format!(
+            "Read-only mode allows one query and nothing else: {word} is not allowed (write a column with that name as [{word}])."
+        ));
+    }
     let max_rows = req.max_rows.clamp(1, MAX_ROWS_HARD);
     let config = config_from_url(url)?;
     let host = url.host_str().unwrap_or_default().to_string();
@@ -213,8 +287,13 @@ pub async fn run(req: &DbRequest, url: &Url) -> Result<DbResult, String> {
 
     let err = |what: &str, e: tiberius::error::Error| format!("{what}: {}", describe(&e, url));
     let lock_ms = req.timeout.as_millis().max(1000);
+    // Without a row limit, leaving a large result halfway means reading the rest of it first.
+    let row_limit = match req.write {
+        true => String::new(),
+        false => format!("; SET ROWCOUNT {}", max_rows + 1),
+    };
     client
-        .simple_query(format!("SET LOCK_TIMEOUT {lock_ms}"))
+        .simple_query(format!("SET LOCK_TIMEOUT {lock_ms}{row_limit}"))
         .await
         .map_err(|e| err("Could not configure the session", e))?
         .into_results()
@@ -259,10 +338,19 @@ async fn run_query(
     let mut stream = query
         .query(client)
         .await
-        .map_err(|e| err("Could not run the SQL", e))?
-        .into_row_stream();
-
-    let mut columns: Vec<String> = Vec::new();
+        .map_err(|e| err("Could not run the SQL", e))?;
+    // Asked of the result and not of its first row: a query that finds nothing has columns too.
+    let columns = unique_columns(
+        stream
+            .columns()
+            .await
+            .map_err(|e| err("Could not run the SQL", e))?
+            .unwrap_or_default()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect(),
+    );
+    let mut stream = stream.into_row_stream();
     let mut rows: Vec<Value> = Vec::new();
     let mut bytes = 0usize;
     let mut truncated = false;
@@ -271,9 +359,6 @@ async fn run_query(
         .await
         .map_err(|e| err("Could not read the rows", e))?
     {
-        if columns.is_empty() {
-            columns = row.columns().iter().map(|c| c.name().to_string()).collect();
-        }
         if rows.len() >= max_rows {
             truncated = true;
             break;
@@ -354,6 +439,29 @@ mod tests {
         assert!(!is_read_statement("EXEC sp_who"));
         assert!(!is_read_statement("UPDATE t SET a = 1"));
         assert!(!is_read_statement(""));
+    }
+
+    #[test]
+    fn a_query_cannot_carry_another_statement() {
+        for (sql, word) in [
+            ("SELECT 1 DELETE FROM t COMMIT", "DELETE"),
+            ("select 1 commit", "COMMIT"),
+            ("SELECT * INTO copy FROM t", "INTO"),
+            ("SELECT 1 /* a */exec sp_who", "EXEC"),
+            ("SELECT 'it''s'; UPDATE t SET a = 1", "UPDATE"),
+            ("SELECT 1 /* /* */ ' */ DELETE FROM t --'", "DELETE"),
+            ("SELECT 1 AS [a]]'] DELETE FROM t --'", "DELETE"),
+        ] {
+            assert_eq!(forbidden_word(sql).as_deref(), Some(word), "{sql}");
+        }
+        for sql in [
+            "SELECT [update], \"delete\", 'drop' FROM t -- commit",
+            "SELECT updated_at, @insert FROM #create /* exec */",
+            "SELECT a FROM t INNER MERGE JOIN u ON t.id = u.id",
+            "SELECT 'unclosed delete",
+        ] {
+            assert_eq!(forbidden_word(sql), None, "{sql}");
+        }
     }
 
     #[test]

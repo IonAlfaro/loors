@@ -81,13 +81,31 @@ export function withoutGate(gates: HumanGatePrompt[], requestId: string): HumanG
   return gates.filter((gate) => gate.requestId !== requestId);
 }
 
+/** Runs that a newer one in the same tab took the place of. */
+const replacedRuns = new Set<string>();
+
+/** From now on, what `runId` still has to say is no longer about its tab. */
+export function replaceRun(runId: string | null): void {
+  if (runId) replacedRuns.add(runId);
+}
+
+/** Branches and sub-workflows add a suffix to the id of their run. */
+const isPartOf = (runId: string, whole: string) => runId === whole || runId.startsWith(`${whole}-`);
+
+const isReplaced = (runId: string) => [...replacedRuns].some((old) => isPartOf(runId, old));
+
 /** When each node of a live run started, keyed by run and node. */
 const nodeStartedAt = new Map<string, number>();
 
 export function applyEventToTabState(initial: HarnessTabState, event: EngineEvent): HarnessTabState {
+  // The end of a run that was stopped to start another arrives when the new one is already going.
+  // A run that is resumed keeps its id, so it is current again.
+  if (event.type === "run_resumed") replacedRuns.delete(event.run_id);
+  if ("run_id" in event && isReplaced(event.run_id)) return initial;
   const tab = adoptRunInProgress(initial, event);
   switch (event.type) {
     case "run_started":
+    case "run_resumed":
       return {
         ...tab,
         activeRunId: event.run_id,
@@ -174,6 +192,9 @@ export function applyEventToTabState(initial: HarnessTabState, event: EngineEven
       if (!hasGate(tab, event.request_id)) return tab;
       return { ...tab, pendingGates: withoutGate(tab.pendingGates, event.request_id) };
     case "run_finished":
+      for (const key of nodeStartedAt.keys()) {
+        if (key.startsWith(`${event.run_id}/`)) nodeStartedAt.delete(key);
+      }
       return {
         ...tab,
         runStatus: event.outcome,

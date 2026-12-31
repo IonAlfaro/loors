@@ -129,6 +129,48 @@ All notable changes to **Loors** are documented in this file.
 - A model split in several files checks that all of them fit on the disk before starting.
 - The list of local models shows up to 1,000 files, those downloaded in Loors first. It stopped at 100 without saying so.
 - A folder is no longer accepted as the path of your own llama-server.
+- Choosing a model no longer replaces the one already chosen in other steps of the open workflow.
+- Typing in a step is undone in one go instead of letter by letter.
+- A workflow file whose steps have no position or settings opens normally.
+- Stopping or closing a workflow without a trigger no longer stops the triggers of the others.
+- A workflow that is running cannot be started a second time, and one that fails to start shows the real reason.
+- Starting a workflow right after stopping it no longer shows the new run as finished.
+- Opening a library workflow that is already open goes to its tab.
+- The quick-add menu shows and searches step names in the language of the app, and Enter adds the first one.
+- Escape while renaming a workflow tab brings the old name back.
+- For Each gives every item all the attempts of the loops inside it.
+- "Run from here" gives a step the prompt, parallel results and HTTP status it had.
+- A step that fails and goes on by its error port is shown as failed, and no longer passes on the output of an earlier step.
+- An HTTP request whose answer is cut short, or whose headers cannot be read, is an error.
+- Parallel branches can use the output of the steps before them, and leave no temporary copy of the project behind when time runs out.
+- A sub-workflow gives its result to the workflow that ran it, and one that starts with a trigger gets its input.
+- Too many levels of parallel steps stop the run with a message instead of going on with old data.
+- On Windows, git warnings about line endings are no longer shown as changes.
+- A trigger's folder is kept when the task input after it has none.
+- Web requests are checked again when the connection opens, so an address that changes after the first check can no longer reach your private network. More kinds of private addresses are recognised.
+- Allowing the private network for one step no longer opens the addresses where cloud machines hand out their own credentials.
+- `LOORS_HTTP_BLOCK_PRIVATE=1` now also applies to notifications, knowledge ingest and external search.
+- People who can publish to a server but do not have the `full` role can no longer publish workflows that keep files from the server's folders or reach its private network, nor add accounts whose sign-in address is internal.
+- Runs started through `POST /api/runs` are always recorded under the token that started them.
+- The live view of the web panel closes when that access is revoked or expires.
+- Listing custom nodes on a server needs the `full` role, because it reads the folder it is given.
+- Deleting a secret says so when it could not be removed from the system, instead of only hiding its name.
+- Updating Excel or Google Sheets rows by a long number, such as a bank account, no longer changes the row of another number that differs only in the last digits.
+- Google Sheets rows are found by a date column, instead of being added again on every run, and a date written over a date stays one.
+- CSV and text files saved by Excel or older Windows programs (Windows-1252 and UTF-16) are read and indexed with their accents.
+- Excel durations longer than a day, such as 37:30 hours, are read whole.
+- Rows of a Word table inside content controls, and lists and tables inside the cells of an ODT, are read.
+- A few old Word files and e-books that stopped the reading are read.
+- Scanned PDFs that keep their images in a shared list can be read by OCR on more computers.
+- Text in Excel cells that looks like `_x0041_` is no longer turned into another character, and an invalid time of day can no longer damage a workbook.
+- Dates are not written to workbooks that count from 1904, where they would be four years off: the step says so.
+- Two sheets whose names differ only in the case of an accented letter are refused, instead of making a workbook Excel calls damaged.
+- Values with `{{ }}` or invisible control characters in them no longer break Word and Excel templates, and long numbers keep all their digits.
+- Reports accept numbers in their tables, and a PDF is no longer saved before the browser has finished writing it.
+- Databases: two columns with the same name are both kept (`id`, `id_2`) in PostgreSQL and SQL Server.
+- SQL Server: a query that finds nothing returns no rows instead of an error, and read-only mode refuses a second statement hidden after the query.
+- OneDrive, SharePoint and Google Drive files have 15 minutes to go up or down, instead of one.
+- Knowledge search keeps the index of each folder, so steps that search different folders no longer index everything again on every run.
 
 ## [0.3.2] - 2026-12-24 — Faster long turns with local models
 

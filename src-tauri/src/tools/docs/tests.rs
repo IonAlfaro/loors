@@ -741,3 +741,97 @@ async fn legacy_xls_sheets_become_tables() {
         "{md}"
     );
 }
+
+#[tokio::test]
+async fn text_files_are_read_in_the_character_set_they_were_saved_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let utf16: Vec<u8> = "\u{feff}Año;1"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for (name, bytes) in [
+        ("excel.csv", b"A\xf1o;1".to_vec()),
+        ("unicode.csv", utf16.clone()),
+        ("mark.txt", "\u{feff}Año;1".as_bytes().to_vec()),
+        ("plain.txt", "Año;1".as_bytes().to_vec()),
+        ("notes.txt", utf16),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            read_document_or_text(&path).await.unwrap(),
+            "Año;1",
+            "{name}"
+        );
+    }
+    let path = dir.path().join("image.txt");
+    fs::write(&path, b"\x89PNG\0\0\xff").unwrap();
+    assert!(read_document_or_text(&path).await.is_err());
+}
+
+#[tokio::test]
+async fn xlsx_lengths_of_time_and_escaped_characters_are_read_as_excel_shows_them() {
+    let sheet = r#"<worksheet><sheetData><row r="1"><c r="A1" s="1"><v>1.5625</v></c><c r="B1" s="2"><v>1.5625</v></c><c r="C1" s="3"><v>0.25</v></c><c r="D1" t="inlineStr"><is><t>a_x005F_x0041_ _x0041_ snake_xray</t></is></c></row></sheetData></worksheet>"#;
+    let p = write_zip(
+        "hours.xlsx",
+        &[
+            (
+                "xl/workbook.xml",
+                r#"<workbook xmlns:r="r"><sheets><sheet name="S" r:id="r1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>"#,
+            ),
+            ("xl/worksheets/sheet1.xml", sheet),
+            (
+                "xl/styles.xml",
+                r#"<styleSheet><numFmts><numFmt numFmtId="164" formatCode="[h]:mm"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="46"/><xf numFmtId="20"/></cellXfs></styleSheet>"#,
+            ),
+        ],
+    );
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(
+        md.contains("| 37:30:00 | 37:30:00 | 06:00:00 | a_x0041_ A snake_xray |"),
+        "{md}"
+    );
+}
+
+#[tokio::test]
+async fn docx_rows_and_cells_inside_content_controls_are_read() {
+    let cell = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+    let document = format!(
+        r#"<w:document {W_NS}><w:body><w:tbl><w:tr>{}{}</w:tr><w:sdt><w:sdtContent><w:tr>{}<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt></w:tr></w:sdtContent></w:sdt></w:tbl></w:body></w:document>"#,
+        cell("Item"),
+        cell("Price"),
+        cell("Tea"),
+        cell("3")
+    );
+    let p = write_zip("controls.docx", &[("word/document.xml", &document)]);
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(
+        md.contains("| Item | Price |\n| --- | --- |\n| Tea | 3 |"),
+        "{md}"
+    );
+}
+
+#[tokio::test]
+async fn odt_cells_keep_their_lists_and_inner_tables() {
+    let content = r#"<office:document-content xmlns:office="o" xmlns:text="t" xmlns:table="tb"><office:body><office:text>
+<table:table><table:table-row><table:table-cell><text:p>Tasks</text:p><text:list><text:list-item><text:p>one</text:p></text:list-item><text:list-item><text:p>two</text:p></text:list-item></text:list></table:table-cell><table:table-cell><table:table><table:table-row><table:table-cell><text:p>x</text:p></table:table-cell><table:table-cell><text:p>y</text:p></table:table-cell></table:table-row></table:table></table:table-cell></table:table-row></table:table>
+</office:text></office:body></office:document-content>"#;
+    let p = write_zip("cells.odt", &[("content.xml", content)]);
+    let md = read_document_or_text(&p).await.unwrap();
+    let _ = fs::remove_file(&p);
+    assert!(md.contains("| Tasks<br>• one<br>• two | x / y |"), "{md}");
+}
+
+#[test]
+fn a_page_range_past_the_end_says_so_in_one_language() {
+    assert_eq!(
+        slice_document_pages("--- [Page 1] ---\nx", Some(3), None),
+        "No pages found in range 3..end."
+    );
+}

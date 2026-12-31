@@ -45,6 +45,25 @@ impl DbResult {
     }
 }
 
+/// Every column needs a name of its own: rows are objects, so of two called `id` one would be lost.
+pub(super) fn unique_columns(names: Vec<String>) -> Vec<String> {
+    let mut used = std::collections::HashSet::new();
+    let taken: std::collections::HashSet<String> = names.iter().cloned().collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let mut unique = name.clone();
+            let mut n = 1;
+            while used.contains(&unique) || (n > 1 && taken.contains(&unique)) {
+                n += 1;
+                unique = format!("{name}_{n}");
+            }
+            used.insert(unique.clone());
+            unique
+        })
+        .collect()
+}
+
 /// SQL must stay static: values go through `params`, never through `{{templates}}`.
 pub fn query_has_template(query: &str) -> bool {
     query.contains("{{")

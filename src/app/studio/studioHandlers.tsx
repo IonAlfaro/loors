@@ -90,6 +90,9 @@ export function useStudioHandlers(prev: StudioCore) {
 
   const handleRun = async (startNodeId?: string, testOnly = false, onlyStep?: Record<string, string>) => {
     if (!useGraphStore.getState().activeHarnessTabId) return;
+    // The buttons are off meanwhile; a shortcut or a double click still gets here.
+    const alreadyRunning = () => useGraphStore.getState().runStatus === "running";
+    if (alreadyRunning()) return;
     setBanner(null);
 
     // No need to stop the agent: on the same model they share the local runtime, and a harness
@@ -226,6 +229,7 @@ export function useStudioHandlers(prev: StudioCore) {
         return;
       }
 
+      if (alreadyRunning()) return;
       prepareRun();
       // In the web panel the `run_started` event can be lost; the answer brings the id anyway.
       const started = (runId: string) => {
@@ -255,25 +259,23 @@ export function useStudioHandlers(prev: StudioCore) {
         tabId: activeHarnessTabId,
       }));
     } catch (err) {
-      setBanner(
-        typeof err === "string"
-          ? err
-          : tr(locale, "Run Loors with Tauri (`npm run tauri dev`) to start the Rust engine.")
-      );
+      const reason = typeof err === "string" ? err : null;
+      setBanner(reason ?? tr(locale, "Run Loors with Tauri (`npm run tauri dev`) to start the Rust engine."));
       applyEngineEvent({
         type: "run_finished",
         tabId: activeHarnessTabId,
         run_id: "local",
         outcome: "failed",
         total_iterations: 0,
-        summary: tr(locale, "The Tauri backend is not available in browser mode."),
+        summary: reason ?? tr(locale, "The Tauri backend is not available in browser mode."),
       });
     }
   };
 
   useEffect(() => {
     const onOpenModels = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ tab?: "local" | "discover" | "cloud" }>).detail;
+      const detail = (ev as CustomEvent<{ tab?: "local" | "discover" | "cloud"; nodeId?: string }>).detail;
+      useGraphStore.getState().setModelPickNodeId(detail?.nodeId ?? null);
       setSettingsTab(detail?.tab === "cloud" ? "cloud" : "models");
       setSettingsOpen(true);
     };
@@ -295,10 +297,22 @@ export function useStudioHandlers(prev: StudioCore) {
     };
   });
 
-  const handleStop = async (targetTabId?: string) => {
-    const tid = targetTabId ?? activeHarnessTabId;
+  const stopRun = async (tabId: string) => {
     try {
-      await invoke("stop_workflow", { tabId: tid });
+      await invoke("stop_workflow", { tabId });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleStop = async () => {
+    // Triggers are shared by every tab: the run of a workflow that has none does not stop them.
+    const state = useGraphStore.getState();
+    const onlyRun = state.runStatus === "running" && !state.nodes.some((node) => node.data.kind === "trigger");
+    if (!(await stopRun(activeHarnessTabId))) return false;
+    if (onlyRun) return true;
+    try {
       await invoke("stop_trigger_service");
       setTriggerArmed(false);
       return true;
@@ -456,7 +470,7 @@ export function useStudioHandlers(prev: StudioCore) {
       if (save && !(await saveHarness(tabId))) {
         throw new Error(tr(locale, "The workflow changed during saving. Save again before closing."));
       }
-      if (getHarnessSnapshot(tabId)?.runStatus === "running" && !(await handleStop(tabId))) {
+      if (getHarnessSnapshot(tabId)?.runStatus === "running" && !(await stopRun(tabId))) {
         throw new Error(tr(locale, "Could not stop the run."));
       }
       if (!discard && getHarnessSnapshot(tabId)?.dirty) {

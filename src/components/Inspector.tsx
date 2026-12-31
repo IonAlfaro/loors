@@ -225,6 +225,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
           {!isResourceKind(node.data.kind) && (
             <button type="button" className="btn-secondary"
               title={L("Reuses previous outputs")}
+              disabled={runStatus === "running"}
               onClick={() => window.dispatchEvent(new CustomEvent("loors:run-workflow", {
                 detail: { startNodeId: node.id },
               }))}>

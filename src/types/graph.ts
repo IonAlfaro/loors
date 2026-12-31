@@ -262,7 +262,15 @@ export function parseWorkflowJson(raw: string): LoorsWorkflowFile {
       typeof input.name === "string" && input.name.trim()
         ? input.name
         : "imported-workflow",
-    nodes: (input.nodes as Array<LoorsFlowNode>).map((node) => ({ ...node, type: "loorsNode" })),
+    // The canvas cannot draw a node with no place, nor the inspector open one with no settings.
+    nodes: (input.nodes as Array<LoorsFlowNode>).map((node, index) => ({
+      ...node,
+      type: "loorsNode",
+      position: Number.isFinite(node.position?.x) && Number.isFinite(node.position?.y)
+        ? node.position
+        : { x: 40 + (index % 5) * 290, y: 120 + Math.floor(index / 5) * 210 },
+      data: { ...node.data, config: node.data.config ?? {} },
+    })),
     edges: input.edges as LoorsFlowEdge[],
   };
 }

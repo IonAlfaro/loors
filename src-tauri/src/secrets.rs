@@ -28,8 +28,8 @@ mod os {
             .and_then(|b| String::from_utf8(b).ok())
     }
     #[cfg(all(not(test), windows))]
-    pub(super) fn remove(key: &str) {
-        let _ = crate::native_credentials::windows::remove(&target(key));
+    pub(super) fn remove(key: &str) -> Result<(), String> {
+        crate::native_credentials::windows::remove(&target(key))
     }
 
     #[cfg(all(not(test), target_os = "macos"))]
@@ -44,8 +44,8 @@ mod os {
             .and_then(|b| String::from_utf8(b).ok())
     }
     #[cfg(all(not(test), target_os = "macos"))]
-    pub(super) fn remove(key: &str) {
-        let _ = crate::native_credentials::macos::remove("loors-connections", key);
+    pub(super) fn remove(key: &str) -> Result<(), String> {
+        crate::native_credentials::macos::remove("loors-connections", key)
     }
 
     #[cfg(all(not(test), target_os = "linux"))]
@@ -69,8 +69,8 @@ mod os {
             .filter(|v| !v.is_empty())
     }
     #[cfg(all(not(test), target_os = "linux"))]
-    pub(super) fn remove(key: &str) {
-        let _ = secret_service(key, None, true);
+    pub(super) fn remove(key: &str) -> Result<(), String> {
+        secret_service(key, None, true).map(|_| ())
     }
 
     /// Tests keep values in memory and never touch the machine's credential store.
@@ -78,7 +78,7 @@ mod os {
     static MEMORY: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
     #[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
     pub(super) fn write(key: &str, value: &str) -> bool {
-        remove(key);
+        let _ = remove(key);
         MEMORY
             .lock()
             .map(|mut m| m.push((key.into(), value.into())))
@@ -93,10 +93,10 @@ mod os {
             .map(|(_, v)| v.clone())
     }
     #[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
-    pub(super) fn remove(key: &str) {
-        if let Ok(mut memory) = MEMORY.lock() {
-            memory.retain(|(k, _)| k != key);
-        }
+    pub(super) fn remove(key: &str) -> Result<(), String> {
+        let mut memory = MEMORY.lock().map_err(|e| e.to_string())?;
+        memory.retain(|(k, _)| k != key);
+        Ok(())
     }
 }
 
@@ -125,14 +125,20 @@ pub(crate) mod store {
         }
     }
 
-    pub fn remove(key: &str) {
+    /// Fails when the value may still be there. One that was never stored counts as removed.
+    pub fn remove(key: &str) -> Result<(), String> {
         match vault::configured() {
-            Some(found) => {
-                if let Err(e) = found.and_then(|v| v.remove(key)) {
-                    eprintln!("[secrets] {e}");
-                }
-            }
+            Some(found) => found.and_then(|v| v.remove(key)),
             None => os::remove(key),
+        }
+    }
+
+    /// [`remove`] for a token whose owner is being deleted, which may never have had one: a
+    /// machine without a credential store must still be able to delete the owner.
+    pub fn discard(key: &str) -> Result<(), String> {
+        match remove(key) {
+            Err(e) if read(key).is_some() => Err(e),
+            _ => Ok(()),
         }
     }
 }
@@ -208,12 +214,35 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
 }
 
 pub fn delete(name: &str) -> Result<(), String> {
+    delete_with(name, store::remove)
+}
+
+fn delete_with(name: &str, remove: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
     if !is_name(name) {
         return Err("Invalid secret name".into());
     }
-    store::remove(&format!("secret:{name}"));
+    // The name stays on the list while the value may still be stored.
+    remove(&format!("secret:{name}"))
+        .map_err(|e| format!("The secret could not be deleted and is still stored: {e}"))?;
     let _guard = NAMES_LOCK.lock().map_err(|_| "secrets lock unavailable")?;
     let mut names = list();
     names.retain(|n| n != name);
     write_names(&names)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_secret_that_could_not_be_deleted_stays_on_the_list() {
+    let _env = crate::connections::tests::a_connection::ENV_LOCK
+        .lock()
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("LOORS_DATA_DIR", dir.path());
+    set("stuck", "value").unwrap();
+    let refused = delete_with("stuck", |_| Err("locked".into())).unwrap_err();
+    assert!(refused.contains("still stored"), "{refused}");
+    assert_eq!(list(), ["stuck"]);
+    delete("stuck").unwrap();
+    assert!(list().is_empty() && get("stuck").is_none());
+    std::env::remove_var("LOORS_DATA_DIR");
 }

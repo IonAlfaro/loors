@@ -42,6 +42,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
   const openTuningModal = useGraphStore((s) => s.openTuningModal);
   const setEditingCustomNode = useGraphStore((s) => s.setEditingCustomNode);
   const setActiveModelPath = useGraphStore((s) => s.setActiveModelPath);
+  const setNodeModel = useGraphStore((s) => s.setNodeModel);
   const selectedBackend = useGraphStore((s) => s.selectedBackend);
 
   const [openWorker, setOpenWorker] = useState<{ nodeId: string; index: number } | null>(null);
@@ -183,14 +184,12 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
         onChange={(e) => {
           const val = e.target.value;
           if (val === "__open_hub__") {
-            window.dispatchEvent(new CustomEvent("loors:open-models-modal"));
+            window.dispatchEvent(new CustomEvent("loors:open-models-modal", {
+              detail: { nodeId: target.id },
+            }));
             return;
           }
-          const shortTitle = val.startsWith("cloud::")
-            ? val.split("::").slice(1).join("/")
-            : val.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "Model";
-          updateNodeTitle(target.id, shortTitle);
-          updateNodeConfig(target.id, { modelPath: val });
+          setNodeModel(target.id, val);
           if (val) setActiveModelPath(val);
         }}
       >

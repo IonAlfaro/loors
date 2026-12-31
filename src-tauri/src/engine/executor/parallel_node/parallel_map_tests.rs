@@ -353,3 +353,34 @@ async fn attempts_of_a_workflow_started_by_a_trigger_keep_their_number_and_varia
     );
     assert!(summary.contains("chosen=work-2-fine"), "{summary}");
 }
+
+#[tokio::test]
+async fn an_abandoned_branch_leaves_no_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let repository = dir.path().join("repo").to_string_lossy().into_owned();
+    std::fs::create_dir(&repository).unwrap();
+    for args in [
+        &["init"][..],
+        &["config", "user.name", "t"],
+        &["config", "user.email", "t@example.com"],
+        &["commit", "--allow-empty", "-m", "x"],
+    ] {
+        run_git(&repository, args).await;
+    }
+    let path = dir.path().join("branch").to_string_lossy().into_owned();
+    try_git(&repository, &["worktree", "add", "--detach", &path, "HEAD"])
+        .await
+        .unwrap();
+    drop(Worktree {
+        repository: repository.clone(),
+        path: path.clone(),
+    });
+    for _ in 0..100 {
+        let listed = run_git(&repository, &["worktree", "list"]).await;
+        if !Path::new(&path).exists() && listed.lines().count() == 1 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the worktree is still there");
+}

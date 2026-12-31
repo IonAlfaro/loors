@@ -43,7 +43,7 @@ import { createHarnessRunSlice } from "./harnessRunSlice";
 import { createHarnessTabsSlice } from "./harnessTabsSlice";
 import { createWorkflowIoSlice } from "./workflowIoSlice";
 import { createWorkflowLifecycleSlice } from "./workflowLifecycleSlice";
-import { createGraphCanvasSlice } from "./graphCanvasSlice";
+import { createGraphCanvasSlice, lacksModel, modelTitle } from "./graphCanvasSlice";
 import { tr, type Locale } from "../translations/translate.ts";
 export type { HarnessTabState } from "./harnessRunState";
 
@@ -185,6 +185,10 @@ export interface GraphStoreState {
   setLeftPanelOpen: (open: boolean) => void;
   setRightPanelOpen: (open: boolean) => void;
   setActiveModelPath: (modelPath: string) => void;
+  /** The Model node the models window was opened for, if any: the model chosen there goes to it. */
+  modelPickNodeId: string | null;
+  setModelPickNodeId: (nodeId: string | null) => void;
+  setNodeModel: (id: string, modelPath: string) => void;
   setModelLoadProgress: (ev: ModelLoadProgressEvent | null) => void;
   upsertModelDownload: (ev: ModelDownloadEvent) => void;
   startModelDownload: (repoId: string, filename: string, totalBytesHint?: number | null, revision?: string) => Promise<string | null>;
@@ -201,7 +205,6 @@ export interface GraphStoreState {
   setEditingCustomNode: (def: CustomNodeDef | null) => void;
   setArchitectSeedPrompt: (prompt: string | null, autoSend?: boolean) => void;
   setAgentStatus: (running: boolean, title?: string | null) => void;
-  syncAgentContextToHarness: (workspace: string, modelPath: string) => void;
   setCustomNodes: (defs: CustomNodeDef[]) => void;
   addCustomNodeToCanvas: (def: CustomNodeDef) => void;
   attachResourceToNode: (
@@ -337,6 +340,8 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   agentRunning: false,
   agentActiveTitle: null,
   activeModelPath: readActiveModelPath(),
+  modelPickNodeId: null,
+  setModelPickNodeId: (modelPickNodeId) => set({ modelPickNodeId }),
 
   markSaved: (libraryName) => {
     const s = get();
@@ -546,53 +551,30 @@ export const useGraphStore = create<GraphStoreState>((set, get, api) => ({
   },
   setActiveModelPath: (modelPath) => {
     writePreference(undefined, "loors_active_model_path", modelPath);
-    // Cloud URIs are "cloud::provider::model"; local models are file paths.
-    const shortName = modelPath.startsWith("cloud::")
-      ? modelPath.split("::").slice(2).join("::")
-      : modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "";
+    const { nodes, dirty, savedLibraryName } = get();
+    // Only the nodes still waiting for one: a workflow may use a different model in each step.
+    const fills = Boolean(modelPath) && nodes.some(lacksModel);
     set({
       activeModelPath: modelPath,
-      nodes: get().nodes.map((n) =>
-        n.data.kind === "local_model" && modelPath
+      ...(fills ? {
+        dirty: dirty || Boolean(savedLibraryName),
+        nodes: nodes.map((node) => lacksModel(node)
           ? {
-              ...n,
+              ...node,
               data: {
-                ...n.data,
-                title: shortName || n.data.title,
-                config: { ...n.data.config, modelPath },
+                ...node.data,
+                title: modelTitle(modelPath) || node.data.title,
+                config: { ...node.data.config, modelPath },
               },
             }
-          : n
-      ),
+          : node),
+      } : {}),
     });
   },
   setArchitectSeedPrompt: (architectSeedPrompt, autoSend = false) =>
     set({ architectSeedPrompt, architectSeedAutoSend: Boolean(architectSeedPrompt) && autoSend }),
   setAgentStatus: (agentRunning, agentActiveTitle = null) =>
     set({ agentRunning, agentActiveTitle }),
-  syncAgentContextToHarness: (workspace, modelPath) =>
-    set({
-      nodes: get().nodes.map((n) => {
-        if (n.data.kind === "task_input" && workspace && workspace !== ".") {
-          return { ...n, data: { ...n.data, config: { ...n.data.config, workspace } } };
-        }
-        if (n.data.kind === "workspace" && workspace && workspace !== ".") {
-          return { ...n, data: { ...n.data, config: { ...n.data.config, path: workspace } } };
-        }
-        if (n.data.kind === "local_model" && modelPath) {
-          const shortName = modelPath.split(/[\\/]/).pop()?.replace(/\.gguf$/i, "") || "";
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              title: shortName || n.data.title,
-              config: { ...n.data.config, modelPath },
-            },
-          };
-        }
-        return n;
-      }),
-    }),
 
 
   setSelectedNodeId: (selectedNodeId) => set({ selectedNodeId }),

@@ -93,7 +93,9 @@ pub(crate) fn xls_to_markdown(path: &Path) -> Result<String, String> {
                         Data::Error(e) => e.to_string(),
                         Data::DateTime(dt) => {
                             let serial = dt.as_f64();
-                            let kind = if dt.is_duration() || serial < 1.0 {
+                            let kind = if dt.is_duration() {
+                                CellKind::Elapsed
+                            } else if serial < 1.0 {
                                 CellKind::Time
                             } else if serial.fract() == 0.0 {
                                 CellKind::Date
@@ -220,7 +222,8 @@ fn doc_text_to_blocks(text: &str) -> Vec<Block> {
                         continue;
                     }
                     if let Some(url) = f.url {
-                        let shown = cur[f.start..].trim().to_string();
+                        // The text of a link can go on past the end of its paragraph.
+                        let shown = cur.get(f.start..).unwrap_or_default().trim().to_string();
                         if !shown.is_empty() {
                             cur.truncate(f.start);
                             cur.push_str(&format!("[{shown}]({url})"));
@@ -507,4 +510,16 @@ pub(crate) fn ppt_to_markdown(path: &Path) -> Result<String, String> {
         }
     }
     Ok(out.trim().to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn a_link_that_goes_on_in_the_next_paragraph_does_not_stop_the_reading() {
+    let text = "Some long text \u{13}HYPERLINK \"https://e.org\"\u{14}first\rb\u{15} end\r";
+    let blocks = doc_text_to_blocks(text);
+    let md = join_blocks(&blocks);
+    assert!(
+        md.contains("Some long text first") && md.contains("b end"),
+        "{md}"
+    );
 }

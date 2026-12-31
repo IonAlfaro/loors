@@ -32,7 +32,7 @@ pub(super) const DOCUMENT_EXTENSIONS: &[&str] = &[
 pub(super) const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub(super) const MAX_DOC_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const MAX_INDEXED_FILES: usize = 2500;
-pub(super) const INDEX_VERSION: u32 = 2;
+pub(super) const INDEX_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RagChunk {
@@ -50,7 +50,8 @@ pub struct RagChunk {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexedFile {
     pub rel_path: String,
-    pub mtime_secs: u64,
+    /// When the file was last changed, in milliseconds.
+    pub mtime_ms: u64,
     pub size: u64,
     pub symbols: Vec<String>,
     pub chunks: Vec<RagChunk>,
@@ -466,7 +467,7 @@ pub(super) fn build_isolated_index(
                 .unwrap_or(&relative)
                 .to_string_lossy()
                 .into_owned(),
-            mtime_secs: 0,
+            mtime_ms: 0,
             size: content.len() as u64,
             symbols: extract_symbols(&sample, &ext),
             chunks,

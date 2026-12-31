@@ -1,7 +1,7 @@
 //! Files in Google Drive, through its REST API, for the "Cloud File" step. A file or folder is
 //! named by the link a person copies from the share button, or by its id.
 
-use super::graph_files::encode;
+use super::graph_files::{encode, TRANSFER_TIMEOUT};
 use reqwest::{header, Client, Method, RequestBuilder, Response, Url};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -153,6 +153,7 @@ impl<'a> Drive<'a> {
         let mut response = check(
             self.request(Method::GET, &url)
                 .await?
+                .timeout(TRANSFER_TIMEOUT)
                 .send()
                 .await
                 .map_err(unreachable)?,
@@ -250,6 +251,7 @@ impl<'a> Drive<'a> {
         let response = self
             .client
             .put(&session)
+            .timeout(TRANSFER_TIMEOUT)
             .body(bytes)
             .send()
             .await

@@ -9,9 +9,13 @@ pub async fn capture_git_diff(workspace: &str) -> String {
     {
         return String::new();
     }
-    let diff = run_git(workspace, &["diff", "--no-color"]).await;
+    // Only what git prints as its answer: its warnings (line endings, on Windows) are no diff.
+    let read = |args: &'static [&'static str]| async move {
+        try_git(workspace, args).await.unwrap_or_else(|err| err)
+    };
+    let diff = read(&["diff", "--no-color"]).await;
     if diff.trim().is_empty() {
-        return run_git(workspace, &["status", "--short"]).await;
+        return read(&["status", "--short"]).await;
     }
     // A diff leaves new files out, and whoever approves the changes has to know about them.
     match try_git(workspace, &["ls-files", "--others", "--exclude-standard"]).await {
@@ -44,6 +48,16 @@ pub(super) async fn try_git(workspace: &str, args: &[&str]) -> Result<String, St
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// Removes a worktree without needing the async runtime, which may be going away.
+pub(super) fn remove_worktree(repository: &str, path: &str) {
+    let removed = git_command(repository, &["worktree", "remove", "--force", path])
+        .into_std()
+        .output();
+    if let Err(err) = removed {
+        eprintln!("[worktree] {path} could not be removed: {err}");
     }
 }
 

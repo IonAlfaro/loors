@@ -48,6 +48,17 @@ async fn the_diff_a_person_reviews_names_the_new_files() {
     );
 }
 
+#[tokio::test]
+async fn a_warning_about_line_endings_is_not_a_diff() {
+    let (dir, ws) = repository().await;
+    run_git(&ws, &["config", "core.autocrlf", "true"]).await;
+    std::fs::write(dir.path().join("kept.txt"), "before\n").unwrap();
+    std::fs::write(dir.path().join("new.txt"), "x\n").unwrap();
+    let diff = capture_git_diff(&ws).await;
+    assert!(diff.contains("?? new.txt"), "{diff}");
+    assert!(!diff.contains("warning"), "{diff}");
+}
+
 pub(super) fn graph(nodes: Vec<GraphNode>, edges: &[(&str, &str, &str)]) -> WorkflowGraph {
     WorkflowGraph {
         name: "t".into(),

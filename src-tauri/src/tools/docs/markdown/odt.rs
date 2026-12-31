@@ -197,6 +197,36 @@ impl Odt<'_> {
         }
     }
 
+    /// The text of a cell, line by line, with the lists and tables it may hold.
+    fn cell_parts(&mut self, parent: &Elem, mark: &str, parts: &mut Vec<String>) {
+        for el in parent.children() {
+            match el.name.as_str() {
+                "p" | "h" => {
+                    let text = self.paragraph_text(el, false, "<br>");
+                    if !text.is_empty() {
+                        parts.push(format!("{mark}{text}"));
+                    }
+                }
+                "list" => self.cell_parts(el, "\u{2022} ", parts),
+                "list-item" | "list-header" | "section" | "table" | "table-header-rows"
+                | "table-rows" | "table-row-group" => self.cell_parts(el, mark, parts),
+                "table-row" => {
+                    let mut cells = Vec::new();
+                    for cell in el.children().filter(|c| c.name == "table-cell") {
+                        let mut inner = Vec::new();
+                        self.cell_parts(cell, "", &mut inner);
+                        cells.push(inner.join(" "));
+                    }
+                    let line = cells.join(" / ");
+                    if !line.trim_matches([' ', '/']).is_empty() {
+                        parts.push(line);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn table(&mut self, table: &Elem, out: &mut Vec<Block>) {
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut row_elems: Vec<&Elem> = Vec::new();
@@ -219,12 +249,7 @@ impl Odt<'_> {
                     String::new()
                 } else {
                     let mut parts = Vec::new();
-                    for p in tc.children().filter(|c| c.name == "p" || c.name == "h") {
-                        let t = self.paragraph_text(p, false, "<br>");
-                        if !t.is_empty() {
-                            parts.push(t);
-                        }
-                    }
+                    self.cell_parts(tc, "", &mut parts);
                     parts.join("<br>")
                 };
                 let span = tc

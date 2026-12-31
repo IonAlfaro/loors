@@ -165,7 +165,7 @@ fn hybrid_rrf_boosts_dense_vector_matches() {
         version: INDEX_VERSION,
         files: vec![IndexedFile {
             rel_path: "arrendamiento.md".into(),
-            mtime_secs: 0,
+            mtime_ms: 0,
             size: 100,
             symbols: vec![],
             chunks: vec![
@@ -209,4 +209,30 @@ fn hybrid_rrf_boosts_dense_vector_matches() {
     let res = search_hybrid_with_vectors(&index, q, 1, 2000, Some(&q_vec), Some(&chunk_vecs));
     assert!(res.contains("desistimiento anticipado"), "got: {res}");
     assert!(res.contains("Page 4"), "got: {res}");
+}
+
+#[test]
+fn searching_one_folder_keeps_what_was_indexed_of_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().to_str().unwrap();
+    for name in ["a", "b"] {
+        fs::create_dir(dir.path().join(name)).unwrap();
+        fs::write(dir.path().join(name).join("note.md"), "invoice terms").unwrap();
+    }
+    assert_eq!(build_or_update_index(ws, "a").unwrap().1.reindexed_files, 1);
+    assert_eq!(build_or_update_index(ws, "b").unwrap().1.reindexed_files, 1);
+    let (index, stats) = build_or_update_index(ws, "a").unwrap();
+    assert_eq!((stats.total_files, stats.reindexed_files), (1, 0));
+    assert_eq!(index.files[0].rel_path, "a/note.md");
+    let (_, all) = build_or_update_index(ws, "").unwrap();
+    assert_eq!((all.total_files, all.reindexed_files), (2, 0));
+}
+
+#[test]
+fn text_saved_by_older_windows_programs_is_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("old.txt"), b"La reclamaci\xf3n del cliente").unwrap();
+    let (index, _) = build_or_update_index(dir.path().to_str().unwrap(), "").unwrap();
+    let found = search_bm25(&index, "reclamacion", 1, 1000);
+    assert!(found.contains("reclamación"), "{found}");
 }

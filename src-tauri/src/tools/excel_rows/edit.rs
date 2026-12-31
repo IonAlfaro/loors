@@ -33,7 +33,7 @@ pub(super) fn new_cell(
             Some((serial, _)) => number(serial.to_string()),
             None => format!(
                 "{open} t=\"inlineStr\"><{prefix}is><{prefix}t xml:space=\"preserve\">{}</{prefix}t></{prefix}is></{prefix}c>",
-                escape(&text)
+                escape_cell(&text)
             ),
         },
     };

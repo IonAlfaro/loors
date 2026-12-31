@@ -555,5 +555,5 @@ pub(super) use epub::epub_to_markdown;
 pub(super) use legacy::{doc_to_markdown, ppt_to_markdown, xls_to_markdown};
 pub(super) use odt::odt_to_markdown;
 pub(super) use pptx::pptx_to_markdown;
-pub(crate) use xlsx::is_date_code;
 pub(super) use xlsx::xlsx_to_markdown;
+pub(crate) use xlsx::{is_date_code, unescape_text};

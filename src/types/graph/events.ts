@@ -35,6 +35,14 @@ export type EngineEvent =
       workflow_name: string;
     }
   | {
+      /** Continues an interrupted run, which keeps its id; it comes instead of `run_started`. */
+      type: "run_resumed";
+      run_id: string;
+      workflow_name: string;
+      from_node: string | null;
+      step: number;
+    }
+  | {
       type: "node_status";
       run_id: string;
       node_id: string;

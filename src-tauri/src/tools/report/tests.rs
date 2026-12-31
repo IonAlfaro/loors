@@ -96,7 +96,7 @@ async fn structured_content_still_works_and_is_validated() {
     let content = serde_json::json!({
         "title": "Old style",
         "sections": [{"heading": "Part", "paragraphs": ["line one\nline two"],
-            "table": {"headers": ["a", "b"], "rows": [["1", "2"]]}}]
+            "table": {"headers": ["a", "b"], "rows": [["1", "2"], [12.5, null]]}}]
     });
     let path = create_report(workspace, "old.docx", "docx", content)
         .await
@@ -106,7 +106,7 @@ async fn structured_content_still_works_and_is_validated() {
         .unwrap();
     assert!(text.starts_with("# Old style"), "{text}");
     assert!(
-        text.contains("## Part") && text.contains("| a | b |"),
+        text.contains("## Part") && text.contains("| a | b |") && text.contains("| 12.5 |"),
         "{text}"
     );
 

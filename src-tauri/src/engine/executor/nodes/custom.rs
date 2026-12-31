@@ -20,7 +20,10 @@ pub(in crate::engine::executor) async fn run_custom_node(
     }
 }
 
-fn take_error_port() -> NodeStepOutcome {
+/// Leaves by `error` with the reason as the step's output, so an earlier one does not pass for it.
+fn take_error_port(ctx: &mut ExecutionContext, why: String) -> NodeStepOutcome {
+    ctx.last_stderr = why.clone();
+    ctx.last_custom_output = why;
     NodeStepOutcome::Continue("error".to_string())
 }
 
@@ -42,8 +45,8 @@ async fn run_prompt(
         Ok(model) => model,
         Err(missing) => {
             let msg = format!("The prompt was not sent. {}", missing.explain());
-            log(iter, LogStreamKind::Stderr, msg);
-            return take_error_port();
+            log(iter, LogStreamKind::Stderr, msg.clone());
+            return take_error_port(ctx, msg);
         }
     };
     let schema = opt_config_str(node, "outputSchema")
@@ -54,8 +57,8 @@ async fn run_prompt(
         Ok(schema) => schema,
         Err(err) => {
             let msg = format!("outputSchema is not valid JSON: {err}");
-            log(iter, LogStreamKind::Stderr, msg);
-            return take_error_port();
+            log(iter, LogStreamKind::Stderr, msg.clone());
+            return take_error_port(ctx, msg);
         }
     };
     let answer = match model.lease(llama, cancel).await {
@@ -78,8 +81,8 @@ async fn run_prompt(
             "Custom Prompt stopped by the user.".to_string(),
         ),
         Err(PromptFailure::Error(err)) => {
-            log(iter, LogStreamKind::Stderr, err);
-            take_error_port()
+            log(iter, LogStreamKind::Stderr, err.clone());
+            take_error_port(ctx, err)
         }
     }
 }
@@ -198,8 +201,8 @@ async fn run_http(
         Err(message) => {
             ctx.last_http_status = None;
             ctx.last_http_response = message.clone();
-            log(iter, LogStreamKind::Stderr, message);
-            NodeStepOutcome::Continue("error".to_string())
+            log(iter, LogStreamKind::Stderr, message.clone());
+            take_error_port(ctx, message)
         }
     }
 }
@@ -219,17 +222,14 @@ async fn run_command(
     let cmd_str = match rendered {
         Ok(command) => command,
         Err(message) => {
-            log(iter, LogStreamKind::Stderr, message);
-            return NodeStepOutcome::Continue("error".to_string());
+            log(iter, LogStreamKind::Stderr, message.clone());
+            return take_error_port(ctx, message);
         }
     };
     if cmd_str.trim().is_empty() {
-        log(
-            iter,
-            LogStreamKind::Stderr,
-            "Custom node has no command.".into(),
-        );
-        return NodeStepOutcome::Continue("error".to_string());
+        let message = "Custom node has no command.".to_string();
+        log(iter, LogStreamKind::Stderr, message.clone());
+        return take_error_port(ctx, message);
     }
     let node_ws = effective_workspace(graph, node_map, node, ctx);
     log(
@@ -258,8 +258,10 @@ async fn run_command(
             "Custom Node stopped by the user.".to_string(),
         ),
         Err(ShellRunError::Failed(msg)) => {
-            log(iter, LogStreamKind::Stderr, msg);
-            NodeStepOutcome::Continue("error".to_string())
+            log(iter, LogStreamKind::Stderr, msg.clone());
+            ctx.last_exit_code = Some(-1);
+            ctx.last_stdout.clear();
+            take_error_port(ctx, msg)
         }
     }
 }

@@ -1,6 +1,6 @@
 import type { StateCreator } from "zustand";
 import type { GraphStoreState } from "./useGraphStore";
-import { applyEventToTabState, snapshotActiveTab, withoutGate } from "./harnessRunState.ts";
+import { applyEventToTabState, replaceRun, snapshotActiveTab, withoutGate } from "./harnessRunState.ts";
 import { appendSwarmMessage, beginSwarmRun, putSwarmAgent } from "./swarmRunState.ts";
 import { tr } from "../translations/translate.ts";
 
@@ -126,6 +126,7 @@ export const createHarnessRunSlice: StateCreator<GraphStoreState, [], [], Harnes
   })),
   prepareRun: () => {
     const state = get();
+    replaceRun(state.activeRunId);
     const resetNodes = state.nodes.map((node) => ({
       ...node,
       data: { ...node.data, status: "idle" as const, statusMessage: null },

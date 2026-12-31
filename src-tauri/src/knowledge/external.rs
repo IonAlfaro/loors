@@ -301,27 +301,30 @@ async fn post_json(
     body: &Value,
     allow_private: bool,
 ) -> Result<Value, String> {
-    let url = crate::engine::executor::validate_outbound_http_url(url, allow_private).await?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(REQUEST_TIMEOUT)
-        .build()
+    let outbound = crate::engine::executor::Outbound::new(allow_private);
+    let url = outbound.check(url).await?;
+    let client = outbound
+        .client(reqwest::Client::builder().timeout(REQUEST_TIMEOUT))
         .map_err(|e| format!("Cannot create the HTTP client: {e}"))?;
     let mut request = client.post(url).json(body);
     if let Some((name, value)) = auth {
         request = request.header(name.as_str(), value.as_str());
     }
-    let response = request
+    let mut response = request
         .send()
         .await
         .map_err(|e| format!("The knowledge service did not answer: {e}"))?;
     let status = response.status();
-    let bytes = response
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|e| format!("The knowledge service's answer was cut: {e}"))?;
-    if bytes.len() > MAX_RESPONSE_BYTES {
-        return Err("The knowledge service's answer is too large".into());
+        .map_err(|e| format!("The knowledge service's answer was cut: {e}"))?
+    {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > MAX_RESPONSE_BYTES {
+            return Err("The knowledge service's answer is too large".into());
+        }
     }
     if !status.is_success() {
         let why: String = String::from_utf8_lossy(&bytes).chars().take(200).collect();
@@ -369,8 +372,7 @@ pub async fn search(
     if query.trim().is_empty() {
         return Err("The knowledge query is empty".into());
     }
-    let allow_private =
-        c.allow_private_network || crate::engine::executor::env_http_allow_private_pub();
+    let allow_private = crate::engine::executor::private_network_allowed(c.allow_private_network);
     let vector = match (&c.provider[..], &c.embeddings) {
         ("qdrant", Some(e)) => Some(embed(e, query, allow_private).await?),
         _ => None,
