@@ -572,10 +572,8 @@ async fn dblclick_drag_upload_and_scroll_on_a_ref() {
     let ws = Workspace::new("pr3");
     std::fs::write(ws.path.join("report.txt"), "hello").unwrap();
     let url = format!("http://127.0.0.1:{port}/");
-    assert_eq!(
-        ws.run(json!({ "action": "goto", "url": url })).await["ok"],
-        true
-    );
+    let first = ws.run(json!({ "action": "goto", "url": url })).await;
+    assert_eq!(first["ok"], true, "{first}");
     let title = |r: Value| r["title"].as_str().unwrap_or("").to_string();
 
     let dbl = ws
@@ -938,6 +936,7 @@ async fn answering_a_dialog_and_acting_in_the_same_call_does_not_hang() {
     let ws = Workspace::new("dialog-click");
     let url = format!("http://127.0.0.1:{port}/");
     let first = ws.run(json!({ "action": "goto", "url": url })).await;
+    assert_eq!(first["ok"], true, "{first}");
     let target = first["snapshot"]
         .as_str()
         .unwrap()
@@ -1135,7 +1134,7 @@ async fn a_call_can_see_the_page_in_a_small_window() {
     }
     let _lock = V2_LOCK.lock().await;
     let _loop = Loopback::on();
-    let (port, _server) = serve(vec![html("<!doctype html><title>Small</title><style>#menu{display:none}@media(max-width:800px){#menu{display:block}}</style><button id=menu>Menu</button><p>Text</p>")]).await;
+    let (port, server) = serve(vec![html("<!doctype html><title>Small</title><style>#menu{display:none}@media(max-width:800px){#menu{display:block}}</style><button id=menu>Menu</button><p>Text</p>")]).await;
     let url = format!("http://127.0.0.1:{port}/");
     let ws = Workspace::new("window-size");
     let normal = ws.run(json!({ "action": "goto", "url": url })).await;
@@ -1148,6 +1147,9 @@ async fn a_call_can_see_the_page_in_a_small_window() {
     let after = ws
         .run(json!({ "action": "evaluate", "script": "innerWidth" }))
         .await;
+    shutdown_browser().await;
+    server.abort();
+
     assert!(
         !normal["snapshot"].as_str().unwrap().contains("Menu"),
         "{normal}"

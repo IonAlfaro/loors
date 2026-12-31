@@ -5,7 +5,6 @@ export const models = {
   "Save model folder": "Guardar carpeta de modelos",
   "Model folder path": "Ruta de la carpeta de modelos",
   "Browse": "Examinar",
-  "For Ollama or a running LM Studio server, use the Providers tab.": "Para Ollama o el servidor de LM Studio, usa la pestaña Proveedores.",
   "Custom OpenAI-compatible or Anthropic API":
     "API personalizada compatible con OpenAI o Anthropic",
   " · Recommended": " · Recomendado",

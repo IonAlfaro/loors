@@ -1,10 +1,10 @@
 //! The same tools under strict isolation: they never follow links out of the project.
 
-use crate::tools::search;
-
 #[cfg(target_os = "linux")]
 use super::super::status::MAX_EDIT_BYTES;
 use super::*;
+#[cfg(any(target_os = "linux", windows))]
+use crate::tools::search;
 #[cfg(target_os = "linux")]
 use serde_json::json;
 

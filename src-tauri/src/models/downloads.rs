@@ -478,7 +478,9 @@ pub(super) struct HfLfsInfo {
 }
 
 pub fn models_dir() -> PathBuf {
-    super::get_model_directory().map(PathBuf::from).unwrap_or_else(|_| default_models_dir())
+    super::get_model_directory()
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| default_models_dir())
 }
 
 pub(crate) fn default_models_dir() -> PathBuf {
