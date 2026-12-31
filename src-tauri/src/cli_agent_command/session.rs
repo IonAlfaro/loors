@@ -98,7 +98,7 @@ async fn interactive(
             continue;
         }
         match run_prompt(state, id, session, options, prompt.to_owned()).await {
-            Ok(130) => return Ok(130),
+            Ok(code @ (2 | 130)) => return Ok(code),
             Ok(_) => {}
             Err(error) => eprintln!("error: {error}"),
         }
