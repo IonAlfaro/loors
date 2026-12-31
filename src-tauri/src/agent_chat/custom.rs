@@ -6,7 +6,9 @@ mod commands;
 
 pub(super) use self::agents::{append_agents, find_agent};
 pub(super) use self::commands::expand_command;
-pub use self::commands::{list_commands, CommandSummary};
+pub use self::commands::list_commands;
+#[cfg(feature = "desktop")]
+pub use self::commands::CommandSummary;
 
 use super::*;
 use std::io::Read;

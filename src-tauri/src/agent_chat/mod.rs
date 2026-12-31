@@ -52,7 +52,9 @@ pub use self::checkpoints::*;
 use self::command_tracking::*;
 use self::compaction::turn_compact_budget;
 pub use self::compaction::HistoryDigest;
-pub use self::custom::{list_commands, CommandSummary};
+pub use self::custom::list_commands;
+#[cfg(feature = "desktop")]
+pub use self::custom::CommandSummary;
 use self::formatting::take_in_change;
 use self::helper_model::*;
 use self::history::*;

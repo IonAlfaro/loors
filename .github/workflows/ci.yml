@@ -77,6 +77,8 @@ jobs:
       - name: Check the loors binary
         run: cargo check --locked --manifest-path src-tauri/Cargo.toml --bin loors
       - name: Run Rust unit & headless tests
+        env:
+          RUST_MIN_STACK: 16777216
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
       - name: Check formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
@@ -162,6 +164,8 @@ jobs:
         run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors -- -D warnings
       - name: Run Rust unit & CLI E2E tests
         if: ${{ !cancelled() }}
+        env:
+          RUST_MIN_STACK: 16777216
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
 
   npm-audit:
