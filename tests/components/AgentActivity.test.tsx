@@ -34,13 +34,19 @@ test("the tools of earlier steps come before the text and its own come after", a
 
 test("the latest calls stay in view while the agent works and fold when it finishes", async () => {
   const messages = [step("a", "", ["1", "2", "3", "4"].map((id) => call(id)))];
-  const { rerender } = render(history(messages, true));
-  expect(screen.queryByText("1.ts")).toBeNull();
-  expect(screen.getByText("4.ts")).toBeTruthy();
-  rerender(history(messages, false));
-  await waitFor(() => expect(screen.queryByText("4.ts")).toBeNull());
-  fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
-  expect(screen.getByText("1.ts")).toBeTruthy();
+  vi.useFakeTimers();
+  try {
+    const { rerender } = render(history(messages, true));
+    expect(screen.queryByText("1.ts")).toBeNull();
+    expect(screen.getByText("4.ts")).toBeTruthy();
+    rerender(history(messages, false));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(screen.queryByText("4.ts")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Activity/ }));
+    expect(screen.getByText("1.ts")).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a call that waits for permission says so", () => {
@@ -50,11 +56,17 @@ test("a call that waits for permission says so", () => {
 
 test("streamed text ends complete, also when the turn ends before it is all shown", async () => {
   const text = "One paragraph.\n\nAnother **one** with an end.";
-  const { rerender, container } = render(<MarkdownContent text="One" streaming />);
-  rerender(<MarkdownContent text={text} streaming />);
-  rerender(<MarkdownContent text={text} />);
-  await waitFor(() => expect(container.textContent).toBe("One paragraph.Another one with an end."), { timeout: 4000 });
-  expect(container.querySelector(".is-writing")).toBeNull();
+  vi.useFakeTimers({ toFake: ["performance", "requestAnimationFrame", "cancelAnimationFrame", "setInterval", "clearInterval"] });
+  try {
+    const { rerender, container } = render(<MarkdownContent text="One" streaming />);
+    rerender(<MarkdownContent text={text} streaming />);
+    rerender(<MarkdownContent text={text} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    await waitFor(() => expect(container.textContent).toBe("One paragraph.Another one with an end."), { timeout: 4000 });
+    expect(container.querySelector(".is-writing")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("a closing part keeps its content until it is gone, but cannot be used", async () => {
