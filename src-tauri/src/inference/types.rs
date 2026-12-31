@@ -100,7 +100,7 @@ pub struct ChatMessage {
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
-    /// Optional local image paths (for multimodal VLM models with --mmproj)
+    /// Images for models that see: local paths, or the picture itself as `keep_image` returns it.
     #[serde(skip)]
     pub image_paths: Vec<String>,
     /// What the model reasoned before this message of its own.
@@ -157,6 +157,39 @@ impl Reasoning {
     }
 }
 
+const KEPT_IMAGE: &str = "data:image;base64,";
+
+/// The picture as it is now. A screenshot is written over the one before, and the messages are built
+/// again for every request: by path, a conversation would show the last screenshot many times.
+pub(crate) fn keep_image(path: &str) -> String {
+    match read_image_attachment(path) {
+        Ok((_, bytes)) => {
+            KEPT_IMAGE.to_string() + &base64::engine::general_purpose::STANDARD.encode(bytes)
+        }
+        Err(_) => path.to_string(),
+    }
+}
+
+#[test]
+fn a_kept_image_does_not_change_with_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("screenshot.png");
+    let name = path.to_str().unwrap();
+    fs::write(&path, b"GIF89a first").unwrap();
+    let kept = keep_image(name);
+    fs::write(&path, b"GIF89a second").unwrap();
+    assert_eq!(
+        read_image_attachment(&kept).unwrap(),
+        ("image/gif", b"GIF89a first".to_vec())
+    );
+    assert_eq!(read_image_attachment(name).unwrap().1, b"GIF89a second");
+    let missing = dir.path().join("none.png");
+    assert_eq!(
+        keep_image(missing.to_str().unwrap()),
+        missing.to_str().unwrap()
+    );
+}
+
 #[test]
 pub(super) fn image_attachment_uses_bytes_and_reports_missing_or_unsupported_files() {
     let dir = tempfile::tempdir().unwrap();
@@ -173,9 +206,15 @@ pub(super) fn read_image_attachment(path: &str) -> Result<(&'static str, Vec<u8>
     use std::io::Read;
     const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .and_then(|file| file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|err| format!("Could not read the image {path}: {err}"))?;
+    if let Some(kept) = path.strip_prefix(KEPT_IMAGE) {
+        bytes = base64::engine::general_purpose::STANDARD
+            .decode(kept)
+            .map_err(|err| format!("Could not read a kept image: {err}"))?;
+    } else {
+        fs::File::open(path)
+            .and_then(|file| file.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|err| format!("Could not read the image {path}: {err}"))?;
+    }
     if bytes.len() as u64 > MAX_IMAGE_BYTES {
         return Err(format!("The image {path} is larger than 20 MiB."));
     }

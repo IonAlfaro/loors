@@ -396,8 +396,8 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
               ) : (
                 filteredTemplates.map((tpl) => {
                   const { title, input, output } = tpl.copy[locale];
-                  const openTemplate = (useDemo = false) => {
-                    loadTemplate(tpl.id, useDemo);
+                  const openTemplate = () => {
+                    loadTemplate(tpl.id);
                     onNotice(L("Template opened in a new tab · {title}", { title }));
                     onClose();
                   };
@@ -413,13 +413,8 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                         </dl>
                       </div>
                       <div className="io-template-actions">
-                        {tpl.demo && (
-                          <button type="button" className="btn-secondary" onClick={() => openTemplate(true)}>
-                            {L("Try sample")}
-                          </button>
-                        )}
-                        <button type="button" className="btn-secondary" onClick={() => openTemplate()}>
-                          {tpl.demo ? L("Use my PDFs") : L("Use template")}
+                        <button type="button" className="btn-secondary" onClick={openTemplate}>
+                          {L("Use template")}
                         </button>
                       </div>
                     </div>

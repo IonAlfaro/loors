@@ -71,9 +71,9 @@ export function useStudioHandlers(prev: StudioCore) {
       createHarnessTab();
       openSetupChecklist();
     },
-    onTemplate: (templateId: string, useDemo: boolean) => {
+    onTemplate: (templateId: string) => {
       setLauncherOpen(false);
-      loadTemplate(templateId, useDemo);
+      loadTemplate(templateId);
       openSetupChecklist();
     },
     onDescribe: (description: string) => {

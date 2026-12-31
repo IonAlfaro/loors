@@ -38,7 +38,7 @@ import { createUiPreferencesSlice } from "./uiPreferencesSlice";
 import { createCustomNodesSlice } from "./customNodesSlice";
 import { loadCloudReview, loadInitialTabsState } from "./harnessBootState";
 import { installHarnessDraftPersistence } from "./harnessPersistenceRuntime";
-import type { HarnessTabState } from "./harnessRunState";
+import { FIRST_WORKFLOW_NAME, type HarnessTabState } from "./harnessRunState";
 import { createHarnessRunSlice } from "./harnessRunSlice";
 import { createHarnessTabsSlice } from "./harnessTabsSlice";
 import { createWorkflowIoSlice } from "./workflowIoSlice";
@@ -76,48 +76,15 @@ const INITIAL_NODES: LoorsFlowNode[] = [
     position: { x: 340, y: 200 },
     data: {
       kind: "agent",
-      title: "Agent: Coder",
+      title: "Agent",
       status: "idle",
       config: { ...NODE_BLUEPRINTS.agent.defaultConfig },
     },
   },
   {
-    id: "shell-1",
-    type: "loorsNode",
-    position: { x: 640, y: 200 },
-    data: {
-      kind: "shell",
-      title: "Shell: Run Tests",
-      status: "idle",
-      config: { ...NODE_BLUEPRINTS.shell.defaultConfig },
-    },
-  },
-  {
-    id: "cond-1",
-    type: "loorsNode",
-    position: { x: 920, y: 200 },
-    data: {
-      kind: "condition",
-      title: "Tests Pass?",
-      status: "idle",
-      config: { ...NODE_BLUEPRINTS.condition.defaultConfig },
-    },
-  },
-  {
-    id: "guard-1",
-    type: "loorsNode",
-    position: { x: 640, y: 420 },
-    data: {
-      kind: "loop_guard",
-      title: "Loop Guard (max 5)",
-      status: "idle",
-      config: { ...NODE_BLUEPRINTS.loop_guard.defaultConfig },
-    },
-  },
-  {
     id: "out-1",
     type: "loorsNode",
-    position: { x: 1200, y: 150 },
+    position: { x: 640, y: 200 },
     data: {
       kind: "output",
       title: "Done",
@@ -144,46 +111,11 @@ const INITIAL_EDGES: LoorsFlowEdge[] = [
     style: { stroke: "#a855f7", strokeDasharray: "5 4" },
   },
   {
-    id: "e-agent-shell",
+    id: "e-agent-out",
     source: "agent-1",
     sourceHandle: "exec",
-    target: "shell-1",
-    targetHandle: "exec",
-  },
-  {
-    id: "e-shell-cond",
-    source: "shell-1",
-    sourceHandle: "exec",
-    target: "cond-1",
-    targetHandle: "exec",
-  },
-  {
-    id: "e-cond-out",
-    source: "cond-1",
-    sourceHandle: "true",
     target: "out-1",
     targetHandle: "exec",
-    style: { stroke: "#22c55e" },
-    label: "pass",
-  },
-  {
-    id: "e-cond-guard",
-    source: "cond-1",
-    sourceHandle: "false",
-    target: "guard-1",
-    targetHandle: "exec",
-    style: { stroke: "#ef4444" },
-    label: "fail",
-  },
-  {
-    id: "e-guard-agent",
-    source: "guard-1",
-    sourceHandle: "retry",
-    target: "agent-1",
-    targetHandle: "feedback",
-    animated: true,
-    style: { stroke: "#22c55e", strokeWidth: 2 },
-    label: "loop retry",
   },
 ];
 
@@ -285,7 +217,7 @@ export interface GraphStoreState {
   /** Closes that approval; another one that opened meanwhile stays. */
   clearPendingGate: (requestId: string) => void;
   newWorkflow: () => void;
-  loadTemplate: (templateId: string, useDemo?: boolean) => void;
+  loadTemplate: (templateId: string) => void;
   prepareRun: () => void;
   applyEngineEvent: (event: EngineEvent & { tabId?: string }) => void;
   onNodesChange: (changes: NodeChange<LoorsFlowNode>[]) => void;
@@ -322,7 +254,7 @@ export interface GraphStoreState {
 const INITIAL_TAB_ID = "tab-1";
 const FALLBACK_TAB: HarnessTabState = {
   id: INITIAL_TAB_ID,
-  workflowName: "fix-tests-loop",
+  workflowName: FIRST_WORKFLOW_NAME,
   savedLibraryName: null,
   dirty: false,
   nodes: INITIAL_NODES,

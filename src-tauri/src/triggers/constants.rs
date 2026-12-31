@@ -102,6 +102,7 @@ pub enum TriggerSpec {
     Telegram {
         bot_token: String,
         allowed_chat_ids: Vec<String>,
+        schedule: TelegramSchedule,
     },
     /// Slack through Socket Mode: the app connects out to Slack, so no public URL is needed.
     Slack {
@@ -159,8 +160,16 @@ impl TriggerSpec {
                 format!("cron '{}' ({})", schedule.expr(), schedule.timezone_name())
             }
             Self::Telegram {
-                allowed_chat_ids, ..
-            } => format!("telegram ({} chat(s))", allowed_chat_ids.len()),
+                allowed_chat_ids,
+                schedule,
+                ..
+            } => {
+                let every = match schedule.minutes {
+                    0 => String::new(),
+                    minutes => format!(", and every {minutes}m"),
+                };
+                format!("telegram ({} chat(s){every})", allowed_chat_ids.len())
+            }
             Self::Slack {
                 allowed_channels,
                 allowed_users,

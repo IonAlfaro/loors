@@ -20,8 +20,166 @@ const MAX_REPEATS: u32 = 3;
 
 const RUN_STOPPED: &str = "Run stopped immediately by the user.";
 
+/// Most characters of one tool result an agent reads: a whole `read_file` page (18 KB) fits.
+const MAX_TOOL_RESULT_CHARS: usize = 20_000;
+
+/// A tool result within the limit. A longer one keeps its start and its end: the end of a build
+/// or test log is where the errors are.
+fn tool_output_excerpt(text: &str) -> String {
+    let length = text.chars().count();
+    if length <= MAX_TOOL_RESULT_CHARS {
+        return text.to_string();
+    }
+    let half = MAX_TOOL_RESULT_CHARS / 2;
+    let start: String = text.chars().take(half).collect();
+    let end: String = text.chars().skip(length - half).collect();
+    format!(
+        "{start}\n[… {} characters left out …]\n{end}",
+        length - 2 * half
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn a_long_tool_result_keeps_its_end() {
+    let log = format!("start{}error: the last line", "x".repeat(50_000));
+    let shown = tool_output_excerpt(&log);
+    assert!(shown.starts_with("start") && shown.ends_with("error: the last line"));
+    assert!(shown.chars().count() < MAX_TOOL_RESULT_CHARS + 100);
+    assert_eq!(tool_output_excerpt("short"), "short");
+}
+
+/// Seconds to wait before each new attempt of an agent step whose model failed.
+const RETRY_WAITS: [u64; 5] = [3, 20, 60, 180, 600];
+/// A spent plan renews in hours, or in a week at most: look again every ten minutes until then.
+const PLAN_LIMIT_WAIT: u64 = 600;
+const PLAN_LIMIT_CHECKS: usize = 8 * 24 * 6;
+
+/// Failures that another attempt cannot fix: the setup is wrong, not the moment.
+fn worth_retrying(outcome: &RunOutcomeKind, message: &str) -> bool {
+    match outcome {
+        RunOutcomeKind::Exhausted => agent_gave_no_answer(message),
+        RunOutcomeKind::Failed => {
+            !message.starts_with("GGUF model not found")
+                && ![
+                    "error 400",
+                    "error 401",
+                    "error 402",
+                    "error 403",
+                    "error 404",
+                ]
+                .iter()
+                .any(|code| message.contains(code))
+        }
+        _ => false,
+    }
+}
+
+/// The plan of the user is spent. Only its own message counts, never a model that quotes it.
+fn waits_for_the_plan(message: &str) -> bool {
+    message.starts_with(crate::inference::cloud::PLAN_LIMIT_REACHED)
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_spent_plan_makes_the_run_wait() {
+    assert!(waits_for_the_plan(
+        "The ChatGPT plan limit for Loors has been reached (the five-hour window). See x."
+    ));
+    assert!(!waits_for_the_plan("API error 429 Too Many Requests"));
+    assert!(!waits_for_the_plan("API error 401 Unauthorized"));
+}
+
+#[cfg(test)]
+#[test]
+fn only_failures_of_the_moment_are_retried() {
+    use RunOutcomeKind::{Cancelled, Exhausted, Failed};
+    for (outcome, message) in [
+        (Failed, "API error 503 Service Unavailable"),
+        (Failed, "error sending request for url"),
+        (Exhausted, AGENT_NO_ANSWER),
+        (Exhausted, AGENT_SYNTHESIS_TRUNCATED),
+    ] {
+        assert!(worth_retrying(&outcome, message), "{message}");
+    }
+    for (outcome, message) in [
+        (Failed, "API error 401 Unauthorized"),
+        (Failed, "GGUF model not found at 'x'."),
+        (Exhausted, "LLM call budget exhausted"),
+        (Cancelled, "Run stopped by the user."),
+    ] {
+        assert!(!worth_retrying(&outcome, message), "{message}");
+    }
+}
+
+/// Runs an agent node, starting it again with a clean conversation up to `retries` times when the
+/// model server drops, is busy or answers nothing. Long runs depend on it: a workflow that has
+/// worked for hours must not end over one lost connection.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::engine::executor) async fn run_agent_node(
+pub(in crate::engine::executor) async fn run_agent_node_with_retries(
+    run_id: &str,
+    node: &GraphNode,
+    graph: &WorkflowGraph,
+    node_map: &HashMap<String, &GraphNode>,
+    backend: &RuntimeBackendKind,
+    llama: &LlamaCppManager,
+    ctx: &mut ExecutionContext,
+    cancel: &Arc<AtomicBool>,
+    emit: &EventEmitter,
+    log: &impl Fn(u32, LogStreamKind, String),
+) -> NodeStepOutcome {
+    let retries = config_u64(node, "retries", 0).min(20) as usize;
+    let mut attempt = 0;
+    let mut limit_checks = 0;
+    loop {
+        let result = run_agent_node(
+            run_id, node, graph, node_map, backend, llama, ctx, cancel, emit, log,
+        )
+        .await;
+        let NodeStepOutcome::Finish(outcome, message) = &result else {
+            return result;
+        };
+        // Not counted as a failed attempt: going on without a model would spoil the next steps.
+        let wait = if retries > 0 && waits_for_the_plan(message) && limit_checks < PLAN_LIMIT_CHECKS
+        {
+            limit_checks += 1;
+            if limit_checks == 1 {
+                log(
+                    ctx.iteration,
+                    LogStreamKind::System,
+                    format!("{message} The run waits here and goes on by itself when the plan renews. You can also stop it and run it again later."),
+                );
+            }
+            PLAN_LIMIT_WAIT
+        } else if attempt < retries && worth_retrying(outcome, message) {
+            let wait = RETRY_WAITS[attempt.min(RETRY_WAITS.len() - 1)];
+            attempt += 1;
+            log(
+                ctx.iteration,
+                LogStreamKind::System,
+                format!(
+                    "The step failed: {message} Trying again in {wait} s ({attempt}/{retries})."
+                ),
+            );
+            wait
+        } else {
+            return result;
+        };
+        let until = tokio::time::Instant::now() + Duration::from_secs(wait);
+        while tokio::time::Instant::now() < until {
+            if cancel.load(Ordering::SeqCst) {
+                return NodeStepOutcome::Finish(
+                    RunOutcomeKind::Cancelled,
+                    "Run stopped by the user.".to_string(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_agent_node(
     run_id: &str,
     node: &GraphNode,
     graph: &WorkflowGraph,
@@ -169,8 +327,13 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
             ChatMessage::text("system", system_prompt),
             ChatMessage {
                 image_paths: self.input_images(ctx),
-                reasoning: None,
-                ..ChatMessage::text("user", ctx.current_prompt.clone())
+                ..ChatMessage::text(
+                    "user",
+                    match opt_config_str(self.node, "promptTemplate") {
+                        Some(template) => ctx.render_template(&template),
+                        None => ctx.current_prompt.clone(),
+                    },
+                )
             },
         ];
 
@@ -182,6 +345,8 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         };
         let mut repeats = Repeats::default();
         let mut invalid_args_retries: u32 = 0;
+        // Text of an answer without tools (prose, a report) that hit the output limit.
+        let mut answer_so_far = String::new();
 
         for step in 1..=max_steps {
             self.stop_if_cancelled()?;
@@ -227,12 +392,23 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
             let calls = self.tool_calls_in(&answer);
             if calls.is_empty() {
                 if !was_cut_short(&answer) {
-                    return Ok(answer.content);
+                    return Ok(answer_so_far + &answer.content);
+                }
+                if answer.finish_reason.as_deref() == Some("length")
+                    && toolbox.tool_defs.is_empty()
+                    && !answer.content.trim().is_empty()
+                    && step < max_steps
+                    && repeats.count < MAX_REPEATS
+                {
+                    repeats.count += 1;
+                    answer_so_far.push_str(&answer.content);
+                    self.ask_for_the_rest(answer.content, &mut messages);
+                    continue;
                 }
                 if step == max_steps || repeats.count >= MAX_REPEATS {
                     return Err(NodeStepOutcome::Finish(
                         RunOutcomeKind::Exhausted,
-                        "The agent exhausted its retries without a complete response.".into(),
+                        AGENT_NO_ANSWER.into(),
                     ));
                 }
                 repeats.count += 1;
@@ -539,6 +715,16 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         ));
     }
 
+    /// Both parts are joined afterwards.
+    fn ask_for_the_rest(&self, part: String, messages: &mut Vec<ChatMessage>) {
+        self.say(
+            LogStreamKind::System,
+            "The answer reached the output limit; asking for the rest of it.",
+        );
+        messages.push(ChatMessage::text("assistant", part));
+        messages.push(ChatMessage::text("user", "Your answer was cut off at the output limit. Continue from the exact character where it stopped, without repeating or commenting anything; both parts will be joined as they are."));
+    }
+
     /// Runs the calls of one answer and adds their results to the conversation.
     async fn run_tools(
         &self,
@@ -546,7 +732,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         toolbox: &mut AgentToolbox,
         messages: &mut Vec<ChatMessage>,
     ) {
-        let mut screenshot: Option<String> = None;
+        let mut screenshots: Vec<String> = Vec::new();
         for call in calls {
             let name = call.function.name.as_str();
             let enabled = toolbox
@@ -559,7 +745,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 if self.cancel.load(Ordering::SeqCst) {
                     break;
                 }
-                self.run_tool(&call, toolbox, &mut screenshot).await
+                self.run_tool(&call, toolbox, &mut screenshots).await
             } else {
                 self.say(LogStreamKind::Stderr, format!("Tool disabled: {name}"));
                 format!("The tool '{name}' is not enabled for this node.")
@@ -569,13 +755,12 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 ..ChatMessage::text("tool", content)
             });
         }
-        if let Some(path) = screenshot {
+        if !screenshots.is_empty() {
             messages.push(ChatMessage {
-                image_paths: vec![path],
-                reasoning: None,
+                image_paths: screenshots,
                 ..ChatMessage::text(
                     "user",
-                    "[Current browser screenshot attached for VLM visual inspection]",
+                    "[Screenshots of the browser actions above, in order. Judge what they show]",
                 )
             });
         }
@@ -585,7 +770,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         &self,
         call: &ToolCall,
         toolbox: &mut AgentToolbox,
-        screenshot: &mut Option<String>,
+        screenshots: &mut Vec<String>,
     ) -> String {
         let ToolCallFunction { name, arguments } = &call.function;
         let args = if arguments.trim().is_empty() {
@@ -610,7 +795,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                         self.backend,
                         self.model.sees_images,
                         self.cancel,
-                        screenshot,
+                        screenshots,
                     )
                     .await
             }
@@ -623,7 +808,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 result.output.len()
             ),
         );
-        truncate(&result.into_model_message(), 8000)
+        tool_output_excerpt(&result.into_model_message())
     }
 }
 

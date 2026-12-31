@@ -13,6 +13,8 @@ export interface HarnessReadiness {
   modelIssueNode?: LoorsFlowNode;
   hasProject: boolean;
   hasTask: boolean;
+  /** A trigger starts it, so there is no task to write. */
+  hasTrigger: boolean;
   issues: GraphValidationIssue[];
   /** First problem outside the project / task / model checklist. */
   otherIssue?: GraphValidationIssue;
@@ -32,7 +34,9 @@ export function getHarnessReadiness(
   const modelNode = nodes.find((item) => item.data.kind === "local_model");
   const project = String(taskNode?.data.config.workspace ?? "").trim();
   const hasProject = !taskNode || Boolean(project && project !== ".");
-  const hasTask = !taskNode || Boolean(String(taskNode.data.config.prompt ?? "").trim());
+  // With a trigger, the message that starts each run is the task.
+  const hasTrigger = nodes.some((item) => item.data.kind === "trigger");
+  const hasTask = !taskNode || hasTrigger || Boolean(String(taskNode.data.config.prompt ?? "").trim());
   const modelIssueNode = nodes.find((item) => issues.some((problem) => problem.nodeId === item.id) &&
     (item.data.kind === "local_model" || ((item.data.kind === "agent" || item.data.kind === "llm_judge" || item.data.kind === "llm_dispatcher"
       || (item.data.kind === "custom" && item.data.config.runner === "prompt"))
@@ -50,6 +54,7 @@ export function getHarnessReadiness(
     modelIssueNode,
     hasProject,
     hasTask,
+    hasTrigger,
     issues,
     otherIssue: otherIssues[0],
     missing,

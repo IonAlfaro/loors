@@ -49,6 +49,9 @@ pub(crate) fn advance_for_each(node: &GraphNode, ctx: &mut ExecutionContext) -> 
     if index < total {
         let value = ctx.for_each_queues[&node.id][index].clone();
         ctx.for_each_index.insert(node.id.clone(), index + 1);
+        let own_counters = item_scope(&node.id);
+        ctx.loop_counts
+            .retain(|key, _| !key.starts_with(&own_counters));
         ctx.current_item = value.clone();
         ctx.current_item_index = index + 1;
         ctx.current_item_total = total;
@@ -184,6 +187,20 @@ pub(crate) fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     code == 0
 }
 
+/// Prefix of the counters that start again with every item of the `for_each` node `id`.
+fn item_scope(id: &str) -> String {
+    format!("{id}\u{1f}")
+}
+
+/// Where a loop guard keeps its count: its own, or one that `resetEach` (the id of a `for_each`)
+/// sets back to zero at every new item, so each item gets all of its retries.
+fn loop_count_key(node: &GraphNode) -> String {
+    match config_str(node, "resetEach", "").as_str() {
+        "" => node.id.clone(),
+        each => item_scope(each) + &node.id,
+    }
+}
+
 pub(crate) fn advance_loop_guard(
     node: &GraphNode,
     ctx: &mut ExecutionContext,
@@ -196,7 +213,7 @@ pub(crate) fn advance_loop_guard(
         "Previous attempt failed:\n{{stderr}}",
     );
 
-    let count = ctx.loop_counts.entry(node.id.clone()).or_insert(0);
+    let count = ctx.loop_counts.entry(loop_count_key(node)).or_insert(0);
     *count += 1;
     let attempts_so_far = *count;
     ctx.loop_ledger.push(format!(
@@ -365,6 +382,28 @@ mod tests {
         );
         assert!(!ctx.for_each_queues.contains_key("items"));
         assert!(!ctx.for_each_index.contains_key("items"));
+    }
+
+    #[test]
+    fn a_guard_with_reset_each_gives_every_item_all_of_its_retries() {
+        let items = node(json!({"itemsSource": "a\nb", "splitMode": "lines"}));
+        let per_item = loop_node(json!({"maxIterations": 2, "resetEach": "items"}));
+        let mut whole_run = loop_node(json!({"maxIterations": 3}));
+        whole_run.id = "whole".into();
+        let mut ctx = context("");
+        for _ in 0..2 {
+            advance_for_each(&items, &mut ctx);
+            assert!(matches!(
+                advance_loop_guard(&per_item, &mut ctx),
+                LoopGuardProgress::Retry { .. }
+            ));
+            assert!(matches!(
+                advance_loop_guard(&per_item, &mut ctx),
+                LoopGuardProgress::Exhausted { .. }
+            ));
+            advance_loop_guard(&whole_run, &mut ctx);
+        }
+        assert_eq!(ctx.loop_counts["whole"], 2, "a plain guard keeps counting");
     }
 
     #[test]

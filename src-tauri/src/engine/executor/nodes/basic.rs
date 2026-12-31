@@ -248,6 +248,26 @@ pub(in crate::engine::executor) fn run_for_each_node(
     }
 }
 
+#[cfg(test)]
+#[test]
+fn an_output_can_end_the_run_as_incomplete() {
+    let end = |config: serde_json::Value| {
+        let node: GraphNode = serde_json::from_value(serde_json::json!({
+            "id": "out", "data": {"kind": "output", "title": "Out", "config": config}
+        }))
+        .unwrap();
+        run_output_node(&node, &mut ExecutionContext::default(), &|_, _, _| {})
+    };
+    assert!(matches!(
+        end(serde_json::json!({"label": "Done"})),
+        NodeStepOutcome::Finish(RunOutcomeKind::Completed, _)
+    ));
+    assert!(matches!(
+        end(serde_json::json!({"label": "Not finished", "result": "incomplete"})),
+        NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, _)
+    ));
+}
+
 pub(in crate::engine::executor) fn run_output_node(
     node: &GraphNode,
     ctx: &mut ExecutionContext,
@@ -261,5 +281,10 @@ pub(in crate::engine::executor) fn run_output_node(
         ctx.iteration, ctx.last_exit_code
     );
     log(ctx.iteration, LogStreamKind::System, summary.clone());
-    NodeStepOutcome::Finish(RunOutcomeKind::Completed, summary)
+    let outcome = if config_str(node, "result", "") == "incomplete" {
+        RunOutcomeKind::Exhausted
+    } else {
+        RunOutcomeKind::Completed
+    };
+    NodeStepOutcome::Finish(outcome, summary)
 }

@@ -111,7 +111,7 @@ export const TOOL_GROUPS: { title: Text; tools: { id: string; label: string }[] 
   },
   {
     title: "Terminal",
-    tools: [{ id: "run_cmd", label: "run_cmd" }],
+    tools: [{ id: "run_cmd", label: "run_cmd" }, { id: "run_bg_cmd", label: "run_bg_cmd" }],
   },
   {
     title: "Web & Browser",

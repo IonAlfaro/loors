@@ -91,13 +91,14 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
     }
 
     const readiness = getHarnessReadiness(nodes, edges, locale);
-    const { hasProject, hasTask, modelIssueNode, otherIssue } = readiness;
+    const { hasProject, hasTask, hasTrigger, modelIssueNode, otherIssue } = readiness;
     const otherIssueNode = nodes.find((item) => item.id === otherIssue?.nodeId);
     const project = String(taskNode?.data.config.workspace ?? "").trim();
     const running = runStatus === "running";
     const hasRun = runStatus !== "idle";
     const steps = [
-      ...(taskNode ? [hasProject, hasTask] : []),
+      ...(taskNode ? [hasProject] : []),
+      ...(taskNode && !hasTrigger ? [hasTask] : []),
       ...(modelNode || modelIssueNode ? [!modelIssueNode] : []),
     ];
     const doneCount = steps.filter(Boolean).length;
@@ -141,7 +142,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
               </div>
             </li>
           )}
-          {taskNode && (
+          {taskNode && !hasTrigger && (
             <li className={`setup-step ${hasTask ? "is-done" : ""}`}>
               {stepMark(hasTask, ++stepIndex)}
               <div className="setup-step-body">

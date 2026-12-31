@@ -344,6 +344,8 @@ pub fn tool_definitions(enabled: &[String]) -> Vec<Value> {
                         "dialog": { "type": "string", "enum": ["accept", "dismiss"], "description": "Answer to a JavaScript dialog (alert/confirm/prompt) that blocks the page; for a prompt pass the answer in text" },
                         "amount": { "type": "number", "description": "With scroll: pixels to scroll (default 600). Use x and y to scroll a panel instead of the page" },
                         "script": { "type": "string", "description": "JS code to run (for evaluate)" },
+                        "width": { "type": "number", "description": "See the page in a window of this width in CSS pixels, for this call only: 768 for a tablet, 390 for a phone. Repeat it in every call that needs it. Default: the normal window" },
+                        "height": { "type": "number", "description": "With width: the height of that window" },
                         "screenshotPath": { "type": "string", "description": "Relative path where the PNG screenshot is saved" }
                     },
                     "required": []

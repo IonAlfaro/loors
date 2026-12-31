@@ -76,6 +76,15 @@ pub(super) fn parses_cron_email_and_telegram_trigger_configs() {
         ("botToken".into(), json!("123:abc")),
     ]));
     assert!(parse_trigger_config(&bad_tg).is_err());
+
+    let watching_tg = graph_with_trigger(HashMap::from([
+        ("triggerType".into(), json!("telegram")),
+        ("botToken".into(), json!("123:abc")),
+        ("allowedChatId".into(), json!("5")),
+        ("scheduleMinutes".into(), json!(360)),
+    ]));
+    let spec = parse_trigger_config(&watching_tg).unwrap().spec;
+    assert_eq!(spec.describe(), "telegram (1 chat(s), and every 360m)");
 }
 
 #[test]

@@ -8,6 +8,9 @@ import type {
   RunStatus,
 } from "../types/graph";
 
+/** Name of the canvas that opens with the app, a basic workflow. */
+export const FIRST_WORKFLOW_NAME = "first-workflow";
+
 /** Execution state attached to one open Studio document. */
 export interface HarnessTabState {
   id: string;

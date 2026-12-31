@@ -22,6 +22,7 @@ pub const ALL_AGENT_TOOLS: &[&str] = &[
     "write_file",
     "delete_file",
     "run_cmd",
+    "run_bg_cmd",
     "git_diff",
     "git_log",
     "debug_crash",

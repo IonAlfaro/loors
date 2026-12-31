@@ -286,7 +286,8 @@ pub(super) async fn fetch_clean_text(raw_url: &str) -> Result<String, String> {
         (body.as_str(), "")
     };
     let combined = format!(
-        "{notice}{}{}",
+        "{notice}{}{}{}",
+        docs::extract_product_prices(raw),
         docs::extract_html_page_meta(raw),
         docs::html_to_clean_markdown(raw)
     );
@@ -493,6 +494,10 @@ pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
         }
     }
 
+    // The engines below know less, and for products often answer something else: a model that is
+    // told so looks for another way instead of concluding that there is nothing.
+    let warning = "[The main search engine did not answer, maybe because of too many searches in a short time. These results come from another one and may have nothing to do with the query. If they do not help, do not repeat the search: open the site you need and use its own search.]";
+
     // 2. Fallback: Bing News RSS + Bing Web RSS (clean XML with direct unwrapped URLs)
     let mut combined: Vec<String> = Vec::new();
     for (label, endpoint) in [
@@ -517,7 +522,7 @@ pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
     }
 
     if !combined.is_empty() {
-        return Ok(combined.join("\n\n"));
+        return Ok(format!("{warning}\n\n{}", combined.join("\n\n")));
     }
 
     // 3. Last-resort fallback: Google News RSS
@@ -536,13 +541,18 @@ pub(super) async fn web_search_ddg(query: &str) -> Result<String, String> {
             if let Ok(xml) = bounded_web_text(resp).await {
                 let items = parse_rss_search_results(&xml, 10);
                 if !items.is_empty() {
-                    return Ok(format!("### Noticias (Google News)\n{}", items.join("\n")));
+                    return Ok(format!(
+                        "{warning}\n\n### Noticias (Google News)\n{}",
+                        items.join("\n")
+                    ));
                 }
             }
         }
     }
 
-    Ok(format!("No web results available for '{query}'."))
+    Ok(format!(
+        "{warning}\n\nNo web results available for '{query}'."
+    ))
 }
 
 /// What the model should do differently after a refused or missing page, so it does not burn

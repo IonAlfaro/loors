@@ -43,6 +43,7 @@ pub use self::chatgpt_auth::{
     cancel_chatgpt_sign_in, chatgpt_access_token, chatgpt_sign_in, chatgpt_sign_out,
     chatgpt_status, ChatGptStatus,
 };
+pub use self::responses::PLAN_LIMIT_REACHED;
 use self::responses::*;
 pub use self::retry::*;
 pub use self::stream::*;

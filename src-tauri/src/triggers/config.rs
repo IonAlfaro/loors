@@ -139,7 +139,16 @@ fn parse_telegram(cfg: &Cfg) -> Result<TriggerSpec, String> {
     Ok(TriggerSpec::Telegram {
         bot_token,
         allowed_chat_ids,
+        schedule: telegram_schedule(cfg),
     })
+}
+
+/// The runs a Telegram trigger starts on its own, between messages.
+pub(super) fn telegram_schedule(cfg: &Cfg) -> TelegramSchedule {
+    TelegramSchedule {
+        minutes: cfg_u64(cfg, &["scheduleMinutes"], 0),
+        message: str_or(cfg, "scheduleMessage", "/check"),
+    }
 }
 
 fn parse_slack(cfg: &Cfg) -> Result<TriggerSpec, String> {

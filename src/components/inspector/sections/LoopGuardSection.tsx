@@ -1,11 +1,14 @@
 
 
+import { useGraphStore } from "../../../store/useGraphStore";
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
 import { tr } from "../../../translations/translate.ts";
 
 export function LoopGuardSection({ ctx }: { ctx: InspectorCtx }) {
   const { locale, L, updateNodeConfig, cfg, node } = ctx;
+  const nodes = useGraphStore((s) => s.nodes);
+  const iterators = nodes.filter((n) => n.data.kind === "for_each");
   return (
     <>
           <>
@@ -41,6 +44,18 @@ export function LoopGuardSection({ ctx }: { ctx: InspectorCtx }) {
                   10
                 </button>
               </div>
+            </label>
+            <label className="field">
+              <span>{L("Count again for each item of")}</span>
+              <select
+                value={String(cfg.resetEach ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { resetEach: e.target.value })}
+              >
+                <option value="">{L("Never: one count for the whole run")}</option>
+                {iterators.map((n) => (
+                  <option key={n.id} value={n.id}>{n.data.title}</option>
+                ))}
+              </select>
             </label>
             <label className="field">
               <span>

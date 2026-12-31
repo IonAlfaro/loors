@@ -16,6 +16,16 @@ export function OutputSection({ ctx }: { ctx: InspectorCtx }) {
               }
             />
           </label>
+          <label className="check-inline">
+            <input
+              type="checkbox"
+              checked={cfg.result === "incomplete"}
+              onChange={(e) =>
+                updateNodeConfig(node.id, { result: e.target.checked ? "incomplete" : "" })
+              }
+            />
+            <span>{L("The goal was not reached: end the run as incomplete")}</span>
+          </label>
     </>
   );
 }

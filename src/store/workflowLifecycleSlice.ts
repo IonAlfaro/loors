@@ -126,7 +126,7 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
     });
   },
 
-  loadTemplate: (templateId, useDemo = false) => {
+  loadTemplate: (templateId) => {
     const tpl = HARNESS_TEMPLATES.find((t) => t.id === templateId);
     if (!tpl) return;
     const prevNodes = get().nodes;
@@ -147,12 +147,11 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
     const hasRealPrevWorkspace =
       prevWorkspace.trim().length > 0 && prevWorkspace.trim() !== ".";
 
-    const graph = useDemo && tpl.demo ? tpl.demo : tpl;
     get().createHarnessTab();
     set({
-      workflowName: freeName(useDemo && tpl.demo ? `${tpl.id}-demo` : tpl.id, takenWorkflowNames(get(), get().activeHarnessTabId)),
+      workflowName: freeName(tpl.id, takenWorkflowNames(get(), get().activeHarnessTabId)),
       dirty: true,
-      nodes: structuredClone(graph.nodes).map((n) => {
+      nodes: structuredClone(tpl.nodes).map((n) => {
         const nextConfig = { ...n.data.config };
         let nextTitle = n.data.title;
         if (n.data.kind === "local_model" && effectivePrevModel) {
@@ -167,7 +166,7 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
           data: { ...n.data, title: nextTitle, config: nextConfig, status: "idle" },
         };
       }),
-      edges: structuredClone(graph.edges),
+      edges: structuredClone(tpl.edges),
     });
     set((state) => ({
       harnessTabs: state.harnessTabs.map((tab) =>

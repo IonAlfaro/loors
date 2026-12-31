@@ -18,6 +18,17 @@ All notable changes to **Loors** are documented in this file.
 - `evals/agent/run.sh` has seven more tasks, repeats them (`--times`), and gives the same ones to opencode (`--with opencode`) to compare.
 - `edit_file` can change every place where a text is (`replace_all`), such as when renaming.
 - Agents that use a Claude model read the part of the conversation they already sent from Anthropic's prompt cache, which costs a fraction of sending it again. The estimated cost still counts it at the full price.
+- Two new workflow templates. **Autonomous software builder** plans a whole product, builds it task by task, checks each one with its tests and with a reviewer who uses it, repairs it, uses the result like a real user and keeps going until nothing is missing, without asking anything. **Professional novelist** plans, writes scene by scene, criticises and revises a complete novel, remembers what happened in the whole book and delivers it in Word; a run that stops goes on from the last chapter.
+- A third template, **Price tracker on Telegram**: a bot you talk to that finds what a product costs, watches the ones you choose and writes only when a price goes down.
+- A Telegram trigger can also run on its own every so many minutes, so one workflow both answers messages and does something regularly.
+- When an agent reads a shop page, it gets first the price that the shop publishes in the data of the page.
+- An Agent step can have its own message, so it gets only the context it needs, and can start again by itself when the model server drops, is busy or answers nothing. When a ChatGPT plan reaches its limit, that step waits and goes on by itself once the plan renews, instead of failing.
+- An Agent step can let its browser open pages of this computer, such as `localhost:3000`, to try out a program it builds. It is off unless you turn it on; the software builder template has it on.
+- An Agent step can start servers and watchers that keep running (`run_bg_cmd`), look at their output and stop them. They end with the step.
+- An agent can see a page in a window of another size, for example as in a tablet or a phone (`width` and `height` in `browser_action`).
+- Repeat Until can count again for each item of a For Each, so every item gets all of its retries.
+- An Output can end the run as incomplete, for the branch where the goal was not reached.
+- Any variable can be cut or padded: `{{stdout|tail=4000}}`, `{{memory|chars=4000}}`, `{{index:chapters|pad=3}}`. `{{index:<id>}}` is the position in a given For Each, also inside another one.
 - Dictation in Agent Mode and in the Workflow Designer: press the microphone, speak and press it again, and what you said is written in the message for you to check and send. It uses a speech model that runs on your machine (1 GB, downloaded the first time), in the language you speak, and does not touch the chat model you have loaded.
 - Downloading a vision model also downloads its projector (`mmproj`) when the repository has one, so it can see images without fetching a second file by hand. It shows as a download of its own.
 - The Create CSV step can separate with semicolons and write decimals with a comma, which is what Excel opens in columns in Spanish and most European languages.
@@ -29,6 +40,8 @@ All notable changes to **Loors** are documented in this file.
 - "Always allow" for a command covers that kind of command, such as `cargo test …`, and not the whole terminal. The button says what it will allow. A line that Loors cannot read for sure is asked every time.
 - The agent's searches skip what `.gitignore` leaves out, look in hidden folders such as `.github`, and say when they did not cover everything.
 - When a long conversation is shortened, the agent keeps a summary of the work, the files it changed and its latest steps, and what you asked for stays word for word.
+- The earlier workflow templates are gone, and the canvas that opens with the app is the basic workflow. Workflows you saved are not affected.
+- In a workflow, an agent reads up to 20,000 characters of each tool result (it was 8,000), and of a longer one its start and its end, where build and test errors are.
 - The messages of a run (steps, log and errors) are all in English. Some were in Spanish whatever the language chosen. An agent with no system prompt of its own is told what it is in English too.
 - The status line above the composer shows the Loors logo, its blades lighting up in turn, and says "Working…" instead of repeating the "Thinking…" of the reasoning above it.
 - Loors is purple instead of coral: the main colour of every screen, the logo, the app icon and the installer, with greys that carry a touch of it. In Studio, the Decide steps and the models go from violet to orange, so that they are not taken for the selected step. The Terminal style keeps its green.
@@ -48,6 +61,11 @@ All notable changes to **Loors** are documented in this file.
 - `edit_file` no longer changes the first match when the text to replace is in several places of the file. It changes nothing and tells the agent the lines, so that it says which one.
 - Claude models from 4.7 on work with a reasoning level, and with none. Loors asked for the reasoning and the temperature in the way of earlier models, which these reject. They also get more room to answer, because their reasoning counts towards the output limit.
 - When Anthropic rejects a request, the error says why, not only its code. When Claude declines to answer, the agent says so and stops, instead of asking again as if the answer had been cut off.
+- On Windows, the commands an agent or a workflow runs get the usual system variables (`SystemDrive`, `ProgramData`, `ProgramFiles`…). Without them a folder called `%SystemDrive%` could appear in the project, and some compilers were not found.
+- On Windows, a command that times out or is stopped also ends the programs it started that come from the Microsoft Store, Python among them. A server started that way kept running.
+- An agent that visits several pages sees the screenshot of each one. Before, all of them showed the last page, which also made every step slower.
+- A long answer of an agent without tools that reaches the output limit is continued and joined, instead of keeping only its last part.
+- An agent that answers nothing after its retries follows its `error` edge if it has one, like any other failure.
 - Parallel branches can each wait for an approval at the same time. The second one used to fail with "Another Human Gate is already pending". The Studio asks for them one after the other, and a branch that runs out of time no longer closes the approvals of the others.
 - An approval answered through Telegram, email or a link closes in the Studio too. It used to stay open and give an error when answered there. Reminders of an approval inside a parallel branch or a sub-workflow arrive as well.
 - An agent that runs out of steps shortens a conversation that no longer fits before asking for its final summary, instead of failing with the work done.

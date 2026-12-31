@@ -5,6 +5,7 @@ pub use bg_tasks::{
 };
 #[cfg(feature = "desktop")]
 pub use bg_tasks::{BgNotice, BgTaskView};
+pub(crate) use browser::with_local_pages;
 #[cfg(feature = "desktop")]
 pub use browser::BrowserInteractResponse;
 pub use browser::{

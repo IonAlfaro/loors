@@ -78,6 +78,19 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
                 ))}
               </div>
             </div>
+            {Array.isArray(cfg.tools) && cfg.tools.includes("browser_action") && (
+              <>
+                <label className="check-inline">
+                  <input
+                    type="checkbox"
+                    checked={cfg.allowLocalPages === true}
+                    onChange={(e) => updateNodeConfig(node.id, { allowLocalPages: e.target.checked })}
+                  />
+                  <span>{L("The browser may open pages of this computer")}</span>
+                </label>
+                <div className="field"><small>{L("For an agent that tries out a program it builds, for example at localhost:3000. It could also open other local pages you have running.")}</small></div>
+              </>
+            )}
             </Group>
             <Group title={L("Resources")}>
             <div className="field">
@@ -108,6 +121,29 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
             </div>
             </Group>
             <Group title={L("Advanced")}>
+            <label className="field">
+              <span>{L("Message to the agent (optional)")}</span>
+              <textarea
+                rows={4}
+                placeholder="{{current_prompt}}"
+                value={String(cfg.promptTemplate ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { promptTemplate: e.target.value })}
+              />
+              <small>{L("Empty = the task, or the feedback of the last Repeat Until. Set it to give the agent only the context it needs.")}</small>
+            </label>
+            <label className="field">
+              <span>{L("Retries if the model fails")}</span>
+              <input
+                type="number"
+                min={0}
+                max={20}
+                value={Number(cfg.retries ?? 0)}
+                onChange={(e) =>
+                  updateNodeConfig(node.id, { retries: Math.min(20, Math.max(0, Number(e.target.value))) })
+                }
+              />
+              <small>{L("Starts the step again, waiting longer each time, when the connection drops, the server is busy or the answer is empty.")}</small>
+            </label>
             <label className="field">
               <span>
                 {tr(locale, "Image to inspect (optional, VLM)")}

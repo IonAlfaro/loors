@@ -133,3 +133,74 @@ async fn closing_job_terminates_child_and_descendant() {
     .expect("process wait task");
     assert_eq!(result, (0, 0), "parent and descendant must terminate");
 }
+
+#[test]
+fn only_descendants_started_after_their_parent_are_ended() {
+    let entry = |pid, parent, created| ProcessEntry {
+        pid,
+        parent,
+        created,
+    };
+    let table = [
+        entry(10, 1, Some(100)),
+        entry(11, 10, Some(110)),
+        entry(12, 11, Some(120)),
+        entry(13, 12, Some(130)),
+        // Its parent's id was reused: it is older than the process that has it now.
+        entry(20, 10, Some(50)),
+        entry(21, 10, None),
+        entry(30, 1, Some(140)),
+    ];
+    assert_eq!(escaped_descendants(&[10, 11], &table), vec![12, 13]);
+    assert!(escaped_descendants(&[], &table).is_empty());
+}
+
+/// A program of the Microsoft Store runs outside the job of its parent. Here the child starts
+/// before its parent enters the job, which leaves it outside in the same way.
+#[test]
+fn closing_job_terminates_a_descendant_outside_it() {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, IsProcessInJob};
+    let mut parent = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "$p = Start-Process powershell.exe -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120' -WindowStyle Hidden -PassThru; [Console]::WriteLine($p.Id); Start-Sleep -Seconds 120"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn parent");
+    let mut line = String::new();
+    std::io::BufReader::new(parent.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let pid: u32 = line.trim().parse().expect("descendant PID");
+    // SAFETY: OpenProcess takes plain integers; the handle is checked for null and then owned.
+    let child = unsafe {
+        let raw = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        );
+        assert!(!raw.is_null(), "open descendant");
+        OwnedHandle::from_raw_handle(raw)
+    };
+    let job = WindowsJob::new_broker_supervisor().unwrap();
+    let mut inside = 1;
+    // SAFETY: every handle is live and `inside` is a valid out-pointer.
+    unsafe {
+        assert_ne!(
+            AssignProcessToJobObject(job.0.as_raw_handle(), parent.as_raw_handle()),
+            0
+        );
+        assert_ne!(
+            IsProcessInJob(child.as_raw_handle(), job.0.as_raw_handle(), &mut inside),
+            0
+        );
+    }
+    assert_eq!(inside, 0, "the descendant must be outside the job");
+    drop(job);
+    parent.wait().unwrap();
+    // SAFETY: the handle is live for the whole wait.
+    let ended = unsafe { WaitForSingleObject(child.as_raw_handle(), 15_000) };
+    assert_eq!(ended, 0, "the descendant must terminate");
+}

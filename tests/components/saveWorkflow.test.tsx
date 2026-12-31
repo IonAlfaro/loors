@@ -57,12 +57,12 @@ test("new workflows take a name that is neither open nor in the library", () => 
   store().createHarnessTab();
   expect(new Set(store().harnessTabs.map((tab) => tab.workflowName)).size).toBe(store().harnessTabs.length);
 
-  useGraphStore.setState({ savedWorkflowNames: [...open, "harness-7", "fix-tests-loop"] });
+  useGraphStore.setState({ savedWorkflowNames: [...open, "harness-7", "novelist"] });
   store().createHarnessTab();
   expect(store().savedWorkflowNames).not.toContain(store().workflowName);
-  store().loadTemplate("fix-tests-loop");
-  expect(store().workflowName).toBe("fix-tests-loop-2");
-  expect(store().harnessTabs.find((tab) => tab.id === store().activeHarnessTabId)?.workflowName).toBe("fix-tests-loop-2");
+  store().loadTemplate("novelist");
+  expect(store().workflowName).toBe("novelist-2");
+  expect(store().harnessTabs.find((tab) => tab.id === store().activeHarnessTabId)?.workflowName).toBe("novelist-2");
 });
 
 test("a custom prompt step asks for a model before running", () => {

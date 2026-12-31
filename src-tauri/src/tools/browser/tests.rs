@@ -41,6 +41,50 @@ async fn agent_navigation_blocks_loopback_and_nonstandard_ports_by_default() {
     assert!(validate_agent_navigation("about:blank").await.is_ok());
 }
 
+#[tokio::test]
+async fn local_pages_open_only_on_this_computer_and_only_when_allowed() {
+    let _browser = BROWSER_TEST_LOCK.lock().await;
+    let mine = [
+        "http://localhost:8765/",
+        "http://127.0.0.1:3000/a?b=c",
+        "http://[::1]:5173/",
+        "http://app.localhost:8080/",
+        "http://localhost/",
+    ];
+    let never = [
+        "http://192.168.1.1/",
+        "http://10.0.0.5:8080/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://localhost.example.com:8080/",
+        "http://user:pw@localhost:8080/",
+        "file:///C:/Windows/win.ini",
+    ];
+    for url in mine {
+        assert!(validate_agent_navigation(url).await.is_err(), "{url}");
+        assert!(
+            with_local_pages(false, validate_agent_navigation(url))
+                .await
+                .is_err(),
+            "{url}"
+        );
+        assert!(
+            with_local_pages(true, validate_agent_navigation(url))
+                .await
+                .is_ok(),
+            "{url}"
+        );
+        assert!(validate_agent_navigation(url).await.is_err(), "{url}");
+    }
+    for url in never {
+        assert!(
+            with_local_pages(true, validate_agent_navigation(url))
+                .await
+                .is_err(),
+            "{url}"
+        );
+    }
+}
+
 struct LoopbackNavigationForTest;
 impl LoopbackNavigationForTest {
     fn enable() -> Self {

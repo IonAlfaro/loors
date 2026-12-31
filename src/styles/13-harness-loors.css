@@ -488,40 +488,6 @@
   box-shadow: var(--elev-3);
 }
 
-.harness-featured-demo {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-md);
-  background: var(--panel-2);
-}
-
-.harness-featured-demo p {
-  margin: 4px 0 0;
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-}
-
-.harness-demo-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: var(--accent);
-  color: var(--on-accent);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.harness-demo-action:hover { background: var(--accent-strong); }
-
 .harness-launcher-head {
   display: flex;
   align-items: flex-start;
@@ -671,21 +637,6 @@
   background: var(--panel-3);
   color: var(--text-2);
 }
-
-.harness-template-demo {
-  border: none;
-  border-top: 1px solid var(--border);
-  padding: 8px 14px;
-  background: transparent;
-  color: var(--accent-fg);
-  font: inherit;
-  font-size: var(--fs-sm);
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-}
-
-.harness-template-demo:hover { background: var(--hover); }
 
 .harness-launcher-basic {
   display: flex;

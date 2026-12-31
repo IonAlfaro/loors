@@ -55,6 +55,9 @@ export const workflowNodes = {
     "Intentos a la vez. Un modelo local suele atender uno cada vez, así que más de 2 rara vez ayuda.",
   "Auto (Planner decides worker count & roles from task + hardware)":
     "Auto (El Planner decide cuántos workers y tareas según hardware)",
+  "Also run on its own every (minutes, 0 = never)": "Ejecutar también por su cuenta cada (minutos, 0 = nunca)",
+  "As if the first allowed chat had sent it: a Condition on {{prompt}} can tell them apart, and Notify nodes write to that chat.":
+    "Como si lo hubiera enviado el primer chat permitido: una Condición sobre {{prompt}} los distingue, y los nodos Notify escriben a ese chat.",
   "Automatic (skip for cron/interval, queue for events)": "Automática (skip para cron/interval, queue para eventos)",
   "Automatically deduplicates by <code>message_id</code>/<code>id</code> (compatible with Microsoft Graph, Gmail/IMAP-to-JSON bridges, and custom mailbox APIs).":
     "Deduplica automáticamente por <code>message_id</code>/<code>id</code> (compatible con Microsoft Graph, proxies Gmail/IMAP-a-JSON y APIs corporativas).",
@@ -267,7 +270,6 @@ export const workflowNodes = {
   "Four eyes: whoever started the run cannot decide": "Cuatro ojos: quien lanzó el run no puede decidir",
   "From": "Remitente",
   "From address (empty = SMTP user)": "Remitente (vacío = usuario SMTP)",
-  "From invoices to Excel and PDF": "De facturas a Excel y PDF",
   "Git remote": "Remoto de Git",
   "Git Snapshot mode": "Modo de Git Snapshot",
   "Git Worktree Isolation": "Aislamiento con Git Worktrees",
@@ -386,6 +388,7 @@ export const workflowNodes = {
   "Message for human reviewer": "Mensaje para el revisor humano",
   "Message template": "Plantilla del mensaje",
   "Method": "Método",
+  "Message those runs receive": "Mensaje que reciben esas ejecuciones",
   "Metric": "Métrica",
   "Microsoft 365 or Google account (blank = a file in the workspace)":
     "Cuenta de Microsoft 365 o Google (vacío = un fichero de la carpeta de trabajo)",
@@ -524,8 +527,6 @@ export const workflowNodes = {
   "Ready to run": "Listo para ejecutar",
   "Reasoning support not detected for this model": "Razonamiento no detectado para este modelo",
   "Reasoning with a token budget": "Razonamiento con presupuesto de tokens",
-  "Reconcile two sample invoices and generate a spreadsheet and a report.":
-    "Concilia dos facturas de ejemplo y genera una hoja de cálculo y un informe.",
   "Record an entry": "Guardar una entrada",
   "Records what the protected files look like now. Put it before the agent; a later Check compares against it.":
     "Guarda cómo están ahora los ficheros protegidos. Ponlo antes del agente; una comprobación posterior los compara con esto.",
@@ -605,8 +606,6 @@ export const workflowNodes = {
   "Session name": "Nombre de sesión",
   "Setup needed": "Por configurar",
   "Sheet (blank = the first one)": "Hoja (vacío = la primera)",
-  "Show all templates ({count})": "Ver todas las plantillas ({count})",
-  "Show fewer templates": "Mostrar menos plantillas",
   "Size limit (characters)": "Límite de tamaño (caracteres)",
   "Skip if already running": "Omitir (skip) si ya está corriendo",
   "Slack (Socket Mode: mentions, DMs, slash commands)": "Slack (Socket Mode: menciones, mensajes directos, comandos)",
@@ -700,8 +699,6 @@ export const workflowNodes = {
   "Trigger type": "Tipo de disparador",
   "Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors up</code>.":
     "Se ejecutará automáticamente cada {mins} min con <strong>Ejecutar</strong> o <code>loors up</code>.",
-  "Try sample invoices": "Probar con facturas de ejemplo",
-  "Try with sample data": "Probar con datos de ejemplo",
   "Two ways to use it:<br/>• <strong>Pluggable</strong>: connect its <code>workspace</code> port to the <code>workspace</code> port of an Agent, Shell, or RAG node.<br/>• <strong>Inline</strong>: enable the toggle above to chain <code>exec → exec</code>.":
     "Dos formas de usarlo:<br/>• <strong>Enchufable</strong>: conecta su puerto <code>workspace</code> al puerto <code>workspace</code> de un Agent, Shell o RAG.<br/>• <strong>En línea</strong>: activa el check arriba para encadenar <code>exec → exec</code>.",
   "Unconfigured": "Sin configurar",
@@ -788,4 +785,13 @@ export const workflowNodes = {
   "Yes — create 2 isolated temporary git worktrees (Best-of-N)":
     "Sí — crear 2 git worktrees temporales aislados (Best-of-N)",
   "Yes — isolated worktree per worker + auto-patch": "Sí — worktree aislado por worker + parche automático",
+  "The browser may open pages of this computer": "El navegador puede abrir páginas de este ordenador",
+  "For an agent that tries out a program it builds, for example at localhost:3000. It could also open other local pages you have running.": "Para un agente que prueba un programa que construye, por ejemplo en localhost:3000. También podría abrir otras páginas locales que tengas en marcha.",
+  "Message to the agent (optional)": "Mensaje para el agente (opcional)",
+  "Empty = the task, or the feedback of the last Repeat Until. Set it to give the agent only the context it needs.": "Vacío = la tarea, o el feedback del último Repetir hasta. Escríbelo para dar al agente solo el contexto que necesita.",
+  "Retries if the model fails": "Reintentos si el modelo falla",
+  "Starts the step again, waiting longer each time, when the connection drops, the server is busy or the answer is empty.": "Empieza el paso otra vez, con esperas cada vez mayores, si se corta la conexión, el servidor está ocupado o la respuesta está vacía.",
+  "Count again for each item of": "Contar de nuevo en cada elemento de",
+  "Never: one count for the whole run": "Nunca: una sola cuenta en toda la ejecución",
+  "The goal was not reached: end the run as incomplete": "No se logró el objetivo: terminar la ejecución como incompleta",
 };

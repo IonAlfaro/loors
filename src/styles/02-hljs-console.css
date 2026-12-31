@@ -190,7 +190,7 @@
 .tool-state-label { color: var(--text-2); font-size: var(--fs-xs); }
 .activity-tool-row:is(.status-error, .status-denied, .status-timeout) .tool-state-label { color: var(--danger-fg); }
 :is(.message-metrics summary, .log-filters input, .log-filters select, .activity-tool-head,
-    .console-outcome-action, .console-icon-btn, .harness-demo-action, .app-rail-btn):focus-visible {
+    .console-outcome-action, .console-icon-btn, .app-rail-btn):focus-visible {
   outline: 2px solid var(--accent-fg);
   outline-offset: 1px;
 }
