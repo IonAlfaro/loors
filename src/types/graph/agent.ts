@@ -1,3 +1,5 @@
+/** Types of Agent Mode, as the backend sends them. */
+
 import type { PermissionMode, ReasoningEffort } from "./models.ts";
 
 export interface AgentToolCallRecord {

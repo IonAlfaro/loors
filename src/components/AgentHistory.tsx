@@ -1,3 +1,5 @@
+/** The messages of a conversation. */
+
 import { memo, useMemo, useState, useRef, useLayoutEffect, type ComponentProps } from "react";
 import { AgentUserMessage, type FromMessage } from "./AgentUserMessage";
 import { AgentAssistantMessage } from "./AgentAssistantMessage";

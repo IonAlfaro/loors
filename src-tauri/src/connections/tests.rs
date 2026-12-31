@@ -1,12 +1,12 @@
 use super::*;
 
-pub(crate) mod a_connection;
-mod an_mcp;
-use self::a_connection::*;
+pub(crate) mod authorization;
+mod mail_and_mcp;
+use self::authorization::*;
 
 #[tokio::test]
 async fn a_publisher_can_only_add_accounts_without_a_secret() {
-    let _env = a_connection::ENV_LOCK.lock().await;
+    let _env = authorization::ENV_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     std::env::set_var("LOORS_DATA_DIR", dir.path());
     let connection = |secret: &str| Connection {

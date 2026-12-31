@@ -1,3 +1,5 @@
+// The Telegram price tracker workflow template.
+
 import { agent, edge, jsonAnswer, modelEdges, node } from "./graphBuilder.ts";
 import type { HarnessTemplate } from "./harnesses.ts";
 

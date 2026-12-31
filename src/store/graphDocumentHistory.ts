@@ -1,3 +1,5 @@
+/** Undo and redo of the canvas. */
+
 import type { LoorsFlowEdge, LoorsFlowNode } from "../types/graph";
 
 export interface GraphDocumentSnapshot {

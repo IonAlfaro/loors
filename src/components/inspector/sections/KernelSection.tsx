@@ -1,3 +1,5 @@
+/** Inspector section of the Python session node. */
+
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "../../../lib/bridge";
 import type { InspectorCtx } from "../nodeView";

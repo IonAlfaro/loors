@@ -1,3 +1,5 @@
+/** State of the load options of a model, and saving them as its profile. */
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { invoke } from "../../lib/bridge";

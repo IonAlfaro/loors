@@ -1,3 +1,5 @@
+/** The send and stop buttons of the message box. */
+
 import { ArrowUp, Square } from "lucide-react";
 import { tr, type Locale } from "../translations/translate.ts";
 

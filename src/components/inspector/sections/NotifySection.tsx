@@ -1,3 +1,5 @@
+/** Inspector section of the notify node. */
+
 
 
 import { VarInserter } from "../helpers";
@@ -37,11 +39,11 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
               {channel === "email" ? (
                 <>
                   {([
-                    ["to", L("To"), "responsable@empresa.com", "text"],
+                    ["to", L("To"), L("manager@company.com"), "text"],
                     ["subject", L("Subject"), L("Empty = Loors: workflow name"), "text"],
-                    ["smtpHost", L("SMTP server"), "smtp.empresa.com", "text"],
+                    ["smtpHost", L("SMTP server"), L("smtp.company.com"), "text"],
                     ["smtpPort", L("Port"), "587", "number"],
-                    ["smtpUser", L("User"), "avisos@empresa.com", "text"],
+                    ["smtpUser", L("User"), L("alerts@company.com"), "text"],
                     ["smtpPassword", L("Password"), "${SMTP_PASSWORD}", "password"],
                     ["from", L("From"), L("Empty = the user"), "text"],
                     ["connection", L("OAuth connection (replaces the password)"), "ms365-mail", "text"],
@@ -102,7 +104,7 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
                     />
                   </label>
                   <label className="field">
-                    <span>Chat ID destino</span>
+                    <span>{L("Destination Chat ID")}</span>
                     <input
                       type="text"
                       placeholder={L("Empty = reply in the Trigger's chat")}

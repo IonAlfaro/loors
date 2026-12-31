@@ -126,7 +126,7 @@ impl PiiPolicy {
         )
         .unwrap_or_else(|err| {
             // A broken policy must not silently turn the protection off.
-            eprintln!("{err}. Personal data will be blocked from cloud models until it is fixed.");
+            log::warn!("{err}. Personal data will be blocked from cloud models until it is fixed.");
             Self {
                 mode: Mode::Block,
                 categories: Category::ALL.into_iter().collect(),

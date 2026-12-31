@@ -1,3 +1,5 @@
+//! The journal written before a file is touched, so a cut operation can be undone.
+
 use super::*;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};

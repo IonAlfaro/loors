@@ -4,12 +4,13 @@
 use super::{
     compact_tool_history, default_worker_tools, extract_mentions, parse_inline_tool_calls,
     reserve_run_llm_call, sanitize_worker_spec, swarm_tool_definitions, unfit_claimed_files,
-    validate_file_format, EventEmitter, FileFormat, SwarmBoard, SwarmBoardEntry,
+    validate_file_format, EventEmitter, FileFormat, SwarmBoard, SwarmBoardEntry, SwarmError,
     SwarmModelDefaults, SwarmWorkerSpec,
 };
 use crate::engine::types::{EngineEvent, LogStreamKind};
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::llama_cpp::LlamaCppManager;
+use crate::inference::ModelError;
 use crate::inference::{
     resolve_load_config_with_profile, ChatMessage, ChatRequest, ChatResponse, ModelLoadConfig,
     ToolCall,
@@ -27,7 +28,6 @@ use tokio::sync::Semaphore;
 const TURN_MAX_TOKENS: u32 = 32_768;
 /// Output limit of the forced report after an agent spent all its steps.
 const WRAP_UP_MAX_TOKENS: u32 = 8_192;
-const CANCELLED: &str = "__CANCELLED__";
 const DEFAULT_SPAWN_PROMPT: &str =
     "Execute your assigned task accurately and report back to @coordinator.";
 
@@ -100,31 +100,38 @@ fn register_worker(roster: &mut Vec<SwarmWorkerSpec>, spec: &SwarmWorkerSpec) {
     }
 }
 
+/// One turn of one agent of the team: who it is, what it may do and what it works with.
+#[derive(Clone, Copy)]
+pub(super) struct TurnSpec<'a> {
+    pub(super) run_id: &'a str,
+    pub(super) node_id: &'a str,
+    pub(super) node_title: &'a str,
+    pub(super) iteration: u32,
+    pub(super) agent_id: &'a str,
+    pub(super) agent_name: &'a str,
+    pub(super) agent_role: &'a str,
+    pub(super) is_coordinator: bool,
+    pub(super) allow_spawn: bool,
+    pub(super) can_finish: bool,
+    pub(super) workspace: &'a str,
+    pub(super) model_path: &'a str,
+    pub(super) defaults: &'a SwarmModelDefaults,
+    pub(super) enabled_tools: &'a [String],
+    pub(super) max_steps: usize,
+    pub(super) required_files: &'a [String],
+    pub(super) file_format: Option<&'a FileFormat>,
+    pub(super) limit_mentions: bool,
+    pub(super) roster: &'a Arc<Mutex<Vec<SwarmWorkerSpec>>>,
+    pub(super) board: &'a Arc<SwarmBoard>,
+    pub(super) llama: &'a LlamaCppManager,
+    pub(super) gpu_semaphore: &'a Arc<Semaphore>,
+    pub(super) cancel: &'a Arc<AtomicBool>,
+    pub(super) emit: &'a EventEmitter,
+    pub(super) backend: &'a RuntimeBackendKind,
+}
+
 struct AgentTurn<'a> {
-    run_id: &'a str,
-    node_id: &'a str,
-    node_title: &'a str,
-    iteration: u32,
-    agent_id: &'a str,
-    agent_name: &'a str,
-    agent_role: &'a str,
-    is_coordinator: bool,
-    allow_spawn: bool,
-    can_finish: bool,
-    workspace: &'a str,
-    model_path: &'a str,
-    defaults: &'a SwarmModelDefaults,
-    enabled_tools: &'a [String],
-    max_steps: usize,
-    required_files: &'a [String],
-    file_format: Option<&'a FileFormat>,
-    limit_mentions: bool,
-    roster: &'a Arc<Mutex<Vec<SwarmWorkerSpec>>>,
-    board: &'a Arc<SwarmBoard>,
-    llama: &'a LlamaCppManager,
-    gpu_semaphore: &'a Arc<Semaphore>,
-    cancel: &'a Arc<AtomicBool>,
-    emit: &'a EventEmitter,
+    spec: TurnSpec<'a>,
     is_cloud: bool,
     local_config: Option<ModelLoadConfig>,
     messages: Vec<ChatMessage>,
@@ -133,62 +140,15 @@ struct AgentTurn<'a> {
     posted_this_turn: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Runs the turn and returns the agent's last text and whom it mentioned.
 pub(super) async fn run_single_swarm_agent_turn(
-    run_id: &str,
-    node_id: &str,
-    node_title: &str,
-    iteration: u32,
-    agent_id: &str,
-    agent_name: &str,
-    agent_role: &str,
-    is_coordinator: bool,
-    allow_spawn: bool,
-    can_finish: bool,
+    spec: TurnSpec<'_>,
     system_prompt: &str,
     turn_prompt: &str,
-    workspace: &str,
-    model_path: &str,
-    defaults: &SwarmModelDefaults,
-    enabled_tools: &[String],
-    max_steps: usize,
-    required_files: &[String],
-    file_format: Option<&FileFormat>,
-    limit_mentions: bool,
-    roster: &Arc<Mutex<Vec<SwarmWorkerSpec>>>,
-    board: &Arc<SwarmBoard>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    gpu_semaphore: &Arc<Semaphore>,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
-) -> Result<(String, Vec<String>), String> {
+) -> Result<(String, Vec<String>), SwarmError> {
     let mut turn = AgentTurn {
-        run_id,
-        node_id,
-        node_title,
-        iteration,
-        agent_id,
-        agent_name,
-        agent_role,
-        is_coordinator,
-        allow_spawn,
-        can_finish,
-        workspace,
-        model_path,
-        defaults,
-        enabled_tools,
-        max_steps,
-        required_files,
-        file_format,
-        limit_mentions,
-        roster,
-        board,
-        llama,
-        gpu_semaphore,
-        cancel,
-        emit,
-        is_cloud: crate::inference::cloud::is_cloud_model(model_path),
+        is_cloud: crate::inference::cloud::is_cloud_model(spec.model_path),
+        spec,
         local_config: None,
         messages: vec![
             text_message("system", system_prompt.to_string(), None),
@@ -198,25 +158,25 @@ pub(super) async fn run_single_swarm_agent_turn(
         mentioned_targets: Vec::new(),
         posted_this_turn: false,
     };
-    turn.run(backend).await?;
+    turn.run().await?;
     Ok((turn.final_text, turn.mentioned_targets))
 }
 
 impl AgentTurn<'_> {
-    async fn run(&mut self, backend: &RuntimeBackendKind) -> Result<(), String> {
+    async fn run(&mut self) -> Result<(), SwarmError> {
         self.emit_status("working", "Working on its turn...");
-        self.resolve_local_config(backend)?;
+        self.resolve_local_config()?;
 
-        let mut all_tool_defs = tools::tool_definitions(self.enabled_tools);
+        let mut all_tool_defs = tools::tool_definitions(self.spec.enabled_tools);
         all_tool_defs.extend(swarm_tool_definitions(
-            self.is_coordinator,
-            self.allow_spawn,
+            self.spec.is_coordinator,
+            self.spec.allow_spawn,
         ));
 
-        for step in 1..=self.max_steps.max(1) {
+        for step in 1..=self.spec.max_steps.max(1) {
             if self.cancelled() {
                 self.emit_status("waiting", "Stopped");
-                return Err(CANCELLED.into());
+                return Err(SwarmError::Cancelled);
             }
             if !self.run_step(step, &all_tool_defs).await? {
                 break;
@@ -228,10 +188,10 @@ impl AgentTurn<'_> {
         }
         self.mirror_final_text();
 
-        if self.board.finished_summary().is_none() {
+        if self.spec.board.finished_summary().is_none() {
             self.emit_status(
                 "waiting",
-                if self.is_coordinator {
+                if self.spec.is_coordinator {
                     "Waiting for deliveries from the workers"
                 } else {
                     "Turn completed"
@@ -242,27 +202,28 @@ impl AgentTurn<'_> {
     }
 
     fn emit_status(&self, status: &str, summary: &str) {
-        (self.emit)(EngineEvent::SwarmAgentStatus {
-            run_id: self.run_id.to_string(),
-            node_id: self.node_id.to_string(),
-            agent_id: self.agent_id.to_string(),
-            agent_name: self.agent_name.to_string(),
-            role: self.agent_role.to_string(),
+        (self.spec.emit)(EngineEvent::SwarmAgentStatus {
+            run_id: self.spec.run_id.to_string(),
+            node_id: self.spec.node_id.to_string(),
+            agent_id: self.spec.agent_id.to_string(),
+            agent_name: self.spec.agent_name.to_string(),
+            role: self.spec.agent_role.to_string(),
             status: status.to_string(),
             summary: summary.to_string(),
         });
     }
 
     fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::SeqCst)
+        self.spec.cancel.load(Ordering::SeqCst)
     }
 
     fn coordinator_finished(&self) -> bool {
-        self.is_coordinator && self.board.finished_summary().is_some()
+        self.spec.is_coordinator && self.spec.board.finished_summary().is_some()
     }
 
     fn current_worker_ids(&self) -> Vec<String> {
-        self.roster
+        self.spec
+            .roster
             .lock()
             .map(|g| g.iter().map(|w| w.id.clone()).collect())
             .unwrap_or_default()
@@ -277,23 +238,23 @@ impl AgentTurn<'_> {
     }
 
     /// Local models need an installed runtime and a GGUF file; cloud models need nothing.
-    fn resolve_local_config(&mut self, backend: &RuntimeBackendKind) -> Result<(), String> {
+    fn resolve_local_config(&mut self) -> Result<(), String> {
         if self.is_cloud {
             return Ok(());
         }
-        let Some(rt) = find_installed_binary(backend.clone()) else {
+        let Some(rt) = find_installed_binary(self.spec.backend.clone()) else {
             self.emit_status("error", "The llama.cpp runtime is not installed");
             return Err("No llama.cpp runtime is installed to run the local model.".into());
         };
-        if !Path::new(self.model_path).exists() {
+        if !Path::new(self.spec.model_path).exists() {
             self.emit_status("error", "GGUF model not found");
-            return Err(format!("GGUF model not found: {}", self.model_path));
+            return Err(format!("GGUF model not found: {}", self.spec.model_path));
         }
         let (cfg, _prof) = resolve_load_config_with_profile(
             rt.binary_path,
-            self.model_path,
-            self.defaults.context_size,
-            self.defaults.mmproj_path.clone(),
+            self.spec.model_path,
+            self.spec.defaults.context_size,
+            self.spec.defaults.mmproj_path.clone(),
         );
         self.local_config = Some(cfg);
         Ok(())
@@ -303,77 +264,83 @@ impl AgentTurn<'_> {
         ChatRequest {
             messages: self.messages.clone(),
             tools,
-            temperature: self.defaults.temperature,
-            top_p: self.defaults.top_p,
+            temperature: self.spec.defaults.temperature,
+            top_p: self.spec.defaults.top_p,
             // A local model without its own limit still gets one: an answer that loops would
             // otherwise run until the context is full and hold the whole team for an hour. Cloud
             // providers stop on their own, and some refuse a limit above theirs.
-            max_tokens: match self.defaults.max_tokens {
+            max_tokens: match self.spec.defaults.max_tokens {
                 Some(limit) => Some(limit),
                 None if !self.is_cloud => Some(TURN_MAX_TOKENS),
                 None => None,
             },
             min_p: Some(0.05),
-            repeat_penalty: self.defaults.repeat_penalty,
+            repeat_penalty: self.spec.defaults.repeat_penalty,
             seed: None,
-            reasoning_effort: self.defaults.reasoning_effort.clone(),
+            reasoning_effort: self.spec.defaults.reasoning_effort.clone(),
         }
     }
 
     /// Sends one request. The outer error is a setup failure (budget, cancel, lease); the inner
     /// one is what the model call itself returned.
-    async fn infer(&self, req: ChatRequest) -> Result<Result<ChatResponse, String>, String> {
+    async fn infer(&self, req: ChatRequest) -> Result<ChatResponse, SwarmError> {
         if self.is_cloud {
             reserve_run_llm_call()?;
             return Ok(crate::inference::cloud::chat_stream_cloud(
-                self.model_path,
+                self.spec.model_path,
                 req,
-                Some(self.cancel),
+                Some(self.spec.cancel),
                 |_, _| {},
             )
-            .await);
+            .await?);
         }
         let _permit = tokio::select! {
-            permit = self.gpu_semaphore.acquire() => permit.map_err(|_| "Semaphore closed".to_string())?,
+            permit = self.spec.gpu_semaphore.acquire() => permit.map_err(|_| "Semaphore closed".to_string())?,
             _ = async {
                 while !self.cancelled() {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
-            } => return Err(CANCELLED.into()),
+            } => return Err(SwarmError::Cancelled),
         };
         let cfg = self
             .local_config
             .as_ref()
             .ok_or("Missing local model configuration")?;
         let lease = self
+            .spec
             .llama
-            .lease_for_request(cfg.clone(), Some(self.cancel))
-            .await?;
+            .lease_for_request(cfg.clone(), Some(self.spec.cancel))
+            .await
+            .map_err(|error| match error {
+                ModelError::Cancelled => SwarmError::Cancelled,
+                error => SwarmError::Failed(error.to_string()),
+            })?;
         reserve_run_llm_call()?;
         Ok(self
+            .spec
             .llama
-            .chat_stream(lease.port, req, Some(self.cancel), |_, _| {})
-            .await)
+            .chat_stream(lease.port, req, Some(self.spec.cancel), |_, _| {})
+            .await?)
     }
 
     /// One inference round plus the tool calls it asks for. `false` ends the turn.
-    async fn run_step(&mut self, step: usize, tool_defs: &[Value]) -> Result<bool, String> {
+    async fn run_step(&mut self, step: usize, tool_defs: &[Value]) -> Result<bool, SwarmError> {
         // Local models have a fixed window: shrink old tool output before it overflows.
         if !self.is_cloud {
             compact_tool_history(
                 &mut self.messages,
-                self.defaults.context_size.unwrap_or(8192) as usize * 2,
+                self.spec.defaults.context_size.unwrap_or(8192) as usize * 2,
             );
         }
         let req = self.build_request(tool_defs.to_vec());
-        let resp = match self.infer(req).await? {
+        let resp = match self.infer(req).await {
             Ok(r) => r,
-            Err(e) if e == CANCELLED => {
+            Err(SwarmError::Cancelled) => {
                 self.emit_status("waiting", "Stopped");
-                return Err(CANCELLED.into());
+                return Err(SwarmError::Cancelled);
             }
             Err(e) => {
-                self.emit_status("error", &e);
+                self.emit_status("error", &e.to_string());
                 return Err(e);
             }
         };
@@ -398,7 +365,7 @@ impl AgentTurn<'_> {
 
         for call in &calls {
             if self.cancelled() {
-                return Err(CANCELLED.into());
+                return Err(SwarmError::Cancelled);
             }
             let result_text = self.run_tool_call(call, step).await;
             self.messages
@@ -428,21 +395,21 @@ impl AgentTurn<'_> {
                 self.emit_status(st, str_arg(&args, "summary").unwrap_or(""));
                 format!("Status updated to {st}.")
             }
-            "swarm_spawn_worker" if self.is_coordinator && self.allow_spawn => {
+            "swarm_spawn_worker" if self.spec.is_coordinator && self.spec.allow_spawn => {
                 self.spawn_worker(&args)
             }
-            "swarm_spawn_batch" if self.is_coordinator && self.allow_spawn => {
+            "swarm_spawn_batch" if self.spec.is_coordinator && self.spec.allow_spawn => {
                 self.spawn_batch(&args)
             }
             "swarm_finish"
-                if self.is_coordinator
-                    && (!self.can_finish
+                if self.spec.is_coordinator
+                    && (!self.spec.can_finish
                         || self.mentioned_targets.iter().any(|id| id != "coordinator")) =>
             {
                 "There are pending or failed worker tasks. Resolve them before finishing.".into()
             }
-            "swarm_finish" if self.is_coordinator => self.finish(&args),
-            _ if !self.enabled_tools.iter().any(|name| name == tool_name) => {
+            "swarm_finish" if self.spec.is_coordinator => self.finish(&args),
+            _ if !self.spec.enabled_tools.iter().any(|name| name == tool_name) => {
                 format!("Tool '{tool_name}' is disabled for this agent.")
             }
             _ => self.run_workspace_tool(step, tool_name, &args).await,
@@ -451,19 +418,23 @@ impl AgentTurn<'_> {
 
     /// Problems with the files a worker's message cites, when it must not be published.
     fn unfit_post_problems(&self, args: &Value) -> Option<Vec<String>> {
-        if self.is_coordinator {
+        if self.spec.is_coordinator {
             return None;
         }
         let msg = str_arg(args, "message")?;
-        let problems =
-            unfit_claimed_files(self.workspace, self.required_files, self.file_format, msg);
+        let problems = unfit_claimed_files(
+            self.spec.workspace,
+            self.spec.required_files,
+            self.spec.file_format,
+            msg,
+        );
         (!problems.is_empty()).then_some(problems)
     }
 
     fn emit_board_message(&self, entry: &SwarmBoardEntry) {
-        (self.emit)(EngineEvent::SwarmBoardMessage {
-            run_id: self.run_id.to_string(),
-            node_id: self.node_id.to_string(),
+        (self.spec.emit)(EngineEvent::SwarmBoardMessage {
+            run_id: self.spec.run_id.to_string(),
+            node_id: self.spec.node_id.to_string(),
             seq: entry.seq,
             from: entry.from.clone(),
             mentions: entry.mentions.clone(),
@@ -477,13 +448,16 @@ impl AgentTurn<'_> {
         let explicit_mentions = string_list(args.get("mentions"));
         let valid_ids_now = self.current_worker_ids();
         let mut mentions = extract_mentions(explicit_mentions, &msg, &valid_ids_now);
-        if self.limit_mentions {
+        if self.spec.limit_mentions {
             // Coordinator settling: a note must not wake desks to redo their work.
             // Workers with peer messaging off: they report to the coordinator only.
             mentions.retain(|m| m == "coordinator");
         }
         self.note_mentions(&mentions);
-        let entry = self.board.post(self.agent_id, mentions.clone(), &msg);
+        let entry = self
+            .spec
+            .board
+            .post(self.spec.agent_id, mentions.clone(), &msg);
         self.posted_this_turn = true;
         self.emit_board_message(&entry);
         let targets = if mentions.is_empty() {
@@ -498,23 +472,23 @@ impl AgentTurn<'_> {
                     .join(" ")
             )
         };
-        (self.emit)(EngineEvent::NodeLog {
-            run_id: self.run_id.to_string(),
-            node_id: self.node_id.to_string(),
-            node_title: self.node_title.to_string(),
-            iteration: self.iteration,
+        (self.spec.emit)(EngineEvent::NodeLog {
+            run_id: self.spec.run_id.to_string(),
+            node_id: self.spec.node_id.to_string(),
+            node_title: self.spec.node_title.to_string(),
+            iteration: self.spec.iteration,
             stream: LogStreamKind::Agent,
-            text: format!("[Swarm @{}]{targets} {msg}", self.agent_id),
+            text: format!("[Swarm @{}]{targets} {msg}", self.spec.agent_id),
         });
         format!("Posted on board as seq #{}.", entry.seq)
     }
 
     fn read_board(&self, args: &Value) -> String {
         let since = args.get("since_seq").and_then(|v| v.as_u64()).unwrap_or(0);
-        let entries = if self.is_coordinator {
-            self.board.read_since(since)
+        let entries = if self.spec.is_coordinator {
+            self.spec.board.read_since(since)
         } else {
-            self.board.read_since_for(since, self.agent_id)
+            self.spec.board.read_since_for(since, self.spec.agent_id)
         };
         if entries.is_empty() {
             "No new messages on the Swarm board.".to_string()
@@ -528,9 +502,9 @@ impl AgentTurn<'_> {
     }
 
     fn emit_queued(&self, spec: &SwarmWorkerSpec, task: &str, empty_summary: &str) {
-        (self.emit)(EngineEvent::SwarmAgentStatus {
-            run_id: self.run_id.to_string(),
-            node_id: self.node_id.to_string(),
+        (self.spec.emit)(EngineEvent::SwarmAgentStatus {
+            run_id: self.spec.run_id.to_string(),
+            node_id: self.spec.node_id.to_string(),
             agent_id: spec.id.clone(),
             agent_name: spec.name.clone(),
             role: spec.role.clone(),
@@ -546,6 +520,7 @@ impl AgentTurn<'_> {
     fn spawn_worker(&mut self, args: &Value) -> String {
         let (spec, task) = {
             let mut guard = self
+                .spec
                 .roster
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -567,6 +542,7 @@ impl AgentTurn<'_> {
         let mut spawned = Vec::new();
         {
             let mut guard = self
+                .spec
                 .roster
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -602,9 +578,9 @@ impl AgentTurn<'_> {
         if final_summary.is_empty() {
             return None;
         }
-        self.board.set_finished(final_summary.clone());
-        let entry = self.board.post(
-            self.agent_id,
+        self.spec.board.set_finished(final_summary.clone());
+        let entry = self.spec.board.post(
+            self.spec.agent_id,
             Vec::new(),
             &format!("[DONE] {final_summary}"),
         );
@@ -624,10 +600,10 @@ impl AgentTurn<'_> {
     async fn run_workspace_tool(&self, step: usize, tool_name: &str, args: &Value) -> String {
         self.emit_status("working", &format!("Step {step}: {tool_name}"));
         let mut res = tools::execute_tool_result_cancellable(
-            self.workspace,
+            self.spec.workspace,
             tool_name,
             args,
-            Some(self.cancel),
+            Some(self.spec.cancel),
         )
         .await
         .into_model_message();
@@ -645,12 +621,13 @@ impl AgentTurn<'_> {
 
     /// Warning to append when a required deliverable was written in the wrong format.
     fn deliverable_format_warning(&self, args: &Value) -> Option<String> {
-        let (fmt, written) = (self.file_format?, str_arg(args, "path")?);
+        let (fmt, written) = (self.spec.file_format?, str_arg(args, "path")?);
         let written_name = Path::new(written)
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("");
         let is_deliverable = self
+            .spec
             .required_files
             .iter()
             .any(|r| Path::new(r).file_name().and_then(|n| n.to_str()) == Some(written_name));
@@ -674,11 +651,11 @@ impl AgentTurn<'_> {
     }
 
     /// Forces one reporting turn with ONLY swarm coordination tools so the board never stays silent.
-    async fn wrap_up(&mut self) -> Result<(), String> {
+    async fn wrap_up(&mut self) -> Result<(), SwarmError> {
         self.emit_status("working", "Writing the final delivery...");
         self.messages.push(text_message(
             "user",
-            if self.is_coordinator {
+            if self.spec.is_coordinator {
                 "Exploration step limit reached. Publish your assignments now with `swarm_post(message, mentions)` or close with `swarm_finish(summary)`.".into()
             } else {
                 "Exploration step limit reached. Summarise now what you found (files, lines, findings or blockers) and publish it with `swarm_post(message, mentions: [\"coordinator\"])`.".into()
@@ -686,8 +663,8 @@ impl AgentTurn<'_> {
             None,
         ));
         let mut req = self.build_request(swarm_tool_definitions(
-            self.is_coordinator,
-            self.allow_spawn,
+            self.spec.is_coordinator,
+            self.spec.allow_spawn,
         ));
         // A report, not a deliverable: keep it short even when the model has a larger limit.
         if !self.is_cloud {
@@ -696,8 +673,10 @@ impl AgentTurn<'_> {
                     .map_or(WRAP_UP_MAX_TOKENS, |n| n.min(WRAP_UP_MAX_TOKENS)),
             );
         }
-        let Ok(resp) = self.infer(req).await? else {
-            return Ok(());
+        let resp = match self.infer(req).await {
+            // What it already found stands without this report.
+            Err(SwarmError::Model(_)) => return Ok(()),
+            answer => answer?,
         };
         if !resp.content.trim().is_empty() {
             self.final_text = resp.content.trim().to_string();
@@ -712,8 +691,8 @@ impl AgentTurn<'_> {
             match call.function.name.as_str() {
                 "swarm_post" => self.wrap_up_post(&args),
                 "swarm_finish"
-                    if self.is_coordinator
-                        && self.can_finish
+                    if self.spec.is_coordinator
+                        && self.spec.can_finish
                         && self.mentioned_targets.iter().all(|id| id == "coordinator") =>
                 {
                     let _ = self.publish_finish(&args);
@@ -733,7 +712,7 @@ impl AgentTurn<'_> {
         let valid_ids_now = self.current_worker_ids();
         let mentions = extract_mentions(explicit_mentions, &msg, &valid_ids_now);
         self.note_mentions(&mentions);
-        let entry = self.board.post(self.agent_id, mentions, &msg);
+        let entry = self.spec.board.post(self.spec.agent_id, mentions, &msg);
         self.posted_this_turn = true;
         self.emit_board_message(&entry);
     }
@@ -747,12 +726,15 @@ impl AgentTurn<'_> {
         let valid_ids_now = self.current_worker_ids();
         let inferred = extract_mentions(None, &self.final_text, &valid_ids_now);
         self.note_mentions(&inferred);
-        let mentions = if !self.is_coordinator && inferred.is_empty() {
+        let mentions = if !self.spec.is_coordinator && inferred.is_empty() {
             vec!["coordinator".to_string()]
         } else {
             inferred
         };
-        let entry = self.board.post(self.agent_id, mentions, &self.final_text);
+        let entry = self
+            .spec
+            .board
+            .post(self.spec.agent_id, mentions, &self.final_text);
         self.emit_board_message(&entry);
     }
 }

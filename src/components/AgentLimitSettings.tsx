@@ -1,3 +1,5 @@
+/** The limits of a conversation: how long and how far one answer may go. */
+
 import { useI18n } from "../i18n";
 import type { AgentLimits } from "../types/graph";
 import { tr } from "../translations/translate.ts";

@@ -1,4 +1,8 @@
-use super::*;
+//! Progress of a load, read from what the server prints.
+
+use serde::Serialize;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelLoadProgressEvent {

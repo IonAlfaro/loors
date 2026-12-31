@@ -1,3 +1,5 @@
+// Saved conversations, active turns and project files.
+
 import { useAgentModelGroups } from "../../useAgentModelGroups";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "../../../lib/bridge";

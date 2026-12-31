@@ -1,5 +1,13 @@
-use super::*;
+//! The `http_request` node, and the guarded request custom nodes share with it.
+
+use super::helpers::render_authored;
+use super::NodeStepOutcome;
+use crate::engine::types::{ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind};
+use crate::outbound::{private_network_allowed, Outbound};
 use crate::request_error::request_error;
+use crate::text::truncate;
+use serde_json::Value;
+use std::time::Duration;
 
 const MAX_REDIRECT_HOPS: usize = 5;
 const MAX_HTTP_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
@@ -23,11 +31,11 @@ pub(super) async fn http_request<F>(
 where
     F: Fn(u32, LogStreamKind, String),
 {
-    let method = config_str(node, "method", "GET").to_uppercase();
-    let raw_url = config_str(node, "url", "");
+    let method = node.text("method", "GET").to_uppercase();
+    let raw_url = node.text("url", "");
     let url = render_authored(ctx, &raw_url, |_| None);
-    let headers_raw = config_str(node, "headersJson", "{}");
-    let body_tpl = config_str(node, "bodyTemplate", "");
+    let headers_raw = node.text("headersJson", "{}");
+    let body_tpl = node.text("bodyTemplate", "");
     let iter = ctx.iteration;
 
     if url.trim().is_empty() {
@@ -52,7 +60,8 @@ where
         None
     };
     // A connection supplies the Authorization header (OAuth token kept server-side).
-    let connection = opt_config_str(node, "connection")
+    let connection = node
+        .optional("connection")
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty());
 
@@ -78,11 +87,9 @@ pub(super) async fn send_guarded(
     connection: Option<String>,
     body: Option<String>,
 ) -> HttpOutcome {
-    let outbound = Outbound::new(private_network_allowed(config_bool(
-        node,
-        "allowPrivateNetwork",
-        false,
-    )));
+    let outbound = Outbound::new(private_network_allowed(
+        node.flag("allowPrivateNetwork", false),
+    ));
     let initial_url = outbound
         .check(url)
         .await
@@ -238,8 +245,8 @@ where
 {
     match outcome {
         Ok((status, ok, text)) => {
-            ctx.last_http_status = Some(status);
-            ctx.last_http_response = text.clone();
+            ctx.last.http.status = Some(status);
+            ctx.last.http.response = text.clone();
             if ok && ctx.current_prompt.trim().is_empty() {
                 ctx.current_prompt = text.clone();
             }
@@ -255,8 +262,8 @@ where
             NodeStepOutcome::Continue(if ok { "ok" } else { "error" }.to_string())
         }
         Err(msg) => {
-            ctx.last_http_status = None;
-            ctx.last_http_response = msg.clone();
+            ctx.last.http.status = None;
+            ctx.last.http.response = msg.clone();
             log(iter, LogStreamKind::Stderr, msg);
             NodeStepOutcome::Continue("error".to_string())
         }

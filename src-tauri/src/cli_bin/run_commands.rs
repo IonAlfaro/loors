@@ -1,3 +1,5 @@
+//! Commands that do one job and end: `agent`, `run`, `test`, `eval` and the like.
+
 use super::*;
 use loors_lib::headless::{
     run_dry_run, run_eval, run_test_suite, run_workflow_headless, run_workflow_services,

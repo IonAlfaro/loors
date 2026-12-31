@@ -1,3 +1,5 @@
+//! Builds the sandboxed shell of each system and streams its output.
+
 use super::*;
 use tokio::process::Command;
 

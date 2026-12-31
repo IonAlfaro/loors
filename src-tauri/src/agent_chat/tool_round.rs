@@ -1,3 +1,5 @@
+//! Processes the tool calls emitted during one round.
+
 use super::*;
 
 /// How a tool call ran, handed to `settle_tool_record`.

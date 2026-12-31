@@ -1,3 +1,5 @@
+//! Evaluates commands against the current permission policy.
+
 use super::*;
 
 pub(super) fn parse_safety_verdict(raw: &str) -> (bool, String) {

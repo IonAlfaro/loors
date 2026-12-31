@@ -1,3 +1,5 @@
+//! The tables of the run history and its limits.
+
 use crate::engine::types::EngineEvent;
 use serde::Serialize;
 use serde_json::Value;
@@ -245,11 +247,11 @@ pub(super) fn global_store() -> Option<&'static RunStore> {
             }) {
                 return None;
             }
-            let path = crate::loors_data_dir().join("loors.db");
+            let path = crate::paths::loors_data_dir().join("loors.db");
             match RunStore::open(&path) {
                 Ok(store) => Some(store),
                 Err(err) => {
-                    eprintln!("Run history disabled: {err}");
+                    log::error!("Run history disabled: {err}");
                     None
                 }
             }
@@ -400,7 +402,7 @@ pub fn gate_decide(
         if let Err(err) =
             store.decide_gate_with_data(request_id, approved, feedback, channel, decided_by, data)
         {
-            eprintln!("Could not store the gate decision: {err}");
+            log::error!("Could not store the gate decision: {err}");
         }
     });
 }
@@ -409,7 +411,7 @@ pub fn gate_decide(
 pub fn run_started_by(run_id: &str, started_by: &str) {
     with_current(|store| {
         if let Err(err) = store.set_run_starter(run_id, started_by) {
-            eprintln!("Could not store who started the run: {err}");
+            log::warn!("Could not store who started the run: {err}");
         }
     });
 }
@@ -423,7 +425,7 @@ pub fn gate_sla_mark(request_id: &str, stage: &str) -> bool {
 pub fn gate_close(request_id: &str, outcome: &str) {
     with_current(|store| {
         if let Err(err) = store.close_gate(request_id, outcome) {
-            eprintln!("Could not close the gate: {err}");
+            log::error!("Could not close the gate: {err}");
         }
     });
 }
@@ -443,7 +445,7 @@ pub fn trigger_enqueue(
 
 pub(super) fn log_store_error<T>(what: &str, res: Result<T, String>) {
     if let Err(err) = res {
-        eprintln!("Could not update the trigger queue ({what}): {err}");
+        log::error!("Could not update the trigger queue ({what}): {err}");
     }
 }
 

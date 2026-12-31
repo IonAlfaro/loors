@@ -1,3 +1,5 @@
+//! Runs the broker in a child process and stops it when the user cancels.
+
 use super::*;
 
 pub(in crate::tools::commands) async fn supervise_fixed_broker(
@@ -8,7 +10,6 @@ pub(in crate::tools::commands) async fn supervise_fixed_broker(
         .map(|_| ())
 }
 
-#[allow(dead_code)]
 pub(in crate::tools::commands) async fn supervise_staged_read(
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> io::Result<()> {
@@ -17,7 +18,6 @@ pub(in crate::tools::commands) async fn supervise_staged_read(
         .map(|_| ())
 }
 
-#[allow(dead_code)]
 pub(in crate::tools::commands) async fn supervise_transfer_read(
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> io::Result<()> {

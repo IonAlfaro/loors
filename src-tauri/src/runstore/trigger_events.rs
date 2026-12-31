@@ -1,4 +1,14 @@
-use super::*;
+//! The durable queue of trigger events: waiting, running, retried or given up.
+
+use super::maintenance::pid_alive;
+use super::queries::{
+    clip, db_err, open_ro, open_rw, settle_trigger_event, trigger_row, TRIGGER_SELECT,
+};
+use super::schema::{
+    now_ms, ClaimedEvent, EnqueuedEvent, RunStore, TriggerEventRow, MAX_PAGE,
+    MAX_TRIGGER_EVENT_BYTES,
+};
+use rusqlite::{params, OptionalExtension};
 
 impl RunStore {
     /// Stores an incoming trigger event before it is dispatched. With an idempotency key, a second
@@ -19,7 +29,7 @@ impl RunStore {
             .map(str::trim)
             .filter(|k| !k.is_empty())
             .map(|k| k.chars().take(200).collect::<String>());
-        let id: String = crate::headless::generate_random_token()
+        let id: String = crate::random_token::generate_random_token()
             .chars()
             .take(24)
             .collect();

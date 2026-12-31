@@ -1,3 +1,5 @@
+/** How each tool call is shown: verb, icon and the argument worth reading. */
+
 import { type ReactNode } from "react";
 import { Bot, FileCode2, FileText, FolderSearch, GitMerge, Globe, Search, Terminal, Wrench } from "lucide-react";
 import { type Locale } from "../../translations/translate.ts";

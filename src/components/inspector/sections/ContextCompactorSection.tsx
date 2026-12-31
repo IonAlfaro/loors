@@ -1,3 +1,5 @@
+/** Inspector section of the node that shortens the context. */
+
 
 
 import type { InspectorCtx } from "../nodeView";

@@ -1,3 +1,5 @@
+//! Agent Mode conversations, permissions, tools, and turn lifecycle.
+
 mod compaction;
 pub(crate) mod context;
 mod conversation;
@@ -71,12 +73,12 @@ use self::workers::{crew, dir_of, Crew};
 pub use self::workers::{WorkerView, WorksFor};
 pub use self::workspace_memory::*;
 
-use crate::engine::executor::parse_inline_tool_calls;
-use crate::engine::executor::{
+use crate::inference::context_window::{
     chat_prompt_tokens, chat_tool_bytes, compact_local_agent_messages, compaction_threshold,
     local_compaction_threshold, local_tool_preview,
 };
 use crate::inference::llama_cpp::LlamaCppManager;
+use crate::inference::parse_inline_tool_calls;
 use crate::inference::{resolve_load_config_with_profile, ChatMessage, ChatRequest};
 use crate::knowledge::{build_knowledge_tree, build_or_update_index, search_bm25, KnowledgeIndex};
 use crate::mcp::{load_saved_mcp_servers, mcp_prefixed_tool_name, McpSession};

@@ -1,7 +1,9 @@
-mod config;
+//! Search over the user's documents: a local index, or an external service.
+
+mod corpus;
 pub mod external;
 mod index;
 #[cfg(test)]
 mod tests;
-pub use self::config::*;
+pub use self::corpus::*;
 pub use self::index::*;

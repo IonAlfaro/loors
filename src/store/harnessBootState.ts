@@ -1,3 +1,5 @@
+/** The tabs the Studio opens with, from what was saved the last time. */
+
 import { parseWorkflowJson, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
 import { CLOUD_REVIEW_STORAGE_KEY, TABS_STORAGE_KEY } from "./harnessPersistence.ts";
 import type { HarnessTabState } from "./harnessRunState.ts";

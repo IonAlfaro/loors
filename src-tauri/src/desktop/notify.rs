@@ -1,4 +1,7 @@
-use super::*;
+//! System notifications, and which of them the user wants.
+
+use crate::notifications;
+use tauri::{AppHandle, Manager};
 #[cfg(not(windows))]
 use tauri_plugin_notification::NotificationExt;
 
@@ -91,7 +94,7 @@ if ($wav -and (Test-Path $wav)) { try { (New-Object System.Media.SoundPlayer $wa
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn();
     if let Err(error) = spawned {
-        eprintln!("Loors: the system notification could not be shown: {error}");
+        log::warn!("The system notification could not be shown: {error}");
     }
 }
 
@@ -100,7 +103,7 @@ if ($wav -and (Test-Path $wav)) { try { (New-Object System.Media.SoundPlayer $wa
 #[cfg(windows)]
 fn toast_icon_path() -> Option<std::path::PathBuf> {
     const ICON: &[u8] = include_bytes!("../../icons/icon.png");
-    let path = crate::loors_data_dir().join("notification-icon.png");
+    let path = crate::paths::loors_data_dir().join("notification-icon.png");
     if std::fs::read(&path).as_deref().ok() != Some(ICON) {
         std::fs::create_dir_all(path.parent()?).ok()?;
         std::fs::write(&path, ICON).ok()?;
@@ -117,7 +120,7 @@ pub(super) fn show_toast(app: &AppHandle, toast: &notifications::Toast) {
         .body(&toast.body)
         .show()
     {
-        eprintln!("Loors: the system notification could not be shown: {error}");
+        log::warn!("The system notification could not be shown: {error}");
     }
 }
 

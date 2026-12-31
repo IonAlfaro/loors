@@ -1,4 +1,11 @@
-use super::*;
+//! The `json_validator` node: checks data against its schema and rules.
+
+use crate::engine::executor::graph_helpers::find_next_node;
+use crate::engine::executor::parsing::validate_json_output;
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
 
 pub(in crate::engine::executor) async fn run_json_validator_node(
     node: &GraphNode,
@@ -7,10 +14,10 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
-    let raw_src = config_str(node, "sourceTemplate", "{{agent_output}}");
+    let raw_src = node.text("sourceTemplate", "{{agent_output}}");
     let rendered = ctx.render_template(&raw_src);
-    let expect_type = config_str(node, "expectType", "object");
-    let required_raw = config_str(node, "requiredKeys", "");
+    let expect_type = node.text("expectType", "object");
+    let required_raw = node.text("requiredKeys", "");
     let required_keys: Vec<String> = required_raw
         .split(',')
         .map(|s| s.trim().to_string())
@@ -18,7 +25,7 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
         .collect();
 
     // Deterministic checks on the values (tax ids, IBANs, totals...) run after the shape check.
-    let rules = match crate::engine::data_rules::parse_rules(&config_str(node, "rules", "")) {
+    let rules = match crate::data_rules::parse_rules(&node.text("rules", "")) {
         Ok(rules) => rules,
         Err(err) => {
             return NodeStepOutcome::Finish(
@@ -30,7 +37,7 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
     let shaped = validate_json_output(&rendered, &expect_type, &required_keys);
     if shaped.is_err() {
         // What was refused, not the data of the item before it.
-        ctx.last_custom_output = rendered;
+        ctx.last.custom_output = rendered;
     }
     let checked = shaped.and_then(|clean| {
         if rules.is_empty() {
@@ -38,24 +45,24 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
         }
         let data: serde_json::Value =
             serde_json::from_str(&clean).unwrap_or(serde_json::Value::Null);
-        let failures = crate::engine::data_rules::evaluate(&data, &rules);
+        let failures = crate::data_rules::evaluate(&data, &rules);
         if failures.is_empty() {
             Ok(clean)
         } else {
             // The data stays available ({{custom_output}}) so a reviewer can see and fix it.
-            ctx.last_custom_output = clean.clone();
+            ctx.last.custom_output = clean.clone();
             ctx.node_outputs.insert(node.id.clone(), clean);
             Err(format!(
                 "{} check(s) failed:
 {}",
                 failures.len(),
-                crate::engine::data_rules::describe(&failures)
+                crate::data_rules::describe(&failures)
             ))
         }
     });
     match checked {
         Ok(clean_json) => {
-            ctx.last_custom_output = clean_json.clone();
+            ctx.last.custom_output = clean_json.clone();
             ctx.node_outputs.insert(node.id.clone(), clean_json.clone());
             log(
                 iter,
@@ -65,8 +72,8 @@ pub(in crate::engine::executor) async fn run_json_validator_node(
             NodeStepOutcome::Continue("valid".to_string())
         }
         Err(err_msg) => {
-            ctx.last_stderr = err_msg.clone();
-            ctx.last_judge_reason = err_msg.clone();
+            ctx.last.stderr = err_msg.clone();
+            ctx.last.judge_reason = err_msg.clone();
             log(
                 iter,
                 LogStreamKind::Stderr,

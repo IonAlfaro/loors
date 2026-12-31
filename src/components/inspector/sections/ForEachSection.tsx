@@ -1,3 +1,5 @@
+/** Inspector section of the node that repeats for each item. */
+
 
 
 import { VarInserter } from "../helpers";
@@ -33,9 +35,9 @@ export function ForEachSection({ ctx }: { ctx: InspectorCtx }) {
                     updateNodeConfig(node.id, { splitMode: e.target.value })
                   }
                 >
-                  <option value="auto">Auto (JSON / lines)</option>
-                  <option value="json_array">JSON Array</option>
-                  <option value="lines">Lines</option>
+                  <option value="auto">{tr(locale, "Auto (JSON / lines)")}</option>
+                  <option value="json_array">{tr(locale, "JSON array")}</option>
+                  <option value="lines">{tr(locale, "Lines")}</option>
                 </select>
               </label>
               <label className="field">

@@ -1,4 +1,28 @@
-use super::*;
+//! `loors up` and `loors daemon`: workflows that wait for their triggers.
+
+use super::http::{respond, respond_json, ResponseOptions};
+use super::metrics::RuntimeMetrics;
+use super::rpc::resume_interrupted_runs;
+use super::run::{apply_workflow_overrides, load_workflow_graph, HumanGatePolicy};
+use super::shutdown_signal;
+use crate::engine::executor::validate_workflow_graph;
+use crate::engine::types::{EngineEvent, LogStreamKind, RunOutcomeKind};
+use crate::engine::{EngineManager, HumanDecision, WorkflowGraph};
+use crate::gateway::{ParsedRequest, Reply};
+use crate::hardware::RuntimeBackendKind;
+use crate::inference;
+use crate::tools::shutdown_browser;
+use crate::triggers::{
+    parse_trigger_config, ConcurrencyPolicy, ServiceOverrides, TriggerEventSink, TriggerManager,
+};
+use serde_json::json;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
 
 #[derive(Debug, Clone)]
 pub struct HeadlessServiceTarget {
@@ -158,10 +182,9 @@ pub(super) async fn service_health_reply(
     if req.method == "GET" && matches!(req.path.as_str(), "/health" | "/api/health") {
         let status = triggers.status();
         let usage = inference::inference_usage_snapshot();
-        let _ = write_json_opts(
+        respond_json(
             &mut out,
             200,
-            "OK",
             &json!({
                 "ok": true,
                 "mode": "service-daemon",
@@ -176,31 +199,26 @@ pub(super) async fn service_health_reply(
                 },
             }),
             opts,
-        )
-        .await;
+        );
     } else if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
         let status = triggers.status();
         let active_runs = triggers.active_run_count();
         let body =
             metrics.render_prometheus(active_runs > 0, false, status.services.len(), active_runs);
-        let _ = write_response_opts(
+        respond(
             &mut out,
             200,
-            "OK",
             "text/plain; version=0.0.4; charset=utf-8",
             body.as_bytes(),
             opts,
-        )
-        .await;
+        );
     } else {
-        let _ = write_json_opts(
+        respond_json(
             &mut out,
             404,
-            "Not Found",
             &json!({ "ok": false, "error": "Use GET /health or GET /metrics" }),
             opts,
-        )
-        .await;
+        );
     }
     out
 }

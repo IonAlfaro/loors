@@ -1,33 +1,10 @@
+//! Tracks the tool definitions offered during an agent turn.
+
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
 pub(super) const ENABLE_TOOL: &str = "enable_tools";
 pub(super) const INSTRUCTIONS: &str = "\nSome tools are loaded on demand. Use the tools already shown when they suffice. If the task needs another tool, call enable_tools with its name, then use the newly available tool on the next step. In large repositories, use grep_search to locate relevant code, then read a narrow line range around a match.";
-
-// Tools a coding agent needs on most turns stay visible from the first
-// request. Loading them on demand cost an extra inference per tool and, since
-// tool definitions sit at the start of the prompt, a full prompt-cache
-// re-prefill on local models. Rare and specialized tools remain deferred.
-const INITIAL_TOOLS: &[&str] = &[
-    "list_files",
-    "find_files",
-    "read_file",
-    "grep_search",
-    "edit_file",
-    "write_file",
-    "run_cmd",
-    "git_diff",
-    "web_search",
-    "fetch_url",
-    "search_knowledge",
-    "knowledge_tree",
-    "update_todo_list",
-    "present_plan",
-    "ask_question",
-    "spawn_subagent",
-    // Checking a page it built means opening it; loading the tool first costs a step.
-    "browser_action",
-];
 
 fn name(definition: &Value) -> &str {
     definition["function"]["name"].as_str().unwrap_or_default()
@@ -52,7 +29,9 @@ impl ToolCatalog {
             definitions
                 .iter()
                 .map(name)
-                .filter(|name| INITIAL_TOOLS.contains(name) || extra_tools.contains(name))
+                .filter(|name| {
+                    crate::tool_rules::shown_from_start(name) || extra_tools.contains(name)
+                })
                 .map(str::to_owned)
                 .collect()
         });

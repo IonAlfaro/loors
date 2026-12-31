@@ -1,4 +1,6 @@
-﻿import { ModalBackdrop } from "./ModalBackdrop";
+/** The question of a human gate: approve, reject or fill in its form. */
+
+import { ModalBackdrop } from "./ModalBackdrop";
 import { useState } from "react";
 import { Check, MessageSquareWarning, ShieldAlert } from "lucide-react";
 import { invoke } from "../lib/bridge";

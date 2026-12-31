@@ -46,7 +46,7 @@ fn find(workspace: &str, kind: &str) -> Vec<CustomFile> {
     if crate::tools::commands::isolated_tools_required() {
         return Vec::new();
     }
-    find_in(workspace, kind, &crate::loors_data_dir())
+    find_in(workspace, kind, &crate::paths::loors_data_dir())
 }
 
 fn find_in(workspace: &str, kind: &str, data_dir: &Path) -> Vec<CustomFile> {

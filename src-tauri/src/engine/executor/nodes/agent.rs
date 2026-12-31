@@ -1,7 +1,38 @@
-use super::model::{ConnectedModel, MODEL_CANCELLED};
-use super::*;
+//! The `agent` node: a model that works with tools until it has an answer.
+
+use crate::engine::executor::{graph_run::agent_gave_no_answer, run_state::AGENT_NO_ANSWER};
+use crate::inference::context_window::chat_prompt_tokens;
+use std::time::Duration;
+
+use super::model::ConnectedModel;
+use crate::engine::executor::isolated_policy::{
+    isolated_agent_tool_allowed, isolated_workflow_workspace,
+};
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::run_state::{drain_live_instructions, reserve_llm_call, EventEmitter};
+use crate::engine::executor::{NodeCall, NodeStepOutcome};
+use crate::engine::types::{
+    EngineEvent, ExecutionContext, GraphNode, LogStreamKind, NodeStatusKind, RunOutcomeKind,
+    WorkflowGraph,
+};
+use crate::hardware::RuntimeBackendKind;
+use crate::inference::context_window::{
+    chat_tool_bytes, compact_agent_messages, compact_local_agent_messages, compaction_threshold,
+    deduplicate_file_reads, local_compaction_threshold,
+};
+use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::llama_cpp::RuntimeLease;
-use crate::inference::{ChatResponse, INVALID_TOOL_ARGUMENTS};
+use crate::inference::{
+    parse_inline_tool_calls, resolve_image_path, ChatMessage, ChatRequest, ToolCall,
+    ToolCallFunction,
+};
+use crate::inference::{ChatResponse, ModelError};
+use crate::text::truncate;
+use crate::tools::ToolResult;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 mod synthesis;
 mod token_sink;
@@ -9,7 +40,7 @@ mod toolbox;
 
 use self::synthesis::final_synthesis;
 use self::token_sink::TokenSink;
-use self::toolbox::AgentToolbox;
+use self::toolbox::{AgentToolbox, Wiring};
 
 /// How many times one agent node hands a schema-breaking tool call back to the model before failing.
 const MAX_INVALID_TOOL_ARGS_RETRIES: u32 = 3;
@@ -93,6 +124,7 @@ fn only_a_spent_plan_makes_the_run_wait() {
 #[cfg(test)]
 #[test]
 fn only_failures_of_the_moment_are_retried() {
+    use crate::engine::executor::run_state::AGENT_SYNTHESIS_TRUNCATED;
     use RunOutcomeKind::{Cancelled, Exhausted, Failed};
     for (outcome, message) in [
         (Failed, "API error 503 Service Unavailable"),
@@ -116,26 +148,17 @@ fn only_failures_of_the_moment_are_retried() {
 /// model server drops, is busy or answers nothing. Long runs depend on it: a workflow that has
 /// worked for hours must not end over one lost connection.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::engine::executor) async fn run_agent_node_with_retries(
-    run_id: &str,
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
+pub(in crate::engine::executor) async fn run_agent_node(
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let retries = config_u64(node, "retries", 0).min(20) as usize;
+    let NodeCall { node, cancel, .. } = call;
+    let retries = node.number("retries", 0).min(20) as usize;
     let mut attempt = 0;
     let mut limit_checks = 0;
     loop {
-        let result = run_agent_node(
-            run_id, node, graph, node_map, backend, llama, ctx, cancel, emit, log,
-        )
-        .await;
+        let result = run_agent_attempt(call, ctx, log).await;
         let NodeStepOutcome::Finish(outcome, message) = &result else {
             return result;
         };
@@ -179,18 +202,22 @@ pub(in crate::engine::executor) async fn run_agent_node_with_retries(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_agent_node(
-    run_id: &str,
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
+async fn run_agent_attempt(
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        run_id,
+        node,
+        graph,
+        node_map,
+        backend,
+        llama,
+        cancel,
+        emit,
+        ..
+    } = call;
     let node_ws = effective_workspace(graph, node_map, node, ctx);
     let model = match ConnectedModel::find(node, graph, node_map, backend) {
         Ok(model) => model,
@@ -215,7 +242,7 @@ async fn run_agent_node(
     };
     match step.run(graph, node_map, ctx).await {
         Ok(answer) => {
-            ctx.last_agent_output = answer;
+            ctx.last.agent_output = answer;
             NodeStepOutcome::Continue("exec".to_string())
         }
         Err(outcome) => outcome,
@@ -241,7 +268,7 @@ struct AgentStep<'a, L: Fn(u32, LogStreamKind, String)> {
 enum AskFailure {
     /// The node ends here.
     Stop(NodeStepOutcome),
-    Error(String),
+    Model(ModelError),
 }
 
 /// Shortens a conversation that does not fit in the budget; says whether it changed anything.
@@ -303,16 +330,18 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         node_map: &HashMap<String, &GraphNode>,
         ctx: &mut ExecutionContext,
     ) -> Result<String, NodeStepOutcome> {
-        let mut system_prompt = ctx.render_template(&config_str(
-            self.node,
-            "systemPrompt",
-            "You are an expert software engineer.",
-        ));
+        let mut system_prompt = ctx.render_template(
+            &self
+                .node
+                .text("systemPrompt", "You are an expert software engineer."),
+        );
         let enabled_tools = self.enabled_tools()?;
         let mut toolbox = AgentToolbox::connect(
-            self.node,
-            graph,
-            node_map,
+            Wiring {
+                node: self.node,
+                graph,
+                node_map,
+            },
             ctx,
             self.node_ws,
             &enabled_tools,
@@ -329,7 +358,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 image_paths: self.input_images(ctx),
                 ..ChatMessage::text(
                     "user",
-                    match opt_config_str(self.node, "promptTemplate") {
+                    match self.node.optional("promptTemplate") {
                         Some(template) => ctx.render_template(&template),
                         None => ctx.current_prompt.clone(),
                     },
@@ -337,7 +366,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
             },
         ];
 
-        let step_limit = config_u64(self.node, "maxSteps", 0) as usize;
+        let step_limit = self.node.number("maxSteps", 0) as usize;
         let max_steps = if step_limit == 0 {
             AUTO_MAX_STEPS
         } else {
@@ -367,10 +396,8 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 // A call that breaks its own schema is the model's to correct, like any failed
                 // tool call; nothing from that response ran. Failing the whole run here would
                 // throw away every step already spent.
-                Err(AskFailure::Error(err))
-                    if err.starts_with(INVALID_TOOL_ARGUMENTS)
-                        && step < max_steps
-                        && invalid_args_retries < MAX_INVALID_TOOL_ARGS_RETRIES =>
+                Err(AskFailure::Model(err @ ModelError::InvalidToolArguments(_)))
+                    if step < max_steps && invalid_args_retries < MAX_INVALID_TOOL_ARGS_RETRIES =>
                 {
                     invalid_args_retries += 1;
                     self.say(
@@ -383,7 +410,8 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                     ));
                     continue;
                 }
-                Err(AskFailure::Error(err)) => {
+                Err(AskFailure::Model(err)) => {
+                    let err = err.to_string();
                     self.say(LogStreamKind::Stderr, err.clone());
                     return Err(NodeStepOutcome::Finish(RunOutcomeKind::Failed, err));
                 }
@@ -468,7 +496,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
     /// The tools the node turns on; in isolated mode, only the ones allowed there, and only when
     /// the node works in the isolated workspace.
     fn enabled_tools(&self) -> Result<Vec<String>, NodeStepOutcome> {
-        let mut tools = config_str_list(self.node, "tools");
+        let mut tools = self.node.texts("tools");
         if self.isolated {
             self.check_isolated_workspace()
                 .map_err(|err| NodeStepOutcome::Finish(RunOutcomeKind::Failed, err))?;
@@ -511,11 +539,12 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 self.show_model_ready(&name);
                 Ok(lease)
             }
-            Err(err) if err == MODEL_CANCELLED => Err(NodeStepOutcome::Finish(
+            Err(ModelError::Cancelled) => Err(NodeStepOutcome::Finish(
                 RunOutcomeKind::Cancelled,
                 RUN_STOPPED.to_string(),
             )),
             Err(err) => {
+                let err = err.to_string();
                 self.say(LogStreamKind::Stderr, err.clone());
                 Err(NodeStepOutcome::Finish(RunOutcomeKind::Failed, err))
             }
@@ -532,7 +561,9 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
     }
 
     fn input_images(&self, ctx: &ExecutionContext) -> Vec<String> {
-        let image = opt_config_str(self.node, "imagePath")
+        let image = self
+            .node
+            .optional("imagePath")
             .map(|raw| ctx.render_template(&raw))
             .and_then(|path| {
                 if self.isolated {
@@ -599,7 +630,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
         }
         crate::agent_chat::context::drop_reasoning(messages);
         crate::agent_chat::context::drop_reasoning(&mut fitted);
-        crate::agent_chat::context::deduplicate_file_reads(&mut fitted);
+        deduplicate_file_reads(&mut fitted);
         if compact(&mut fitted, tool_bytes, budget) {
             compact(messages, tool_bytes, budget);
             self.say(
@@ -647,8 +678,7 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 |thinking, token| sink.push(thinking, token),
             )
             .await;
-        let looped = |err: &String| err.contains("Failed to parse tool call arguments as JSON");
-        if port.is_some() && answer.as_ref().is_err_and(looped) {
+        if matches!(answer, Err(ModelError::UnreadableToolCall(_))) {
             let repeat_penalty = (request.repeat_penalty.unwrap_or(1.0) + 0.10).clamp(1.08, 1.18);
             let temperature = request.temperature.max(0.55);
             self.say(
@@ -669,13 +699,13 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                 .await;
         }
         match answer {
-            Err(err) if err == MODEL_CANCELLED => Err(AskFailure::Stop(NodeStepOutcome::Finish(
+            Err(ModelError::Cancelled) => Err(AskFailure::Stop(NodeStepOutcome::Finish(
                 RunOutcomeKind::Cancelled,
                 RUN_STOPPED.to_string(),
             ))),
             answer => {
                 sink.finish();
-                answer.map_err(AskFailure::Error)
+                answer.map_err(AskFailure::Model)
             }
         }
     }
@@ -793,9 +823,8 @@ impl<L: Fn(u32, LogStreamKind, String)> AgentStep<'_, L> {
                         args,
                         self.node_ws,
                         self.backend,
-                        self.model.sees_images,
                         self.cancel,
-                        screenshots,
+                        self.model.sees_images.then_some(screenshots),
                     )
                     .await
             }

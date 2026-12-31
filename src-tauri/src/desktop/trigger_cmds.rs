@@ -1,4 +1,11 @@
-use super::*;
+//! Commands that start and stop triggers from the Studio.
+
+use super::workflow_commands::EngineTabEvent;
+use crate::engine::{EngineManager, WorkflowGraph};
+use crate::hardware::RuntimeBackendKind;
+use crate::triggers;
+use crate::triggers::{TriggerManager, TriggerStatus};
+use tauri::{AppHandle, Emitter, State};
 
 pub(super) fn make_tauri_trigger_sink(app: AppHandle) -> triggers::TriggerEventSink {
     std::sync::Arc::new(move |tab_id, event| {

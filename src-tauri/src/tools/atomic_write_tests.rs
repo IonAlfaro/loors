@@ -1,4 +1,7 @@
+//! A write that fails leaves the original file alone.
+
 use super::*;
+use std::fs;
 #[test]
 fn oversized_write_preserves_original() {
     let dir = tempfile::tempdir().unwrap();

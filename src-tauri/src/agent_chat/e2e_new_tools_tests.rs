@@ -1,3 +1,5 @@
+//! Exercises agent tools through their dispatch entry point.
+
 use super::*;
 
 #[tokio::test]

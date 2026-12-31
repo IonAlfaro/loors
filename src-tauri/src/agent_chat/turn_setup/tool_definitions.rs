@@ -1,3 +1,5 @@
+//! Defines Agent Mode tools and connects MCP tools.
+
 use super::*;
 
 pub(in super::super) async fn connect_mcp_servers(
@@ -17,11 +19,14 @@ pub(in super::super) async fn connect_mcp_servers(
         _ = wait_cancel() => Vec::new(),
         result = tokio::task::spawn_blocking(load_saved_mcp_servers) => result.unwrap_or_default(),
     };
-    for srv in servers.into_iter().filter(|s| s.enabled) {
+    let configured = servers
+        .into_iter()
+        .filter(|server| server.enabled)
+        .map(|server| server.to_config());
+    for cfg in session.editor_mcp.iter().cloned().chain(configured) {
         if cancel.load(Ordering::Acquire) {
             break;
         }
-        let cfg = srv.to_config();
         let connection = tokio::select! {
             biased;
             _ = wait_cancel() => break,

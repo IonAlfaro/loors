@@ -1,3 +1,5 @@
+//! Runs research subagents and handles their context limits.
+
 use super::*;
 
 pub(super) struct SubagentReport {

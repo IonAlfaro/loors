@@ -1,4 +1,18 @@
-use super::*;
+//! Reads the trigger node of a workflow.
+
+use super::telegram::TelegramSchedule;
+
+use super::cron;
+use super::http::SignatureScheme;
+use super::types::{
+    cfg_bool, cfg_str, cfg_u64, parse_csv_list, trigger_concurrency, validate_email_poll_url,
+    validate_trigger_token, ConcurrencyPolicy, ParsedTriggerConfig, TriggerSpec,
+};
+use crate::engine::types::NodeKind;
+use crate::engine::WorkflowGraph;
+use crate::secrets::expand_env_vars;
+use serde_json::Value;
+use std::collections::HashMap;
 
 type Cfg = HashMap<String, Value>;
 
@@ -7,7 +21,7 @@ pub fn parse_trigger_config(graph: &WorkflowGraph) -> Result<ParsedTriggerConfig
     let trig = graph
         .nodes
         .iter()
-        .find(|n| n.data.kind == "trigger")
+        .find(|n| n.data.kind == NodeKind::Trigger)
         .ok_or_else(|| {
             format!(
                 "Workflow '{}' has no 'trigger' node; add a Trigger node (cron, interval, webhook, telegram, or email) to run it as a service.",

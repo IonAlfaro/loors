@@ -1,3 +1,5 @@
+//! Tracks the plan, todo list and turn outcome.
+
 use super::*;
 
 // A plan is the user's tool, not the harness's: Plan mode writes one for the user to approve,

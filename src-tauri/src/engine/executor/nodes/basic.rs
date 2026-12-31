@@ -1,35 +1,43 @@
-use super::*;
+//! The nodes with little logic of their own: entries, conditions, loops and the output.
+
+use crate::engine::executor::graph_helpers::find_next_node;
+use crate::engine::executor::run_state::EventEmitter;
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{
+    EngineEvent, ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use crate::text::truncate;
 
 pub(in crate::engine::executor) fn run_trigger_node(
     node: &GraphNode,
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let trigger_type = config_str(node, "triggerType", "webhook");
-    let ws = config_str(node, "workspace", "");
+    let trigger_type = node.text("triggerType", "webhook");
+    let ws = node.text("workspace", "");
     if !ws.trim().is_empty() && (ctx.workspace.trim().is_empty() || ctx.workspace == ".") {
         ctx.workspace = ws.trim().to_string();
     }
-    let payload = config_str(node, "payloadTemplate", "");
+    let payload = node.text("payloadTemplate", "");
     if !payload.trim().is_empty() && ctx.initial_prompt.is_empty() {
         ctx.initial_prompt = payload.clone();
         ctx.current_prompt = payload.clone();
     }
-    let e_from = config_str(node, "lastEmailFrom", "");
+    let e_from = node.text("lastEmailFrom", "");
     if !e_from.is_empty() {
-        ctx.last_email_from = e_from;
+        ctx.last.email.from = e_from;
     }
-    let e_subj = config_str(node, "lastEmailSubject", "");
+    let e_subj = node.text("lastEmailSubject", "");
     if !e_subj.is_empty() {
-        ctx.last_email_subject = e_subj;
+        ctx.last.email.subject = e_subj;
     }
-    let e_mid = config_str(node, "lastEmailMessageId", "");
+    let e_mid = node.text("lastEmailMessageId", "");
     if !e_mid.is_empty() {
-        ctx.last_email_message_id = e_mid;
+        ctx.last.email.message_id = e_mid;
     }
-    let e_att = config_str(node, "lastEmailAttachments", "");
+    let e_att = node.text("lastEmailAttachments", "");
     if !e_att.is_empty() {
-        ctx.last_email_attachments = e_att;
+        ctx.last.email.attachments = e_att;
     }
     log(
         ctx.iteration,
@@ -44,8 +52,8 @@ pub(in crate::engine::executor) fn run_task_input_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let workspace = config_str(node, "workspace", ".");
-    let prompt = config_str(node, "prompt", "");
+    let workspace = node.text("workspace", ".");
+    let prompt = node.text("prompt", "");
     // "." means nobody chose a folder: the one a trigger brought stays.
     let workspace = match workspace.trim() {
         "" | "." if !ctx.workspace.trim().is_empty() => ctx.workspace.clone(),
@@ -59,9 +67,7 @@ pub(in crate::engine::executor) fn run_task_input_node(
     };
     if merged_prompt.trim().is_empty()
         && node
-            .data
-            .config
-            .get("requirePrompt")
+            .setting("requirePrompt")
             .and_then(|value| value.as_bool())
             == Some(true)
     {
@@ -85,7 +91,7 @@ pub(in crate::engine::executor) fn run_workspace_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let raw_path = config_str(node, "path", "");
+    let raw_path = node.text("path", "");
     let rendered = ctx.render_template(raw_path.trim());
     let iter = ctx.iteration;
     if rendered.trim().is_empty() {
@@ -125,7 +131,7 @@ pub(in crate::engine::executor) fn run_condition_node(
         LogStreamKind::System,
         format!(
             "Evaluating '{}' (exit_code={:?}, iter={}) => {}",
-            expr, ctx.last_exit_code, ctx.iteration, passed
+            expr, ctx.last.exit_code, ctx.iteration, passed
         ),
     );
     NodeStepOutcome::Continue(if passed { "true" } else { "false" }.to_string())
@@ -169,7 +175,7 @@ pub(in crate::engine::executor) fn run_loop_guard_node(
                 LogStreamKind::System,
                 format!("Loop Guard stalled. {reason}"),
             );
-            ctx.last_judge_reason = reason.clone();
+            ctx.last.judge_reason = reason.clone();
             if find_next_node(&graph.edges, &node.id, "stalled").is_some() {
                 NodeStepOutcome::Continue("stalled".to_string())
             } else {
@@ -187,10 +193,10 @@ pub(in crate::engine::executor) fn run_loop_guard_node(
             if find_next_node(&graph.edges, &node.id, "exhausted").is_some() {
                 NodeStepOutcome::Continue("exhausted".to_string())
             } else {
-                let summary = if ctx.last_judge_reason.is_empty() {
+                let summary = if ctx.last.judge_reason.is_empty() {
                     msg
                 } else {
-                    format!("{msg} Last evaluation: {}", ctx.last_judge_reason)
+                    format!("{msg} Last evaluation: {}", ctx.last.judge_reason)
                 };
                 NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, summary)
             }
@@ -203,12 +209,10 @@ pub(in crate::engine::executor) fn run_context_compactor_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let template = config_str(
-                node,
-                "template",
+    let template = node.text("template",
                 "Goal: {{prompt}}\nIteration: {{iteration}}\nLast error:\n{{stderr}}\nCurrent diff:\n{{git_diff}}",
             );
-    let max_chars = config_u64(node, "maxChars", 4000) as usize;
+    let max_chars = node.number("maxChars", 4000) as usize;
     let rendered = ctx.render_template(&template);
     let compacted = truncate(&rendered, max_chars);
     ctx.current_prompt = compacted.clone();
@@ -280,15 +284,16 @@ pub(in crate::engine::executor) fn run_output_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let label = opt_config_str(node, "labelTemplate")
+    let label = node
+        .optional("labelTemplate")
         .map(|template| ctx.render_template(&template))
-        .unwrap_or_else(|| config_str(node, "label", "Completed"));
+        .unwrap_or_else(|| node.text("label", "Completed"));
     let summary = format!(
         "{label} after {} iteration(s) (exit_code={:?}).",
-        ctx.iteration, ctx.last_exit_code
+        ctx.iteration, ctx.last.exit_code
     );
     log(ctx.iteration, LogStreamKind::System, summary.clone());
-    let outcome = if config_str(node, "result", "") == "incomplete" {
+    let outcome = if node.trimmed("result", "") == "incomplete" {
         RunOutcomeKind::Exhausted
     } else {
         RunOutcomeKind::Completed

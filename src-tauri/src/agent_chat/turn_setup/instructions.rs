@@ -1,3 +1,5 @@
+//! Loads the project’s instructions for the agent.
+
 use super::*;
 use std::io::Read;
 

@@ -1,3 +1,5 @@
+//! The diagnostic log a user can read and attach to a problem report.
+
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,7 +12,7 @@ static DEBUG: std::sync::OnceLock<std::sync::atomic::AtomicBool> = std::sync::On
 static LAST_CLEANUP: Mutex<Option<u64>> = Mutex::new(None);
 
 fn log_directory() -> std::path::PathBuf {
-    crate::loors_data_dir().join("diagnostics")
+    crate::paths::loors_data_dir().join("diagnostics")
 }
 
 pub(crate) fn record(level: &str, source: &str, message: &str) -> std::io::Result<()> {

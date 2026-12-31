@@ -1,6 +1,9 @@
+/** Past runs of a workflow and their events. */
+
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { invoke } from "../lib/bridge";
+import { getNodeTitle } from "../i18n";
 import { formatDuration } from "../lib/formatDuration";
 import { useGraphStore } from "../store/useGraphStore";
 import { buildRunSteps, usageOutsideSteps, type RunStep, type StoredRunEvent, type UsageRow } from "../lib/runSteps";
@@ -84,7 +87,10 @@ export function RunHistory({ onFocusNode }: { onFocusNode: (id: string) => void 
     return () => { current = false; };
   }, [selected]);
 
-  const titleOf = (id: string) => nodes.find((node) => node.id === id)?.data.title ?? id;
+  const titleOf = (id: string) => {
+    const step = nodes.find((node) => node.id === id);
+    return step ? getNodeTitle(step.data, locale) : id;
+  };
   const cost = (usd: number) => (usd > 0 ? ` · $${usd.toFixed(4)}` : "");
 
   return (

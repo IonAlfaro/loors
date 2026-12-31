@@ -1,20 +1,37 @@
-use super::model::{ConnectedModel, MODEL_CANCELLED};
-use super::*;
-use crate::engine::command_template::Dialect;
+//! The `custom` node: a user-defined command, web request or prompt.
 
-#[allow(clippy::too_many_arguments)]
+use super::model::ConnectedModel;
+use crate::engine::command_template::Dialect;
+use crate::engine::executor::helpers::{node_field, render_authored, render_with_node_fields};
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::run_state::reserve_llm_call;
+use crate::engine::executor::shell::{run_shell_command, ShellRunError};
+use crate::engine::executor::{integrations, NodeCall, NodeStepOutcome};
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use crate::inference::ChatMessage;
+use crate::inference::ModelError;
+use crate::text::truncate;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
 pub(in crate::engine::executor) async fn run_custom_node(
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    match config_str(node, "runner", "shell").as_str() {
-        "prompt" => run_prompt(node, graph, node_map, backend, llama, ctx, cancel, log).await,
+    let NodeCall {
+        node,
+        graph,
+        node_map,
+        cancel,
+        ..
+    } = call;
+    match node.text("runner", "shell").as_str() {
+        "prompt" => run_prompt(call, ctx, log).await,
         "http" => run_http(node, ctx, log).await,
         _ => run_command(node, graph, node_map, ctx, cancel, log).await,
     }
@@ -22,24 +39,27 @@ pub(in crate::engine::executor) async fn run_custom_node(
 
 /// Leaves by `error` with the reason as the step's output, so an earlier one does not pass for it.
 fn take_error_port(ctx: &mut ExecutionContext, why: String) -> NodeStepOutcome {
-    ctx.last_stderr = why.clone();
-    ctx.last_custom_output = why;
+    ctx.last.stderr = why.clone();
+    ctx.last.custom_output = why;
     NodeStepOutcome::Continue("error".to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_prompt(
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    node_map: &HashMap<String, &GraphNode>,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        node,
+        graph,
+        node_map,
+        backend,
+        llama,
+        cancel,
+        ..
+    } = call;
     let iter = ctx.iteration;
-    let template = config_str(node, "promptTemplate", "{{current_prompt}}");
+    let template = node.text("promptTemplate", "{{current_prompt}}");
     let prompt = render_with_node_fields(&template, ctx, node);
     let model = match ConnectedModel::find(node, graph, node_map, backend) {
         Ok(model) => model,
@@ -49,7 +69,8 @@ async fn run_prompt(
             return take_error_port(ctx, msg);
         }
     };
-    let schema = opt_config_str(node, "outputSchema")
+    let schema = node
+        .optional("outputSchema")
         .filter(|raw| !raw.trim().is_empty())
         .map(|raw| serde_json::from_str::<Value>(&raw))
         .transpose();
@@ -64,23 +85,24 @@ async fn run_prompt(
     let answer = match model.lease(llama, cancel).await {
         Ok(lease) => {
             let port = lease.as_ref().map(|lease| lease.port);
-            ask_until_valid(node, &model, llama, port, prompt, schema, ctx, cancel, log).await
+            ask_until_valid(call, &model, port, prompt, schema, ctx, log).await
         }
-        Err(err) => Err(PromptFailure::Error(err)),
+        Err(err) => Err(PromptFailure::Model(err)),
     };
     match answer {
         Ok(text) => {
-            ctx.last_custom_output = text.clone();
-            ctx.last_agent_output = text.clone();
+            ctx.last.custom_output = text.clone();
+            ctx.last.agent_output = text.clone();
             log(iter, LogStreamKind::Agent, text);
             NodeStepOutcome::Continue("ok".to_string())
         }
         Err(PromptFailure::Stop(outcome)) => outcome,
-        Err(PromptFailure::Error(err)) if err == MODEL_CANCELLED => NodeStepOutcome::Finish(
+        Err(PromptFailure::Model(ModelError::Cancelled)) => NodeStepOutcome::Finish(
             RunOutcomeKind::Cancelled,
             "Custom Prompt stopped by the user.".to_string(),
         ),
-        Err(PromptFailure::Error(err)) => {
+        Err(PromptFailure::Model(err)) => {
+            let err = err.to_string();
             log(iter, LogStreamKind::Stderr, err.clone());
             take_error_port(ctx, err)
         }
@@ -90,24 +112,28 @@ async fn run_prompt(
 enum PromptFailure {
     /// The run ends here.
     Stop(NodeStepOutcome),
-    Error(String),
+    /// The model gave no usable answer.
+    Model(ModelError),
 }
 
 /// The model's answer; with a schema, the JSON value in it, sent back to be repaired until it
 /// satisfies the schema or the attempts run out.
-#[allow(clippy::too_many_arguments)]
 async fn ask_until_valid(
-    node: &GraphNode,
+    call: NodeCall<'_>,
     model: &ConnectedModel<'_>,
-    llama: &LlamaCppManager,
     port: Option<u16>,
     prompt: String,
     schema: Option<Value>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> Result<String, PromptFailure> {
-    let max_repairs = config_u64(node, "schemaRepairAttempts", 2).min(5) as usize;
+    let NodeCall {
+        node,
+        llama,
+        cancel,
+        ..
+    } = call;
+    let max_repairs = node.number("schemaRepairAttempts", 2).min(5) as usize;
     let first = match &schema {
         Some(schema) => format!(
             "{prompt}\n\nAnswer with only a JSON value that satisfies this JSON Schema, with no text around it:\n{schema}"
@@ -122,7 +148,7 @@ async fn ask_until_valid(
         let answer = model
             .ask(llama, port, request, cancel, |_, _| {})
             .await
-            .map_err(PromptFailure::Error)?
+            .map_err(PromptFailure::Model)?
             .content;
         let Some(schema) = &schema else {
             return Ok(answer);
@@ -138,10 +164,13 @@ async fn ask_until_valid(
             }
         };
         if repairs >= max_repairs {
-            return Err(PromptFailure::Error(format!(
-                "Structured output still invalid after {repairs} repair attempt(s): {}",
-                problems.join("; ")
-            )));
+            return Err(PromptFailure::Model(
+                format!(
+                    "Structured output still invalid after {repairs} repair attempt(s): {}",
+                    problems.join("; ")
+                )
+                .into(),
+            ));
         }
         repairs += 1;
         log(
@@ -169,17 +198,17 @@ async fn run_http(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
-    let method = config_str(node, "httpMethod", "POST").to_uppercase();
+    let method = node.text("httpMethod", "POST").to_uppercase();
     let authored = |template: &str| render_authored(ctx, template, |name| node_field(node, name));
-    let url = authored(&config_str(node, "httpUrl", ""));
-    let headers_raw = authored(&config_str(node, "httpHeaders", "{}"));
-    let body = render_with_node_fields(&config_str(node, "httpBody", ""), ctx, node);
+    let url = authored(&node.text("httpUrl", ""));
+    let headers_raw = authored(&node.text("httpHeaders", "{}"));
+    let body = render_with_node_fields(&node.text("httpBody", ""), ctx, node);
     log(
         iter,
         LogStreamKind::System,
         format!(
             "Custom HTTP {method} {}",
-            render_with_node_fields(&config_str(node, "httpUrl", ""), ctx, node)
+            render_with_node_fields(&node.text("httpUrl", ""), ctx, node)
         ),
     );
 
@@ -188,9 +217,9 @@ async fn run_http(
     let body = (!body.trim().is_empty() && method != "GET" && method != "HEAD").then_some(body);
     match integrations::send_guarded(node, &url, req_method, &headers_raw, None, body).await {
         Ok((status, ok, text)) => {
-            ctx.last_http_status = Some(status);
-            ctx.last_http_response = text.clone();
-            ctx.last_custom_output = text.clone();
+            ctx.last.http.status = Some(status);
+            ctx.last.http.response = text.clone();
+            ctx.last.custom_output = text.clone();
             log(
                 iter,
                 LogStreamKind::Stdout,
@@ -199,8 +228,8 @@ async fn run_http(
             NodeStepOutcome::Continue(if ok { "ok" } else { "error" }.to_string())
         }
         Err(message) => {
-            ctx.last_http_status = None;
-            ctx.last_http_response = message.clone();
+            ctx.last.http.status = None;
+            ctx.last.http.response = message.clone();
             log(iter, LogStreamKind::Stderr, message.clone());
             take_error_port(ctx, message)
         }
@@ -216,8 +245,8 @@ async fn run_command(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
-    let branch_on_exit = config_bool(node, "branchOnExit", true);
-    let cmd_tpl = with_node_fields(&config_str(node, "commandTemplate", ""), node, ctx);
+    let branch_on_exit = node.flag("branchOnExit", true);
+    let cmd_tpl = with_node_fields(&node.text("commandTemplate", ""), node, ctx);
     let rendered = ctx.render_command(&cmd_tpl, Dialect::of(""), |_| None);
     let cmd_str = match rendered {
         Ok(command) => command,
@@ -243,10 +272,10 @@ async fn run_command(
     .await
     {
         Ok((code, stdout, stderr)) => {
-            ctx.last_exit_code = Some(code);
-            ctx.last_stdout = stdout.clone();
-            ctx.last_stderr = stderr;
-            ctx.last_custom_output = stdout;
+            ctx.last.exit_code = Some(code);
+            ctx.last.stdout = stdout.clone();
+            ctx.last.stderr = stderr;
+            ctx.last.custom_output = stdout;
             if branch_on_exit {
                 NodeStepOutcome::Continue(if code == 0 { "ok" } else { "error" }.to_string())
             } else {
@@ -259,8 +288,8 @@ async fn run_command(
         ),
         Err(ShellRunError::Failed(msg)) => {
             log(iter, LogStreamKind::Stderr, msg.clone());
-            ctx.last_exit_code = Some(-1);
-            ctx.last_stdout.clear();
+            ctx.last.exit_code = Some(-1);
+            ctx.last.stdout.clear();
             take_error_port(ctx, msg)
         }
     }
@@ -297,6 +326,7 @@ fn with_node_fields(template: &str, node: &GraphNode, ctx: &ExecutionContext) ->
 #[cfg(test)]
 mod field_tests {
     use super::*;
+    use crate::engine::types::LastOutputs;
 
     #[test]
     fn a_setting_is_the_authors_text_and_a_run_value_in_it_stays_a_value() {
@@ -307,7 +337,10 @@ mod field_tests {
         }))
         .unwrap();
         let ctx = ExecutionContext {
-            last_agent_output: "x; touch pwned".into(),
+            last: LastOutputs {
+                agent_output: "x; touch pwned".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let template = with_node_fields("rg {{flags}} {{pattern}}", &node, &ctx);
@@ -325,6 +358,9 @@ mod field_tests {
 #[cfg(test)]
 mod http_tests {
     use super::*;
+    use crate::engine::executor::run_state::{EventEmitter, OpenGates};
+    use crate::hardware::RuntimeBackendKind;
+    use crate::inference::llama_cpp::LlamaCppManager;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Answers every request with `answer` and returns the address.
@@ -355,17 +391,20 @@ mod http_tests {
             edges: vec![],
         };
         let mut ctx = ExecutionContext::default();
-        let outcome = run_custom_node(
-            &node,
-            &graph,
-            &HashMap::new(),
-            &RuntimeBackendKind::Cpu,
-            &LlamaCppManager::new(),
-            &mut ctx,
-            &Arc::new(AtomicBool::new(false)),
-            &|_, _, _| {},
-        )
-        .await;
+        let emit: EventEmitter = Arc::new(|_| {});
+        let call = NodeCall {
+            run_id: "test",
+            node: &node,
+            graph: &graph,
+            node_map: &HashMap::new(),
+            backend: &RuntimeBackendKind::Cpu,
+            llama: &LlamaCppManager::new(),
+            open_gates: &OpenGates::default(),
+            depth: 0,
+            cancel: &Arc::new(AtomicBool::new(false)),
+            emit: &emit,
+        };
+        let outcome = run_custom_node(call, &mut ctx, &|_, _, _| {}).await;
         match outcome {
             NodeStepOutcome::Continue(port) => (port, ctx),
             NodeStepOutcome::Finish(_, why) => panic!("{why}"),
@@ -378,14 +417,14 @@ mod http_tests {
         let (port, ctx) = call(&url, false).await;
         assert_eq!(port, "error");
         assert!(
-            ctx.last_http_response.contains("SSRF"),
+            ctx.last.http.response.contains("SSRF"),
             "{}",
-            ctx.last_http_response
+            ctx.last.http.response
         );
-        assert!(!ctx.last_custom_output.contains("secret"));
+        assert!(!ctx.last.custom_output.contains("secret"));
         let (port, ctx) = call(&url, true).await;
         assert_eq!(
-            (port.as_str(), ctx.last_custom_output.as_str()),
+            (port.as_str(), ctx.last.custom_output.as_str()),
             ("ok", "secret")
         );
     }
@@ -398,9 +437,9 @@ mod http_tests {
         let (port, ctx) = call(&serve(answer).await, true).await;
         assert_eq!(port, "error");
         assert!(
-            ctx.last_http_response.contains("8 MiB"),
+            ctx.last.http.response.contains("8 MiB"),
             "{}",
-            ctx.last_http_response
+            ctx.last.http.response
         );
     }
 }

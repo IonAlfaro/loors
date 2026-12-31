@@ -1,3 +1,5 @@
+/** Inspector section of the node with the task of the run. */
+
 import { ArrowUpRight } from "lucide-react";
 
 
@@ -16,7 +18,7 @@ export function TaskInputSection({ ctx }: { ctx: InspectorCtx }) {
               placeholder={L("e.g. ~/projects/my-app")}
               onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
             />
-            {fieldWarning("workspace", "Choose a valid project folder.")}
+            {fieldWarning("workspace")}
             <label className="field">
               <span>{L("What should the agent do?")}</span>
               <textarea

@@ -1,3 +1,5 @@
+//! How the app and the broker recognise each other.
+
 use super::*;
 
 // The supervisor is trusted desktop code, not an AppContainer. It

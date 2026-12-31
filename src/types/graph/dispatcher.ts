@@ -1,3 +1,5 @@
+/** The routes of a dispatcher node, and the ports they become. */
+
 export interface DispatcherRouteSpec {
   id: string;
   label: string;
@@ -5,9 +7,9 @@ export interface DispatcherRouteSpec {
 }
 
 export const DEFAULT_DISPATCHER_ROUTES: DispatcherRouteSpec[] = [
-  { id: "route_a", label: "Ruta A", description: "Primera categoría o departamento" },
-  { id: "route_b", label: "Ruta B", description: "Segunda categoría o departamento" },
-  { id: "route_c", label: "Ruta C", description: "Tercera categoría o departamento" },
+  { id: "route_a", label: "Route A", description: "First category or department" },
+  { id: "route_b", label: "Route B", description: "Second category or department" },
+  { id: "route_c", label: "Route C", description: "Third category or department" },
 ];
 
 export function sanitizeRouteId(raw: string, fallback: string): string {

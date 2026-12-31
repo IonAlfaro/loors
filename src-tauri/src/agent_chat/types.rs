@@ -1,3 +1,5 @@
+//! Defines agent sessions, events, and runtime state.
+
 use super::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -163,6 +165,9 @@ pub struct AgentSession {
     /// Set in the session of a worker. It is not kept with it, nor taken from outside.
     #[serde(skip)]
     pub works_for: Option<WorksFor>,
+    /// Editor-provided MCP credentials exist only for this turn.
+    #[serde(skip)]
+    pub(crate) editor_mcp: Vec<crate::mcp::McpServerConfig>,
     /// How many times a request may be tried until its check passes.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub attempts: u32,

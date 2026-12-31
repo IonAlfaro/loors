@@ -1,3 +1,5 @@
+//! Builds the agent prompt and loads its model runtime.
+
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -47,10 +49,10 @@ pub(in super::super) async fn resolve_turn_runtime<'a>(
             .lease_for_agent(load_cfg, profile.agent_parallelism, cancel)
             .await
             .map_err(|e| {
-                if e == "__CANCELLED__" {
+                if matches!(e, crate::inference::ModelError::Cancelled) {
                     "Generation stopped by the user.".to_string()
                 } else {
-                    e
+                    e.to_string()
                 }
             })?;
         (ctx, mm, profile, Some(runtime))

@@ -118,20 +118,19 @@ impl HelperModel<'_> {
         cancel: &Arc<AtomicBool>,
     ) -> Result<crate::inference::ChatResponse, String> {
         match self.port {
-            Some(port) => {
-                self.llama
-                    .chat_stream(port, request, Some(cancel), |_, _| {})
-                    .await
-            }
-            None => {
-                crate::inference::cloud::chat_stream_cloud(
-                    &self.path,
-                    request,
-                    Some(cancel),
-                    |_, _| {},
-                )
+            Some(port) => self
+                .llama
+                .chat_stream(port, request, Some(cancel), |_, _| {})
                 .await
-            }
+                .map_err(|error| error.to_string()),
+            None => crate::inference::cloud::chat_stream_cloud(
+                &self.path,
+                request,
+                Some(cancel),
+                |_, _| {},
+            )
+            .await
+            .map_err(|error| error.to_string()),
         }
     }
 

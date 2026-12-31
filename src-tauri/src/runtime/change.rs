@@ -2,7 +2,11 @@
 //! Windows refuses to replace files that are open (os error 32). The model that was running is
 //! stopped only for that moment and loaded again afterwards.
 
-use super::*;
+use super::config::{
+    activate_runtime_version, backend_key, resolve_backend, runtimes_base_dir, uninstall_runtime,
+    RuntimeDownloadEvent, RuntimeInstallInfo,
+};
+use super::releases::prepare_latest_release;
 use crate::engine::types::EngineEvent;
 use crate::hardware::RuntimeBackendKind;
 use crate::inference::llama_cpp::LlamaCppManager;
@@ -24,7 +28,6 @@ fn runs_on_backend(binary: &str, base: &Path, backend: &RuntimeBackendKind) -> b
 pub async fn install_runtime(
     llama: &LlamaCppManager,
     requested: RuntimeBackendKind,
-    spanish: bool,
     emit: &Emit<'_>,
 ) -> Result<RuntimeInstallInfo, String> {
     static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -32,7 +35,7 @@ pub async fn install_runtime(
         .try_lock()
         .map_err(|_| "Another runtime is being installed. Wait for it to finish.")?;
     let progress = |event: RuntimeDownloadEvent| emit("loors://runtime-download", json!(event));
-    let prepared = prepare_latest_release(requested, spanish, progress).await?;
+    let prepared = prepare_latest_release(requested, progress).await?;
     let backend = prepared.backend().clone();
     let info = change_files(llama, &backend, emit, move || prepared.activate().map(Some))
         .await?
@@ -43,11 +46,7 @@ pub async fn install_runtime(
         downloaded_bytes: 0,
         total_bytes: None,
         percent: Some(100.0),
-        message: if spanish {
-            format!("llama.cpp {} instalado correctamente.", info.version)
-        } else {
-            format!("llama.cpp {} installed successfully.", info.version)
-        },
+        detail: info.version.clone(),
     });
     Ok(info)
 }
@@ -57,12 +56,11 @@ pub async fn change_runtime_version(
     llama: &LlamaCppManager,
     backend: RuntimeBackendKind,
     version: String,
-    spanish: bool,
     emit: &Emit<'_>,
 ) -> Result<RuntimeInstallInfo, String> {
     let target = backend.clone();
     change_files(llama, &backend, emit, move || {
-        activate_runtime_version(target, &version, spanish).map(Some)
+        activate_runtime_version(target, &version).map(Some)
     })
     .await?
     .ok_or_else(|| "The version was not changed.".into())
@@ -72,12 +70,11 @@ pub async fn change_runtime_version(
 pub async fn remove_runtime(
     llama: &LlamaCppManager,
     backend: RuntimeBackendKind,
-    spanish: bool,
     emit: &Emit<'_>,
 ) -> Result<(), String> {
     let target = backend.clone();
     change_files(llama, &backend, emit, move || {
-        uninstall_runtime(target, spanish).map(|()| None)
+        uninstall_runtime(target).map(|()| None)
     })
     .await
     .map(|_| ())
@@ -156,7 +153,7 @@ async fn reload_model(llama: &LlamaCppManager, config: ModelLoadConfig, emit: &E
     emit_model_state(emit, llama.active_model().await);
     match result {
         Ok(_) => tell("loaded", None),
-        Err(error) => tell("failed", Some(error)),
+        Err(error) => tell("failed", Some(error.to_string())),
     }
 }
 

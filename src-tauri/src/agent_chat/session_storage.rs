@@ -1,3 +1,5 @@
+//! Persists and recovers agent conversations.
+
 use super::*;
 
 mod encryption;

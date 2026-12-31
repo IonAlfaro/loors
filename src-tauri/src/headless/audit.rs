@@ -1,4 +1,8 @@
-use super::*;
+//! The audit log: who asked the server for what, and how it went.
+
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) static AUDIT_LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(super) const MAX_AUDIT_LOG_BYTES: u64 = 10 * 1024 * 1024;
@@ -28,7 +32,7 @@ pub(super) fn audit_log_path() -> Option<PathBuf> {
         }
         return Some(PathBuf::from(trimmed));
     }
-    Some(crate::loors_data_dir().join("audit.jsonl"))
+    Some(crate::paths::loors_data_dir().join("audit.jsonl"))
 }
 
 pub(super) fn append_audit_event_to(path: &Path, record: &AuditRecord<'_>) {

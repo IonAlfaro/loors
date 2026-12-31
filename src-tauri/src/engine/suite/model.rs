@@ -1,3 +1,5 @@
+//! A workflow test suite: its cases, what each expects and what was observed.
+
 use super::super::effects::{Call, EffectPolicy, Mode};
 use super::super::executor::{execute_graph, EventEmitter, OpenGates};
 use super::super::types::{EngineEvent, NodeStatusKind, RunOutcomeKind, WorkflowGraph};

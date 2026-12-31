@@ -1,3 +1,5 @@
+//! Projects persisted messages into model conversations.
+
 use super::*;
 
 /// What decides how much of the history a request can carry.

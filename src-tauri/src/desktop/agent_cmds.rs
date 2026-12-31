@@ -1,4 +1,19 @@
-use super::*;
+//! Agent Mode commands of the window.
+
+use crate::agent_chat::{CommandSummary, RewindResult, SessionWorkflow};
+
+use crate::agent_chat::{
+    clear_workspace_memory_file as do_clear_workspace_memory_file, delete_session_in,
+    fork_session_in, list_commands, list_sessions_checked, load_session_in, recover_session_in,
+    restore_rewound_in, rewind_session_in, run_agent_turn_with_retry as do_run_agent_turn,
+    save_session_in, sessions_dir, undo_tool_call_in_dir, workflow_of_session, AgentChatState,
+    AgentSession, AgentSessionSummary, PermissionDecision, QuestionDecision,
+};
+use crate::engine::EngineManager;
+use crate::hardware::RuntimeBackendKind;
+use crate::{engine, inference, runtime, tools};
+use std::path::Path;
+use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
 pub(super) async fn list_agent_sessions() -> Result<Vec<AgentSessionSummary>, String> {
@@ -82,7 +97,7 @@ pub(super) async fn delete_agent_session(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // they are the arguments of the command
 pub(super) async fn run_agent_turn(
     app: AppHandle,
     engine: State<'_, EngineManager>,
@@ -351,7 +366,7 @@ pub(super) async fn find_workspace_files(
     workspace: String,
     query: String,
 ) -> Result<Vec<String>, String> {
-    crate::find_workspace_files(workspace, query).await
+    crate::workspace_files::find_workspace_files(workspace, query).await
 }
 
 #[tauri::command]
@@ -359,7 +374,7 @@ pub(super) async fn read_workspace_file_preview(
     workspace: String,
     rel_path: String,
 ) -> Result<String, String> {
-    crate::read_workspace_file_preview(workspace, rel_path).await
+    crate::workspace_files::read_workspace_file_preview(workspace, rel_path).await
 }
 
 #[tauri::command]
@@ -368,7 +383,7 @@ pub(super) async fn read_generated_document(
     message_id: String,
     call_id: String,
 ) -> Result<String, String> {
-    crate::read_generated_document(session_id, message_id, call_id).await
+    crate::workspace_files::read_generated_document(session_id, message_id, call_id).await
 }
 
 #[tauri::command]
@@ -380,7 +395,9 @@ pub(super) async fn browser_interact(
 
 #[tauri::command]
 pub(super) async fn read_screenshot_base64(path: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || crate::read_screenshot_base64_blocking(path))
-        .await
-        .map_err(|e| format!("read_screenshot_base64 worker failed: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        crate::workspace_files::read_screenshot_base64_blocking(path)
+    })
+    .await
+    .map_err(|e| format!("read_screenshot_base64 worker failed: {e}"))?
 }

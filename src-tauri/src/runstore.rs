@@ -12,10 +12,6 @@
 //! - `LOORS_RUN_STORE=off` disables the store entirely.
 //! - `LOORS_RUN_RETENTION_DAYS` (default 30, `0` keeps everything) prunes old runs at startup.
 
-use rusqlite::{params, OptionalExtension};
-use serde_json::{json, Value};
-use std::sync::atomic::Ordering;
-
 mod gates;
 mod maintenance;
 mod queries;
@@ -24,8 +20,5 @@ mod schema;
 mod tests;
 mod trigger_events;
 mod usage;
-#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::maintenance::*;
-#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::queries::*;
+pub(crate) use self::queries::*;
 pub use self::schema::*;

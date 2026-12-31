@@ -1,4 +1,20 @@
+//! Load options chosen for a machine and a model, and the generation watchdog.
+
 use super::*;
+use crate::inference::llama_cpp::load_plan::{
+    gpu_args_for_placement, gpu_layer_args, memory_retry_config, moe_offload_args, mtp_eligible,
+    parse_runtime_capabilities, profile_fit_margin_mb, with_fit_margin, RuntimeCapabilities,
+};
+use crate::inference::llama_cpp::local_api::build_local_client;
+use crate::inference::llama_cpp::streaming::{
+    append_sse_piece, count_generated_bytes, finalize_tool_calls, GenerationWatchdog,
+    IdleRuntimeWatchdog, ToolCallParts, GENERATION_IDLE_TIMEOUT, MAX_GENERATED_BYTES,
+    MAX_SSE_LINE_BYTES,
+};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 #[test]
 pub(super) fn memory_retry_only_reduces_default_microbatch_in_auto_gpu_mode() {
@@ -236,7 +252,7 @@ pub(super) async fn generation_watchdog_interrupts_pending_reads_and_respects_ca
             .next(std::future::ready(()), Some(&cancel))
             .await
             .unwrap_err(),
-        "__CANCELLED__"
+        ModelError::Cancelled
     );
 }
 
@@ -364,12 +380,7 @@ pub(super) fn unadvertised_tool_is_rejected_with_safe_recovery_identifier() {
         Some(&tools),
     )
     .unwrap_err();
-    assert_eq!(rejected_tool_name(&error), Some(Some("mcp__news")));
-    assert_eq!(
-        rejected_tool_name(&unadvertised_tool_error("bad\nname")),
-        Some(None)
-    );
-    assert_eq!(rejected_tool_name("other transport failure"), None);
+    assert_eq!(error, ModelError::UnofferedTool(Some("mcp__news".into())));
 }
 
 #[test]

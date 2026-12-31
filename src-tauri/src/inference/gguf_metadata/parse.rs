@@ -1,4 +1,11 @@
-use super::*;
+//! What a GGUF header says about a model: layers, experts, cache size and sizes on disk.
+
+#[cfg(test)]
+use super::header::model_file_storage_bytes;
+use super::header::{
+    read_expert_descriptors, scalar_width, ExpertShape, GgufMetadata, Header, MAX_ARRAY_ITEMS,
+    MAX_FIELDS, MAX_HEADER,
+};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
@@ -326,10 +333,12 @@ pub(super) fn read_metadata_inner(
         read_expert_descriptors(
             &mut header,
             tensor_count,
-            get("expert_count")?,
-            get("embedding_length")?,
-            get("expert_feed_forward_length")?,
-            get("block_count")?,
+            ExpertShape {
+                experts: get("expert_count")?,
+                embedding: get("embedding_length")?,
+                hidden: get("expert_feed_forward_length")?,
+                blocks: get("block_count")?,
+            },
             alignment?,
             len,
         )

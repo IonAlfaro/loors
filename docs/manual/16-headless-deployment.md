@@ -1,6 +1,6 @@
 # Loors Headless CLI & Enterprise Deployment Guide
 
-> This is the long-form operations reference. For an overview of the whole product start with the [Loors Manual](manual/README.md); its [feature map](manual/15-feature-map.md) tells you which chapter covers each capability.
+> This is the long-form operations reference. For an overview of the whole product start with the [Loors Manual](README.md); its [feature map](15-feature-map.md) tells you which chapter covers each capability.
 
 `loors` runs Loors agents, single-shot workflows, self-contained background workflow services, and the headless HTTP/SSE Web Panel without requiring a desktop GUI.
 
@@ -118,8 +118,8 @@ The editor starts the process and exchanges ACP v1 messages over stdin and
 stdout. It provides the workspace directory, displays streamed replies and
 asks for one-time tool approval when needed. The stop button cancels the
 current turn. Each connection handles one active turn at a time. The adapter
-accepts text and resource links. Session loading and editor-provided MCP
-servers are currently unsupported.
+accepts text and resource links. Editors can provide MCP servers over stdio using absolute executable paths.
+Loading existing sessions through ACP is currently unsupported.
 
 See the [ACP v1 specification](https://agentclientprotocol.com/protocol/v1/overview)
 and the [Spanish guide](17-terminal-y-editores.es.md).
@@ -314,7 +314,7 @@ When strict tool isolation is enabled (`LOORS_REQUIRE_ISOLATED_TOOLS=1`), set `L
 
 ## Container Deployment (Docker & Compose)
 
-The repository includes a multi-stage [`Dockerfile`](../../docker/Dockerfile) (building pure headless `loors` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../../docker-compose.yml):
+The repository includes a multi-stage [`Dockerfile`](../../docker/Dockerfile) (building pure headless `loors` + frontend `dist/`, running as non-root user `loors` with `bubblewrap`) and [`docker-compose.yml`](../../docker/docker-compose.yml):
 
 ```bash
 export LOORS_TOKEN="$(openssl rand -hex 32)"

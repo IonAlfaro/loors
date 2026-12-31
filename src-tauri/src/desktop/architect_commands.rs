@@ -1,3 +1,5 @@
+//! Workflow Designer commands of the window, file pickers and answers to human gates.
+
 use super::*;
 use crate::agent_chat::AgentChatState;
 use crate::architect::{
@@ -94,9 +96,11 @@ pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String
 
 #[tauri::command]
 pub(super) async fn stage_uploaded_file(name: String, bytes: Vec<u8>) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || crate::stage_uploaded_file_blocking(name, bytes))
-        .await
-        .map_err(|e| format!("stage_uploaded_file worker failed: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        crate::workspace_files::stage_uploaded_file_blocking(name, bytes)
+    })
+    .await
+    .map_err(|e| format!("stage_uploaded_file worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -115,7 +119,7 @@ pub(super) fn get_architect_skill_info_blocking(workspace: Option<String>) -> Ar
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // they are the arguments of the command
 pub(super) async fn architect_chat(
     app: AppHandle,
     engine: State<'_, EngineManager>,
@@ -177,7 +181,8 @@ pub(super) async fn architect_chat(
         let lease = engine
             .llama
             .lease_for_request(load_cfg, Some(cancel))
-            .await?;
+            .await
+            .map_err(|error| error.to_string())?;
         let port = lease.port;
 
         let _ = app.emit(
@@ -197,10 +202,12 @@ pub(super) async fn architect_chat(
         &engine.llama,
         cloud_model_opt,
         port,
-        has_mmproj,
-        reasoning_effort,
-        messages,
-        current_graph_json,
+        crate::architect::ArchitectRequest {
+            messages,
+            current_graph_json,
+            reasoning_effort,
+            has_mmproj,
+        },
         Some(cancel),
         move |ev| {
             let _ = app_stream.emit("loors://architect-event", ev);
@@ -391,6 +398,9 @@ pub(crate) fn run() {
     use crate::diagnostics::record;
 
     let _ = record("INFO", "desktop", "Loors starting");
+    crate::logging::keep_with(|level, module, message| {
+        let _ = record(level, module, &crate::diagnostics::reason(message));
+    });
     install_panic_hook();
     // Before Tauri creates its own runtime, whose threads are too small for nested workflows.
     match tokio::runtime::Builder::new_multi_thread()
@@ -400,7 +410,7 @@ pub(crate) fn run() {
     {
         // Leaked on purpose: it has to live as long as the process.
         Ok(runtime) => tauri::async_runtime::set(Box::leak(Box::new(runtime)).handle().clone()),
-        Err(err) => eprintln!("warning: using the default async runtime: {err}"),
+        Err(err) => log::warn!("Using the default async runtime: {err}"),
     }
     let app = tauri::Builder::default()
         // Must be the first plugin: launching Loors again while it runs (often

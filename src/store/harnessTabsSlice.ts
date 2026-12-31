@@ -1,5 +1,5 @@
 import type { StateCreator } from "zustand";
-import { NODE_BLUEPRINTS, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
+import { startingConfig, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
 import { graphDocumentHistory } from "./graphCanvasSlice.ts";
 import { FIRST_WORKFLOW_NAME, snapshotActiveTab, type HarnessTabState } from "./harnessRunState.ts";
 import type { GraphStoreState } from "./useGraphStore";
@@ -46,7 +46,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
           kind: "task_input",
           title: "Task Input",
           status: "idle",
-          config: { ...NODE_BLUEPRINTS.task_input.defaultConfig },
+          config: startingConfig("task_input", s.locale),
         },
       },
       {
@@ -58,7 +58,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
           title: shortModelTitle,
           status: "idle",
           config: {
-            ...NODE_BLUEPRINTS.local_model.defaultConfig,
+            ...startingConfig("local_model", s.locale),
             ...(activeModel ? { modelPath: activeModel } : {}),
           },
         },
@@ -71,7 +71,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
           kind: "agent",
           title: "Agent",
           status: "idle",
-          config: { ...NODE_BLUEPRINTS.agent.defaultConfig },
+          config: startingConfig("agent", s.locale),
         },
       },
       {
@@ -82,7 +82,7 @@ export const createHarnessTabsSlice: StateCreator<GraphStoreState, [], [], Harne
           kind: "output",
           title: "Output",
           status: "idle",
-          config: { ...NODE_BLUEPRINTS.output.defaultConfig },
+          config: startingConfig("output", s.locale),
         },
       },
     ];

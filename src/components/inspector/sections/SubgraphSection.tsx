@@ -1,3 +1,5 @@
+/** Inspector section of the node that runs another workflow. */
+
 import { FolderSearch } from "lucide-react";
 
 

@@ -1,4 +1,15 @@
+//! The Telegram trigger.
+
 use super::*;
+use crate::engine::WorkflowGraph;
+
+use super::manager::{dispatch_keyed, Service};
+use super::types::{load_checkpoint, save_checkpoint};
+use crate::engine::types::NodeKind;
+use crate::request_error::request_error;
+use serde_json::Value;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 pub(super) struct TelegramFailure {
     pub(super) reason: String,
@@ -52,7 +63,11 @@ fn graph_for_message(
     bot_token: &str,
 ) -> WorkflowGraph {
     let mut graph = graph.clone();
-    if let Some(trig) = graph.nodes.iter_mut().find(|n| n.data.kind == "trigger") {
+    if let Some(trig) = graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.data.kind == NodeKind::Trigger)
+    {
         let existing = trig
             .data
             .config
@@ -75,7 +90,7 @@ fn graph_for_message(
             .insert("lastChatId".to_string(), Value::String(chat_id.to_string()));
     }
     for n in graph.nodes.iter_mut() {
-        if n.data.kind == "notify" {
+        if n.data.kind == NodeKind::Notify {
             let has_chat = n
                 .data
                 .config
@@ -134,12 +149,10 @@ pub(super) async fn run_telegram_loop(
     bot_token: String,
     allowed_chat_ids: Vec<String>,
     schedule: TelegramSchedule,
-    runtime: Arc<ServiceRuntime>,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: EngineManager,
-    emit: TriggerEventSink,
+    service: Service,
 ) {
+    let runtime = &service.runtime;
+    let graph = &service.target.graph;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(35))
         .build()
@@ -158,8 +171,8 @@ pub(super) async fn run_telegram_loop(
         if schedule.is_due(&mut cp, now) {
             // One that could not be handed over keeps its turn for the next poll.
             let done = allowed_chat_ids.first().is_none_or(|chat_id| {
-                let run_graph = graph_for_message(&graph, &schedule.message, chat_id, &bot_token);
-                dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit).is_ok()
+                let run_graph = graph_for_message(graph, &schedule.message, chat_id, &bot_token);
+                dispatch_keyed(&service, run_graph, None).is_ok()
             });
             if done {
                 cp.last_fired_epoch = Some(now);
@@ -237,13 +250,11 @@ pub(super) async fn run_telegram_loop(
                 continue;
             }
 
-            let run_graph = graph_for_message(&graph, &text, &chat_id, &bot_token);
-            if let Err(err) =
-                dispatch_service_event(&runtime, run_graph, backend.clone(), &engine, &emit)
-            {
+            let run_graph = graph_for_message(graph, &text, &chat_id, &bot_token);
+            if let Err(err) = dispatch_keyed(&service, run_graph, None) {
                 // Telegram forgets what is behind the offset: this message is asked for again.
-                eprintln!(
-                    "[trigger:{}] message left for the next poll: {err}",
+                log::warn!(
+                    "trigger {}: message left for the next poll: {err}",
                     runtime.id
                 );
                 offset = before;

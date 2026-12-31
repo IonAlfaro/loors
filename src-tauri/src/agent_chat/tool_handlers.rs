@@ -1,3 +1,5 @@
+//! Executes tools specific to Agent Mode.
+
 use super::*;
 
 pub(super) async fn tool_ask_question<F>(

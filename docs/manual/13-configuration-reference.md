@@ -56,7 +56,7 @@ Global: `--data-dir <dir>`. `serve`: `--host`, `--port`, `--token`, `--token-fil
 | `LOORS_RESUME_RUNS` | `safe` (default), `off`, `all` |
 | `LOORS_TRIGGER_MAX_ATTEMPTS` | Attempts per trigger event before dead letter (default 1) |
 | `LOORS_OTLP_ENDPOINT`, `LOORS_OTLP_HEADERS`, `LOORS_OTLP_SERVICE_NAME` | Trace export |
-| `LOORS_LOG_LEVEL` | `debug` turns on debug-level diagnostics in the desktop app |
+| `LOORS_LOG_LEVEL` | How much Loors writes about itself to standard error: `off`, `error`, `warn`, `info` (default), `debug` or `trace`. `debug` also turns on debug-level diagnostics in the desktop app |
 
 ### Models and privacy
 

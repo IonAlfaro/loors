@@ -1,3 +1,5 @@
+//! Commands that keep running while the agent does something else.
+
 use std::collections::{HashMap, VecDeque};
 #[cfg(not(windows))]
 use std::process::Stdio;
@@ -419,7 +421,7 @@ fn launch(
     };
     #[cfg(not(windows))]
     let pid = child.id().unwrap_or(0);
-    let task_id = format!("bg-{}", crate::headless::generate_random_token());
+    let task_id = format!("bg-{}", crate::random_token::generate_random_token());
 
     let running = Arc::new(AtomicBool::new(true));
     let exit_code = Arc::new(Mutex::new(None));

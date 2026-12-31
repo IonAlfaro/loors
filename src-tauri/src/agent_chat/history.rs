@@ -1,3 +1,5 @@
+//! Projects persisted messages into model conversations.
+
 use super::*;
 
 pub(super) const LEGACY_TOOL_SUMMARY: &str = "[Herramientas ejecutadas en ese turno:";

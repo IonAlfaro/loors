@@ -1,3 +1,5 @@
+//! Reading and sending e-mail over IMAP and SMTP.
+
 mod mime;
 #[cfg(test)]
 mod tests;

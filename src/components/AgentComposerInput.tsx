@@ -1,3 +1,5 @@
+// The agent message field with keyboard and attachment handling.
+
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { matchingCommands, suggestingAt, withSuggestion, type Suggesting } from "../lib/composerSuggestions";
 import type { AgentCommand } from "../types/graph";

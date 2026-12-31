@@ -1,4 +1,8 @@
-use super::*;
+//! Commands of the window for settings: MCP servers, updates, isolation and web access.
+
+use crate::mcp::SavedMcpServer;
+use crate::{inference, mcp, tools, updater};
+use tauri::{AppHandle, Emitter};
 
 #[tauri::command]
 pub(super) fn get_app_version() -> String {
@@ -62,7 +66,7 @@ pub(super) async fn install_app_update(
 
 #[tauri::command]
 pub(super) async fn get_shell_isolation() -> Result<serde_json::Value, String> {
-    tokio::task::spawn_blocking(crate::get_shell_isolation_blocking)
+    tokio::task::spawn_blocking(crate::tools::commands::shell_isolation_status)
         .await
         .map_err(|e| format!("get_shell_isolation worker failed: {e}"))
 }

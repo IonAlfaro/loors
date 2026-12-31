@@ -1,3 +1,5 @@
+//! Tests moving sessions between installations.
+
 use super::*;
 
 fn session(id: &str, title: &str) -> AgentSession {

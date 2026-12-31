@@ -1,5 +1,7 @@
+use super::tabs::ALLOW_LOOPBACK_NAVIGATION_FOR_TESTS;
 use super::*;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

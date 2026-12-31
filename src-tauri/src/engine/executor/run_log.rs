@@ -1,4 +1,9 @@
-use super::*;
+//! The log file of a run and the checkpoints it can be resumed from.
+
+use super::run_state::run_llm_budget_remaining;
+use crate::engine::types::{EngineEvent, ExecutionContext};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 pub(super) fn prune_old_run_logs(dir: &Path, keep: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -31,7 +36,7 @@ pub(super) fn open_run_log_file(
     run_id: &str,
     append: bool,
 ) -> Option<(std::fs::File, std::fs::File)> {
-    let dir = crate::loors_data_dir().join("logs");
+    let dir = crate::paths::loors_data_dir().join("logs");
     std::fs::create_dir_all(&dir).ok()?;
     prune_old_run_logs(&dir, 200);
     let latest = std::fs::OpenOptions::new()

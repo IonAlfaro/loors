@@ -163,7 +163,9 @@ where
         let resp = match chat_res {
             result
                 if self.cancel.load(Ordering::SeqCst)
-                    || result.as_ref().is_err_and(|err| err == "__CANCELLED__") =>
+                    || result.as_ref().is_err_and(|err| {
+                        matches!(err, crate::inference::ModelError::Cancelled)
+                    }) =>
             {
                 self.execution.finish(TurnOutcome::Cancelled);
                 self.final_summary = "Stopped by the user.".to_string();
@@ -221,16 +223,17 @@ where
     /// A failed model call: reveal a rejected-but-permitted tool and retry, else end in error.
     fn handle_chat_failure<R>(
         &mut self,
-        err: String,
+        err: crate::inference::ModelError,
         step: usize,
         request_tools: &[Value],
         session: &mut AgentSession,
     ) -> StepFlow<R> {
-        if let Some(rejected) = crate::inference::llama_cpp::rejected_tool_name(&err) {
+        if let crate::inference::ModelError::UnofferedTool(rejected) = &err {
             // Revealing a permitted hidden tool is bounded by the catalog
             // size and is progress, so it does not consume the budget
             // reserved for genuinely unknown tool names.
             let loaded = rejected
+                .as_deref()
                 .is_some_and(|name| self.tool_catalog.reveal_rejected_tool(request_tools, name));
             if step < self.max_steps
                 && (loaded
@@ -257,7 +260,7 @@ where
                 return StepFlow::Continue;
             }
         }
-        if err.starts_with(crate::inference::INVALID_TOOL_ARGUMENTS)
+        if matches!(err, crate::inference::ModelError::InvalidToolArguments(_))
             && step < self.max_steps
             && self.rejected_tool_recoveries < self.state.budget.recovery_attempts.max(2)
             && self.state.inference_count.load(Ordering::SeqCst)
@@ -272,12 +275,12 @@ where
             );
             return StepFlow::Continue;
         }
-        if step < self.max_steps && self.learn_from_overflow(&err, session) {
+        if step < self.max_steps && self.learn_from_overflow(&err.to_string(), session) {
             return StepFlow::Continue;
         }
         // The connection dropped or the provider was busy: the same step is asked again, as a
         // new message, rather than losing the turn. What arrived before the drop stays shown.
-        if crate::inference::cloud::is_transient_failure(&err)
+        if err.is_transient()
             && !self.cancel.load(Ordering::SeqCst)
             && step < self.max_steps
             && self.transient_retries < MAX_TRANSIENT_RETRIES
@@ -299,7 +302,7 @@ where
             return StepFlow::Continue;
         }
         self.execution.finish(TurnOutcome::Error);
-        self.final_summary = err.clone();
+        self.final_summary = err.to_string();
         if let Some(last) = session.messages.last_mut() {
             if !last.content.is_empty() {
                 last.content.push_str("\n\n");

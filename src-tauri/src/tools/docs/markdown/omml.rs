@@ -2,7 +2,7 @@
 //! operators (sums, integrals, products), delimiters, functions, accents, bars, matrices,
 //! equation arrays, limits and Greek/operator symbols; unknown elements keep their content.
 
-use super::*;
+use super::Elem;
 
 pub(super) fn omml_to_latex(el: &Elem) -> String {
     let latex = kids(el, 0);

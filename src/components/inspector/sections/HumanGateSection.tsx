@@ -1,3 +1,5 @@
+/** Inspector section of the human gate node. */
+
 
 
 import { VarInserter } from "../helpers";
@@ -169,7 +171,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               <span>{L("Email recipients (only they can reply)")}</span>
               <input
                 type="text"
-                placeholder="ana@empresa.com, luis@empresa.com"
+                placeholder={L("ana@company.com, luis@company.com")}
                 value={String(cfg.emailTo ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { emailTo: e.target.value })
@@ -180,7 +182,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               <span>{L("From address (empty = SMTP user)")}</span>
               <input
                 type="text"
-                placeholder="loors@empresa.com"
+                placeholder={L("loors@company.com")}
                 value={String(cfg.emailFrom ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { emailFrom: e.target.value })
@@ -191,7 +193,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               <span>{L("SMTP host")}</span>
               <input
                 type="text"
-                placeholder="smtp.empresa.com"
+                placeholder={L("smtp.company.com")}
                 value={String(cfg.emailSmtpHost ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { emailSmtpHost: e.target.value })
@@ -237,7 +239,7 @@ export function HumanGateSection({ ctx }: { ctx: InspectorCtx }) {
               <span>{L("IMAP host (to read the reply)")}</span>
               <input
                 type="text"
-                placeholder="imap.empresa.com"
+                placeholder={L("imap.company.com")}
                 value={String(cfg.emailImapHost ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { emailImapHost: e.target.value })

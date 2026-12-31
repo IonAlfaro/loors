@@ -1,3 +1,5 @@
+// Actions and state exposed by the agent workspace.
+
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke } from "../../../lib/bridge";
 import { type AgentChatMessage, type AgentSession, type PendingAgentQuestion } from "../../../types/graph";

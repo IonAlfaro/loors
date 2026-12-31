@@ -1,9 +1,12 @@
+/** Workflow types, and reading workflows and patches from JSON without trusting them. */
+
 import type { Edge, Node } from "@xyflow/react";
 import workflowContract from "./workflow-contract.json" with { type: "json" };
 
 import { getDispatcherRoutes } from "./graph/dispatcher.ts";
 export * from "./graph/dispatcher.ts";
 export * from "./graph/blueprints.ts";
+export * from "./graph/startingConfig.ts";
 export * from "./graph/validation.ts";
 export * from "./graph/modelMeta.ts";
 

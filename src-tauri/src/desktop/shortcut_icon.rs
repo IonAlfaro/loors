@@ -20,7 +20,7 @@ pub(super) fn refresh() {
     };
     match refresh_in(Path::new(&appimage), &applications, ICON) {
         Ok(_) => {}
-        Err(err) => eprintln!("Could not refresh the shortcut icon: {err}"),
+        Err(err) => log::warn!("Could not refresh the shortcut icon: {err}"),
     }
 }
 

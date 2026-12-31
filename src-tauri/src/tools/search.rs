@@ -1,6 +1,11 @@
 //! Walking a project and searching its text the way a developer expects: what `.gitignore` leaves
 //! out is left out, everything else is seen, and a search that skipped something says so.
 
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
 use super::*;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::sync::atomic::{AtomicUsize, Ordering};

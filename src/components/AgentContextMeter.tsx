@@ -1,3 +1,5 @@
+/** How full the context window of the conversation is. */
+
 import { memo } from "react";
 import { tr, type Locale } from "../translations/translate.ts";
 

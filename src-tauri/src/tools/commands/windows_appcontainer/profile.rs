@@ -1,3 +1,5 @@
+//! The AppContainer profile and its private folder.
+
 use super::*;
 
 pub(in crate::tools::commands) fn cleanup_idle_profiles() -> io::Result<usize> {
@@ -177,7 +179,9 @@ impl Drop for Profile {
         unsafe {
             FreeSid(self.sid);
             if !self.cleanup_safe {
-                eprintln!("Loors: AppContainer profile retained because process termination was not verified");
+                log::error!(
+                    "AppContainer profile retained because process termination was not verified"
+                );
             } else {
                 // Persist verified inactivity before attempting deletion.
                 // If deletion fails, startup can retry while holding the lease.
@@ -186,7 +190,7 @@ impl Drop for Profile {
                 if hr >= 0 || hr as u32 == 0x80070490 {
                     let _ = self.lease.remove();
                 } else {
-                    eprintln!("Loors: AppContainer profile cleanup failed");
+                    log::error!("AppContainer profile cleanup failed");
                 }
             }
         }

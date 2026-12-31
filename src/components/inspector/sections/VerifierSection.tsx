@@ -1,5 +1,4 @@
-import {  } from "lucide-react";
-
+/** Inspector section of the verifier node. */
 
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
@@ -57,11 +56,11 @@ export function VerifierSection({ ctx }: { ctx: InspectorCtx }) {
                         <span>{L("Command")}</span>
                         <input type="text" value={String(cfg.command ?? "")}
                           onChange={(e) => updateNodeConfig(node.id, { command: e.target.value })} />
-                        {fieldWarning("command", "Enter the command that checks the result.")}
+                        {fieldWarning("command")}
                         <small>{L("Passes when it exits with 0. It may print `SCORE: 0.8` or a last JSON line {\"score\":0.8,\"diagnostics\":[...]}. Use {{verify_seed}} to vary a seed between runs.")}</small>
                       </label>
                       <label className="field">
-                        <span>Docker Image</span>
+                        <span>{L("Docker image (optional sandbox)")}</span>
                         <input type="text" value={String(cfg.dockerImage ?? "")}
                           placeholder={L("Empty = local host · with an image it runs without network")}
                           onChange={(e) => updateNodeConfig(node.id, { dockerImage: e.target.value })} />

@@ -1,3 +1,5 @@
+//! Exit codes and timeouts in tool results.
+
 use super::*;
 #[test]
 fn native_exit_status_is_independent_of_stdout() {

@@ -1,4 +1,14 @@
-use super::*;
+//! The last answer of an agent that ran out of steps.
+
+use crate::engine::executor::nodes::model::ConnectedModel;
+use crate::engine::executor::run_state::{reserve_llm_call, AGENT_SYNTHESIS_TRUNCATED};
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{ExecutionContext, LogStreamKind, RunOutcomeKind};
+use crate::inference::llama_cpp::LlamaCppManager;
+use crate::inference::{ChatRequest, ModelError};
+use crate::text::truncate;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 /// Runs the tool-less closing turn that makes an agent which spent all its
 /// steps calling tools still produce a written summary for downstream nodes.
@@ -33,10 +43,13 @@ pub(super) async fn final_synthesis(
             RunOutcomeKind::Failed,
             "Final synthesis is invalid or empty.".into(),
         )),
-        Err(err) if err == MODEL_CANCELLED => Err(NodeStepOutcome::Finish(
+        Err(ModelError::Cancelled) => Err(NodeStepOutcome::Finish(
             RunOutcomeKind::Cancelled,
             "Final synthesis cancelled.".into(),
         )),
-        Err(err) => Err(NodeStepOutcome::Finish(RunOutcomeKind::Failed, err)),
+        Err(err) => Err(NodeStepOutcome::Finish(
+            RunOutcomeKind::Failed,
+            err.to_string(),
+        )),
     }
 }

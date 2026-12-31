@@ -1,4 +1,12 @@
+//! The same tools under strict isolation: they never follow links out of the project.
+
+use crate::tools::search;
+
+#[cfg(target_os = "linux")]
+use super::super::status::MAX_EDIT_BYTES;
 use super::*;
+#[cfg(target_os = "linux")]
+use serde_json::json;
 
 #[cfg(target_os = "linux")]
 pub(crate) fn isolated_read_text_with_limit(

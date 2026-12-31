@@ -1,5 +1,26 @@
-use super::*;
+//! Chat requests to the local server.
+
+use super::local_api::{authenticate_local, local_client};
+use super::metrics::{mtp_timing_sample, speculative_sample, valid_timing, SpeculativeSample};
+use super::model_identity::{prompt_count_key, prompt_template_inputs};
+use super::probe::{check_load_cancel, wait_or_cancel, wait_until_cancelled};
+use super::request_options::{
+    apply_reasoning_options, bounded_tokenizer_json, rejects_reasoning_effort,
+    reserve_shared_context,
+};
+use super::streaming::{
+    bounded_http_error, count_generated_bytes, finalize_tool_calls, take_sse_piece,
+    GenerationWatchdog, ToolCallParts, MAX_TOOL_CALLS,
+};
+use super::LlamaCppManager;
 use crate::inference::{ChatMessage, Reasoning, ReasoningKind};
+use crate::inference::{ChatRequest, ChatResponse, ModelError, PromptProgress};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
 
 impl LlamaCppManager {
     pub(super) async fn shared_prompt_tokens(&self, port: u16, body: &Value) -> Option<u32> {
@@ -80,7 +101,7 @@ impl LlamaCppManager {
         tools: &[Value],
         effort: Option<&str>,
         cancel: Option<&Arc<AtomicBool>>,
-    ) -> Result<Option<u32>, String> {
+    ) -> Result<Option<u32>, ModelError> {
         check_load_cancel(cancel)?;
         if messages
             .iter()
@@ -114,7 +135,7 @@ impl LlamaCppManager {
         request: ChatRequest,
         cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
         on_token: F,
-    ) -> Result<ChatResponse, String>
+    ) -> Result<ChatResponse, ModelError>
     where
         F: FnMut(bool, &str),
     {
@@ -131,7 +152,7 @@ impl LlamaCppManager {
         cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
         mut on_token: F,
         mut on_progress: Option<&mut (dyn FnMut(PromptProgress) + Send)>,
-    ) -> Result<ChatResponse, String>
+    ) -> Result<ChatResponse, ModelError>
     where
         F: FnMut(bool, &str),
     {
@@ -182,7 +203,7 @@ impl LlamaCppManager {
             Some(if let Some(flag) = cancel {
                 tokio::select! {
                     biased;
-                    _ = wait_until_cancelled(flag) => return Err("__CANCELLED__".into()),
+                    _ = wait_until_cancelled(flag) => return Err(ModelError::Cancelled),
                     permit = reserve => permit?,
                 }
             } else {
@@ -204,7 +225,7 @@ impl LlamaCppManager {
         'stream: loop {
             if let Some(flag) = cancel {
                 if flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    return Err("__CANCELLED__".to_string());
+                    return Err(ModelError::Cancelled);
                 }
             }
 
@@ -381,22 +402,26 @@ fn local_chat_body(model_id: &str, request: &mut ChatRequest) -> Result<Value, S
 async fn send_cancellable(
     send_fut: impl std::future::Future<Output = reqwest::Result<reqwest::Response>>,
     cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
-) -> Result<reqwest::Response, String> {
-    const CONNECT_ERROR: &str = "Could not connect to the embedded llama-server";
+) -> Result<reqwest::Response, ModelError> {
+    let unreachable = |e| {
+        ModelError::Unavailable(format!(
+            "Could not connect to the embedded llama-server: {e}"
+        ))
+    };
     if let Some(flag) = cancel {
         tokio::select! {
-            r = send_fut => r.map_err(|e| format!("{CONNECT_ERROR}: {e}")),
-            _ = wait_until_cancelled(flag) => Err("__CANCELLED__".to_string()),
+            r = send_fut => r.map_err(unreachable),
+            _ = wait_until_cancelled(flag) => Err(ModelError::Cancelled),
         }
     } else {
-        send_fut.await.map_err(|e| format!("{CONNECT_ERROR}: {e}"))
+        send_fut.await.map_err(unreachable)
     }
 }
 
 async fn read_error_body(
     resp: reqwest::Response,
     cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
-) -> Result<String, String> {
+) -> Result<String, ModelError> {
     Ok(wait_or_cancel(
         tokio::time::timeout(Duration::from_secs(5), bounded_http_error(resp)),
         cancel,
@@ -412,7 +437,7 @@ async fn post_chat_request(
     api_key: Option<&str>,
     body: &mut Value,
     cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
-) -> Result<reqwest::Response, String> {
+) -> Result<reqwest::Response, ModelError> {
     let post = |body: &Value| {
         let send_fut = authenticate_local(local_client()?.post(url), api_key)
             .json(body)
@@ -426,7 +451,9 @@ async fn post_chat_request(
     let status = resp.status();
     let err_body = read_error_body(resp, cancel).await?;
     if !rejects_reasoning_effort(status.as_u16(), &err_body, body) {
-        return Err(format!("llama-server returned HTTP {status}: {err_body}"));
+        return Err(server_error(format!(
+            "llama-server returned HTTP {status}: {err_body}"
+        )));
     }
     // The chat template has its own effort levels (Qwen4: low, high, xhigh). The thinking
     // budget still bounds the reasoning, so repeat the request without the level.
@@ -437,7 +464,9 @@ async fn post_chat_request(
     if !resp.status().is_success() {
         let status = resp.status();
         let err_body = read_error_body(resp, cancel).await?;
-        return Err(format!("llama-server returned HTTP {status}: {err_body}"));
+        return Err(server_error(format!(
+            "llama-server returned HTTP {status}: {err_body}"
+        )));
     }
     Ok(resp)
 }
@@ -491,6 +520,16 @@ struct LocalStreamState {
     completion_tokens: Option<u64>,
 }
 
+/// The failure llama-server reports in `message`. It has no code for a tool call it could not
+/// read: only its text tells.
+fn server_error(message: String) -> ModelError {
+    if message.contains("Failed to parse tool call arguments as JSON") {
+        ModelError::UnreadableToolCall(message)
+    } else {
+        ModelError::Failed(message)
+    }
+}
+
 /// What llama-server says went wrong, bounded: it ends up in the chat and in the log.
 fn generation_error(error: &Value) -> String {
     let said = error
@@ -522,12 +561,12 @@ impl LocalStreamState {
         parsed: &Value,
         watchdog: &mut GenerationWatchdog,
         on_token: &mut F,
-    ) -> Result<(), String>
+    ) -> Result<(), ModelError>
     where
         F: FnMut(bool, &str),
     {
         if let Some(error) = parsed.get("error").filter(|error| !error.is_null()) {
-            return Err(generation_error(error));
+            return Err(server_error(generation_error(error)));
         }
         if let Some(t) = parsed.get("timings") {
             self.apply_timings(t);

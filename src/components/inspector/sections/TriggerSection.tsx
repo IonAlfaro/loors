@@ -1,3 +1,5 @@
+// Configuration fields for workflow triggers.
+
 
 
 import type { InspectorCtx } from "../nodeView";
@@ -59,7 +61,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         updateNodeConfig(node.id, { webhookToken: e.target.value })
                       }
                     />
-                    {fieldWarning("webhookToken", "Enter a webhook Bearer token (min 32 chars) or ${LOORS_WEBHOOK_TOKEN}.")}
+                    {fieldWarning("webhookToken")}
                   </label>
                   <div className="hw-note">
                     Endpoint: <code>POST http://127.0.0.1:{port}/trigger</code>
@@ -79,7 +81,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         updateNodeConfig(node.id, { cronExpr: e.target.value })
                       }
                     />
-                    {fieldWarning("cronExpr", "Enter a valid 5-field UTC cron expression (e.g. 0 * * * *) or @hourly.")}
+                    {fieldWarning("cronExpr")}
                   </label>
                   <label className="check-inline">
                     <input
@@ -122,7 +124,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                     <span>{L("Also run immediately when service starts")}</span>
                   </label>
                   <div className="hw-note">
-                    {<RichText text={L("Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors up</code>.", { mins })} />}
+                    {<RichText text={L("Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors up</code>.").replace("{mins}", String(mins))} />}
                   </div>
                 </>
               ) : tType === "slack" ? (
@@ -135,7 +137,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                       value={String(cfg.slackAppToken ?? "")}
                       onChange={(e) => updateNodeConfig(node.id, { slackAppToken: e.target.value })}
                     />
-                    {fieldWarning("slackAppToken", "Enter a Slack app-level token (xapp-…) or reference a variable.")}
+                    {fieldWarning("slackAppToken")}
                   </label>
                   <label className="field">
                     <span>{L("Bot token (xoxb-…, lets Slack notify nodes answer)")}</span>
@@ -163,7 +165,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                       value={String(cfg.slackAllowedUsers ?? "")}
                       onChange={(e) => updateNodeConfig(node.id, { slackAllowedUsers: e.target.value })}
                     />
-                    {fieldWarning("slackAllowedChannels", "Enter at least one allowed channel or user.")}
+                    {fieldWarning("slackAllowedChannels")}
                   </label>
                   <div className="hw-note">
                     {L("The app connects out to Slack (Socket Mode): no public URL or open port. At least one allowed channel or user is required; when both are set, both must match.")}
@@ -181,7 +183,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         updateNodeConfig(node.id, { botToken: e.target.value })
                       }
                     />
-                    {fieldWarning("botToken", "Enter a Telegram bot token or reference a token variable.")}
+                    {fieldWarning("botToken")}
                   </label>
                   <label className="field">
                     <span>{L("Allowed Chat ID(s) (required)")}</span>
@@ -195,7 +197,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                         })
                       }
                     />
-                    {fieldWarning("allowedChatId", "Enter at least one allowed Telegram Chat ID.")}
+                    {fieldWarning("allowedChatId")}
                   </label>
                   <label className="field">
                     <span>{L("Also run on its own every (minutes, 0 = never)")}</span>
@@ -253,7 +255,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                             value={String(cfg.imapHost ?? "")}
                             onChange={(e) => updateNodeConfig(node.id, { imapHost: e.target.value })}
                           />
-                          {fieldWarning("imapHost", "Enter the IMAP server host.")}
+                          {fieldWarning("imapHost")}
                         </label>
                         <label className="field">
                           <span>{L("Port")}</span>
@@ -282,7 +284,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                           value={String(cfg.imapUser ?? "")}
                           onChange={(e) => updateNodeConfig(node.id, { imapUser: e.target.value })}
                         />
-                        {fieldWarning("imapUser", "Enter the IMAP username.")}
+                        {fieldWarning("imapUser")}
                       </label>
                       <label className="field">
                         <span>{L("IMAP Password / App Password")}</span>
@@ -292,7 +294,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                           value={String(cfg.imapPassword ?? "")}
                           onChange={(e) => updateNodeConfig(node.id, { imapPassword: e.target.value })}
                         />
-                        {fieldWarning("imapPassword", "Enter the IMAP password or ${ENV_VAR}.")}
+                        {fieldWarning("imapPassword")}
                       </label>
                       <label className="field">
                         <span>{L("OAuth connection (replaces the password)")}</span>
@@ -346,7 +348,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                             updateNodeConfig(node.id, { emailPollUrl: e.target.value })
                           }
                         />
-                        {fieldWarning("emailPollUrl", "Enter the HTTPS mailbox JSON API URL.")}
+                        {fieldWarning("emailPollUrl")}
                       </label>
                       <label className="field">
                         <span>{L("Bearer Token (optional)")}</span>
@@ -400,7 +402,7 @@ export function TriggerSection({ ctx }: { ctx: InspectorCtx }) {
                             updateNodeConfig(node.id, { emailAuthToken: e.target.value })
                           }
                         />
-                        {fieldWarning("emailAuthToken", "Enter an email webhook Bearer token (min 32 chars) or ${LOORS_EMAIL_TOKEN}.")}
+                        {fieldWarning("emailAuthToken")}
                       </label>
                     </>
                   )}

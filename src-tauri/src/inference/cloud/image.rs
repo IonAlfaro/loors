@@ -1,3 +1,5 @@
+//! Image generation through providers.
+
 use super::*;
 
 pub(super) const MAX_GENERATED_IMAGE: usize = 32 * 1024 * 1024;

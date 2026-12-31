@@ -1,3 +1,5 @@
+/** A question of the agent, with its answers to press. */
+
 import { MessageCircleQuestion, X } from "lucide-react";
 import { Reveal } from "../../../lib/motion";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";

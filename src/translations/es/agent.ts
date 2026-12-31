@@ -328,4 +328,9 @@ export const agent = {
   "Asked by the worker {name}, in its own copy of the project.":
     "Lo pide el subagente {name}, en su copia del proyecto.",
   "Your messages": "Tus mensajes",
+  "Prefill": "Lectura",
+  "Gen": "Generación",
+  "Runtime": "Motor",
+  "{count} errors": "{count} errores",
+  "Exit code {code}": "Código de salida {code}",
 };

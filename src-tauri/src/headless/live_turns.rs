@@ -2,8 +2,16 @@
 //! it: closing or reloading the panel does not stop it, and a panel that comes back receives what
 //! it missed and goes on from there.
 
-use super::*;
+use super::rpc::{get_opt_str, get_str, parse_backend};
+use super::HeadlessState;
+use crate::agent_chat::{load_session_in, run_agent_turn_with_retry, sessions_dir, AgentSession};
+use crate::engine::types::EngineEvent;
+use crate::inference;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::Mutex;
+use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::watch;
 
@@ -106,9 +114,19 @@ fn find(state: &HeadlessState, session_id: &str) -> Option<Arc<LiveTurn>> {
 /// Runs a turn in a task of its own and waits for it. If the client goes away only the waiting
 /// ends.
 pub(super) async fn run(state: &Arc<HeadlessState>, args: &Value) -> Result<Value, String> {
-    let session: AgentSession =
+    run_editor_agent_turn(state, args, Vec::new()).await
+}
+
+/// Runs a local editor turn with transient MCP configuration.
+pub async fn run_editor_agent_turn(
+    state: &Arc<HeadlessState>,
+    args: &Value,
+    servers: Vec<crate::mcp::McpServerConfig>,
+) -> Result<Value, String> {
+    let mut session: AgentSession =
         serde_json::from_value(args.get("session").cloned().unwrap_or(Value::Null))
             .map_err(|e| format!("Invalid session: {e}"))?;
+    session.editor_mcp = servers;
     let live = Arc::new(LiveTurn {
         turn_id: get_opt_str(args, &["turnId", "turn_id"]),
         started: Instant::now(),
@@ -273,6 +291,7 @@ pub(super) async fn wait(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpListener;
 
     fn live(turn_id: &str) -> Arc<LiveTurn> {
         Arc::new(LiveTurn {
@@ -415,7 +434,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_turn_goes_on_when_the_panel_that_started_it_goes_away() {
-        let _env = crate::connections::tests::a_connection::ENV_LOCK
+        let _env = crate::connections::tests::authorization::ENV_LOCK
             .lock()
             .await;
         let dir = tempfile::tempdir().unwrap();

@@ -1,3 +1,5 @@
+// The novelist workflow template.
+
 import { agent, edge, jsonAnswer, modelEdges, moveBlock, node } from "./graphBuilder.ts";
 import type { HarnessTemplate } from "./harnesses.ts";
 

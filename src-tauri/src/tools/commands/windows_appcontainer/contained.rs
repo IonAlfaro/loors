@@ -1,3 +1,5 @@
+//! A process inside the container, from its launch to its end.
+
 use super::*;
 
 // Streaming shell uses the same atomic creation path as bounded

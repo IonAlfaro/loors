@@ -1,4 +1,11 @@
-use super::*;
+//! Memory and speed of the loaded model.
+
+use serde::Serialize;
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

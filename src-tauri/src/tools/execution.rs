@@ -1,4 +1,9 @@
-use super::*;
+//! Runs a tool with its checks: valid input, isolation, cancellation and a typed result.
+
+use super::search;
+
+use super::status::{workspace_root, ToolResult, IGNORED_DIRS};
+use super::{commands, dispatch};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -251,7 +256,7 @@ pub(crate) async fn execute_tool_result_cancellable(
 pub(super) fn typed_read(result: Result<String, String>) -> ToolResult {
     match result {
         Ok(output) => ToolResult::success(output),
-        Err(error) if error.starts_with("Path rejected:") => ToolResult::denied(error),
+        Err(error) if error.starts_with(super::status::PATH_REJECTED) => ToolResult::denied(error),
         Err(error) => ToolResult::failed(error),
     }
 }

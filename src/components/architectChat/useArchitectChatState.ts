@@ -1,12 +1,18 @@
-import { isAuxiliaryModel, NODE_BLUEPRINTS, type LoorsNodeKind, type ReasoningEffort } from "../../types/graph";
+/** State of the Workflow Designer's conversation: messages, queue, attachments and proposals. */
+
+import { useCloseOnOutsideClick } from "../../lib/useCloseOnOutsideClick";
+import { NODE_BLUEPRINTS, startingConfig, type LoorsNodeKind, type ReasoningEffort } from "../../types/graph";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "../../lib/bridge";
-import { listen } from "../../lib/bridge";
 import { useGraphStore } from "../../store/useGraphStore";
 import { getNodeDescription, getNodeGuide, getNodeLabel, useI18n } from "../../i18n";
-import { applyGraphPatch, parseGraphPatch, parseWorkflowJson, summarizeGraphPatch, workflowRevision, type CloudProviderConfig, type LocalModelFile, type LoorsGraphPatch, type LoorsWorkflowFile } from "../../types/graph";
+import { parseGraphPatch, parseWorkflowJson, workflowRevision, type LoorsGraphPatch, type LoorsWorkflowFile } from "../../types/graph";
 import { type ActivityToolItem, type QueuedMessageItem } from "../ChatActivity";
 import { tr, translator } from "../../translations/translate.ts";
+import { useArchitectModels } from "./useArchitectModels";
+import { useArchitectStream } from "./useArchitectStream";
+import { useArchitectAttachments } from "./useArchitectAttachments";
+import { useProposals } from "./useProposals";
 
 export interface ChatMsg {
   id: string;
@@ -116,7 +122,6 @@ export function extractGraphActionFromReply(text: string): {
   return { workflow: null, patch: null, rawActionJson: null, displayText: text };
 }
 
-
 export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps) {
   const { locale, t } = useI18n();
   const nodes = useGraphStore((s) => s.nodes);
@@ -136,19 +141,12 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const sendingTabId = useRef<string | null>(null);
-  const [streamThinking, setStreamThinking] = useState("");
-  const [streamContent, setStreamContent] = useState("");
-  const [streamTools, setStreamTools] = useState<ActivityToolItem[]>([]);
   const [queue, setQueue] = useState<(QueuedMessageItem & { tabId: string })[]>([]);
   const nextQueued = queue.find((item) => item.tabId === activeTabId);
-  const [pendingAttachments, setPendingAttachments] = useState<string[]>([]);
-  const [stagingFiles, setStagingFiles] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
-  const [localModels, setLocalModels] = useState<LocalModelFile[]>([]);
-  const [cloudProviders, setCloudProviders] = useState<CloudProviderConfig[]>([]);
-  const [overrideModel, setOverrideModel] = useState("");
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
@@ -162,7 +160,35 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     }
     return "medium";
   });
-  const [skillInfo, setSkillInfo] = useState<ArchitectSkillInfo | null>(null);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const messagesRef = useRef<ChatMsg[]>(messages);
+  messagesRef.current = messages;
+  const manualStopRef = useRef(false);
+
+  useCloseOnOutsideClick(modelMenuOpen, modelMenuRef, setModelMenuOpen, "close");
+
+  const {
+    graphWorkspace,
+    activeModelPath,
+    graphContextSize,
+    localModels,
+    cloudProviders,
+    setOverrideModel,
+    skillInfo,
+  } = useArchitectModels({ open, nodes, globalActiveModelPath });
+
+  const {
+    setPendingAttachments,
+    pendingAttachments,
+    stagingFiles,
+    stageExternalFiles,
+    handlePickFiles,
+    handlePickFolder,
+  } = useArchitectAttachments({ locale, setError, graphWorkspace });
+
   // A tab whose workflow was replaced by a different one (New, open, import) starts a fresh
   // conversation: the old messages, queue and "Apply" buttons describe a graph that is gone.
   const architectEpochs = useGraphStore((s) => s.architectEpochByTab);
@@ -179,56 +205,7 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
       setError(null);
       setPendingAttachments([]);
     }
-  }, [architectEpochs, activeTabId]);
-  const [error, setError] = useState<string | null>(null);
-
-  const listRef = useRef<HTMLDivElement>(null);
-  const stickToBottomRef = useRef(true);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const messagesRef = useRef<ChatMsg[]>(messages);
-  messagesRef.current = messages;
-  const streamThinkingRef = useRef("");
-  const streamToolsRef = useRef<ActivityToolItem[]>([]);
-  const manualStopRef = useRef(false);
-
-  const graphModelNode = nodes.find((n) => n.data.kind === "local_model");
-  const graphTaskNode = nodes.find((n) => n.data.kind === "task_input");
-  const graphWorkspace = String(graphTaskNode?.data.config.workspace ?? ".");
-  const rawGraphModelPath = String(graphModelNode?.data.config.modelPath ?? "").trim();
-  const graphModelPath =
-    rawGraphModelPath === "models/qwen2.5-coder-7b-instruct-q4_k_m.gguf"
-      ? ""
-      : rawGraphModelPath;
-  const graphContextSize = Number(graphModelNode?.data.config.contextSize ?? 0);
-  const firstCloudModel = (() => {
-    const p = cloudProviders.find((cp) => cp.enabled && cp.models.length > 0);
-    return p ? `cloud::${p.id}::${p.models[0]}` : "";
-  })();
-  const activeModelPath =
-    overrideModel ||
-    globalActiveModelPath ||
-    graphModelPath ||
-    localModels[0]?.path ||
-    firstCloudModel ||
-    "";
-
-  useEffect(() => {
-    if (!modelMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
-        setModelMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setModelMenuOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [modelMenuOpen]);
+  }, [architectEpochs, activeTabId, setPendingAttachments]);
 
   useEffect(() => {
     if (!open || !architectSeedPrompt) return;
@@ -242,77 +219,16 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     setTimeout(() => inputRef.current?.focus(), 40);
   }, [open, architectSeedPrompt, architectSeedAutoSend, setArchitectSeedPrompt]);
 
-  useEffect(() => {
-    if (!open) return;
-    const refresh = () => {
-      invoke<LocalModelFile[]>("scan_local_models")
-        .then((list) => setLocalModels(list.filter((m) => !isAuxiliaryModel(m))))
-        .catch(() => {});
-      invoke<CloudProviderConfig[]>("get_cloud_providers")
-        .then(setCloudProviders)
-        .catch(() => setCloudProviders([]));
-    };
-    refresh();
-    invoke<ArchitectSkillInfo>("get_architect_skill_info", {
-      workspace: graphWorkspace,
-    })
-      .then(setSkillInfo)
-      .catch(() => {});
-    window.addEventListener("loors:models-changed", refresh);
-    window.addEventListener("loors:providers-changed", refresh);
-    return () => {
-      window.removeEventListener("loors:models-changed", refresh);
-      window.removeEventListener("loors:providers-changed", refresh);
-    };
-  }, [open, graphWorkspace]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    listen<ArchitectStreamEvent>("loors://architect-event", (ev) => {
-      if (cancelled) return;
-      const p = ev.payload;
-      if (p.type === "token") {
-        if (p.is_thinking) {
-          streamThinkingRef.current += p.token;
-          setStreamThinking(streamThinkingRef.current);
-        } else {
-          setStreamContent((prev) => prev + p.token);
-        }
-      } else if (p.type === "tool_started") {
-        const nextTool: ActivityToolItem = {
-          id: p.id,
-          name: p.name,
-          argsJson: p.args_json,
-          status: "running",
-        };
-        streamToolsRef.current = [...streamToolsRef.current, nextTool];
-        setStreamTools(streamToolsRef.current);
-      } else if (p.type === "tool_finished") {
-        streamToolsRef.current = streamToolsRef.current.map((t) =>
-          t.id === p.id
-            ? {
-                ...t,
-                status: p.status,
-                outputPreview: p.output_preview,
-                durationMs: p.duration_ms,
-              }
-            : t
-        );
-        setStreamTools(streamToolsRef.current);
-      }
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      if (unlisten) unlisten();
-    };
-  }, []);
+  const {
+    streamContent,
+    streamThinking,
+    streamTools,
+    streamThinkingRef,
+    streamToolsRef,
+    setStreamThinking,
+    setStreamContent,
+    setStreamTools,
+  } = useArchitectStream();
 
   useEffect(() => {
     const el = listRef.current;
@@ -320,63 +236,6 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
       el.scrollTop = el.scrollHeight;
     }
   }, [messages.length, streamContent, streamThinking, streamTools.length]);
-
-  const stageExternalFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList);
-    if (files.length === 0) return;
-    setStagingFiles(true);
-    try {
-      const stagedPaths: string[] = [];
-      for (const file of files) {
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let binary = "";
-        const chunk = 0x8000;
-        for (let i = 0; i < bytes.length; i += chunk) {
-          binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-        }
-        const b64 = btoa(binary);
-        const savedPath = await invoke<string>("stage_uploaded_file", {
-          filename: file.name || `capture-${Date.now()}.png`,
-          base64Data: b64,
-        });
-        stagedPaths.push(savedPath);
-      }
-      if (stagedPaths.length > 0) {
-        setPendingAttachments((prev) => Array.from(new Set([...prev, ...stagedPaths])));
-      }
-    } catch (err) {
-      setError(tr(locale, "Couldn't attach the file: {err}", { err: String(err) }));
-    } finally {
-      setStagingFiles(false);
-    }
-  };
-
-  const handlePickFiles = async () => {
-    try {
-      const picked = await invoke<string[]>("pick_files", {
-        initialDir: graphWorkspace && graphWorkspace !== "." ? graphWorkspace : null,
-      });
-      if (picked && picked.length > 0) {
-        setPendingAttachments((prev) => Array.from(new Set([...prev, ...picked])));
-      }
-    } catch (err) {
-      setError(String(err));
-    }
-  };
-
-  const handlePickFolder = async () => {
-    try {
-      const picked = await invoke<string | null>("pick_folder", {
-        initialDir: graphWorkspace && graphWorkspace !== "." ? graphWorkspace : null,
-      });
-      if (picked) {
-        setPendingAttachments((prev) => Array.from(new Set([...prev, picked])));
-      }
-    } catch (err) {
-      setError(String(err));
-    }
-  };
 
   const sendPrompt = async (promptText: string, explicitAttachments?: string[]) => {
     const tabId = activeTabId;
@@ -497,48 +356,7 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sends the next queued prompt once per change of queue head or sending state, not on every render
   }, [sending, nextQueued]);
 
-  const applyProposal = (message: ChatMsg, undo = false) => {
-    const state = useGraphStore.getState();
-    const current = exportWorkflow();
-    const revision = workflowRevision(current);
-    setError(null);
-    if (state.activeHarnessTabId !== message.tabId || state.runStatus === "running") {
-      setError(tr(locale, "Open the original tab and stop any run before changing the workflow."));
-      return;
-    }
-    const applied = message.applied;
-    if (undo && applied) {
-      if (revision !== applied.revision) {
-        setError(tr(locale, "The workflow changed after the proposal was applied. Undo would replace those edits."));
-        return;
-      }
-      onApplyGraph(applied.workflow, {
-        isPatch: Boolean(message.patch),
-        summary: tr(locale, "Changes reverted"),
-        restore: applied,
-      });
-      setMessages((prev) => prev.map((item) => item.id === message.id ? { ...item, applied: undefined } : item));
-      return;
-    }
-    if (applied) return;
-    if (revision !== message.baseRevision) {
-      setError(tr(locale, "The workflow changed since this proposal was requested. Ask for a new proposal for the current graph."));
-      return;
-    }
-    const workflow = message.patch ? applyGraphPatch(current, message.patch) : message.workflow;
-    if (!workflow) return;
-    onApplyGraph(workflow, {
-      isPatch: Boolean(message.patch),
-      summary: message.patch?.summary || (message.patch ? summarizeGraphPatch(message.patch, locale) : undefined),
-    });
-    const snapshot = {
-      revision: workflowRevision(exportWorkflow()),
-      workflow: current,
-      libraryName: state.savedLibraryName,
-      dirty: state.dirty,
-    };
-    setMessages((prev) => prev.map((item) => item.id === message.id ? { ...item, applied: snapshot } : item));
-  };
+  const { applyProposal } = useProposals({ onApplyGraph, locale, exportWorkflow, setMessages, setError });
 
   const handleStop = async () => {
     manualStopRef.current = true;
@@ -560,14 +378,13 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
       `${tr(locale, "guide")}: ${getNodeGuide(kind, locale) || "—"}`,
       `inputs: ${ports(bp.inputs)}`,
       `outputs: ${ports(bp.outputs)}`,
-      `defaultConfig: ${JSON.stringify(bp.defaultConfig)}`,
+      `defaultConfig: ${JSON.stringify(startingConfig(kind, locale))}`,
     ].join("\n");
     return tr(locale, "Explain the \"{label}\" node: what it is, what it's for, how to configure it, how its ports connect, and a short example of using it in a workflow. Don't modify the graph.\n\nNode reference:\n{reference}", { label, reference });
   };
 
   sendPromptRef.current = (text: string) => sendPrompt(text);
   const L = translator(locale);
-
 
   const streamThinkOpen = expandedThinking["__stream__"] ?? false;
   return {

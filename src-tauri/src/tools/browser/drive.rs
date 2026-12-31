@@ -1,16 +1,28 @@
 //! Agent-driven side of the browser: one exclusive CDP connection per `browser_action` call.
 
-use super::*;
+use super::capture::{capture_and_emit, emit_live_jpeg, Pointer};
+use super::cdp::{validate_cdp_endpoint, PersistentBrowser};
+use super::conn::Cdp;
+use super::events::{emit_browser_frame, BrowserFrameEvent};
+use super::resolve::{parse_selector, PageCtx, Selector};
+use super::snapshot::{take_snapshot, Scope, Snapshot};
+use super::tabs::{adopt_pending_popups, adopt_popups, agent_tabs, tab_summary};
+use super::watcher::{DialogInfo, WatchView, Watcher, DIALOG_OPEN};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+use tokio_tungstenite::connect_async;
 
 mod form;
 mod keyboard;
 mod pointer;
-use self::form::*;
-use self::keyboard::*;
-use self::pointer::*;
+use form::{select_option, set_files, type_into};
+use keyboard::press_key;
+use pointer::{click_at_point, click_or_hover, drag, scroll};
 
 mod page;
-use self::page::*;
+use page::{navigate_if_needed, prepare_page, recover_lost_page, wait_for};
 
 impl Cdp {
     /// Evaluates a script the way a console would: top-level `await` works, a returned promise is
@@ -74,9 +86,11 @@ impl Cdp {
             &mut self.next_id,
             url,
             action,
-            label,
-            cursor.0,
-            cursor.1,
+            Pointer {
+                label,
+                x: cursor.0,
+                y: cursor.1,
+            },
         )
         .await;
     }
@@ -355,9 +369,11 @@ pub(super) async fn drive_cdp_action(
         &mut cdp.next_id,
         req.screenshot_path,
         action,
-        outcome.target_label.clone(),
-        outcome.cursor_x,
-        outcome.cursor_y,
+        Pointer {
+            label: outcome.target_label.clone(),
+            x: outcome.cursor_x,
+            y: outcome.cursor_y,
+        },
     )
     .await;
 
@@ -649,6 +665,7 @@ fn assess_page(
 
 #[cfg(test)]
 mod hint_tests {
+    use super::form::{classify_fill, FillOutcome};
     use super::*;
 
     #[test]

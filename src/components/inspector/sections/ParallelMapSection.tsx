@@ -1,3 +1,5 @@
+/** Inspector section of the node that runs items in parallel. */
+
 
 
 import type { InspectorCtx } from "../nodeView";

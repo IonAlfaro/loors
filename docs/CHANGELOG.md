@@ -7,7 +7,7 @@ All notable changes to **Loors** are documented in this file.
 ### Added
 
 - `loors agent` opens a multi-turn terminal session when called without a prompt. Use `--session` to continue a saved conversation.
-- `loors acp` connects ACP v1 editors to the agent over stdio, with streamed replies, one-time tool approvals and turn cancellation.
+- `loors acp` connects ACP v1 editors to the agent over stdio, with streamed replies, one-time tool approvals, turn cancellation and editor-provided stdio MCP servers.
 - Earlier requests can be revisited or forked. Going back can undo tracked edits, and **Bring back** restores a rewound conversation.
 - Workers can edit separate workspace copies and report the changes for review before the main agent takes them.
 - Agent Mode supports reusable Markdown commands and subagent profiles, approved project hooks and formatting edited files with the project formatter.
@@ -53,6 +53,9 @@ All notable changes to **Loors** are documented in this file.
 - Workflows open closer, and the names of the ports of each step are larger.
 - The faintest grey text has enough contrast to be read, in both styles.
 
+- The warnings that Loors writes to standard error all have the same form, `[warn] module: text`, and `LOORS_LOG_LEVEL` picks how many are written. The desktop app also keeps warnings and errors in its diagnostic log.
+- The messages of a run (steps, log and errors) are all in English. Some were in Spanish whatever the language chosen. An agent with no system prompt of its own is told what it is in English too.
+- The status line above the composer shows the Loors logo, its blades lighting up in turn, and says "Working…" instead of repeating the "Thinking…" of the reasoning above it.
 - Custom nodes that call a web address follow the same rules as the HTTP Request node: a private or local address needs **Allow addresses on private networks** on the node (or `LOORS_HTTP_ALLOW_PRIVATE=1`), on redirects too, and answers are limited to 8 MiB.
 
 ### Fixed
@@ -69,6 +72,12 @@ All notable changes to **Loors** are documented in this file.
 - An agent that visits several pages sees the screenshot of each one. Before, all of them showed the last page, which also made every step slower.
 - A long answer of an agent without tools that reaches the output limit is continued and joined, instead of keeping only its last part.
 - An agent that answers nothing after its retries follows its `error` edge if it has one, like any other failure.
+- A connection to another service (OAuth) no longer loses its permission when renewing it fails because the network or the service is down: only an answer saying that the permission was revoked asks for it again.
+- A Claude answer cut by a lost connection is asked again, like those of the other providers. The step or the turn ended in error instead.
+- A tool call with broken JSON goes back to the model to correct it, also when a local model wrote it. The turn ended in error instead.
+- Stopping the Workflow Designer while its model loads or answers says so. It could show an internal code instead.
+- Agent Mode shows the output of a command while it runs also when you approved that command by hand. Only the ones that needed no approval did.
+- A rehearsal (dry run) goes on after a custom node. It answered for the node with a port it does not have, so the steps after it were never rehearsed.
 - Parallel branches can each wait for an approval at the same time. The second one used to fail with "Another Human Gate is already pending". The Studio asks for them one after the other, and a branch that runs out of time no longer closes the approvals of the others.
 - An approval answered through Telegram, email or a link closes in the Studio too. It used to stay open and give an error when answered there. Reminders of an approval inside a parallel branch or a sub-workflow arrive as well.
 - An agent that runs out of steps shortens a conversation that no longer fits before asking for its final summary, instead of failing with the work done.
@@ -171,6 +180,11 @@ All notable changes to **Loors** are documented in this file.
 - SQL Server: a query that finds nothing returns no rows instead of an error, and read-only mode refuses a second statement hidden after the query.
 - OneDrive, SharePoint and Google Drive files have 15 minutes to go up or down, instead of one.
 - Knowledge search keeps the index of each folder, so steps that search different folders no longer index everything again on every run.
+- New steps start in the language of the app: with Loors in English, the AI Judge, the router, the approval and other steps no longer began with Spanish instructions.
+- Labels, options and examples of many steps, the console, the local engine and the custom node window are shown in the chosen language, and so is the screen that appears when a workspace cannot be drawn.
+- Steps nobody has renamed show the same name everywhere: in the canvas, the run history, the test of a step and the list of data to insert.
+- The web panel of a server no longer offers what only the desktop app can do (other servers, publishing, exporting the history), and explains it where something is left.
+- The descriptions of providers and local engines can be read whole, and the audio part of a dictation model says what it is.
 
 ## [0.3.2] - 2026-12-24 — Faster long turns with local models
 

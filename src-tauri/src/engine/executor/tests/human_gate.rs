@@ -1,6 +1,15 @@
+//! Human gates, also in branches and sub-workflows, and the ports of the nodes without a model.
+
 use super::*;
+use crate::engine::executor::run_steps::within_run_deadline;
 use crate::engine::types::GraphNodeData;
+use crate::engine::types::NodeStatusKind;
+use crate::engine::types::{GraphEdge, HumanDecision, LastOutputs};
 use serde_json::json;
+use serde_json::Value;
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
+use std::time::Duration;
 
 #[tokio::test(start_paused = true)]
 pub(super) async fn human_gate_resolves_routes_feedback_cancellation_and_expiry() {
@@ -322,23 +331,28 @@ pub(super) async fn deterministic_node_ports_and_state() {
         let node = &graph.nodes[0];
         let nodes = HashMap::from([(node.id.clone(), node)]);
         let mut ctx = ExecutionContext {
-            last_exit_code: exit_code,
-            last_stderr: "fixture error".into(),
+            last: LastOutputs {
+                exit_code,
+                stderr: "fixture error".into(),
+                ..Default::default()
+            },
             ..ExecutionContext::default()
         };
         for expected in ports {
             let result = run_node(
-                "node-ports",
-                node,
-                &graph,
-                &nodes,
-                &RuntimeBackendKind::Cpu,
-                &llama,
-                &gate,
-                0,
+                NodeCall {
+                    run_id: "node-ports",
+                    node,
+                    graph: &graph,
+                    node_map: &nodes,
+                    backend: &RuntimeBackendKind::Cpu,
+                    llama: &llama,
+                    open_gates: &gate,
+                    depth: 0,
+                    cancel: &cancel,
+                    emit: &emit,
+                },
                 &mut ctx,
-                &cancel,
-                &emit,
             )
             .await;
             let NodeStepOutcome::Continue(actual) = result else {
@@ -350,8 +364,8 @@ pub(super) async fn deterministic_node_ports_and_state() {
                     assert_eq!(ctx.current_prompt, "retry: fixture error");
                 }
                 ("for_each", "each") => {
-                    assert_eq!(ctx.current_item, "uno");
-                    assert_eq!((ctx.current_item_index, ctx.current_item_total), (1, 1));
+                    assert_eq!(ctx.item.value, "uno");
+                    assert_eq!((ctx.item.index, ctx.item.total), (1, 1));
                 }
                 ("for_each", "done") => assert!(!ctx.for_each_queues.contains_key(kind)),
                 ("json_validator", "valid") => {
@@ -361,7 +375,7 @@ pub(super) async fn deterministic_node_ports_and_state() {
                     );
                 }
                 ("json_validator", "invalid") => {
-                    assert_ne!(ctx.last_stderr, "fixture error");
+                    assert_ne!(ctx.last.stderr, "fixture error");
                     assert!(!ctx.node_outputs.contains_key(kind));
                 }
                 _ => {}
@@ -411,17 +425,19 @@ pub(super) async fn json_validator_rules_route_bad_values_to_invalid_and_keep_th
         let nodes = HashMap::from([(node.id.clone(), node)]);
         let mut ctx = ExecutionContext::default();
         let result = run_node(
-            "rules",
-            node,
-            &graph,
-            &nodes,
-            &RuntimeBackendKind::Cpu,
-            &llama,
-            &gate,
-            0,
+            NodeCall {
+                run_id: "rules",
+                node,
+                graph: &graph,
+                node_map: &nodes,
+                backend: &RuntimeBackendKind::Cpu,
+                llama: &llama,
+                open_gates: &gate,
+                depth: 0,
+                cancel: &cancel,
+                emit: &emit,
+            },
             &mut ctx,
-            &cancel,
-            &emit,
         )
         .await;
         let NodeStepOutcome::Continue(port) = result else {
@@ -429,16 +445,16 @@ pub(super) async fn json_validator_rules_route_bad_values_to_invalid_and_keep_th
         };
         assert_eq!(port, expected);
         assert!(
-            ctx.last_custom_output.contains("\"nif\""),
+            ctx.last.custom_output.contains("\"nif\""),
             "the data stays available to a reviewer"
         );
         if expected == "invalid" {
             assert!(
-                ctx.last_stderr.contains("2 check(s) failed")
-                    && ctx.last_stderr.contains("NIF")
-                    && ctx.last_stderr.contains("130.00"),
+                ctx.last.stderr.contains("2 check(s) failed")
+                    && ctx.last.stderr.contains("NIF")
+                    && ctx.last.stderr.contains("130.00"),
                 "{}",
-                ctx.last_stderr
+                ctx.last.stderr
             );
         }
     }
@@ -463,17 +479,19 @@ pub(super) async fn json_validator_rules_route_bad_values_to_invalid_and_keep_th
     let nodes = HashMap::from([(node.id.clone(), node)]);
     let mut ctx = ExecutionContext::default();
     let result = run_node(
-        "rules",
-        node,
-        &graph,
-        &nodes,
-        &RuntimeBackendKind::Cpu,
-        &llama,
-        &gate,
-        0,
+        NodeCall {
+            run_id: "rules",
+            node,
+            graph: &graph,
+            node_map: &nodes,
+            backend: &RuntimeBackendKind::Cpu,
+            llama: &llama,
+            open_gates: &gate,
+            depth: 0,
+            cancel: &cancel,
+            emit: &emit,
+        },
         &mut ctx,
-        &cancel,
-        &emit,
     )
     .await;
     assert!(
@@ -599,7 +617,7 @@ async fn answer_inner_gate(graph: WorkflowGraph) -> (Vec<String>, Vec<String>) {
         })
     };
     let run = execute_graph(
-        format!("run-{}", crate::headless::generate_random_token()),
+        format!("run-{}", crate::random_token::generate_random_token()),
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),

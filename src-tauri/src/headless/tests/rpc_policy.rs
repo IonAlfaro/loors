@@ -1,4 +1,9 @@
+//! What each role may do, approval links and artifacts.
+
 use super::*;
+use crate::engine::types::EngineEvent;
+use crate::gateway::{ParsedRequest, Reply};
+use crate::headless::http::request_origin_allowed;
 
 #[test]
 pub(super) fn rpc_policy_rejects_unlisted_and_mutating_methods() {

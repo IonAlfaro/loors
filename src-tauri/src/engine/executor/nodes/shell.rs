@@ -1,5 +1,15 @@
-use super::*;
+//! The `shell` node: runs a command and keeps its output and exit code.
+
 use crate::engine::command_template::Dialect;
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::shell::{run_shell_command, sandboxed_command, ShellRunError};
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub(in crate::engine::executor) async fn run_shell_node(
     node: &GraphNode,
@@ -9,10 +19,10 @@ pub(in crate::engine::executor) async fn run_shell_node(
     cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let timeout_sec = config_u64(node, "timeoutSec", 120);
-    let docker_image = config_str(node, "dockerImage", "");
+    let timeout_sec = node.number("timeoutSec", 120);
+    let docker_image = node.text("dockerImage", "");
     let command_str = match ctx.render_command(
-        &config_str(node, "command", ""),
+        &node.text("command", ""),
         Dialect::of(&docker_image),
         |_| None,
     ) {
@@ -53,9 +63,9 @@ pub(in crate::engine::executor) async fn run_shell_node(
     {
         Ok((exit_code, stdout, stderr)) => {
             container.finished();
-            ctx.last_exit_code = Some(exit_code);
-            ctx.last_stdout = stdout;
-            ctx.last_stderr = stderr;
+            ctx.last.exit_code = Some(exit_code);
+            ctx.last.stdout = stdout;
+            ctx.last.stderr = stderr;
             log(
                 iter,
                 LogStreamKind::System,
@@ -68,8 +78,8 @@ pub(in crate::engine::executor) async fn run_shell_node(
             "Command stopped by the user.".to_string(),
         ),
         Err(ShellRunError::Failed(msg)) => {
-            ctx.last_exit_code = Some(-1);
-            ctx.last_stderr = msg.clone();
+            ctx.last.exit_code = Some(-1);
+            ctx.last.stderr = msg.clone();
             log(iter, LogStreamKind::Stderr, msg.clone());
             NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg)
         }

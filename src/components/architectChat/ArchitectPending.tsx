@@ -1,3 +1,5 @@
+/** The answer of the Workflow Designer while it is being written. */
+
 import { RefreshCw, Sparkles } from "lucide-react";
 import { MarkdownContent, ModelLoadInlineBar, ThinkingDisclosure, ToolCallGroup } from "../ChatActivity";
 import type { ArchitectChatState } from "./useArchitectChatState";

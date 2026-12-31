@@ -1,3 +1,7 @@
+//! The local model server: `LlamaCppManager` owns the `llama-server` process.
+//!
+//! See "Local models" in `docs/architecture.md`.
+
 mod load_plan;
 mod local_api;
 mod metrics;
@@ -7,38 +11,25 @@ mod progress;
 mod request_options;
 mod streaming;
 mod validation;
-use self::load_plan::*;
-use self::local_api::*;
 pub use self::metrics::*;
-use self::model_identity::*;
-use self::probe::*;
 pub use self::progress::*;
-use self::request_options::*;
-pub(crate) use self::streaming::*;
 pub(crate) use self::validation::*;
+use load_plan::MoeOffload;
+use model_identity::PromptCountCache;
+use probe::{check_load_cancel, wait_or_cancel};
+use request_options::slots_compatible;
 
 mod chat;
 mod runtime_load;
 mod runtime_monitor;
 
-use crate::inference::{
-    ChatRequest, ChatResponse, ModelLoadConfig, PromptProgress, ToolCall, ToolCallFunction,
-};
-use futures_util::StreamExt;
-use serde::Serialize;
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, VecDeque};
-use std::net::TcpListener;
-use std::path::Path;
-use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
-use tokio::process::{Child, Command};
+use crate::inference::{ModelError, ModelLoadConfig};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use tokio::process::Child;
 use tokio::sync::{
-    Mutex, OwnedMutexGuard, OwnedRwLockWriteGuard, OwnedSemaphorePermit, RwLock, RwLockReadGuard,
-    RwLockWriteGuard, Semaphore,
+    Mutex, OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+    Semaphore,
 };
 
 struct ActiveRuntime {
@@ -92,7 +83,7 @@ impl LlamaCppManager {
 
     /// Force a fresh runtime under the same admission and lease locks as
     /// normal loading; preflight happens before the old runtime is stopped.
-    pub async fn reload(&self, config: ModelLoadConfig) -> Result<u16, String> {
+    pub async fn reload(&self, config: ModelLoadConfig) -> Result<u16, ModelError> {
         let _admission = self.admission.lock().await;
         let _exclusive = self.leases.write().await;
         // Shared like every other load, so the chat and harnesses can use it at once.
@@ -139,7 +130,7 @@ impl LlamaCppManager {
         })
     }
 
-    pub async fn ensure_loaded(&self, config: ModelLoadConfig) -> Result<u16, String> {
+    pub async fn ensure_loaded(&self, config: ModelLoadConfig) -> Result<u16, ModelError> {
         self.ensure_loaded_cancellable(config, None).await
     }
 
@@ -147,7 +138,7 @@ impl LlamaCppManager {
         &self,
         config: ModelLoadConfig,
         cancel: Option<&Arc<AtomicBool>>,
-    ) -> Result<u16, String> {
+    ) -> Result<u16, ModelError> {
         Ok(self.lease(config, None, cancel).await?.port)
     }
 
@@ -157,7 +148,7 @@ impl LlamaCppManager {
         &self,
         config: ModelLoadConfig,
         cancel: Option<&Arc<AtomicBool>>,
-    ) -> Result<RuntimeLease<'_>, String> {
+    ) -> Result<RuntimeLease<'_>, ModelError> {
         self.lease(config, None, cancel).await
     }
 
@@ -183,7 +174,7 @@ impl LlamaCppManager {
         config: ModelLoadConfig,
         parallelism: u32,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<RuntimeLease<'_>, String> {
+    ) -> Result<RuntimeLease<'_>, ModelError> {
         self.lease(config, Some(parallelism), Some(cancel)).await
     }
 
@@ -192,7 +183,7 @@ impl LlamaCppManager {
         config: ModelLoadConfig,
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
-    ) -> Result<RuntimeLease<'_>, String> {
+    ) -> Result<RuntimeLease<'_>, ModelError> {
         // Listed as waiting until the runtime serves this model.
         let in_use = crate::inference::model_uses::begin(
             &validation::short_model_name(&config.model_path),

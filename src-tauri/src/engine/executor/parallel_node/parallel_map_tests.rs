@@ -1,6 +1,14 @@
+//! Parallel attempts and how the best one is selected.
+
 use super::*;
+use crate::engine::executor::execute_graph;
 use crate::engine::types::GraphNodeData;
+use crate::hardware::RuntimeBackendKind;
+use crate::inference::llama_cpp::LlamaCppManager;
 use serde_json::json;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 fn attempt(
     index: usize,

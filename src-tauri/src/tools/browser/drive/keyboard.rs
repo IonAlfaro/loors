@@ -1,6 +1,7 @@
 //! Pressing keys and shortcuts.
 
-use super::*;
+use crate::tools::browser::conn::Cdp;
+use serde_json::json;
 
 /// Key, code and virtual key code a page needs to treat a key press as a real one (Enter submits,
 /// Tab moves focus...). A bare `key` name is ignored by many pages.

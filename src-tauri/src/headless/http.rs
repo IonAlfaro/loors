@@ -1,4 +1,16 @@
-use super::*;
+//! HTTP requests to the server: headers, origin checks, authentication and routing.
+
+use super::audit::{append_audit_event, AuditRecord};
+use super::auth::{authenticate_request, AuthenticatedClient};
+use super::http_routes::{serve_approval, serve_health, serve_static, serve_webhook, ApiCall};
+use super::rpc::artifact_path;
+use super::HeadlessState;
+use crate::gateway::{ConnInfo, ParsedRequest, Reply, ReplyBody};
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tokio::net::TcpStream;
 
 #[derive(Clone, Copy)]
 pub(super) struct ResponseOptions {
@@ -6,17 +18,14 @@ pub(super) struct ResponseOptions {
     pub(super) hsts: bool,
 }
 
-pub(super) type Written = std::future::Ready<std::io::Result<()>>;
-
 /// Fills `out` with a response carrying the security headers every answer shares.
-pub(super) fn write_response_opts(
+pub(super) fn respond(
     out: &mut Reply,
     status: u16,
-    _reason: &str,
     content_type: &str,
     body: &[u8],
     opts: ResponseOptions,
-) -> Written {
+) {
     let mut headers = vec![
         ("content-type".to_string(), content_type.to_string()),
         ("cache-control".to_string(), "no-store".to_string()),
@@ -44,25 +53,11 @@ pub(super) fn write_response_opts(
         body: ReplyBody::Full(body.to_vec()),
         close: !opts.keep_alive,
     };
-    std::future::ready(Ok(()))
 }
 
-pub(super) fn write_json_opts(
-    out: &mut Reply,
-    status: u16,
-    reason: &str,
-    val: &Value,
-    opts: ResponseOptions,
-) -> Written {
+pub(super) fn respond_json(out: &mut Reply, status: u16, val: &Value, opts: ResponseOptions) {
     let bytes = serde_json::to_vec(val).unwrap_or_else(|_| b"{}".to_vec());
-    write_response_opts(
-        out,
-        status,
-        reason,
-        "application/json; charset=utf-8",
-        &bytes,
-        opts,
-    )
+    respond(out, status, "application/json; charset=utf-8", &bytes, opts);
 }
 
 pub(super) fn mime_for_path(p: &Path) -> &'static str {
@@ -162,7 +157,7 @@ pub(super) async fn handle_http_connection(
         let state = state.clone();
         async move {
             let mut out = Reply::default();
-            let _ = handle_request(req, info, state, &mut out).await;
+            handle_request(req, info, state, &mut out).await;
             out
         }
     })
@@ -175,7 +170,7 @@ pub(super) async fn handle_request(
     info: ConnInfo,
     state: Arc<HeadlessState>,
     out: &mut Reply,
-) -> std::io::Result<()> {
+) {
     let local_addr = info.local;
     let peer_ip = info.peer.map(|a| a.ip());
     let peer_str = peer_ip
@@ -193,9 +188,8 @@ pub(super) async fn handle_request(
             .next()
             .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
     });
-    let can_keep_alive = info.can_keep_alive;
     let resp_opts = ResponseOptions {
-        keep_alive: can_keep_alive,
+        keep_alive: info.can_keep_alive,
         hsts,
     };
     let close_opts = ResponseOptions {
@@ -204,28 +198,22 @@ pub(super) async fn handle_request(
     };
 
     if !request_origin_allowed(&req, local_addr, state.auth_enabled()) {
-        write_json_opts(
+        respond_json(
             out,
             403,
-            "Forbidden",
             &json!({"ok":false,"error":"Untrusted request origin"}),
             close_opts,
-        )
-        .await?;
-        return Ok(());
+        );
+        return;
     }
 
     if req.method == "OPTIONS" {
-        write_response_opts(out, 204, "No Content", "text/plain", b"", resp_opts).await?;
-        return Ok(());
+        respond(out, 204, "text/plain", b"", resp_opts);
+        return;
     }
 
-    // Public healthcheck
-    if serve_health(&can_keep_alive, &mut *out, &req, &resp_opts, &state)
-        .await?
-        .ends_request()
-    {
-        return Ok(());
+    if req.method == "GET" && req.path == "/api/health" {
+        return serve_health(out, &state, resp_opts);
     }
 
     // Pairing has no token yet: the one-time code is the credential.
@@ -258,7 +246,7 @@ pub(super) async fn handle_request(
         let mut new_access = None;
         let (status, body) = match redeemed {
             Ok(Some(paired)) => {
-                eprintln!("[pairing] new access: {} role {}", paired.who, paired.role);
+                log::info!("New access: {} role {}", paired.who, paired.role);
                 new_access = Some((paired.who, paired.role.clone()));
                 (
                     200,
@@ -280,25 +268,19 @@ pub(super) async fn handle_request(
             duration_ms: started.elapsed().as_millis() as u64,
             ok: status == 200,
         });
-        write_json_opts(out, status, "Enrollment", &body, close_opts).await?;
-        return Ok(());
+        respond_json(out, status, &body, close_opts);
+        return;
     }
 
     // Webhook senders (GitHub, Stripe, a CRM...) cannot carry the panel token: each service
     // checks its own bearer token or HMAC signature.
-    if serve_webhook(&mut *out, &peer_str, &req, &started, &state)
-        .await?
-        .ends_request()
-    {
-        return Ok(());
+    if let Some(service_id) = req.path.strip_prefix("/webhooks/") {
+        return serve_webhook(out, &peer_str, &req, &started, &state, service_id).await;
     }
 
     // Approval links in e-mails carry their own signed, single-use token instead of the panel token.
-    if serve_approval(&mut *out, &peer_str, &req, &started, &state)
-        .await?
-        .ends_request()
-    {
-        return Ok(());
+    if let Some(token) = req.path.strip_prefix("/approve/") {
+        return serve_approval(out, &peer_str, &req, &started, &state, token).await;
     }
 
     // All protected endpoints share the same failed-authentication budget and audit log.
@@ -307,14 +289,12 @@ pub(super) async fn handle_request(
             peer_ip,
             peer_str,
             started,
-            can_keep_alive,
             resp_opts,
             close_opts,
         };
         return serve_api(&req, &state, out, conn).await;
     }
-    serve_static(out, &req, &state, resp_opts).await?;
-    Ok(())
+    serve_static(out, &req, &state, resp_opts);
 }
 
 /// Who is asking and how the answer should be framed, shared by the protected endpoints.
@@ -322,7 +302,6 @@ struct RequestConn {
     peer_ip: Option<std::net::IpAddr>,
     peer_str: String,
     started: std::time::Instant,
-    can_keep_alive: bool,
     resp_opts: ResponseOptions,
     close_opts: ResponseOptions,
 }
@@ -339,12 +318,11 @@ async fn serve_api(
     state: &Arc<HeadlessState>,
     out: &mut Reply,
     conn: RequestConn,
-) -> std::io::Result<()> {
+) {
     let RequestConn {
         peer_ip,
         peer_str,
         started,
-        can_keep_alive,
         resp_opts,
         close_opts,
     } = conn;
@@ -375,157 +353,42 @@ async fn serve_api(
         });
         if !allowed {
             let body = b"{\"ok\":false,\"error\":\"Too many authentication failures\"}";
-            write_response_opts(
-                out,
-                429,
-                "Too Many Requests",
-                "application/json",
-                body,
-                close_opts,
-            )
-            .await?;
+            respond(out, 429, "application/json", body, close_opts);
             out.headers
                 .push(("retry-after".to_string(), "60".to_string()));
-            return Ok(());
+            return;
         }
-        write_json_opts(
+        respond_json(
             out,
             401,
-            "Unauthorized",
             &json!({"ok":false,"error":"Authentication required"}),
             close_opts,
-        )
-        .await?;
-        return Ok(());
+        );
+        return;
     };
 
-    let effective_role = client.role.cap(state.rpc_access);
-
-    if serve_metrics(
-        &can_keep_alive,
-        &client,
-        &effective_role,
-        &mut *out,
-        &peer_str,
+    let call = ApiCall {
+        role: client.role.cap(state.rpc_access),
+        client: &client,
+        peer: &peer_str,
         req,
-        &resp_opts,
-        &started,
+        started,
         state,
-    )
-    .await?
-    .ends_request()
-    {
-        return Ok(());
+        opts: resp_opts,
+    };
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/metrics" | "/api/metrics") => call.metrics(out),
+        ("POST", "/api/auth/verify") => call.verify_access(out),
+        // Server-Sent Events: the answer stays open and takes over the connection.
+        ("GET", "/api/events") => call.follow_events(out, close_opts),
+        ("GET", "/api/workflows") => call.list_workflows(out),
+        ("POST", "/api/runs") => call.start_run(out).await,
+        ("POST", path) if path.starts_with("/api/rpc/") => {
+            let cmd = path.trim_start_matches("/api/rpc/").trim();
+            call.rpc(out, cmd).await
+        }
+        // GET /api/runs/<run id>/artifacts/<file>: a file the run kept.
+        ("GET", path) if artifact_path(path).is_some() => call.download_artifact(out).await,
+        _ => call.fail(out, 404, "API route not found"),
     }
-
-    if serve_auth_verify(
-        &can_keep_alive,
-        &client,
-        &effective_role,
-        &mut *out,
-        &peer_str,
-        req,
-        &resp_opts,
-        &started,
-    )
-    .await?
-    .ends_request()
-    {
-        return Ok(());
-    }
-
-    // Server-Sent Events stream (takes over the TCP connection)
-    if serve_events(
-        &client,
-        &close_opts,
-        &effective_role,
-        &mut *out,
-        &peer_str,
-        req,
-        &started,
-        state,
-    )
-    .await?
-    .ends_request()
-    {
-        return Ok(());
-    }
-
-    // Unified RPC endpoint: POST /api/rpc/<cmd>
-    if serve_rpc(
-        &can_keep_alive,
-        &client,
-        &effective_role,
-        &mut *out,
-        &peer_str,
-        req,
-        &resp_opts,
-        &started,
-        state,
-    )
-    .await?
-    .ends_request()
-    {
-        return Ok(());
-    }
-
-    // Clean REST endpoints for external automation / curl
-    if serve_workflows(
-        &can_keep_alive,
-        &client,
-        &effective_role,
-        &mut *out,
-        &peer_str,
-        req,
-        &resp_opts,
-        &started,
-    )
-    .await?
-    .ends_request()
-    {
-        return Ok(());
-    }
-
-    // GET /api/runs/<run id>/artifacts/<file>: a file the run kept.
-    if serve_artifact(
-        &can_keep_alive,
-        &client,
-        &effective_role,
-        &mut *out,
-        &peer_str,
-        req,
-        &started,
-    )
-    .await?
-    .ends_request()
-    {
-        return Ok(());
-    }
-
-    if serve_runs(
-        &can_keep_alive,
-        &client,
-        &effective_role,
-        &mut *out,
-        &peer_str,
-        req,
-        &resp_opts,
-        &started,
-        state,
-    )
-    .await?
-    .ends_request()
-    {
-        return Ok(());
-    }
-
-    write_json_opts(
-        out,
-        404,
-        "Not Found",
-        &json!({ "ok": false, "error": "API route not found" }),
-        resp_opts,
-    )
-    .await?;
-    Ok(())
 }

@@ -1,3 +1,5 @@
+//! Times, permissions and identity of the files being recovered.
+
 use super::*;
 
 pub(in crate::tools::commands::broker_workspace) fn recovery_times(

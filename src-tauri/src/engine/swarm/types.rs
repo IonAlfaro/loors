@@ -1,6 +1,10 @@
-use super::*;
+//! The members of a team, the board they write on and the files they claim.
+
+use super::config::default_worker_tools;
+use crate::engine::executor::LlmBudgetExhausted;
 use crate::hardware::HardwareProfile;
 use crate::inference::ChatMessage;
+use crate::inference::ModelError;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -466,4 +470,52 @@ pub fn compute_hardware_concurrency(
         if use_worktrees { " (worktrees)" } else { "" }
     );
     (slots, note)
+}
+
+/// Why a swarm, or one agent of it, stopped without a result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwarmError {
+    Cancelled,
+    /// The run has made all the model calls it was allowed.
+    BudgetExhausted,
+    /// The model did not answer.
+    Model(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for SwarmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => ModelError::Cancelled.fmt(f),
+            Self::BudgetExhausted => LlmBudgetExhausted.fmt(f),
+            Self::Model(message) | Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for SwarmError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for SwarmError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_owned())
+    }
+}
+
+impl From<LlmBudgetExhausted> for SwarmError {
+    fn from(_: LlmBudgetExhausted) -> Self {
+        Self::BudgetExhausted
+    }
+}
+
+impl From<ModelError> for SwarmError {
+    fn from(error: ModelError) -> Self {
+        match error {
+            ModelError::Cancelled => Self::Cancelled,
+            error => Self::Model(error.to_string()),
+        }
+    }
 }

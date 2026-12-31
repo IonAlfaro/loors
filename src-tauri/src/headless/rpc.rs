@@ -1,4 +1,13 @@
-use super::*;
+//! Commands from the network: what each role may call, and approval links.
+
+use super::{rpc_commands, HeadlessState};
+use crate::engine::EngineManager;
+use crate::gateway::{ParsedRequest, Reply};
+use crate::hardware::RuntimeBackendKind;
+use crate::triggers::TriggerEventSink;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) fn get_str(args: &Value, keys: &[&str]) -> String {
     for k in keys {
@@ -201,10 +210,10 @@ pub(super) fn resume_interrupted_runs(
     for report in resume_interrupted(engine, backend, policy, &sink) {
         match report {
             ResumeReport::Started { run_id } => {
-                eprintln!("[resume] Run {run_id} resumed from its checkpoint")
+                log::info!("Run {run_id} resumed from its checkpoint")
             }
             ResumeReport::Skipped { run_id, reason } => {
-                eprintln!("[resume] Run {run_id} not resumed: {reason}")
+                log::warn!("Run {run_id} not resumed: {reason}")
             }
         }
     }
@@ -213,7 +222,7 @@ pub(super) fn resume_interrupted_runs(
         crate::runstore::with_current(|store| store.recover_trigger_events())
     {
         if requeued + dead > 0 {
-            eprintln!("[resume] Trigger events: {requeued} put back in the queue, {dead} sent to the dead-letter queue");
+            log::info!("Trigger events: {requeued} put back in the queue, {dead} sent to the dead-letter queue");
         }
     }
 }
@@ -477,22 +486,7 @@ pub async fn dispatch_rpc_as(
             crate::connections::create_public_connection(connection).await?
         ));
     }
-    if let Some(value) = rpc_group_1(&state, cmd, &args).await? {
-        return Ok(value);
-    }
-    if let Some(value) = rpc_group_2(&state, cmd, &args).await? {
-        return Ok(value);
-    }
-    if let Some(value) = rpc_group_3(&state, cmd, &args).await? {
-        return Ok(value);
-    }
-    if let Some(value) = rpc_group_4(&state, cmd, &args).await? {
-        return Ok(value);
-    }
-    if let Some(value) = rpc_group_5(&state, cmd, &args).await? {
-        return Ok(value);
-    }
-    if let Some(value) = rpc_group_6(&state, cmd, &args).await? {
+    if let Some(value) = rpc_commands::dispatch(&state, cmd, &args).await? {
         return Ok(value);
     }
     match cmd {

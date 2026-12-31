@@ -1,3 +1,7 @@
+//! The file tools on a normal workspace.
+
+#[cfg(target_os = "linux")]
+use super::super::status::IGNORED_DIRS;
 use super::*;
 
 pub(in super::super) async fn execute_file_tool(

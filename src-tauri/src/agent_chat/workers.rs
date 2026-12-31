@@ -137,7 +137,9 @@ impl Crew<'_> {
 
 /// Where the workers of a conversation have their copies and what they said.
 pub(super) fn workers_dir(session_id: &str) -> PathBuf {
-    crate::loors_data_dir().join("workers").join(session_id)
+    crate::paths::loors_data_dir()
+        .join("workers")
+        .join(session_id)
 }
 
 /// Where a session is kept: those of workers do not go with the conversations of the user.
@@ -158,7 +160,7 @@ pub(super) fn forget_workers(session_id: &str) {
 }
 
 fn forget_old_workers() {
-    let all = crate::loors_data_dir().join("workers");
+    let all = crate::paths::loors_data_dir().join("workers");
     for entry in fs::read_dir(all).into_iter().flatten().flatten() {
         let changed = entry.metadata().and_then(|meta| meta.modified());
         let old = changed.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP_FOR));

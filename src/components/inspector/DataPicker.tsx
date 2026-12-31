@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { fieldsOf, upstreamOf } from "../../lib/dataFields";
 import { lastOutputs, type LastOutput } from "../../lib/lastOutputs";
-import { useI18n } from "../../i18n";
+import { getNodeTitle, useI18n } from "../../i18n";
 import { useGraphStore } from "../../store/useGraphStore";
 import { isResourceKind } from "../../types/graph";
 import { translator } from "../../translations/translate.ts";
@@ -46,7 +46,7 @@ export function DataPicker({ onPick }: { onPick: (name: string) => void }) {
         return (
           <div key={node.id} className="data-picker-step">
             <button type="button" className="var-chip var-chip-node" onClick={() => onPick(`node:${node.id}`)}>
-              {node.data.title}
+              {getNodeTitle(node.data, locale)}
             </button>
             {fieldsOf(output).map((field) => (
               <button type="button" key={field.path} className="data-picker-field" onClick={() => onPick(`node:${node.id}.${field.path}`)}>

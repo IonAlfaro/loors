@@ -1,3 +1,5 @@
+//! Runs known tools on the host with explicit arguments and environment.
+
 use super::*;
 
 pub(in crate::tools::commands) struct ShellLaunch {

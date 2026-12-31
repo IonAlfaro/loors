@@ -1,5 +1,13 @@
-use super::*;
+//! The Workflow Designer's conversation loop and the tools it may call.
+
+use super::types::{
+    append_architect_log, architect_tool_definitions, build_environment_inventory,
+    canvas_node_reference, ensure_and_load_architect_skill, extract_workspace_from_graph,
+    node_index, node_kind, open_architect_log, validate_architect_workflow_json,
+    ArchitectMessageInput, ArchitectSkillInfo, ArchitectStreamEvent, ALL_AGENT_TOOLS,
+};
 use crate::inference::llama_cpp::LlamaCppManager;
+use crate::inference::ModelError;
 use crate::inference::{ChatMessage, ChatRequest};
 use crate::skills::load_skill_file;
 use crate::tools;
@@ -472,7 +480,7 @@ impl ArchitectBackend<'_> {
         &self,
         req: ChatRequest,
         on_event: &mut impl FnMut(ArchitectStreamEvent),
-    ) -> Result<crate::inference::ChatResponse, String> {
+    ) -> Result<crate::inference::ChatResponse, ModelError> {
         let on_token = |is_thinking: bool, tok: &str| {
             on_event(ArchitectStreamEvent::Token {
                 is_thinking,
@@ -568,21 +576,34 @@ pub(super) fn repair_prompt(is_patch: bool, validation_err: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The conversation with the Workflow Designer, and the workflow on the canvas.
+pub struct ArchitectRequest {
+    pub messages: Vec<ArchitectMessageInput>,
+    pub current_graph_json: String,
+    pub reasoning_effort: Option<String>,
+    /// Whether the model can look at the attached pictures.
+    pub has_mmproj: bool,
+}
+
+/// Answers the last message, letting the model look things up and correct a workflow that does
+/// not validate.
 pub async fn run_architect_chat<F>(
     llama: &LlamaCppManager,
     cloud_model: Option<&str>,
     port: u16,
-    has_mmproj: bool,
-    reasoning_effort: Option<String>,
-    messages: Vec<ArchitectMessageInput>,
-    current_graph_json: String,
+    request: ArchitectRequest,
     cancel: Option<&Arc<AtomicBool>>,
     mut on_event: F,
 ) -> Result<String, String>
 where
     F: FnMut(ArchitectStreamEvent),
 {
+    let ArchitectRequest {
+        messages,
+        current_graph_json,
+        reasoning_effort,
+        has_mmproj,
+    } = request;
     let run_started = Instant::now();
     let workspace = extract_workspace_from_graph(&current_graph_json);
     let (skill_body, skill_info) = ensure_and_load_architect_skill(&workspace);
@@ -636,7 +657,13 @@ where
             seed: None,
             reasoning_effort: reasoning_effort.clone(),
         };
-        let resp = backend.chat(req, &mut on_event).await?;
+        let resp = backend
+            .chat(req, &mut on_event)
+            .await
+            .map_err(|error| match error {
+                ModelError::Cancelled => stopped_by_user(),
+                error => error.to_string(),
+            })?;
 
         if is_cancelled(cancel) {
             return Err(stopped_by_user());

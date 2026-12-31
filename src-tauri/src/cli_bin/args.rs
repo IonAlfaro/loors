@@ -1,3 +1,5 @@
+//! Help text and the parsing shared by the commands.
+
 use loors_lib::headless::{
     ConcurrencyPolicy, HeadlessServiceOptions, HeadlessServiceTarget, HumanGatePolicy,
     RuntimeBackendKind,

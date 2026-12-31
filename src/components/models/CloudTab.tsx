@@ -1,4 +1,6 @@
-﻿import {
+/** Model library: providers, their keys and their models. */
+
+import {
   Check,
   ChevronDown,
   ExternalLink,
@@ -22,7 +24,11 @@ import {
 } from "./modelsHelpers";
 import type { ModelsModalState } from "./useModelsModalState";
 import { ChatGptAccount } from "./ChatGptAccount";
-import { tr } from "../../translations/translate.ts";
+import { tr, type Locale } from "../../translations/translate.ts";
+
+/** Provider names are brands; only the one Loors words itself is translated. */
+const providerName = (prov: CloudProviderConfig, locale: Locale) =>
+  prov.name === "ChatGPT (your plan)" ? tr(locale, "ChatGPT (your plan)") : prov.name.trim();
 
 export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
   const {
@@ -76,7 +82,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
               const searchFilter = (providerModelSearch[prov.id] ?? "").trim().toLowerCase();
               const matchingModels = prov.models.filter((m) => !searchFilter || m.toLowerCase().includes(searchFilter));
               const visibleModels = matchingModels.slice(0, 60);
-              const displayName = prov.name.trim() || (tr(locale, "Untitled"));
+              const displayName = providerName(prov, locale) || (tr(locale, "Untitled"));
 
               return (
                 <div
@@ -146,7 +152,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
                               onChange={(e) => updateProvider(idx, { kind: e.target.value })}
                               className="cloud-field-input"
                             >
-                              <option value="openai_compat">OpenAI-compatible (/v1)</option>
+                              <option value="openai_compat">{tr(locale, "OpenAI-compatible (/v1)")}</option>
                               <option value="anthropic">Anthropic (/v1/messages)</option>
                             </select>
                           </label>
@@ -338,10 +344,10 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
             const renderTile = (prov: CloudProviderConfig) => {
               const brand = brandFor(prov);
               return (
-                <button key={prov.id} type="button" className="cloud-tile" onClick={() => openProvider(prov.id)}>
+                <button key={prov.id} type="button" className="cloud-tile" title={brand.address || tr(locale, brand.desc)} onClick={() => openProvider(prov.id)}>
                   {renderAvatar(prov, brand)}
                   <span className="cloud-tile-text">
-                    <span className="cloud-tile-name">{prov.name}</span>
+                    <span className="cloud-tile-name">{providerName(prov, locale)}</span>
                     <span className="cloud-tile-sub">{brand.address || tr(locale, brand.desc)}</span>
                   </span>
                 </button>

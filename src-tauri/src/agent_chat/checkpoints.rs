@@ -1,3 +1,5 @@
+//! Records and rolls back file changes made by an agent.
+
 use super::*;
 
 pub(super) fn needs_interrupted_file_check(

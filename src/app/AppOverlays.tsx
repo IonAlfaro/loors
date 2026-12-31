@@ -1,3 +1,5 @@
+/** Everything that opens over the Studio: dialogs, notices and the approval of a human gate. */
+
 import { Suspense } from "react";
 import { WebAuthGate } from "../components/WebAuthGate";
 import { NewHarnessLauncher } from "../components/NewHarnessLauncher";

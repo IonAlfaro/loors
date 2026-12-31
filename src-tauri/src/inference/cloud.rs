@@ -1,15 +1,14 @@
-use self::anthropic::*;
+//! Models served by providers: credentials, requests, streaming and retries.
+
 use self::claude_models::*;
 pub(crate) use self::credentials::*;
 pub use self::image::*;
-use self::openai::*;
 pub use self::providers::*;
 use crate::inference::{
     ChatMessage, ChatRequest, ChatResponse, Reasoning, ReasoningKind, ToolCall, ToolCallFunction,
 };
 use base64::Engine as _;
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -44,7 +43,6 @@ pub use self::chatgpt_auth::{
     chatgpt_status, ChatGptStatus,
 };
 pub use self::responses::PLAN_LIMIT_REACHED;
-use self::responses::*;
 pub use self::retry::*;
 pub use self::stream::*;
 #[cfg_attr(not(feature = "desktop"), allow(unused_imports))]

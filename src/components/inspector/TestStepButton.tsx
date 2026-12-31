@@ -1,8 +1,10 @@
+/** Runs one node by itself with the data of the last run. */
+
 import { useState } from "react";
 import { FlaskConical } from "lucide-react";
 import { isTauriDesktop } from "../../lib/bridge";
 import { isComplete, lastOutputs, type LastOutput } from "../../lib/lastOutputs";
-import { useI18n } from "../../i18n";
+import { getNodeTitle, useI18n } from "../../i18n";
 import { useGraphStore } from "../../store/useGraphStore";
 import { isResourceKind, type LoorsNodeKind } from "../../types/graph";
 import { translator } from "../../translations/translate.ts";
@@ -35,7 +37,8 @@ export function TestStepButton({ nodeId, kind }: { nodeId: string; kind: LoorsNo
     // than with wrong data.
     const usable = [...found].filter(([, output]) => isComplete(output));
     const left = [...found].filter(([, output]) => !isComplete(output)).map(([id]) => {
-      return useGraphStore.getState().nodes.find((n) => n.id === id)?.data.title ?? id;
+      const step = useGraphStore.getState().nodes.find((n) => n.id === id);
+      return step ? getNodeTitle(step.data, locale) : id;
     });
     setNote(left.length
       ? L("Not passed to the test, as only part of it is kept: {value}.", { value: left.join(", ") })

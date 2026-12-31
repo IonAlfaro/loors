@@ -1,7 +1,11 @@
+//! The changes a run makes in a repository, and steps left without a model.
+
 use super::super::workspace::{capture_git_diff, run_git, worktree_changes};
 use super::*;
+use crate::engine::types::GraphEdge;
 use crate::engine::types::GraphNodeData;
 use serde_json::json;
+use std::sync::Mutex;
 
 /// A repository with one committed file, `kept.txt`.
 async fn repository() -> (tempfile::TempDir, String) {
@@ -91,7 +95,7 @@ pub(super) async fn run(graph: WorkflowGraph) -> (RunOutcomeKind, String) {
     let summary = Arc::new(Mutex::new(String::new()));
     let sink = summary.clone();
     let outcome = execute_graph(
-        format!("run-{}", crate::headless::generate_random_token()),
+        format!("run-{}", crate::random_token::generate_random_token()),
         graph,
         RuntimeBackendKind::Cpu,
         LlamaCppManager::new(),

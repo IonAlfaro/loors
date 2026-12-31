@@ -1,4 +1,7 @@
-use super::*;
+//! Differences between two documents, and web pages as Markdown.
+
+use super::pdf_ocr::DiffOp;
+use super::read::{decode_xml_entities, read_document_or_text};
 use regex::Regex;
 use std::collections::HashMap;
 

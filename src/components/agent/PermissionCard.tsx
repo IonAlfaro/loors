@@ -1,3 +1,6 @@
+/** The question of the agent before it uses a tool that needs permission. */
+
+import { ALWAYS_ASK_TOOLS } from "./agentHelpers";
 import { useEffect, useMemo, useRef } from "react";
 import { Shield } from "lucide-react";
 import hljs from "highlight.js/lib/common";
@@ -130,7 +133,7 @@ export function PermissionCard({ request, argsJson, locale, onDecide }: {
         <button type="button" className="btn-primary" aria-keyshortcuts="Alt+Y" onClick={() => onDecide(true, false)}>
           {tr(locale, "Approve once")} <kbd>Alt Y</kbd>
         </button>
-        {request.always.length > 0 && (
+        {request.always.length > 0 && !ALWAYS_ASK_TOOLS.has(request.toolName) && (
           <button type="button" className="btn-secondary permission-always" title={request.always.join("\n")} onClick={() => onDecide(true, true)}>
             {tr(locale, "Always allow in this session:")} <code>{request.always.join(", ")}</code>
           </button>

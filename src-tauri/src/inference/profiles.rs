@@ -1,4 +1,9 @@
-use super::*;
+//! The load settings remembered for each model.
+
+use crate::inference::Reasoning;
+
+use super::types::{ChatMessage, ModelLoadConfig, ModelTuningProfile, ToolCall};
+use super::{cloud, gguf_metadata, llama_cpp};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -6,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn profiles_file_path() -> PathBuf {
-    crate::loors_data_dir().join("model_profiles.json")
+    crate::paths::loors_data_dir().join("model_profiles.json")
 }
 
 pub fn model_key(model_path: &str) -> String {

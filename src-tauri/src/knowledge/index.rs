@@ -1,4 +1,11 @@
-use super::*;
+//! Building the index of a folder and searching it, by words and by meaning.
+
+#[cfg(target_os = "linux")]
+use super::corpus::build_isolated_index;
+use super::corpus::{
+    chunk_text, collect_files, extract_symbols, fold_diacritics, resolve_base, tokenize,
+    IndexStats, IndexedFile, KnowledgeIndex, RagChunk, DOCUMENT_EXTENSIONS, INDEX_VERSION,
+};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -447,18 +454,34 @@ pub(crate) async fn knowledge_vectors(
     }
 }
 
-/// Async Knowledge Search query supporting optional dense vector embeddings + RRF fusion.
-#[allow(clippy::too_many_arguments)]
+/// A question to the project's own files.
+pub struct KnowledgeQuery<'a> {
+    pub workspace: &'a str,
+    /// Only this folder of the workspace; empty for all of it.
+    pub subpath: &'a str,
+    /// `tree`, `rag`, `semantic`, or both the tree and the fragments.
+    pub mode: &'a str,
+    pub query: &'a str,
+    pub top_k: usize,
+    pub max_chars: usize,
+    pub embedding_model: Option<&'a str>,
+    pub llama_bin: Option<&'a Path>,
+}
+
+/// Searches by words and, with an embedding model, by meaning too, joining both rankings.
 pub async fn query_knowledge_with_embeddings(
-    workspace: &str,
-    subpath: &str,
-    mode: &str,
-    query: &str,
-    top_k: usize,
-    max_chars: usize,
-    embedding_model: Option<&str>,
-    llama_bin: Option<&Path>,
+    query: KnowledgeQuery<'_>,
 ) -> Result<(String, IndexStats), String> {
+    let KnowledgeQuery {
+        workspace,
+        subpath,
+        mode,
+        query,
+        top_k,
+        max_chars,
+        embedding_model,
+        llama_bin,
+    } = query;
     let ws_owned = workspace.to_string();
     let sub_owned = subpath.to_string();
     let (index, stats) =

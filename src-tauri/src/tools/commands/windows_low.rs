@@ -40,7 +40,7 @@ const KEEP_TEMPORARY: std::time::Duration = std::time::Duration::from_secs(3 * 2
 
 /// Where Loors keeps the temporary files, the caches and the list of marked projects.
 pub(super) fn sandbox_home() -> PathBuf {
-    crate::loors_data_dir().join("sandbox")
+    crate::paths::loors_data_dir().join("sandbox")
 }
 
 /// Projects are marked with everything in them, so folders that hold more than a project are

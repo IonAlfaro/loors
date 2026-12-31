@@ -1,3 +1,6 @@
+//! Workflows as they are saved, and the events and state of a run.
+
+use super::{CurrentItem, LastOutputs, NodeKind};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -82,7 +85,7 @@ pub struct GraphNode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphNodeData {
-    pub kind: String,
+    pub kind: NodeKind,
     pub title: String,
     #[serde(default)]
     pub config: HashMap<String, Value>,
@@ -289,47 +292,15 @@ pub struct ExecutionContext {
     pub initial_prompt: String,
     pub current_prompt: String,
     pub iteration: u32,
-    pub last_exit_code: Option<i32>,
-    pub last_stdout: String,
-    pub last_stderr: String,
-    pub last_agent_output: String,
-    pub last_git_diff: String,
-    pub last_memory: String,
-    pub last_judge_reason: String,
-    pub last_http_response: String,
-    pub last_http_status: Option<u16>,
-    pub last_db_result: String,
-    pub last_db_row_count: usize,
-    pub last_gate_code: String,
-    pub last_gate_request_id: String,
-    pub last_gate_recipients: String,
-    pub last_gate_sent_at: String,
-    pub last_gate_outcome: String,
-    pub last_gate_channel: String,
-    pub last_gate_decided_by: String,
-    pub last_gate_feedback: String,
-    /// JSON the reviewer submitted in the gate's form, and what they changed from the pre-filled values.
-    pub last_gate_data: String,
-    pub last_gate_diff: String,
-    pub last_custom_output: String,
-    pub last_rag_context: String,
-    pub last_swarm_output: String,
-    pub last_swarm_board: String,
-    pub last_dispatch_route: String,
-    pub last_dispatch_reason: String,
-    pub last_email_output: String,
-    pub last_email_from: String,
-    pub last_email_subject: String,
-    pub last_email_message_id: String,
-    pub last_email_attachments: String,
+    #[serde(flatten)]
+    pub last: LastOutputs,
     pub node_outputs: HashMap<String, String>,
     pub loop_ledger: Vec<String>,
     pub loop_counts: HashMap<String, u32>,
     pub for_each_queues: HashMap<String, Vec<String>>,
     pub for_each_index: HashMap<String, usize>,
-    pub current_item: String,
-    pub current_item_index: usize,
-    pub current_item_total: usize,
+    #[serde(flatten)]
+    pub item: CurrentItem,
     pub llm_call_count: usize,
     pub max_llm_calls: usize,
     pub max_run_secs: u64,
@@ -340,8 +311,6 @@ pub struct ExecutionContext {
     /// `iteration` restarts at 1, so scores are grouped by this number instead.
     pub round: u32,
     pub variant: String,
-    /// JSON of the last verifier verdict of this run (`verdict`, `score`, `diagnostics`...).
-    pub last_verdict: String,
     /// The attempts of the last `parallel_map`, for the `select` node.
     pub branch_results: Vec<BranchSummary>,
 }

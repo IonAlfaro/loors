@@ -1,6 +1,9 @@
+//! Signing in with a ChatGPT plan and the requests made with it.
+
 use super::chatgpt_auth::*;
 use super::responses::*;
 use super::*;
+use crate::inference::ModelError;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 fn jwt(claims: Value) -> String {
@@ -83,7 +86,10 @@ fn the_callback_is_read_only_for_this_attempt() {
         "s1",
     )
     .unwrap_err();
-    assert!(denied.contains("cancelled"), "{denied}");
+    assert!(
+        matches!(&denied, CallbackError::Refused(why) if why.contains("cancelled")),
+        "{denied:?}"
+    );
     assert!(parse_callback("GET /auth/callback?state=s1 HTTP/1.1", "s1").is_err());
 }
 
@@ -260,7 +266,7 @@ fn encrypted_reasoning_goes_back_before_the_calls_it_led_to() {
     assert_eq!(request("gpt-y")["input"][1]["type"], "function_call");
 }
 
-fn run(events: &[Value]) -> (Result<ChatResponse, String>, String) {
+fn run(events: &[Value]) -> (Result<ChatResponse, ModelError>, String) {
     let mut state = ResponsesStreamState::default();
     let mut seen = String::new();
     let mut on_token = |_: bool, t: &str| seen.push_str(t);
@@ -295,11 +301,20 @@ fn a_stream_without_completion_or_with_a_failure_is_an_error() {
         json!({"type": "response.failed", "response": {"error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "x"}}}),
     ]);
     let err = failed.unwrap_err();
-    assert!(err.contains("chatgpt.com/settings/usage"), "{err}");
+    assert!(
+        err.to_string().contains("chatgpt.com/settings/usage"),
+        "{err}"
+    );
     // Waiting a few seconds does not lift a plan limit: it must not look retryable.
-    assert_eq!(classify_failure(&err), Failure::Fatal);
-    let unavailable = plan_error(Some(503), "subscription_sharing_usage_unavailable", "", "");
-    assert_eq!(classify_failure(&unavailable), Failure::Unavailable);
+    assert!(matches!(err, ModelError::UsageLimit(_)));
+    let unavailable = plan_error(
+        Some(503),
+        "subscription_sharing_usage_unavailable",
+        "",
+        "",
+        None,
+    );
+    assert!(unavailable.is_transient());
     let (cut, _) = run(&[
         json!({"type": "response.incomplete", "response": {"incomplete_details": {"reason": "max_output_tokens"}}}),
     ]);
@@ -412,7 +427,7 @@ fn earliest_refresh_at_is_read_as_seconds() {
 #[test]
 fn a_callback_for_another_attempt_is_told_apart() {
     let err = parse_callback("GET /auth/callback?code=x&state=old HTTP/1.1", "new").unwrap_err();
-    assert_eq!(err, STRAY_CALLBACK);
+    assert_eq!(err, CallbackError::Stray);
 }
 
 #[test]

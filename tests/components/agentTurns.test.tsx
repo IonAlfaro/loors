@@ -95,7 +95,7 @@ describe("agent turns", () => {
     const { result } = await start();
     const message = "[Background task finished] build";
     notices.push({ sessionId: result.current.session.id, message });
-    await waitFor(() => expect(turns()).toHaveLength(1), { timeout: 3000 });
+    await waitFor(() => expect(turns()).toHaveLength(1));
     await act(async () => { failTurn(new Error("offline")); });
     await waitFor(() => expect(result.current.isCurrentRunning).toBe(false));
     expect(result.current.input).toBe("");

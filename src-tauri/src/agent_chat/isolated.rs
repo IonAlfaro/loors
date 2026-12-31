@@ -1,3 +1,5 @@
+//! Applies the agent’s strict isolation policy.
+
 use super::*;
 
 // Read project references once, using the restricted descriptor reader.

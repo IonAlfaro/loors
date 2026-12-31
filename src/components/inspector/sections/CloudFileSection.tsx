@@ -1,3 +1,5 @@
+/** Inspector section of the Google Drive and OneDrive nodes. */
+
 import { AccountOptions } from "../AccountOptions";
 import type { InspectorCtx } from "../nodeView";
 
@@ -29,7 +31,7 @@ export function CloudFileSection({ ctx }: { ctx: InspectorCtx }) {
       </label>
       <label className="field">
         <span>{upload ? L("File to upload (in the workspace)") : L("Save as (in the workspace)")}</span>
-        <input value={String(cfg.localPath ?? "")} placeholder="facturas/factura.pdf" onChange={(e) => set("localPath", e.target.value)} />
+        <input value={String(cfg.localPath ?? "")} placeholder={L("invoices/invoice.pdf")} onChange={(e) => set("localPath", e.target.value)} />
       </label>
       {upload && (
         <label className="field">

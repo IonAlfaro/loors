@@ -4,7 +4,9 @@
 //! panel with the same logged-in profile, and says they are done with the panel's button (the
 //! `resume` command). Then the agent carries on from the page as they left it.
 
-use super::*;
+use super::events::{emit_browser_frame, BrowserFrameEvent};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 /// The call that is waiting for the person, if any.
 static PENDING: OnceLock<Mutex<Option<Arc<tokio::sync::Notify>>>> = OnceLock::new();

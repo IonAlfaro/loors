@@ -1,3 +1,5 @@
+/** The bar on the left edge: the modes of the app and its dialogs. */
+
 import { isTauriDesktop } from "../lib/bridge";
 import {
   Inbox,

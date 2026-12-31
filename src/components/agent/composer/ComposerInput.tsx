@@ -1,3 +1,5 @@
+// The agent composer, attachments and settings.
+
 import { useEffect, useState } from "react";
 import { AgentExecutionCheckpoint } from "../../AgentExecutionCheckpoint";
 import { AgentLimitSettings } from "../../AgentLimitSettings";
@@ -255,7 +257,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                         <AgentModelList modelPath={session.modelPath} cloudProviders={cloudProviders} localModels={localModels} groupedPickerModels={groupedPickerModels} modelPickerQuery={modelPickerQuery} pinnedModels={pinnedModels} hiddenModels={hiddenModels} showHiddenModels={showHiddenModels} collapsedModelGroups={collapsedModelGroups} locale={locale} onSelect={path => { if (runningTurns.current.has(session.id)) return; void persistSession({ ...sessionRef.current, modelPath: path }).then(saved => { if (saved && activeSessionIdRef.current === session.id && sessionRef.current.modelPath === path) setActiveModelPath(path); }); setModelPickerOpen(false); }} onToggleGroup={(key, collapsed) => setCollapsedModelGroups(prev => ({ ...prev, [key]: collapsed }))} togglePinModel={togglePinModel} toggleHideModel={toggleHideModel} />
 
                         <div className="model-pop-runtime-bar">
-                          <span className="model-pop-runtime-label">Runtime</span>
+                          <span className="model-pop-runtime-label">{tr(locale, "Runtime")}</span>
                           <div className="model-pop-runtime-chips">
                             {(["auto", ...installedBackends] as RuntimeBackendKind[])
                               .filter((v, i, arr) => arr.indexOf(v) === i)

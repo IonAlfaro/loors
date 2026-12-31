@@ -1,4 +1,8 @@
-use super::*;
+//! The `research_state` node: writes to, or reads from, the run's research notebook.
+
+use super::NodeStepOutcome;
+use crate::engine::types::{ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind};
+use serde_json::Value;
 
 /// The `research_state` node: writes to, or reads from, the run's research store.
 pub(super) fn run_research_state_node(
@@ -6,7 +10,7 @@ pub(super) fn run_research_state_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    use crate::engine::research_store::{self, kind_name, Kind};
+    use crate::research_store::{self, kind_name, Kind};
     let iter = ctx.iteration;
     let Some(store) = research_store::current() else {
         return NodeStepOutcome::Finish(
@@ -14,25 +18,25 @@ pub(super) fn run_research_state_node(
             "The research store is only available inside a run.".into(),
         );
     };
-    let op = config_str(node, "op", "record");
+    let op = node.text("op", "record");
     let output = match op.as_str() {
-        "digest" => store.digest(config_u64(node, "chars", research_store::DEFAULT_DIGEST_CHARS as u64).clamp(200, 100_000) as usize),
+        "digest" => store.digest(node.number("chars", research_store::DEFAULT_DIGEST_CHARS as u64).clamp(200, 100_000) as usize),
         "open_claims" => store.open_claims(),
         "dead_ends" => store.dead_ends(),
-        "report" => store.report(&ctx.render_template(&config_str(node, "title", "Research report"))).to_string(),
+        "report" => store.report(&ctx.render_template(&node.text("title", "Research report"))).to_string(),
         "record" => {
-            let kind_text = config_str(node, "kind", "claim");
+            let kind_text = node.text("kind", "claim");
             let Some(kind) = Kind::parse(&kind_text) else {
                 return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Unknown research kind '{kind_text}' (claim, evidence, source, dead_end, question)."));
             };
             let mut fields = serde_json::Map::new();
             for field in ["text", "status", "claim", "stance", "why", "source", "url", "path"] {
-                let value = ctx.render_template(&config_str(node, field, ""));
+                let value = ctx.render_template(&node.text(field, ""));
                 if !value.trim().is_empty() {
                     fields.insert(field.to_string(), Value::String(value.trim().to_string()));
                 }
             }
-            let key = ctx.render_template(&config_str(node, "key", ""));
+            let key = ctx.render_template(&node.text("key", ""));
             match store.record(kind, Some(&key), &node.id, fields) {
                 Ok(done) => {
                     log(iter, LogStreamKind::System, format!("Research: {} '{}' {}.", kind_name(done.kind), done.key, if done.changed { "recorded" } else { "already up to date" }));
@@ -43,16 +47,24 @@ pub(super) fn run_research_state_node(
         }
         other => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, format!("Unknown research_state op '{other}' (record, digest, open_claims, dead_ends, report).")),
     };
-    ctx.last_custom_output = output;
+    ctx.last.custom_output = output;
     NodeStepOutcome::Continue("exec".into())
 }
 
 #[cfg(test)]
 mod research_node_tests {
     use super::*;
-    use crate::engine::research_store::{campaign_dir, Kind, Store};
+    use crate::engine::executor::execute_graph;
     use crate::engine::types::GraphNodeData;
+    use crate::engine::types::{EngineEvent, GraphEdge, WorkflowGraph};
+    use crate::hardware::RuntimeBackendKind;
+    use crate::inference::llama_cpp::LlamaCppManager;
+    use crate::research_store::{campaign_dir, Kind, Store};
+    use crate::tools::ToolStatus;
     use serde_json::json;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
         GraphNode {

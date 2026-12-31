@@ -1,5 +1,6 @@
 //! Deterministic state transitions for loop and collection nodes.
 use super::types::{ExecutionContext, GraphNode, WorkflowGraph};
+use crate::text::truncate;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -33,10 +34,10 @@ pub(crate) enum LoopGuardProgress {
 /// Advances one `for_each` node invocation and updates the checkpointable execution context.
 pub(crate) fn advance_for_each(node: &GraphNode, ctx: &mut ExecutionContext) -> ForEachProgress {
     if !ctx.for_each_queues.contains_key(&node.id) {
-        let raw_src = config_str(node, "itemsSource", "{{agent_output}}");
+        let raw_src = node.trimmed("itemsSource", "{{agent_output}}");
         let rendered = ctx.render_template(&raw_src);
-        let split_mode = config_str(node, "splitMode", "auto");
-        let max_items = config_u64(node, "maxItems", 0) as usize;
+        let split_mode = node.trimmed("splitMode", "auto");
+        let max_items = node.number("maxItems", 0) as usize;
         let mut items = parse_items(&rendered, &split_mode);
         if max_items > 0 && items.len() > max_items {
             items.truncate(max_items);
@@ -53,9 +54,9 @@ pub(crate) fn advance_for_each(node: &GraphNode, ctx: &mut ExecutionContext) -> 
         let own_counters = item_scope(&node.id);
         ctx.loop_counts
             .retain(|key, _| !key.starts_with(&own_counters));
-        ctx.current_item = value.clone();
-        ctx.current_item_index = index + 1;
-        ctx.current_item_total = total;
+        ctx.item.value = value.clone();
+        ctx.item.index = index + 1;
+        ctx.item.total = total;
         ctx.current_prompt = value.clone();
         ForEachProgress::Item {
             index: index + 1,
@@ -114,7 +115,7 @@ pub(crate) fn restart_inner_loops(
 }
 
 pub(crate) fn condition_expression(node: &GraphNode) -> String {
-    current_form(&config_str(node, "expression", "exit_code == 0"))
+    current_form(&node.trimmed("expression", "exit_code == 0"))
 }
 
 /// Conditions saved in an older form, written as today's. `contains:PASS` was offered by the
@@ -175,7 +176,7 @@ pub(crate) fn is_valid_condition(expr: &str) -> bool {
 
 pub(crate) fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     let trimmed = expr.trim();
-    let code = ctx.last_exit_code.unwrap_or(-1);
+    let code = ctx.last.exit_code.unwrap_or(-1);
 
     if let Some(rhs) = trimmed.strip_prefix("exit_code ==") {
         if let Ok(expected) = rhs.trim().parse::<i32>() {
@@ -214,19 +215,19 @@ pub(crate) fn evaluate_condition(expr: &str, ctx: &ExecutionContext) -> bool {
     }
     if let Some(rhs) = trimmed.strip_prefix("output contains") {
         let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_stdout.contains(needle) || ctx.last_agent_output.contains(needle);
+        return ctx.last.stdout.contains(needle) || ctx.last.agent_output.contains(needle);
     }
     if let Some(rhs) = trimmed.strip_prefix("stdout contains") {
         let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_stdout.contains(needle);
+        return ctx.last.stdout.contains(needle);
     }
     if let Some(rhs) = trimmed.strip_prefix("stderr contains") {
         let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_stderr.contains(needle);
+        return ctx.last.stderr.contains(needle);
     }
     if let Some(rhs) = trimmed.strip_prefix("agent_output contains") {
         let needle = rhs.trim().trim_matches('"').trim_matches('\'');
-        return ctx.last_agent_output.contains(needle);
+        return ctx.last.agent_output.contains(needle);
     }
 
     code == 0
@@ -240,7 +241,7 @@ fn item_scope(id: &str) -> String {
 /// Where a loop guard keeps its count: its own, or one that `resetEach` (the id of a `for_each`)
 /// sets back to zero at every new item, so each item gets all of its retries.
 fn loop_count_key(node: &GraphNode) -> String {
-    match config_str(node, "resetEach", "").as_str() {
+    match node.trimmed("resetEach", "").as_str() {
         "" => node.id.clone(),
         each => item_scope(each) + &node.id,
     }
@@ -250,13 +251,9 @@ pub(crate) fn advance_loop_guard(
     node: &GraphNode,
     ctx: &mut ExecutionContext,
 ) -> LoopGuardProgress {
-    let max_iterations = config_u64(node, "maxIterations", 0) as u32;
+    let max_iterations = node.number("maxIterations", 0) as u32;
     let infinite_loop = max_iterations == 0;
-    let template = config_str(
-        node,
-        "feedbackTemplate",
-        "Previous attempt failed:\n{{stderr}}",
-    );
+    let template = node.trimmed("feedbackTemplate", "Previous attempt failed:\n{{stderr}}");
 
     let count = ctx.loop_counts.entry(loop_count_key(node)).or_insert(0);
     *count += 1;
@@ -264,8 +261,8 @@ pub(crate) fn advance_loop_guard(
     ctx.loop_ledger.push(format!(
         "- Cycle #{}: Judge={} | Summary={}",
         ctx.iteration,
-        truncate(&ctx.last_judge_reason, 120),
-        truncate(&ctx.last_agent_output, 160)
+        truncate(&ctx.last.judge_reason, 120),
+        truncate(&ctx.last.agent_output, 160)
     ));
     if ctx.loop_ledger.len() > 25 {
         ctx.loop_ledger.remove(0);
@@ -273,16 +270,14 @@ pub(crate) fn advance_loop_guard(
 
     // Stagnation (see `research_store::stagnation`): the verifier scores of this run or campaign
     // have stopped improving, so another cycle would only spend more budget.
-    let window = config_u64(node, "stagnationWindow", 0) as usize;
+    let window = node.number("stagnationWindow", 0) as usize;
     if window > 0 {
         let min_improvement = node
-            .data
-            .config
-            .get("minImprovement")
+            .setting("minImprovement")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
-        let stalled = super::research_store::current().and_then(|store| {
-            super::research_store::stagnation(&store.scores(), window, min_improvement)
+        let stalled = crate::research_store::current().and_then(|store| {
+            crate::research_store::stagnation(&store.scores(), window, min_improvement)
         });
         if let Some(reason) = stalled {
             return LoopGuardProgress::Stalled { reason };
@@ -300,25 +295,6 @@ pub(crate) fn advance_loop_guard(
     } else {
         LoopGuardProgress::Exhausted { max_iterations }
     }
-}
-
-/// A text setting of a node, without the spaces around it.
-pub(super) fn config_str(node: &GraphNode, key: &str, default: &str) -> String {
-    node.data
-        .config
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or(default)
-        .trim()
-        .to_string()
-}
-
-pub(super) fn config_u64(node: &GraphNode, key: &str, default: u64) -> u64 {
-    node.data
-        .config
-        .get(key)
-        .and_then(Value::as_u64)
-        .unwrap_or(default)
 }
 
 fn parse_items(raw: &str, split_mode: &str) -> Vec<String> {
@@ -364,13 +340,6 @@ fn json_item(value: &Value) -> String {
     }
 }
 
-fn truncate(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value.to_string();
-    }
-    format!("{}…", value.chars().take(max_chars).collect::<String>())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,7 +363,10 @@ mod tests {
 
     fn context(output: &str) -> ExecutionContext {
         ExecutionContext {
-            last_agent_output: output.to_string(),
+            last: crate::engine::types::LastOutputs {
+                agent_output: output.to_string(),
+                ..Default::default()
+            },
             ..ExecutionContext::default()
         }
     }
@@ -411,8 +383,8 @@ mod tests {
                 value: "one".into()
             }
         );
-        assert_eq!(ctx.current_item_index, 1);
-        assert_eq!(ctx.current_item_total, 2);
+        assert_eq!(ctx.item.index, 1);
+        assert_eq!(ctx.item.total, 2);
         assert_eq!(
             advance_for_each(&node, &mut ctx),
             ForEachProgress::Item {
@@ -522,9 +494,9 @@ mod tests {
     #[test]
     fn conditions_use_exit_codes_iterations_and_captured_text() {
         let mut ctx = context("invoice complete");
-        ctx.last_exit_code = Some(7);
+        ctx.last.exit_code = Some(7);
         ctx.iteration = 3;
-        ctx.last_stdout = "verified output".into();
+        ctx.last.stdout = "verified output".into();
         assert!(evaluate_condition("exit_code == 7", &ctx));
         // Older forms still run, as what they meant.
         assert_eq!(current_form("contains:PASS"), "output contains PASS");
@@ -556,9 +528,9 @@ mod tests {
     fn loop_guard_records_feedback_and_stops_at_its_iteration_limit() {
         let node = loop_node(json!({"maxIterations":2, "feedbackTemplate":"Review: {{stderr}}"}));
         let mut ctx = context("");
-        ctx.last_stderr = "missing field".into();
-        ctx.last_agent_output = "draft".into();
-        ctx.last_judge_reason = "needs work".into();
+        ctx.last.stderr = "missing field".into();
+        ctx.last.agent_output = "draft".into();
+        ctx.last.judge_reason = "needs work".into();
         assert_eq!(
             advance_loop_guard(&node, &mut ctx),
             LoopGuardProgress::Retry {

@@ -1,6 +1,11 @@
 //! ODT to Markdown: headings, lists, emphasis, links, tables, notes.
 
-use super::*;
+use super::{
+    cap_output, finish_inline, join_blocks, md_table, open_archive, parse_xml, plain_seg,
+    read_entry, render_segs, safe_link, Block, Elem, Fmt, Node, Seg, BREAK,
+};
+use std::collections::HashMap;
+use std::path::Path;
 
 #[derive(Default)]
 struct OdtStyles {

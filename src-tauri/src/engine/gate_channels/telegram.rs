@@ -1,5 +1,8 @@
+//! Human gates by Telegram: the message and the replies it accepts.
+
 use crate::engine::executor::OpenGates;
 use crate::engine::types::HumanDecision;
+use crate::text::truncate;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -64,15 +67,6 @@ pub fn parse_reply(text: &str) -> Option<GateReply> {
     })
 }
 
-pub(super) fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(max).collect();
-    out.push('…');
-    out
-}
-
 /// The instructions always come before the optional diff so truncation never cuts them off.
 pub fn build_message(
     title: &str,
@@ -87,9 +81,9 @@ pub fn build_message(
     );
     if let Some(d) = diff.map(str::trim).filter(|d| !d.is_empty()) {
         out.push_str("\n\n--- Preview ---\n");
-        out.push_str(&truncate_chars(d, DIFF_PREVIEW_CHARS));
+        out.push_str(&truncate(d, DIFF_PREVIEW_CHARS));
     }
-    truncate_chars(&out, TELEGRAM_MAX_CHARS)
+    truncate(&out, TELEGRAM_MAX_CHARS)
 }
 
 #[derive(Debug, Clone)]

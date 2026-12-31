@@ -1,3 +1,5 @@
+/** Pieces of a conversation: queued messages, Markdown and model loading. */
+
 import { lazy, memo, Suspense } from "react";
 import { useI18n } from "../i18n";
 import { Clock, CornerDownRight, Paperclip, RefreshCw, X } from "lucide-react";

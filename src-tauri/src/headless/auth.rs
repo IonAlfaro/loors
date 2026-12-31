@@ -1,4 +1,13 @@
-use super::*;
+//! Access tokens of the server, their roles and the limit on failed attempts.
+
+use super::rpc::RpcAccess;
+use crate::gateway::ParsedRequest;
+use crate::random_token::generate_random_token;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
 
 pub(super) const AUTH_WINDOW: Duration = Duration::from_secs(60);
 pub(super) const AUTH_FAILURE_LIMIT: u32 = 10;
@@ -49,12 +58,6 @@ pub(super) struct AuthenticatedClient {
     pub(super) role: RpcAccess,
 }
 
-pub fn generate_random_token() -> String {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).expect("Operating system random source unavailable");
-    hex::encode(bytes)
-}
-
 pub fn validate_token(token: &str) -> bool {
     token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic())
 }
@@ -95,8 +98,8 @@ pub fn load_tokens_file(path: &Path) -> Result<Vec<TokenEntry>, String> {
     {
         use std::os::unix::fs::PermissionsExt;
         if (meta.permissions().mode() & 0o077) != 0 {
-            eprintln!(
-                "warning: tokens file '{}' is readable by group/others; recommend `chmod 600`",
+            log::warn!(
+                "Tokens file '{}' is readable by group/others; recommend `chmod 600`",
                 path.display()
             );
         }

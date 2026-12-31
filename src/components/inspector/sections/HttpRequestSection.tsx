@@ -1,3 +1,5 @@
+/** Inspector section of the HTTP request node. */
+
 
 
 import type { InspectorCtx } from "../nodeView";
@@ -23,7 +25,7 @@ export function HttpRequestSection({ ctx }: { ctx: InspectorCtx }) {
               </select>
             </label>
             <label className="field">
-              <span>URL (soporta {"{{vars}}"} y {"${ENV_VAR}"})</span>
+              <span>{L("URL (supports {{vars}} and ${ENV_VAR})")}</span>
               <input
                 type="text"
                 value={String(cfg.url ?? "")}

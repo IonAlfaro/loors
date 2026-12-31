@@ -1,4 +1,7 @@
-use super::*;
+//! The private connection to the local server: loopback only, with a random key.
+
+use std::sync::OnceLock;
+use std::time::Duration;
 
 // The embedded runtime is a loopback-only service. Never send local prompts
 // or tool payloads through an environment proxy or follow HTTP redirects.

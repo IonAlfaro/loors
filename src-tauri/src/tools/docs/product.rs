@@ -49,7 +49,7 @@ fn text(value: &Value) -> String {
         Value::Number(number) => number.to_string(),
         _ => String::new(),
     };
-    let text = super::limits::decode_xml_entities(&text);
+    let text = super::read::decode_xml_entities(&text);
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

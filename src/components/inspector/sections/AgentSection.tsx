@@ -1,3 +1,5 @@
+/** Inspector section of the agent node. */
+
 import { ChevronRight, Plus } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -26,7 +28,7 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
           return (
           <>
             <label className="field">
-              <span>System Prompt</span>
+              <span>{L("System Prompt")}</span>
               <textarea
                 rows={5}
                 value={String(cfg.systemPrompt ?? "")}

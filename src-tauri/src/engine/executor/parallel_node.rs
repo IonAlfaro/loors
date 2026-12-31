@@ -1,7 +1,21 @@
 //! The nodes that run several attempts of part of a graph side by side (`parallel_fanout`,
 //! `parallel_map`) and the one that picks among them (`select`).
 
-use super::*;
+use super::graph_helpers::find_next_node;
+use super::helpers::concerns_the_parent;
+use super::run_state::{EventEmitter, LastRunSnapshot, ResumeSlot};
+use super::workspace::{remove_worktree, run_git, try_git, worktree_changes};
+use super::{execute_graph_run, GraphRun, NodeCall, NodeStepOutcome};
+use crate::engine::types::{
+    BranchSummary, EngineEvent, ExecutionContext, GraphEdge, GraphNode, LogStreamKind,
+    RunOutcomeKind, WorkflowGraph,
+};
+use crate::text::truncate;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One attempt at running part of a graph on its own: a `parallel_fanout` branch or an attempt of a
 /// `parallel_map`. The branch gets its own context and, optionally, its own git worktree; what it
@@ -65,18 +79,22 @@ struct BranchOutcome {
     note: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Runs one branch to its end and gathers what it did. `call` is the node that starts it.
 async fn run_branch_graph(
     spec: BranchSpec,
     ctx: &ExecutionContext,
-    graph: &WorkflowGraph,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    open_gates: &OpenGates,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
-    depth: u8,
+    call: NodeCall<'_>,
 ) -> BranchOutcome {
+    let NodeCall {
+        graph,
+        backend,
+        llama,
+        open_gates,
+        cancel,
+        emit,
+        depth,
+        ..
+    } = call;
     let label = spec.label.as_str();
     let mut worktree: Option<Worktree> = None;
     let mut started_from = String::new();
@@ -87,7 +105,7 @@ async fn run_branch_graph(
             .as_millis();
         let wt = std::env::temp_dir().join(format!(
             "loors-wt-{label}-{ts}-{}",
-            crate::headless::generate_random_token()
+            crate::random_token::generate_random_token()
         ));
         let wt_str = wt.to_string_lossy().to_string();
         let created = Worktree {
@@ -122,9 +140,7 @@ async fn run_branch_graph(
     let mut sub_graph = graph.clone();
     // The branch gets an entry node of its own, which carries its number, variant and budget: the
     // engine reads them from the first entry node it finds, so the run's own cannot stay.
-    sub_graph
-        .nodes
-        .retain(|n| !matches!(n.data.kind.as_str(), "task_input" | "trigger"));
+    sub_graph.nodes.retain(|n| !n.data.kind.is_entry());
     let retained: HashSet<_> = sub_graph
         .nodes
         .iter()
@@ -186,18 +202,19 @@ async fn run_branch_graph(
         ctx,
         &effective_ws,
     ))));
-    let outcome = execute_graph_with_depth(
-        spec.run_id,
-        sub_graph,
-        backend.clone(),
-        llama.clone(),
-        open_gates.clone(),
-        cancel.clone(),
-        sub_emitter,
-        depth + 1,
-        Some(synthetic_id),
-        Some(results.clone()),
-    )
+    let outcome = execute_graph_run(GraphRun {
+        run_id: spec.run_id,
+        graph: sub_graph,
+        backend: backend.clone(),
+        llama: llama.clone(),
+        open_gates: open_gates.clone(),
+        cancel: cancel.clone(),
+        emit: sub_emitter,
+        depth: depth + 1,
+        start_node_id: Some(synthetic_id),
+        resume_slot: Some(results.clone()),
+        checkpoint: None,
+    })
     .await;
 
     let diff = if worktree.is_some() {
@@ -251,14 +268,14 @@ fn summarise_branch(
         None => "not_run",
     };
     let snapshot = branch.snapshot.unwrap_or_default();
-    let verdict: Value = serde_json::from_str(&snapshot.last_verdict).unwrap_or(Value::Null);
+    let verdict: Value = serde_json::from_str(&snapshot.last.verdict).unwrap_or(Value::Null);
     // The result is whatever the node says it is, read from the attempt's final state; if that
     // comes out empty, the last thing a command printed.
     let mut view = ExecutionContext::default();
     snapshot.hydrate_into(&mut view);
     let mut result = view.render_template(result_template);
     if result.trim().is_empty() {
-        result = [&snapshot.last_stdout, &snapshot.last_custom_output]
+        result = [&snapshot.last.stdout, &snapshot.last.custom_output]
             .into_iter()
             .find(|t| !t.trim().is_empty())
             .cloned()
@@ -430,20 +447,18 @@ fn select_attempts(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_fanout_node(
-    run_id: &str,
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    open_gates: &OpenGates,
-    depth: u8,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        run_id,
+        node,
+        graph,
+        depth,
+        ..
+    } = call;
     let iter = ctx.iteration;
     if depth >= 4 {
         // Going on would pass the results of an earlier step for those of the branches.
@@ -454,13 +469,7 @@ pub(super) async fn run_fanout_node(
     }
 
     // A rehearsal writes nothing, so its branches get no worktree.
-    let use_worktrees = node
-        .data
-        .config
-        .get("useWorktrees")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true)
-        && !super::super::effects::rehearsing();
+    let use_worktrees = node.flag("useWorktrees", true) && !super::super::effects::rehearsing();
 
     let branch_a = find_next_node(&graph.edges, &node.id, "branch_a");
     let branch_b = find_next_node(&graph.edges, &node.id, "branch_b");
@@ -480,10 +489,7 @@ pub(super) async fn run_fanout_node(
             let Some(spec) = spec else {
                 return (None, format!("=== Branch {label} ===\n(not connected)"));
             };
-            let branch = run_branch_graph(
-                spec, parent, graph, backend, llama, open_gates, cancel, emit, depth,
-            )
-            .await;
+            let branch = run_branch_graph(spec, parent, call).await;
             if let Some(note) = branch.note {
                 return (None, format!("=== Branch {label} ===\n{note}"));
             }
@@ -514,7 +520,7 @@ pub(super) async fn run_fanout_node(
         return NodeStepOutcome::Finish(RunOutcomeKind::Exhausted, format!("{res_a}\n\n{res_b}"));
     }
     let merged_report = format!("{res_a}\n\n{res_b}");
-    ctx.last_custom_output = merged_report.clone();
+    ctx.last.custom_output = merged_report.clone();
     ctx.current_prompt = format!(
         "Compare the results of the two branches that ran in parallel and choose or synthesise the best solution:\n\n{merged_report}"
     );
@@ -526,20 +532,19 @@ pub(super) async fn run_fanout_node(
     NodeStepOutcome::Continue("merged".to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_parallel_map_node(
-    run_id: &str,
-    node: &GraphNode,
-    graph: &WorkflowGraph,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    open_gates: &OpenGates,
-    depth: u8,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        run_id,
+        node,
+        graph,
+        depth,
+        cancel,
+        ..
+    } = call;
     let iter = ctx.iteration;
     ctx.branch_results.clear();
     if depth >= 4 {
@@ -557,25 +562,18 @@ pub(super) async fn run_parallel_map_node(
         );
         return NodeStepOutcome::Continue("merged".to_string());
     };
-    let variants = crate::engine::verifier::lines_of(node.data.config.get("variants"));
+    let variants = crate::engine::verifier::lines_of(node.setting("variants"));
     let total = if variants.is_empty() {
-        config_u64(node, "count", 3).clamp(1, 16) as usize
+        node.number("count", 3).clamp(1, 16) as usize
     } else {
         variants.len().min(16)
     };
-    let concurrency = config_u64(node, "maxConcurrency", 2).clamp(1, 8) as usize;
+    let concurrency = node.number("maxConcurrency", 2).clamp(1, 8) as usize;
     // A rehearsal writes nothing, so its branches get no worktree.
-    let use_worktrees = node
-        .data
-        .config
-        .get("useWorktrees")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        && !super::super::effects::rehearsing();
-    let calls = config_u64(node, "branchMaxLlmCalls", 0);
-    let seconds = config_u64(node, "branchMaxSeconds", 0);
-    let template = config_str(
-        node,
+    let use_worktrees = node.flag("useWorktrees", false) && !super::super::effects::rehearsing();
+    let calls = node.number("branchMaxLlmCalls", 0);
+    let seconds = node.number("branchMaxSeconds", 0);
+    let template = node.text(
         "promptTemplate",
         if variants.is_empty() {
             "{{current_prompt}}"
@@ -627,14 +625,7 @@ pub(super) async fn run_parallel_map_node(
     let parent = &*ctx;
     let mut finished: Vec<(usize, String, BranchOutcome)> =
         stream::iter(specs.into_iter().map(|(index, variant, spec)| async move {
-            (
-                index,
-                variant,
-                run_branch_graph(
-                    spec, parent, graph, backend, llama, open_gates, cancel, emit, depth,
-                )
-                .await,
-            )
+            (index, variant, run_branch_graph(spec, parent, call).await)
         }))
         .buffer_unordered(concurrency)
         .collect()
@@ -649,7 +640,7 @@ pub(super) async fn run_parallel_map_node(
     // Every attempt has been judged: undo any tampering with the protected files, so it does not
     // spoil the next round.
     super::verifier_node::restore_protected_files(&|text| log(iter, LogStreamKind::System, text));
-    let result_template = config_str(node, "resultTemplate", "{{agent_output}}");
+    let result_template = node.text("resultTemplate", "{{agent_output}}");
     ctx.branch_results = finished
         .into_iter()
         .map(|(index, variant, branch)| summarise_branch(index, variant, &result_template, branch))
@@ -671,7 +662,7 @@ pub(super) async fn run_parallel_map_node(
             count("none")
         ),
     );
-    ctx.last_custom_output = serde_json::to_string(&ctx.branch_results).unwrap_or_default();
+    ctx.last.custom_output = serde_json::to_string(&ctx.branch_results).unwrap_or_default();
     NodeStepOutcome::Continue("merged".to_string())
 }
 
@@ -682,21 +673,11 @@ pub(super) fn run_select_node(
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
-    let strategy = config_str(node, "strategy", "best_score");
-    let require_pass = node
-        .data
-        .config
-        .get("requirePass")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let dedupe = node
-        .data
-        .config
-        .get("dedupe")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let strategy = node.text("strategy", "best_score");
+    let require_pass = node.flag("requirePass", true);
+    let dedupe = node.flag("dedupe", true);
     let chosen = select_attempts(&ctx.branch_results, &strategy, require_pass, dedupe);
-    ctx.last_custom_output = chosen.report.clone();
+    ctx.last.custom_output = chosen.report.clone();
     match chosen.picked {
         Some(result) => {
             log(
@@ -704,7 +685,7 @@ pub(super) fn run_select_node(
                 LogStreamKind::System,
                 format!("Select ({strategy}): {}", chosen.summary),
             );
-            ctx.last_agent_output = result.clone();
+            ctx.last.agent_output = result.clone();
             if strategy == "merge" {
                 ctx.current_prompt = result.clone();
             }
@@ -718,19 +699,19 @@ pub(super) fn run_select_node(
                 LogStreamKind::Stderr,
                 format!("Select ({strategy}): {}", chosen.summary),
             );
-            ctx.last_judge_reason = chosen.summary.clone();
+            ctx.last.judge_reason = chosen.summary.clone();
             // Whatever the next node prints must not look like a result: say there is none.
-            ctx.last_agent_output = chosen
+            ctx.last.agent_output = chosen
                 .summary
                 .lines()
                 .next()
                 .unwrap_or_default()
                 .to_string();
-            ctx.last_stderr = chosen.summary;
+            ctx.last.stderr = chosen.summary;
             if find_next_node(&graph.edges, &node.id, "none").is_some() {
                 NodeStepOutcome::Continue("none".to_string())
             } else {
-                NodeStepOutcome::Finish(RunOutcomeKind::Failed, ctx.last_stderr.clone())
+                NodeStepOutcome::Finish(RunOutcomeKind::Failed, ctx.last.stderr.clone())
             }
         }
     }

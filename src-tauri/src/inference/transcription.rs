@@ -11,7 +11,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::Notify;
@@ -39,11 +39,11 @@ const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(300);
 static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// How to cancel each transcription, by the id its client gave it.
-static CANCELS: Mutex<Option<HashMap<String, Arc<Notify>>>> = Mutex::new(None);
+static CANCELS: LazyLock<Mutex<HashMap<String, Arc<Notify>>>> = LazyLock::new(Default::default);
 /// Cancellations kept for requests that have not arrived, or that had already ended.
 const MAX_IDLE_CANCELS: usize = 32;
 
-fn cancels() -> MutexGuard<'static, Option<HashMap<String, Arc<Notify>>>> {
+fn cancels() -> MutexGuard<'static, HashMap<String, Arc<Notify>>> {
     CANCELS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -55,11 +55,7 @@ struct Cancellable {
 
 impl Cancellable {
     fn new(id: &str) -> Self {
-        let cancelled = cancels()
-            .get_or_insert_default()
-            .entry(id.to_owned())
-            .or_default()
-            .clone();
+        let cancelled = cancels().entry(id.to_owned()).or_default().clone();
         Self {
             id: id.to_owned(),
             cancelled,
@@ -69,15 +65,14 @@ impl Cancellable {
 
 impl Drop for Cancellable {
     fn drop(&mut self) {
-        cancels().get_or_insert_default().remove(&self.id);
+        cancels().remove(&self.id);
     }
 }
 
 /// Stops a transcription nobody waits for any more. It may overtake the request it cancels,
 /// whose recording takes longer to arrive: that one then ends as soon as it starts.
 pub fn cancel_transcription(id: &str) {
-    let mut guard = cancels();
-    let known = guard.get_or_insert_default();
+    let mut known = cancels();
     if !known.contains_key(id) && known.len() >= MAX_IDLE_CANCELS {
         known.retain(|_, cancelled| Arc::strong_count(cancelled) > 1);
     }
@@ -423,7 +418,6 @@ mod tests {
         assert_eq!(text.unwrap(), "");
         drop(held);
         let known = cancels();
-        let known = known.as_ref().unwrap();
         assert!(!known.contains_key("early") && !known.contains_key("late"));
     }
 

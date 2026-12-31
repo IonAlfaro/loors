@@ -2,11 +2,19 @@
 //! go back to. `deployments.json` in the data directory holds them; each runs as the trigger
 //! service `deploy-<id>`, so a server can have any number of the same trigger kind.
 
-use super::*;
+use super::rpc::{get_str, make_headless_trigger_sink};
+use super::HeadlessState;
+use crate::engine::types::NodeKind;
+use crate::engine::WorkflowGraph;
 use crate::engine::{subflows, types::GraphNode};
+use crate::hardware::RuntimeBackendKind;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const KEPT_VERSIONS: usize = 20;
 
@@ -126,7 +134,8 @@ async fn missing(graph: &WorkflowGraph) -> Vec<String> {
                     _ => {}
                 }
             }
-            let folder = key == "workspace" || (node.data.kind == "workspace" && key == "path");
+            let folder =
+                key == "workspace" || (node.data.kind == NodeKind::Workspace && key == "path");
             if folder && Path::new(text).is_absolute() && !Path::new(text).is_dir() {
                 found.insert(format!("folder {text} (used by '{title}')"));
             }
@@ -148,7 +157,7 @@ fn every_node(graph: &WorkflowGraph) -> (Vec<GraphNode>, bool) {
     let mut readable = true;
     let mut pending: Vec<(GraphNode, u8)> = graph.nodes.iter().map(|n| (n.clone(), 0)).collect();
     while let Some((node, depth)) = pending.pop() {
-        if node.data.kind == "subgraph" {
+        if node.data.kind == NodeKind::Subgraph {
             match subflows::embedded(&node) {
                 Some(Ok(sub)) if depth < subflows::MAX_DEPTH => {
                     pending.extend(sub.nodes.into_iter().map(|n| (n, depth + 1)))
@@ -161,26 +170,6 @@ fn every_node(graph: &WorkflowGraph) -> (Vec<GraphNode>, bool) {
     }
     (found, readable)
 }
-
-/// Steps that neither run programs nor write files, so they cannot reach the server's own
-/// files. Anything else is for someone who already has every permission.
-const PLAIN_STEPS: &[&str] = &[
-    "trigger",
-    "task_input",
-    "local_model",
-    "llm_judge",
-    "llm_dispatcher",
-    "condition",
-    "loop_guard",
-    "for_each",
-    "data_transform",
-    "json_validator",
-    "output",
-    "human_gate",
-    "notify",
-    "http_request",
-    "email",
-];
 
 /// Under the isolated-tools policy commands and agents run in a sandbox that only sees the
 /// authorized project, which is safe as long as that project does not hold the server's data.
@@ -233,9 +222,9 @@ fn beyond_publisher(
         return Err("A sub-workflow cannot be read or nests too deep".into());
     }
     // Loopback and the company's network answer the server, not whoever publishes.
-    let already_open = crate::engine::executor::private_network_allowed(false);
+    let already_open = crate::outbound::private_network_allowed(false);
     if let Some(node) = nodes.iter().find(|node| {
-        let wanted = node.data.config.get("allowPrivateNetwork");
+        let wanted = node.setting("allowPrivateNetwork");
         !already_open && wanted.is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)))
     }) {
         return Err(format!(
@@ -247,7 +236,7 @@ fn beyond_publisher(
     let blocked: Vec<&str> = nodes
         .iter()
         .filter(|node| {
-            let kind = node.data.kind.as_str();
+            let kind = &node.data.kind;
             let set = |key: &str| {
                 node.data
                     .config
@@ -257,20 +246,21 @@ fn beyond_publisher(
             };
             // A publisher has no step that writes files, so attachments could only be files
             // already on the server: its data, keys or system files.
-            let writes_draft = kind == "email" && (set("emlPath") || set("attachmentsTemplate"));
+            let writes_draft =
+                *kind == NodeKind::Email && (set("emlPath") || set("attachmentsTemplate"));
             // The files a run keeps can be downloaded, so they may only come from the project
             // the sandbox is limited to, never from the server's own folders.
-            let project = node.data.config.get("workspace").and_then(Value::as_str);
+            let project = node.setting("workspace").and_then(Value::as_str);
             let keeps_files = set("artifacts")
                 && !(sandboxed
                     && crate::tools::commands::authorize_workspace(Path::new(
                         project.unwrap_or(".").trim(),
                     ))
                     .is_ok());
-            let audited = sandboxed && matches!(kind, "shell" | "agent");
-            // A sub-workflow is as safe as its steps, which are all in this list.
-            let carried = kind == "subgraph" && subflows::embedded(node).is_some();
-            !(audited || carried || PLAIN_STEPS.contains(&kind)) || writes_draft || keeps_files
+            let audited = sandboxed && matches!(kind, NodeKind::Shell | NodeKind::Agent);
+            // A sub-workflow is as safe as its steps, which are all checked here.
+            let carried = *kind == NodeKind::Subgraph && subflows::embedded(node).is_some();
+            !(audited || carried || kind.publishable()) || writes_draft || keeps_files
         })
         .map(|node| node.data.title.as_str())
         .collect();
@@ -521,7 +511,7 @@ pub(super) async fn restore(state: &Arc<HeadlessState>) {
     let list = match load() {
         Ok(list) => list,
         Err(error) => {
-            eprintln!("[deploy] {error}");
+            log::warn!("{error}");
             return;
         }
     };
@@ -530,8 +520,8 @@ pub(super) async fn restore(state: &Arc<HeadlessState>) {
             continue;
         };
         match start(state, &d.id, &version.graph).await {
-            Ok(()) => eprintln!("[deploy] '{}' v{} running", d.name, version.version),
-            Err(error) => eprintln!("[deploy] '{}' did not start: {error}", d.name),
+            Ok(()) => log::info!("'{}' v{} running", d.name, version.version),
+            Err(error) => log::warn!("'{}' did not start: {error}", d.name),
         }
     }
 }
@@ -555,7 +545,7 @@ mod tests {
 
     #[tokio::test]
     async fn publish_restart_roll_back_and_delete() {
-        let _env = crate::connections::tests::a_connection::ENV_LOCK
+        let _env = crate::connections::tests::authorization::ENV_LOCK
             .lock()
             .await;
         let dir = tempfile::tempdir().unwrap();

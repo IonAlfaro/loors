@@ -28,8 +28,7 @@ Cada aprobación se aplica a una sola llamada. El botón de detener cancela el
 turno en curso.
 
 Cada conexión admite un turno activo a la vez. Las peticiones pueden incluir
-texto y enlaces a recursos. La carga de sesiones y los servidores MCP que
-envía el editor aún no están disponibles.
+texto y enlaces a recursos. El editor puede proporcionar servidores MCP por entrada y salida estándar con rutas absolutas a sus ejecutables. La carga de sesiones existentes mediante ACP aún no está disponible.
 
 [Documentación en inglés](16-headless-deployment.md#editor-integration-acp)
 

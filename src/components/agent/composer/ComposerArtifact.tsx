@@ -1,3 +1,5 @@
+/** The last document the agent wrote, above the message box. */
+
 import { Check, ChevronRight, Copy, FileText, X } from "lucide-react";
 import { MarkdownContent } from "../../ChatActivity";
 import { Reveal } from "../../../lib/motion";

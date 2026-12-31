@@ -1,4 +1,6 @@
-use super::*;
+//! Downloads an update, verifies its signature and launches the installer.
+
+use super::config::UpdateProgressEvent;
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -326,6 +328,7 @@ pub fn compute_sha256(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::updater::config::{is_newer_version, select_asset};
 
     #[test]
     fn update_signatures_must_match_the_release_key_and_installer() {

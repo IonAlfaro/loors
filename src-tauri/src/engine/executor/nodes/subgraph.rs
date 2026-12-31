@@ -1,19 +1,30 @@
-use super::*;
-use crate::engine::subflows;
+//! The `subgraph` node: runs another workflow as one step.
 
-#[allow(clippy::too_many_arguments)]
+use crate::engine::executor::helpers::{concerns_the_parent, forget_node_output};
+use crate::engine::executor::run_state::{EventEmitter, LastRunSnapshot, ResumeSlot};
+use crate::engine::executor::{execute_graph_run, GraphRun, NodeCall, NodeStepOutcome};
+use crate::engine::subflows;
+use crate::engine::types::{
+    ExecutionContext, LogStreamKind, NodeKind, RunOutcomeKind, WorkflowGraph,
+};
+use std::sync::Arc;
+
 pub(in crate::engine::executor) async fn run_subgraph_node(
-    run_id: &str,
-    node: &GraphNode,
-    backend: &RuntimeBackendKind,
-    llama: &LlamaCppManager,
-    open_gates: &OpenGates,
-    depth: u8,
+    call: NodeCall<'_>,
     ctx: &mut ExecutionContext,
-    cancel: &Arc<AtomicBool>,
-    emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
+    let NodeCall {
+        run_id,
+        node,
+        backend,
+        llama,
+        open_gates,
+        depth,
+        cancel,
+        emit,
+        ..
+    } = call;
     let iter = ctx.iteration;
     if depth >= subflows::MAX_DEPTH {
         let msg = "Maximum sub-workflow depth reached (5).".to_string();
@@ -21,16 +32,16 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
         return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
     }
 
-    let input_tpl = config_str(node, "inputTemplate", "{{current_prompt}}");
+    let input_tpl = node.text("inputTemplate", "{{current_prompt}}");
     let fail = |ctx: &mut ExecutionContext, msg: String| {
         log(iter, LogStreamKind::Stderr, msg.clone());
         forget_node_output(ctx, node);
-        ctx.last_stderr = msg;
+        ctx.last.stderr = msg;
         NodeStepOutcome::Continue("error".to_string())
     };
     // A published workflow carries its sub-workflows; on this machine they are files.
     let loaded = subflows::embedded(node).unwrap_or_else(|| {
-        let wf_path = config_str(node, "workflowPath", "");
+        let wf_path = node.text("workflowPath", "");
         if wf_path.trim().is_empty() {
             return Err("Sub-workflow has no .loors.json path configured.".into());
         }
@@ -46,11 +57,14 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     // Inject parent's rendered prompt and workspace into sub-workflow task_input
     let injected_prompt = ctx.render_template(&input_tpl);
     // A workflow made for a trigger has no task input: what it is given is the trigger's payload.
-    let (entry_kind, input_setting) = if sub_graph.nodes.iter().any(|n| n.data.kind == "task_input")
+    let (entry_kind, input_setting) = if sub_graph
+        .nodes
+        .iter()
+        .any(|n| n.data.kind == NodeKind::TaskInput)
     {
-        ("task_input", "prompt")
+        (NodeKind::TaskInput, "prompt")
     } else {
-        ("trigger", "payloadTemplate")
+        (NodeKind::Trigger, "payloadTemplate")
     };
     if let Some(sub_in) = sub_graph
         .nodes
@@ -82,7 +96,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
     let sub_run_id = format!(
         "{run_id}-sub{}-{}",
         depth + 1,
-        crate::headless::generate_random_token()
+        crate::random_token::generate_random_token()
     );
     let sub_emit = emit.clone();
     let sub_emitter: EventEmitter = Arc::new(move |ev| {
@@ -91,18 +105,19 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
         }
     });
     let results = ResumeSlot::default();
-    let sub_outcome = execute_graph_with_depth(
-        sub_run_id,
-        sub_graph,
-        backend.clone(),
-        llama.clone(),
-        open_gates.clone(),
-        cancel.clone(),
-        sub_emitter,
-        depth + 1,
-        None,
-        Some(results.clone()),
-    )
+    let sub_outcome = execute_graph_run(GraphRun {
+        run_id: sub_run_id,
+        graph: sub_graph,
+        backend: backend.clone(),
+        llama: llama.clone(),
+        open_gates: open_gates.clone(),
+        cancel: cancel.clone(),
+        emit: sub_emitter,
+        depth: depth + 1,
+        start_node_id: None,
+        resume_slot: Some(results.clone()),
+        checkpoint: None,
+    })
     .await;
     forget_node_output(ctx, node);
 
@@ -130,7 +145,7 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
         other => {
             let why = format!("Sub-workflow finished with status {other:?}.");
             log(iter, LogStreamKind::Stderr, why.clone());
-            ctx.last_stderr = why;
+            ctx.last.stderr = why;
             NodeStepOutcome::Continue("error".to_string())
         }
     }
@@ -140,9 +155,9 @@ pub(in crate::engine::executor) async fn run_subgraph_node(
 /// of a step or a command.
 fn final_output(state: LastRunSnapshot) -> Option<String> {
     [
-        state.last_agent_output,
-        state.last_custom_output,
-        state.last_stdout,
+        state.last.agent_output,
+        state.last.custom_output,
+        state.last.stdout,
     ]
     .into_iter()
     .find(|text| !text.trim().is_empty())

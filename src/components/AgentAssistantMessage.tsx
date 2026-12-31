@@ -1,3 +1,5 @@
+/** One answer of the agent: its reasoning, the tools it used and its text. */
+
 import { AgentContextMeter } from "./AgentContextMeter";
 import { memo, useState, type CSSProperties, type ComponentProps } from "react";
 import { Bot, Check, Copy } from "lucide-react";
@@ -126,8 +128,8 @@ export const AgentAssistantMessage = memo(function AgentAssistantMessage({ msg, 
                         <div className="message-metrics-values">
                       {msg.tokensPerSecond != null && <span className="agent-model-tag">{msg.tokensPerSecond.toFixed(1)} tok/s</span>}
                       <AgentContextMeter tokens={msg.promptTokens} capacity={msg.contextCapacity} locale={locale} />
-                      {msg.prefillMs != null && <span className="agent-model-tag" title={tr(locale, "Prompt processing")}>Prefill {seconds(msg.prefillMs)}</span>}
-                      {msg.generationMs != null && <span className="agent-model-tag" title={tr(locale, "Generation")}>Gen {seconds(msg.generationMs)}</span>}
+                      {msg.prefillMs != null && <span className="agent-model-tag" title={tr(locale, "Prompt processing")}>{tr(locale, "Prefill")} {seconds(msg.prefillMs)}</span>}
+                      {msg.generationMs != null && <span className="agent-model-tag" title={tr(locale, "Generation")}>{tr(locale, "Gen")} {seconds(msg.generationMs)}</span>}
                       {msg.inferenceMs != null && <span className="agent-model-tag" title={tr(locale, "Inference duration / first chunk")}>{seconds(msg.inferenceMs)}{msg.firstTokenMs != null ? ` · TTFT ${seconds(msg.firstTokenMs)}` : ""}</span>}
                         </div>
                       </details>}

@@ -1,3 +1,5 @@
+//! The manifest of proposed changes and its approval.
+
 use super::*;
 
 // Native snapshots may pin files and directories without delete

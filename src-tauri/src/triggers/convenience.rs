@@ -1,4 +1,20 @@
-use super::*;
+//! Starting a trigger of each kind from the Studio, with its settings as arguments.
+
+use super::config::telegram_schedule;
+
+use super::config::parse_trigger_config;
+use super::cron;
+use super::http::SignatureScheme;
+use super::manager::{RunTarget, TriggerManager};
+use super::types::{
+    parse_csv_list, trigger_concurrency, validate_trigger_token, ConcurrencyPolicy,
+    ServiceOverrides, TriggerEventSink, TriggerServiceStatus, TriggerSpec, DESKTOP_CRON_ID,
+    DESKTOP_EMAIL_ID, DESKTOP_INTERVAL_ID, DESKTOP_SLACK_ID, DESKTOP_TELEGRAM_ID,
+    DESKTOP_WEBHOOK_ID,
+};
+use crate::engine::{EngineManager, WorkflowGraph};
+use crate::hardware::RuntimeBackendKind;
+use crate::secrets::expand_env_vars;
 
 impl TriggerManager {
     // --- Backward-compatible Desktop / RPC convenience methods ---
@@ -24,13 +40,14 @@ impl TriggerManager {
                 signing_secret: None,
                 signature_scheme: SignatureScheme::Loors,
             },
-            policy,
-            limit,
+            (policy, limit),
             false,
-            graph,
-            backend,
-            engine,
-            emit,
+            RunTarget {
+                graph,
+                backend,
+                engine,
+                emit,
+            },
         )
         .await?;
         Ok(format!("http://127.0.0.1:{port}/trigger"))
@@ -52,13 +69,14 @@ impl TriggerManager {
                 minutes: mins,
                 run_on_start: false,
             },
-            policy,
-            limit,
+            (policy, limit),
             false,
-            graph,
-            backend,
-            engine,
-            emit,
+            RunTarget {
+                graph,
+                backend,
+                engine,
+                emit,
+            },
         )
         .await?;
         Ok(())
@@ -99,13 +117,14 @@ impl TriggerManager {
                 schedule,
                 run_on_start: false,
             },
-            policy,
-            limit,
+            (policy, limit),
             false,
-            graph,
-            backend,
-            engine,
-            emit,
+            RunTarget {
+                graph,
+                backend,
+                engine,
+                emit,
+            },
         )
         .await?;
         Ok(())
@@ -132,7 +151,7 @@ impl TriggerManager {
         let schedule = graph
             .nodes
             .iter()
-            .find(|n| n.data.kind == "trigger")
+            .find(|n| n.data.kind == crate::engine::types::NodeKind::Trigger)
             .map(|n| telegram_schedule(&n.data.config))
             .unwrap_or_default();
         self.start_spec(
@@ -142,13 +161,14 @@ impl TriggerManager {
                 allowed_chat_ids: allowed,
                 schedule,
             },
-            policy,
-            limit,
+            (policy, limit),
             false,
-            graph,
-            backend,
-            engine,
-            emit,
+            RunTarget {
+                graph,
+                backend,
+                engine,
+                emit,
+            },
         )
         .await?;
         Ok(())
@@ -173,13 +193,14 @@ impl TriggerManager {
         self.start_spec(
             DESKTOP_EMAIL_ID.to_string(),
             parsed.spec,
-            parsed.concurrency,
-            parsed.max_concurrent,
+            (parsed.concurrency, parsed.max_concurrent),
             false,
-            graph,
-            backend,
-            engine,
-            emit,
+            RunTarget {
+                graph,
+                backend,
+                engine,
+                emit,
+            },
         )
         .await
     }

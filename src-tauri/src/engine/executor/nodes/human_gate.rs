@@ -1,9 +1,25 @@
-use super::*;
+//! The `human_gate` node: stops the run until a person answers, in the app or by message.
+
+use crate::engine::executor::helpers::gate_email_config;
+use crate::engine::executor::run_state::{EventEmitter, OpenGates};
+use crate::engine::executor::workspace::capture_git_diff;
+use crate::engine::executor::NodeStepOutcome;
 use crate::engine::gate_audit::{self, GateAuditEntry};
 use crate::engine::gate_channels::{self, EmailGateConfig, LinkPlan, TelegramGateConfig};
 use crate::engine::gate_form;
 use crate::engine::gate_sla::{self, GateSla, SlaStage};
+use crate::engine::types::{
+    EngineEvent, ExecutionContext, GraphNode, HumanDecision, LogStreamKind, NodeStatusKind,
+    RunOutcomeKind,
+};
 use crate::runstore::GateRow;
+use crate::secrets::expand_env_vars;
+use crate::text::truncate;
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::oneshot;
 
 /// How often a waiting gate looks at its clocks and at the stop button.
 const TICK: Duration = Duration::from_millis(250);
@@ -19,8 +35,7 @@ pub(in crate::engine::executor) async fn run_human_gate_node(
     emit: &EventEmitter,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let message = ctx.render_template(&config_str(
-        node,
+    let message = ctx.render_template(&node.text(
         "message",
         "Review the changes and decide whether to approve or request another iteration.",
     ));
@@ -77,14 +92,14 @@ pub(in crate::engine::executor) async fn run_human_gate_node(
 /// What the reviewer sees: the node's own preview, or the pending changes in Git, or, when there
 /// are none, the agent's last answer.
 async fn content_to_review(node: &GraphNode, ctx: &mut ExecutionContext) -> String {
-    let template = config_str(node, "previewTemplate", "");
+    let template = node.text("previewTemplate", "");
     if !template.trim().is_empty() {
         return ctx.render_template(&template);
     }
     let diff = capture_git_diff(&ctx.workspace).await;
-    ctx.last_git_diff = diff.clone();
-    if diff.trim().is_empty() && !ctx.last_agent_output.trim().is_empty() {
-        return ctx.last_agent_output.clone();
+    ctx.last.git_diff = diff.clone();
+    if diff.trim().is_empty() && !ctx.last.agent_output.trim().is_empty() {
+        return ctx.last.agent_output.clone();
     }
     diff
 }
@@ -106,19 +121,16 @@ struct GateSettings {
 
 impl GateSettings {
     fn read(node: &GraphNode, ctx: &ExecutionContext) -> Result<Self, String> {
-        let expanded = |key: &str| expand_env_vars(&config_str(node, key, ""));
-        let form_schema = gate_form::parse_schema(&config_str(node, "formSchema", ""))?;
+        let expanded = |key: &str| expand_env_vars(&node.text(key, ""));
+        let form_schema = gate_form::parse_schema(&node.text("formSchema", ""))?;
         let form_initial = form_schema.as_ref().and_then(|_| {
-            gate_form::parse_initial(&ctx.render_template(&config_str(node, "formDefaults", "")))
+            gate_form::parse_initial(&ctx.render_template(&node.text("formDefaults", "")))
         });
-        let sla = GateSla::from_config(
-            |key| node.data.config.get(key).and_then(Value::as_f64),
-            expanded,
-        )?;
+        let sla = GateSla::from_config(|key| node.setting(key).and_then(Value::as_f64), expanded)?;
         let telegram = TelegramGateConfig::from_values(
             &expanded("telegramBotToken"),
             &expanded("telegramChatId"),
-            config_bool(node, "includeDiffInMessage", false),
+            node.flag("includeDiffInMessage", false),
         );
         let email = gate_email_config(node);
         let sla_email = email.clone();
@@ -130,10 +142,10 @@ impl GateSettings {
             configured => configured.to_string(),
         };
         Ok(Self {
-            timeout_mins: config_u64(node, "timeoutMinutes", 0),
+            timeout_mins: node.number("timeoutMinutes", 0),
             form_schema,
             form_initial,
-            four_eyes: config_bool(node, "fourEyes", false),
+            four_eyes: node.flag("fourEyes", false),
             sla,
             telegram: telegram.filter(|_| !form_replaces_channels),
             email: email.filter(|_| !form_replaces_channels),
@@ -184,7 +196,7 @@ impl<'a> Gate<'a> {
         preview: String,
         settings: GateSettings,
     ) -> Self {
-        let fresh_id = crate::headless::generate_random_token();
+        let fresh_id = crate::random_token::generate_random_token();
         let timeout = (settings.timeout_mins > 0).then_some(settings.timeout_mins);
         let timeout_ms = timeout.map(|mins| mins.saturating_mul(60_000));
         let stored = crate::runstore::gate_open(&crate::runstore::NewGate {
@@ -210,7 +222,7 @@ impl<'a> Gate<'a> {
         })
         .and_then(|opened| {
             opened
-                .map_err(|err| eprintln!("Human Gate could not be stored durably: {err}"))
+                .map_err(|err| log::error!("Human Gate could not be stored durably: {err}"))
                 .ok()
         });
         let deadline_ms = match &stored {
@@ -259,16 +271,16 @@ impl<'a> Gate<'a> {
     /// Variables for the nodes that follow ({{gate_code}}, {{gate_decided_by}}...): a
     /// database node can log what was sent, to whom, with which code and the outcome.
     fn describe_in(&self, ctx: &mut ExecutionContext) {
-        ctx.last_gate_code = gate_channels::short_code(&self.request_id);
-        ctx.last_gate_request_id = self.request_id.clone();
-        ctx.last_gate_sent_at = gate_audit::iso_utc(now_ms() / 1000);
-        ctx.last_gate_recipients = self.settings.recipients();
-        ctx.last_gate_outcome = "pending".to_string();
-        ctx.last_gate_channel.clear();
-        ctx.last_gate_decided_by.clear();
-        ctx.last_gate_feedback.clear();
-        ctx.last_gate_data.clear();
-        ctx.last_gate_diff.clear();
+        ctx.last.gate.code = gate_channels::short_code(&self.request_id);
+        ctx.last.gate.request_id = self.request_id.clone();
+        ctx.last.gate.sent_at = gate_audit::iso_utc(now_ms() / 1000);
+        ctx.last.gate.recipients = self.settings.recipients();
+        ctx.last.gate.outcome = "pending".to_string();
+        ctx.last.gate.channel.clear();
+        ctx.last.gate.decided_by.clear();
+        ctx.last.gate.feedback.clear();
+        ctx.last.gate.data.clear();
+        ctx.last.gate.diff.clear();
     }
 
     fn audit_entry<'e>(&'e self, outcome: &'e str) -> GateAuditEntry<'e> {
@@ -372,12 +384,14 @@ impl<L: Fn(u32, LogStreamKind, String)> GateView<'_, L> {
         let sent = gate_channels::notify_email(
             config,
             self.open_gates.clone(),
-            &gate.request_id,
-            &gate.node.data.title,
+            gate_channels::GateNotice {
+                request_id: &gate.request_id,
+                title: &gate.node.data.title,
+                message: &gate.message,
+                links: gate.links().as_ref(),
+            },
             gate.iter,
-            &gate.message,
             &gate.preview,
-            gate.links().as_ref(),
         )
         .await;
         self.say_notified(
@@ -498,12 +512,14 @@ impl<L: Fn(u32, LogStreamKind, String)> GateView<'_, L> {
         let sent = gate_channels::notify_sla_email(
             config,
             to,
-            &gate.request_id,
-            &gate.node.data.title,
+            gate_channels::GateNotice {
+                request_id: &gate.request_id,
+                title: &gate.node.data.title,
+                message: &gate.message,
+                links: gate.links().as_ref(),
+            },
             escalated,
-            &gate.message,
             waited_mins,
-            gate.links().as_ref(),
         )
         .await;
         if let Err(err) = sent {
@@ -634,7 +650,7 @@ impl GateResult {
     }
 
     fn store(&self, gate: &Gate<'_>, ctx: &mut ExecutionContext) {
-        ctx.last_gate_outcome = self.name().to_string();
+        ctx.last.gate.outcome = self.name().to_string();
         if let Ok(decision) = &self.answer {
             crate::runstore::gate_decide(
                 &gate.request_id,
@@ -644,11 +660,11 @@ impl GateResult {
                 decision.decided_by.as_deref(),
                 decision.data.as_ref(),
             );
-            ctx.last_gate_channel = decision.channel.clone().unwrap_or_default();
-            ctx.last_gate_decided_by = decision.decided_by.clone().unwrap_or_default();
-            ctx.last_gate_feedback = decision.feedback.clone().unwrap_or_default();
-            ctx.last_gate_data = self.data.clone().unwrap_or_default();
-            ctx.last_gate_diff = self.diff.clone().unwrap_or_default();
+            ctx.last.gate.channel = decision.channel.clone().unwrap_or_default();
+            ctx.last.gate.decided_by = decision.decided_by.clone().unwrap_or_default();
+            ctx.last.gate.feedback = decision.feedback.clone().unwrap_or_default();
+            ctx.last.gate.data = self.data.clone().unwrap_or_default();
+            ctx.last.gate.diff = self.diff.clone().unwrap_or_default();
         }
         crate::runstore::gate_close(&gate.request_id, self.name());
     }

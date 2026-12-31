@@ -1,3 +1,5 @@
+/** Settings: the diagnostic log and what to attach to a report. */
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Copy, RefreshCw, Search, X } from "lucide-react";
 import { invoke } from "../lib/bridge";

@@ -1,4 +1,19 @@
-use super::*;
+//! What an agent node can call besides the built-in tools: MCP servers, skills and sub-workflows.
+
+use crate::engine::executor::graph_helpers::find_connected_nodes_by_handle;
+use crate::engine::executor::node_config::{effective_workspace, mcp_config_from_node};
+use crate::engine::types::{ExecutionContext, GraphNode, LogStreamKind, WorkflowGraph};
+use crate::hardware::RuntimeBackendKind;
+use crate::knowledge::{build_knowledge_tree, build_or_update_index, KnowledgeIndex};
+use crate::mcp::{mcp_prefixed_tool_name, McpSession};
+use crate::runtime::find_installed_binary;
+use crate::skills::{load_skill_file, LoadedSkill};
+use crate::tool_rules::definition;
+use crate::tools::{execute_tool_result_cancellable, tool_definitions, ToolResult, ToolStatus};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 /// Everything an agent node can call besides the built-in workspace tools:
 /// on-demand skills, the RAG index and the connected MCP servers.
@@ -92,14 +107,18 @@ fn call_background_tool(
     })
 }
 
+/// The agent node and the workflow it is connected in.
+pub(super) struct Wiring<'a> {
+    pub(super) node: &'a GraphNode,
+    pub(super) graph: &'a WorkflowGraph,
+    pub(super) node_map: &'a HashMap<String, &'a GraphNode>,
+}
+
 impl AgentToolbox {
     /// Connects the skill, knowledge and MCP nodes wired to the agent and
     /// extends the system prompt and tool list accordingly.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn connect(
-        node: &GraphNode,
-        graph: &WorkflowGraph,
-        node_map: &HashMap<String, &GraphNode>,
+        wiring: Wiring<'_>,
         ctx: &ExecutionContext,
         node_ws: &str,
         enabled_tools: &[String],
@@ -107,6 +126,11 @@ impl AgentToolbox {
         system_prompt: &mut String,
         log: &impl Fn(u32, LogStreamKind, String),
     ) -> Self {
+        let Wiring {
+            node,
+            graph,
+            node_map,
+        } = wiring;
         let iter = ctx.iteration;
         // 1. Load connected Skill nodes (inject vs on_demand)
         let skill_nodes = if isolated_mode {
@@ -116,15 +140,15 @@ impl AgentToolbox {
         };
         let mut on_demand_skills: HashMap<String, LoadedSkill> = HashMap::new();
         for sn in skill_nodes {
-            let mode = config_str(sn, "mode", "inject");
-            let skill_path = config_str(sn, "skillPath", "");
-            let inline_body = config_str(sn, "inlineInstructions", "");
+            let mode = sn.text("mode", "inject");
+            let skill_path = sn.text("skillPath", "");
+            let inline_body = sn.text("inlineInstructions", "");
             let loaded = if !skill_path.trim().is_empty() && Path::new(&skill_path).exists() {
                 load_skill_file(Path::new(&skill_path)).ok()
             } else if !inline_body.trim().is_empty() {
                 Some(LoadedSkill {
                     name: sn.data.title.clone(),
-                    description: config_str(sn, "description", "Skill inline"),
+                    description: sn.text("description", "Skill inline"),
                     body: inline_body,
                     path: "inline".to_string(),
                 })
@@ -169,20 +193,17 @@ impl AgentToolbox {
         }
 
         if !on_demand_skills.is_empty() {
-            tool_defs.push(serde_json::json!({
-                "type": "function",
-                "function": {
-                    "name": "load_skill",
-                    "description": "Loads the full instructions of an available skill on demand.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "name": { "type": "string", "description": "Exact name of the skill" }
-                        },
-                        "required": ["name"]
-                    }
-                }
-            }));
+            tool_defs.push(definition(
+                "load_skill",
+                "Loads the full instructions of an available skill on demand.",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Exact name of the skill" }
+                    },
+                    "required": ["name"]
+                }),
+            ));
         }
 
         // Connected Knowledge Search nodes (via knowledge_ref handle)
@@ -198,11 +219,11 @@ impl AgentToolbox {
         let mut knowledge_embedding_model = String::new();
         if let Some(kn) = knowledge_nodes.first() {
             let k_ws = effective_workspace(graph, node_map, kn, ctx);
-            let k_sub = config_str(kn, "subpath", "");
-            knowledge_top_k = config_u64(kn, "topK", 5) as usize;
-            knowledge_max_chars = config_u64(kn, "maxChars", 6000) as usize;
+            let k_sub = kn.text("subpath", "");
+            knowledge_top_k = kn.number("topK", 5) as usize;
+            knowledge_max_chars = kn.number("maxChars", 6000) as usize;
             knowledge_ws = k_ws.clone();
-            knowledge_embedding_model = config_str(kn, "embeddingModel", "");
+            knowledge_embedding_model = kn.text("embeddingModel", "");
             match build_or_update_index(&k_ws, &k_sub) {
                 Ok((idx, stats)) => {
                     log(
@@ -217,34 +238,28 @@ impl AgentToolbox {
                     system_prompt.push_str(
                                     "\n\n[RAG knowledge base / tree connected]\nYou have `search_knowledge(query, top_k)` to find relevant fragments by BM25 and `knowledge_tree(path)` to see the compact map of files and symbols. Use them first to save context.",
                                 );
-                    tool_defs.push(serde_json::json!({
-                                    "type": "function",
-                                    "function": {
-                                        "name": "search_knowledge",
-                                        "description": "Finds relevant code or documentation fragments in the local RAG index (BM25).",
-                                        "parameters": {
-                                            "type": "object",
-                                            "properties": {
-                                                "query": { "type": "string", "description": "Technical query, symbol or concept to look for" },
-                                                "top_k": { "type": "integer", "description": "Maximum number of fragments (default 5)" }
-                                            },
-                                            "required": ["query"]
-                                        }
-                                    }
-                                }));
-                    tool_defs.push(serde_json::json!({
-                                    "type": "function",
-                                    "function": {
-                                        "name": "knowledge_tree",
-                                        "description": "Returns the compact knowledge tree (main files and symbols) of the repository or a subfolder.",
-                                        "parameters": {
-                                            "type": "object",
-                                            "properties": {
-                                                "path": { "type": "string", "description": "Optional subfolder to filter the tree" }
-                                            }
-                                        }
-                                    }
-                                }));
+                    tool_defs.push(definition(
+                        "search_knowledge",
+                        "Finds relevant code or documentation fragments in the local RAG index (BM25).",
+                        serde_json::json!({
+                            "type": "object",
+                            "properties": {
+                                "query": { "type": "string", "description": "Technical query, symbol or concept to look for" },
+                                "top_k": { "type": "integer", "description": "Maximum number of fragments (default 5)" }
+                            },
+                            "required": ["query"]
+                        }),
+                    ));
+                    tool_defs.push(definition(
+                        "knowledge_tree",
+                        "Returns the compact knowledge tree (main files and symbols) of the repository or a subfolder.",
+                        serde_json::json!({
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string", "description": "Optional subfolder to filter the tree" }
+                            }
+                        }),
+                    ));
                 }
                 Err(err) => {
                     log(
@@ -287,14 +302,11 @@ impl AgentToolbox {
                             {
                                 continue;
                             }
-                            tool_defs.push(serde_json::json!({
-                                                "type": "function",
-                                                "function": {
-                                                    "name": prefixed,
-                                                    "description": format!("[MCP:{}] {}", session.server_name, t.description),
-                                                    "parameters": t.input_schema
-                                                }
-                                            }));
+                            tool_defs.push(definition(
+                                prefixed.as_str(),
+                                format!("[MCP:{}] {}", session.server_name, t.description),
+                                t.input_schema,
+                            ));
                             mcp_routes.insert(prefixed, (session_idx, t.name));
                         }
                         log(
@@ -326,22 +338,22 @@ impl AgentToolbox {
             knowledge_top_k,
             knowledge_ws,
             knowledge_embedding_model,
-            local_pages: config_bool(node, "allowLocalPages", false),
+            local_pages: node.flag("allowLocalPages", false),
             background_owner: format!("step-{}", crate::headless::generate_random_token()),
         }
     }
 
     /// Runs one tool call that was already parsed into a JSON object.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// A picture the model can look at is left in `screenshot`, when it is given.
     pub(super) async fn call(
         &mut self,
         name: &str,
         parsed_args: serde_json::Value,
         node_ws: &str,
         backend: &RuntimeBackendKind,
-        has_mmproj: bool,
         cancel: &Arc<AtomicBool>,
-        screenshots: &mut Vec<String>,
+        screenshots: Option<&mut Vec<String>>,
     ) -> ToolResult {
         if name == "load_skill" {
             let name = parsed_args
@@ -410,7 +422,9 @@ impl AgentToolbox {
                 execute_tool_result_cancellable(node_ws, name, &parsed_args, Some(cancel)),
             )
             .await;
-            if name == "browser_action" && has_mmproj && out.status == ToolStatus::Success {
+            if let Some(screenshots) = screenshots
+                .filter(|_| name == "browser_action" && out.status == ToolStatus::Success)
+            {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&out.output) {
                     if let Some(shot) = v.get("screenshot").and_then(|s| s.as_str()) {
                         if Path::new(shot).exists() {

@@ -14,7 +14,7 @@ static WINDOWS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 static ASKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 fn windows_path() -> PathBuf {
-    crate::loors_data_dir().join("model-windows.json")
+    crate::paths::loors_data_dir().join("model-windows.json")
 }
 
 fn with_windows<T>(use_them: impl FnOnce(&mut HashMap<String, u32>) -> T) -> T {

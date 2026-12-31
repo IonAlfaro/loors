@@ -203,7 +203,7 @@ async fn run_turns(
     adjust: impl FnOnce(&mut AgentSession),
     between: impl Fn(&AgentSession),
 ) -> (AgentSession, Vec<Value>) {
-    let _env = crate::connections::tests::a_connection::ENV_LOCK
+    let _env = crate::connections::tests::authorization::ENV_LOCK
         .lock()
         .await;
     let data = TestRoot::new();

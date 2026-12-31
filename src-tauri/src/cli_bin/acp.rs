@@ -1,5 +1,7 @@
 //! ACP v1 adapter for editor clients over newline-delimited JSON-RPC.
-use loors_lib::headless::{dispatch_rpc, generate_random_token, HeadlessState};
+use loors_lib::headless::{
+    dispatch_rpc, generate_random_token, run_editor_agent_turn, HeadlessState, McpServerConfig,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -101,26 +103,23 @@ async fn serve(state: &Arc<HeadlessState>, input: &mut Input) -> io::Result<()> 
                     error(&request, -32602, "Expected an absolute workspace directory")?;
                     continue;
                 };
-                if params["mcpServers"]
-                    .as_array()
-                    .is_some_and(|servers| !servers.is_empty())
-                {
+                let Some(servers) = editor_mcp_servers(&params["mcpServers"]) else {
                     error(
                         &request,
                         -32602,
-                        "Editor-provided MCP servers are unsupported",
+                        "Expected stdio MCP servers with absolute executable paths",
                     )?;
                     continue;
-                }
+                };
                 let id = generate_random_token();
                 let model = std::env::var("LOORS_MODEL").unwrap_or_default();
-                sessions.insert(id.clone(), json!({
+                sessions.insert(id.clone(), (json!({
                     "id":id,"workspace":cwd,"title":"ACP agent","modelPath":model,"permissionMode":"ask"
-                }));
+                }), servers));
                 reply(&request, json!({"sessionId":id}))?;
             }
             Some("session/prompt") => {
-                let Some(session) = params["sessionId"]
+                let Some((session, servers)) = params["sessionId"]
                     .as_str()
                     .and_then(|id| sessions.get_mut(id))
                 else {
@@ -144,7 +143,7 @@ async fn serve(state: &Arc<HeadlessState>, input: &mut Input) -> io::Result<()> 
                     )?;
                     continue;
                 }
-                if !run_turn(state, input, &request, session, prompt).await? {
+                if !run_turn(state, input, &request, session, prompt, servers.clone()).await? {
                     break;
                 }
             }
@@ -152,6 +151,44 @@ async fn serve(state: &Arc<HeadlessState>, input: &mut Input) -> io::Result<()> 
         }
     }
     Ok(())
+}
+
+fn editor_mcp_servers(value: &Value) -> Option<Vec<McpServerConfig>> {
+    if value.is_null() {
+        return Some(Vec::new());
+    }
+    value
+        .as_array()?
+        .iter()
+        .map(|server| {
+            if server.get("type").is_some_and(|kind| kind != "stdio") {
+                return None;
+            }
+            let name = server["name"].as_str()?.trim();
+            let command = server["command"].as_str()?;
+            if name.is_empty() || !Path::new(command).is_absolute() {
+                return None;
+            }
+            let args = serde_json::from_value(server["args"].clone()).ok()?;
+            let env = server["env"]
+                .as_array()?
+                .iter()
+                .map(|pair| {
+                    Some((
+                        pair["name"].as_str()?.to_owned(),
+                        pair["value"].as_str()?.to_owned(),
+                    ))
+                })
+                .collect::<Option<_>>()?;
+            Some(McpServerConfig {
+                name: name.to_owned(),
+                command: command.to_owned(),
+                args,
+                env,
+                ..Default::default()
+            })
+        })
+        .collect()
 }
 
 fn prompt_text(content: &Value) -> Option<String> {
@@ -174,11 +211,12 @@ async fn run_turn(
     request: &Value,
     session: &mut Value,
     prompt: String,
+    servers: Vec<McpServerConfig>,
 ) -> io::Result<bool> {
     let id = session["id"].as_str().unwrap_or_default().to_owned();
     let turn_id = generate_random_token();
     let args = json!({"session": &*session, "userPrompt":prompt, "turnId":turn_id});
-    let turn = dispatch_rpc(state.clone(), "run_agent_turn", args);
+    let turn = run_editor_agent_turn(state, &args, servers);
     let mut events = state.events_tx.subscribe();
     let mut pending = HashMap::new();
     let mut finish = Value::Null;

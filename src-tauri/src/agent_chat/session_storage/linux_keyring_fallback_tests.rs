@@ -1,3 +1,5 @@
+//! Tests persistence when the Linux keyring is unavailable.
+
 use super::*;
 
 #[test]

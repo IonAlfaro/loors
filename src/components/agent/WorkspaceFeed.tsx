@@ -1,3 +1,5 @@
+/** The scrolling part of a conversation. */
+
 import { Notice } from "../Notice";
 import { AgentHistory } from "../AgentHistory";
 import { LoorsWordmark } from "../LoorsWordmark";

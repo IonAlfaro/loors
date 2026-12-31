@@ -74,4 +74,9 @@ export const common = {
   "View": "Ver",
   "Wait": "Esperar",
   "Work mode": "Modo de trabajo",
+  "This is only available in the Loors desktop app.": "Esto solo está disponible en la app de escritorio de Loors.",
+  "Loors could not draw this workspace": "Loors no ha podido mostrar este espacio de trabajo",
+  "The open workflows may use features from a newer version of Loors. Your saved workflows on disk are not touched. Discarding the unsaved draft restores a clean workspace.": "Puede que los flujos abiertos usen funciones de una versión más reciente de Loors. Los flujos guardados en disco no se tocan. Al descartar el borrador sin guardar vuelves a un espacio de trabajo limpio.",
+  "Try again": "Reintentar",
+  "Discard draft and reload": "Descartar borrador y recargar",
 };

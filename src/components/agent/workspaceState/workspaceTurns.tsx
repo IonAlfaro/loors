@@ -1,3 +1,5 @@
+// Sending, steering and stopping agent turns.
+
 import { startTurnClock, stopTurnClock } from "../turnClock";
 import { useEffect, useRef } from "react";
 import { ignoreFailure, invoke, isTauriDesktop, listen } from "../../../lib/bridge";

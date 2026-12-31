@@ -1,3 +1,5 @@
+//! The messages exchanged with the broker, and their limits.
+
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::io::{self};

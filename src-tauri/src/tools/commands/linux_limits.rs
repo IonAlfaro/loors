@@ -1,4 +1,6 @@
-use super::*;
+//! Memory and process limits of a command on Linux.
+
+use tokio::process::Command;
 
 // Opt-in Linux isolation. Never fall back to a host shell when requested.
 #[cfg(target_os = "linux")]

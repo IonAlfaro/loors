@@ -1,6 +1,7 @@
-//! A pretend Microsoft Graph holding one file or folder, shared by the tests of the steps that use it.
+//! A pretend Microsoft Graph holding one file or folder, shared by the tests of the steps that
+//! use it.
 
-use crate::connections::tests::a_connection::ENV_LOCK;
+use crate::connections::tests::authorization::ENV_LOCK;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -1,3 +1,5 @@
+//! Marks profiles in use, so abandoned ones can be removed.
+
 use super::super::broker_workspace;
 use super::*;
 use std::fs::{File, OpenOptions};

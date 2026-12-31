@@ -1,3 +1,5 @@
+//! Proposed changes need a review, and a cancelled broker never starts.
+
 #[cfg(windows)]
 #[test]
 fn pending_replacement_requires_review_and_journals_before_apply() {

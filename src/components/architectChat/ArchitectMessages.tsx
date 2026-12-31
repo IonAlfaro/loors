@@ -1,3 +1,5 @@
+/** The conversation with the Workflow Designer and its proposed changes. */
+
 import { Check, Sparkles, Undo2, Wand2 } from "lucide-react";
 import { summarizeGraphPatch } from "../../types/graph";
 import { MarkdownContent, ThinkingDisclosure, ToolCallGroup } from "../ChatActivity";

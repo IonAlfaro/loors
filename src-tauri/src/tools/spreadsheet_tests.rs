@@ -1,3 +1,5 @@
+//! Generated workbooks and CSV files.
+
 use super::spreadsheet::*;
 use serde_json::json;
 use std::io::Read;

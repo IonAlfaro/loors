@@ -1,3 +1,5 @@
+/** The name of a workflow and the templates it can start from. */
+
 import type { StateCreator } from "zustand";
 import { HARNESS_TEMPLATES } from "../templates/harnesses.ts";
 import { modelTitle } from "./graphCanvasSlice.ts";

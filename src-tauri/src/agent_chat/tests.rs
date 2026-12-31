@@ -158,6 +158,7 @@ fn session_persistence_and_undo_restore_previous_file_state() {
         digest: None,
         rewound: None,
         format_edits: None,
+        editor_mcp: Vec::new(),
         works_for: None,
         enabled_skills: Vec::new(),
         pinned_files: Vec::new(),

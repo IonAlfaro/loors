@@ -1,3 +1,5 @@
+/** The bottom of a conversation: open questions, tasks and the message box. */
+
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 import { ComposerMeta } from "./composer/ComposerMeta";
 import { ComposerInput } from "./composer/ComposerInput";

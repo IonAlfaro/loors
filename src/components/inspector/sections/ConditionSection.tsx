@@ -1,4 +1,7 @@
+/** Inspector section of the condition node. */
+
 import type { InspectorCtx } from "../nodeView";
+import { getNodeTitle } from "../../../i18n";
 import { DataPicker } from "../DataPicker";
 import { tr } from "../../../translations/translate.ts";
 
@@ -24,7 +27,7 @@ export function ConditionSection({ ctx }: { ctx: InspectorCtx }) {
       <div className="field">
         <span>{tr(locale, "Data")}</span>
         <input type="text" list={listId} placeholder="node:Extract.total" value={data} onChange={(e) => write(e.target.value, operator, value)} />
-        {source && <small>{source.data.title}{path && ` › ${path}`}</small>}
+        {source && <small>{getNodeTitle(source.data, locale)}{path && ` › ${path}`}</small>}
         <datalist id={listId}>
           {nodes
             .filter((item) => item.id !== node.id)

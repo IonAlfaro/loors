@@ -1,3 +1,6 @@
+/** The reasoning effort picker, with only the levels the model offers. */
+
+import { useCloseOnOutsideClick } from "../../lib/useCloseOnOutsideClick";
 import { useEffect, useRef, useState } from "react";
 import { detectModelReasoningCaps, type ReasoningEffort } from "../../types/graph";
 import { invoke } from "@tauri-apps/api/core";
@@ -132,23 +135,7 @@ export function ReasoningEffortSelect({
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  useCloseOnOutsideClick(open, wrapRef, setOpen, "close");
 
   const effortLabel = tr(locale, "Reasoning effort");
   const { noReasoning, options: visibleOptions, current, effectiveValue, hint } = useEffortChoice(value, modelPath, onChange);

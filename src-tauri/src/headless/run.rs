@@ -1,4 +1,20 @@
-use super::*;
+//! Runs a workflow or a test suite from the command line.
+
+use super::shutdown_signal;
+use crate::engine::executor::{missing_required_settings, validate_workflow_graph};
+use crate::engine::types::NodeKind;
+use crate::engine::types::{EngineEvent, RunOutcomeKind};
+use crate::engine::{EngineManager, HumanDecision, WorkflowGraph};
+use crate::hardware::RuntimeBackendKind;
+use crate::inference;
+use crate::tools::shutdown_browser;
+use crate::triggers::parse_trigger_config;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HumanGatePolicy {
@@ -38,17 +54,17 @@ pub struct HeadlessRunOptions {
 
 pub(super) fn graph_uses_local_model(graph: &WorkflowGraph) -> bool {
     for node in &graph.nodes {
-        match node.data.kind.as_str() {
-            "local_model" => {
-                if let Some(path) = node.data.config.get("modelPath").and_then(Value::as_str) {
+        match node.data.kind {
+            NodeKind::LocalModel => {
+                if let Some(path) = node.setting("modelPath").and_then(Value::as_str) {
                     let trimmed = path.trim();
                     if !trimmed.is_empty() && !inference::cloud::is_cloud_model(trimmed) {
                         return true;
                     }
                 }
             }
-            "swarm" => {
-                let workers = match node.data.config.get("workers") {
+            NodeKind::Swarm => {
+                let workers = match node.setting("workers") {
                     Some(Value::Array(arr)) => arr.clone(),
                     Some(Value::String(raw)) => {
                         serde_json::from_str::<Vec<Value>>(raw).unwrap_or_default()
@@ -79,8 +95,8 @@ pub(super) fn apply_workflow_overrides(
     max_llm_calls: Option<u32>,
 ) {
     for node in &mut graph.nodes {
-        match node.data.kind.as_str() {
-            "task_input" => {
+        match node.data.kind {
+            NodeKind::TaskInput => {
                 if let Some(ws) = workspace {
                     node.data.config.insert("workspace".to_string(), json!(ws));
                 }
@@ -98,7 +114,7 @@ pub(super) fn apply_workflow_overrides(
                         .insert("maxLlmCalls".to_string(), json!(max_calls));
                 }
             }
-            "trigger" => {
+            NodeKind::Trigger => {
                 if let Some(ws) = workspace {
                     node.data.config.insert("workspace".to_string(), json!(ws));
                 }
@@ -118,17 +134,17 @@ pub(super) fn apply_workflow_overrides(
                         .insert("maxLlmCalls".to_string(), json!(max_calls));
                 }
             }
-            "workspace" => {
+            NodeKind::Workspace => {
                 if let Some(ws) = workspace {
                     node.data.config.insert("path".to_string(), json!(ws));
                 }
             }
-            "local_model" => {
+            NodeKind::LocalModel => {
                 if let Some(m) = model {
                     node.data.config.insert("modelPath".to_string(), json!(m));
                 }
             }
-            "swarm" => {
+            NodeKind::Swarm => {
                 if let Some(m) = model {
                     if let Some(workers_val) = node.data.config.get_mut("workers") {
                         if let Some(arr) = workers_val.as_array_mut() {
@@ -163,7 +179,7 @@ pub(super) fn load_workflow_graph(workflow_ref: &str) -> Result<WorkflowGraph, S
         fs::read_to_string(direct)
             .map_err(|e| format!("Failed to read workflow '{}': {e}", direct.display()))?
     } else {
-        let saved = crate::list_saved_workflows_blocking();
+        let saved = crate::workflow_library::list_saved_workflows_blocking();
         let needle = workflow_ref.trim().to_ascii_lowercase();
         let found = saved
             .into_iter()
@@ -179,7 +195,7 @@ pub(super) fn load_workflow_graph(workflow_ref: &str) -> Result<WorkflowGraph, S
                 format!(
                     "Workflow '{}' not found as file or in library ({}).",
                     workflow_ref,
-                    crate::workflows_dir().display()
+                    crate::paths::workflows_dir().display()
                 )
             })?;
         fs::read_to_string(&found.path)
@@ -199,7 +215,7 @@ pub fn validate_workflow_headless(
     validate_workflow_graph(&graph)?;
     missing_required_settings(&graph)?;
 
-    let has_trigger = graph.nodes.iter().any(|n| n.data.kind == "trigger");
+    let has_trigger = graph.nodes.iter().any(|n| n.data.kind == NodeKind::Trigger);
     let trigger_info = if has_trigger {
         let parsed = parse_trigger_config(&graph)?;
         Some(json!({
@@ -220,7 +236,7 @@ pub fn validate_workflow_headless(
 
     let mut warnings = Vec::new();
     for node in &graph.nodes {
-        if node.data.kind == "local_model" {
+        if node.data.kind == NodeKind::LocalModel {
             let model_path = node
                 .data
                 .config
@@ -237,12 +253,12 @@ pub fn validate_workflow_headless(
                     "Local model file not found on this host: {model_path}"
                 ));
             }
-        } else if node.data.kind == "human_gate" {
+        } else if node.data.kind == NodeKind::HumanGate {
             warnings.push(format!(
                 "Node '{}' is a human_gate; headless runs use --on-human-gate (default: fail)",
                 node.id
             ));
-        } else if node.data.kind == "verifier" {
+        } else if node.data.kind == NodeKind::Verifier {
             let setting = |key: &str| {
                 node.data
                     .config

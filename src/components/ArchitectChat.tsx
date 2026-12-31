@@ -1,3 +1,5 @@
+/** The chat of the Workflow Designer. */
+
 import { NODE_BLUEPRINTS, type LoorsNodeKind } from "../types/graph";
 import { CircleAlert, Trash2 } from "lucide-react";
 import { ArchitectEmptyState } from "./architectChat/ArchitectEmptyState";

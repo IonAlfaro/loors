@@ -1,10 +1,13 @@
+/** Inspector section of the Git checkpoint node. */
+
 
 
 import { WorkspaceField } from "../helpers";
+import { getNodeTitle } from "../../../i18n";
 import type { InspectorCtx } from "../nodeView";
 
 export function GitCheckpointSection({ ctx }: { ctx: InspectorCtx }) {
-  const { L, nodes, updateNodeConfig, cfg, node } = ctx;
+  const { locale, L, nodes, updateNodeConfig, cfg, node } = ctx;
   return (
     <>
           <>
@@ -16,9 +19,9 @@ export function GitCheckpointSection({ ctx }: { ctx: InspectorCtx }) {
                   updateNodeConfig(node.id, { mode: e.target.value })
                 }
               >
-                <option value="diff">Capturar git diff ({"{{git_diff}}"})</option>
-                <option value="snapshot">Crear snapshot seguro (git stash create)</option>
-                <option value="rollback">Rollback de cambios no confirmados</option>
+                <option value="diff">{L("Capture git diff ({{git_diff}})")}</option>
+                <option value="snapshot">{L("Create a safe snapshot (git stash create)")}</option>
+                <option value="rollback">{L("Roll back uncommitted changes")}</option>
                 <option value="delivery_branch">{L("Create delivery branch and worktree")}</option>
                 <option value="delivery_publish">{L("Commit and push delivery")}</option>
               </select>
@@ -43,7 +46,7 @@ export function GitCheckpointSection({ ctx }: { ctx: InspectorCtx }) {
                   {nodes
                     .filter((candidate) => candidate.data.kind === "git_checkpoint" && candidate.data.config.mode === "delivery_branch")
                     .map((candidate) => (
-                      <option key={candidate.id} value={candidate.id}>{candidate.data.title}</option>
+                      <option key={candidate.id} value={candidate.id}>{getNodeTitle(candidate.data, locale)}</option>
                     ))}
                 </select>
               </label>

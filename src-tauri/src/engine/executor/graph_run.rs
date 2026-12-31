@@ -1,7 +1,18 @@
-//! Pieces of `execute_graph_inner`: run-level setup, the entry-node context, per-step
+//! Pieces of `execute_graph_run`: run-level setup, the entry-node context, per-step
 //! reporting and the scopes a run executes inside.
 
-use super::*;
+use super::graph_helpers::find_next_node;
+use super::run_state::{
+    EventEmitter, LastRunSnapshot, ResumeSlot, RunLlmBudget, AGENT_NO_ANSWER,
+    AGENT_SYNTHESIS_TRUNCATED,
+};
+use super::{NodeStepOutcome, RUN_LLM_BUDGET};
+use crate::engine::types::{
+    EngineEvent, ExecutionContext, GraphNode, NodeKind, NodeStatusKind, RunCheckpoint,
+    RunOutcomeKind, WorkflowGraph,
+};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 /// LLM-call budget shared by a whole run. A resumed run keeps the calls it had left, so a
 /// restart cannot be used to reset it.
@@ -12,8 +23,8 @@ pub(super) fn new_run_budget(
     let limit = graph
         .nodes
         .iter()
-        .find(|node| matches!(node.data.kind.as_str(), "task_input" | "trigger"))
-        .map_or(0, |node| config_u64(node, "maxLlmCalls", 0) as usize);
+        .find(|node| node.data.kind.is_entry())
+        .map_or(0, |node| node.number("maxLlmCalls", 0) as usize);
     let remaining = checkpoint
         .and_then(|cp| cp.llm_budget_remaining)
         .map_or(limit, |left| (left as usize).min(limit));
@@ -32,15 +43,12 @@ pub(super) fn artifact_collection_plan(
     if depth != 0 {
         return None;
     }
-    let entry = graph
-        .nodes
-        .iter()
-        .find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
-    let patterns = super::super::artifacts::parse_patterns(&config_str(entry, "artifacts", ""));
+    let entry = graph.nodes.iter().find(|n| n.data.kind.is_entry())?;
+    let patterns = super::super::artifacts::parse_patterns(&entry.text("artifacts", ""));
     (!patterns.is_empty()).then(|| {
         (
             patterns,
-            config_str(entry, "workspace", "."),
+            entry.text("workspace", "."),
             run_id.to_string(),
             std::time::SystemTime::now(),
         )
@@ -53,22 +61,19 @@ pub(super) fn run_research_store(
     graph: &WorkflowGraph,
     run_id: &str,
     depth: u8,
-) -> Option<Arc<super::super::research_store::Store>> {
+) -> Option<Arc<crate::research_store::Store>> {
     if depth != 0 {
         return None;
     }
-    let entry = graph
-        .nodes
-        .iter()
-        .find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))?;
-    let dir = super::super::research_store::campaign_dir(
-        &config_str(entry, "workspace", "."),
+    let entry = graph.nodes.iter().find(|n| n.data.kind.is_entry())?;
+    let dir = crate::research_store::campaign_dir(
+        &entry.text("workspace", "."),
         // The notebook belongs to the workflow, not to one run: pressing Run again continues
         // from what the previous runs recorded (claims, dead ends, scores, sources).
-        &config_str(entry, "researchCampaign", &graph.name),
+        &entry.text("researchCampaign", &graph.name),
         run_id,
     );
-    Some(Arc::new(super::super::research_store::Store::with_run(
+    Some(Arc::new(crate::research_store::Store::with_run(
         dir, run_id,
     )))
 }
@@ -99,22 +104,22 @@ pub(super) fn initial_context(
     if let Some(entry_node) = graph
         .nodes
         .iter()
-        .find(|n| (n.data.kind == "task_input" || n.data.kind == "trigger") && checkpoint.is_none())
+        .find(|n| n.data.kind.is_entry() && checkpoint.is_none())
     {
-        ctx.max_llm_calls = config_u64(entry_node, "maxLlmCalls", 0) as usize;
-        let explicit_secs = config_u64(entry_node, "maxRunSeconds", 0);
+        ctx.max_llm_calls = entry_node.number("maxLlmCalls", 0) as usize;
+        let explicit_secs = entry_node.number("maxRunSeconds", 0);
         ctx.max_run_secs = if explicit_secs > 0 {
             explicit_secs
         } else {
-            config_u64(entry_node, "maxRunMinutes", 0).saturating_mul(60)
+            entry_node.number("maxRunMinutes", 0).saturating_mul(60)
         };
         if requested_start.is_some() {
-            ctx.branch_index = config_u64(entry_node, "branchIndex", 0) as usize;
-            ctx.branch_total = config_u64(entry_node, "branchTotal", 0) as usize;
-            ctx.round = config_u64(entry_node, "round", 0) as u32;
-            ctx.variant = config_str(entry_node, "variant", "");
-            ctx.workspace = config_str(entry_node, "workspace", ".");
-            let p = config_str(entry_node, "prompt", "");
+            ctx.branch_index = entry_node.number("branchIndex", 0) as usize;
+            ctx.branch_total = entry_node.number("branchTotal", 0) as usize;
+            ctx.round = entry_node.number("round", 0) as u32;
+            ctx.variant = entry_node.text("variant", "");
+            ctx.workspace = entry_node.text("workspace", ".");
+            let p = entry_node.text("prompt", "");
             if !p.is_empty() {
                 ctx.initial_prompt = p.clone();
                 ctx.current_prompt = p;
@@ -160,7 +165,7 @@ pub(super) fn reroute_failure(
         NodeStepOutcome::Finish(RunOutcomeKind::Failed, message)
             if find_next_node(&graph.edges, &node.id, "error").is_some() =>
         {
-            ctx.last_stderr = message;
+            ctx.last.stderr = message;
             NodeStepOutcome::Continue("error".to_string())
         }
         // An agent whose final answer was cut off is a failure of that item, not of the run.
@@ -170,7 +175,7 @@ pub(super) fn reroute_failure(
             if agent_gave_no_answer(&message)
                 && find_next_node(&graph.edges, &node.id, "error").is_some() =>
         {
-            ctx.last_stderr = message;
+            ctx.last.stderr = message;
             NodeStepOutcome::Continue("error".to_string())
         }
         other => other,
@@ -182,7 +187,7 @@ pub(super) type OutputPreview = (Option<String>, Option<String>, bool);
 
 /// What a step that failed and went on by its `error` edge is reported with: the reason.
 pub(super) fn failure_preview(ctx: &ExecutionContext) -> OutputPreview {
-    let reason = ctx.last_stderr.chars().take(2000).collect();
+    let reason = ctx.last.stderr.chars().take(2000).collect();
     (Some("error".into()), Some(reason), false)
 }
 
@@ -192,20 +197,11 @@ pub(super) fn node_output_preview(
     node: &GraphNode,
     out_port: &str,
 ) -> OutputPreview {
-    let value = match node.data.kind.as_str() {
-        "agent" => Some(("response", ctx.last_agent_output.as_str())),
-        "shell" if ctx.last_stdout.is_empty() => Some(("stderr", ctx.last_stderr.as_str())),
-        "shell" => Some(("stdout", ctx.last_stdout.as_str())),
-        "email" => Some((out_port, ctx.last_email_output.as_str())),
-        "data_transform" | "llm_dispatcher" | "compare_documents" => ctx
-            .node_outputs
-            .get(&node.id)
-            .map(|value| (out_port, value.as_str())),
-        "create_excel" | "create_csv" | "create_word" | "create_pdf" | "read_document"
-        | "excel_rows" | "cloud_file" => ctx
-            .node_outputs
-            .get(&node.id)
-            .map(|value| ("exec", value.as_str())),
+    let value = match &node.data.kind {
+        NodeKind::Agent => Some(("response", ctx.last.agent_output.as_str())),
+        NodeKind::Shell if ctx.last.stdout.is_empty() => Some(("stderr", ctx.last.stderr.as_str())),
+        NodeKind::Shell => Some(("stdout", ctx.last.stdout.as_str())),
+        NodeKind::Email => Some((out_port, ctx.last.email.output.as_str())),
         // Any other step that leaves an output, so history can show what it produced.
         _ => ctx
             .node_outputs
@@ -302,18 +298,18 @@ pub(super) fn save_resume_snapshot(slot: &ResumeSlot, ctx: &ExecutionContext) {
         });
     let extra = [
         &ctx.workspace,
-        &ctx.last_agent_output,
-        &ctx.last_stdout,
-        &ctx.last_stderr,
-        &ctx.last_custom_output,
-        &ctx.last_http_response,
-        &ctx.last_memory,
-        &ctx.last_rag_context,
-        &ctx.last_git_diff,
-        &ctx.last_judge_reason,
-        &ctx.last_swarm_output,
-        &ctx.last_swarm_board,
-        &ctx.current_item,
+        &ctx.last.agent_output,
+        &ctx.last.stdout,
+        &ctx.last.stderr,
+        &ctx.last.custom_output,
+        &ctx.last.http.response,
+        &ctx.last.memory,
+        &ctx.last.rag_context,
+        &ctx.last.git_diff,
+        &ctx.last.judge_reason,
+        &ctx.last.swarm.output,
+        &ctx.last.swarm.board,
+        &ctx.item.value,
     ]
     .iter()
     .fold(0usize, |n, v| n.saturating_add(v.len()));
@@ -334,7 +330,7 @@ type RunFuture = std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcomeKi
 pub(super) fn scope_run<F>(
     run_inner: F,
     keep_files: Option<(Vec<String>, String, String, std::time::SystemTime)>,
-    research: Option<Arc<super::super::research_store::Store>>,
+    research: Option<Arc<crate::research_store::Store>>,
     root_budget: Option<Arc<RunLlmBudget>>,
     usage_run_id: String,
     depth: u8,
@@ -351,22 +347,19 @@ where
             })
             .await;
             if let Ok(Err(err)) = kept {
-                eprintln!("[artifacts] {err}");
+                log::warn!("{err}");
             }
         }
         outcome
     };
     // Kernel sessions (see `kernel`): one set per run, shared by its branches, killed with the run.
     let run: RunFuture = if depth == 0 {
-        Box::pin(super::super::kernel::scope(
-            super::super::kernel::Sessions::new(),
-            run,
-        ))
+        Box::pin(crate::kernel::scope(crate::kernel::Sessions::new(), run))
     } else {
         Box::pin(run)
     };
     let run: RunFuture = match research {
-        Some(store) => Box::pin(super::super::research_store::scope(store, run)),
+        Some(store) => Box::pin(crate::research_store::scope(store, run)),
         None => Box::pin(run),
     };
     match root_budget {

@@ -1,3 +1,5 @@
+/** The view of a person who only answers approvals and starts published workflows. */
+
 import { useCallback, useEffect, useState } from "react";
 import { Inbox, Play, RefreshCw, ShieldAlert, X } from "lucide-react";
 import { ModalBackdrop } from "./ModalBackdrop";

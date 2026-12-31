@@ -1,6 +1,10 @@
 //! Long results that the model saw only in part. They stay in memory, never on disk, so that it
 //! can read the rest instead of running the same thing again.
 
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
+
 use super::*;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

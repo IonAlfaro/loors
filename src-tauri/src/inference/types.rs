@@ -1,3 +1,5 @@
+//! Chat messages, requests and answers, the same for every model.
+
 use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -327,12 +329,11 @@ pub struct ToolCallFunction {
     pub arguments: String,
 }
 
-/// Start of the error for a tool call whose arguments break its schema. Nothing from that
-/// response ran, and the model can correct the call, so the agent retries instead of failing.
-pub const INVALID_TOOL_ARGUMENTS: &str = "Invalid tool arguments";
-
 // Validate the complete batch before any tool call can reach an executor.
-pub(crate) fn validate_response_tools(calls: &[ToolCall], offered: &[Value]) -> Result<(), String> {
+pub(crate) fn validate_response_tools(
+    calls: &[ToolCall],
+    offered: &[Value],
+) -> Result<(), ModelError> {
     if calls.len() > 64 {
         return Err("Too many tool calls in one response".into());
     }
@@ -351,16 +352,11 @@ pub(crate) fn validate_response_tools(calls: &[ToolCall], offered: &[Value]) -> 
                     && tool.pointer("/function/name").and_then(Value::as_str)
                         == Some(call.function.name.as_str())
             })
-            .ok_or_else(|| llama_cpp::unadvertised_tool_error(&call.function.name))?;
+            .ok_or_else(|| ModelError::unoffered_tool(&call.function.name))?;
         if call.function.name.is_empty() {
             return Err("Empty tool function name".into());
         }
-        let invalid = |reason: &str| {
-            format!(
-                "{INVALID_TOOL_ARGUMENTS} for '{}': {reason}",
-                call.function.name
-            )
-        };
+        let invalid = |reason: &str| ModelError::invalid_arguments(&call.function.name, reason);
         let arguments: Value = serde_json::from_str(&call.function.arguments)
             .map_err(|_| invalid("the arguments are not valid JSON"))?;
         if !arguments.is_object() {

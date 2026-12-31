@@ -1,3 +1,5 @@
+/** The state of a run, built from the events of the engine. */
+
 import type { StateCreator } from "zustand";
 import type { GraphStoreState } from "./useGraphStore";
 import { applyEventToTabState, replaceRun, snapshotActiveTab, withoutGate } from "./harnessRunState.ts";

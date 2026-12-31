@@ -1,3 +1,5 @@
+// Shared state for the agent workspace.
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, ListChecks, MessageSquare } from "lucide-react";
 import { invoke } from "../../../lib/bridge";

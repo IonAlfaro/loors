@@ -1,4 +1,15 @@
-use super::*;
+//! The `kernel` node: Python that keeps its variables between steps.
+
+use super::node_config::effective_workspace;
+use super::NodeStepOutcome;
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use crate::text::truncate;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Where a Kernel node's Python runs, once its settings are read.
 #[derive(Debug, PartialEq, Eq)]
@@ -23,7 +34,7 @@ pub(super) fn resolve_environment(
     interpreter: &str,
     venv_name: &str,
 ) -> Result<ChosenEnvironment, String> {
-    use crate::engine::pyenv;
+    use crate::pyenv;
     let host = |interpreter: &str, env_root| ChosenEnvironment {
         docker_image: String::new(),
         interpreter: interpreter.trim().to_string(),
@@ -85,7 +96,7 @@ pub(super) fn resolve_environment(
 }
 
 /// The `kernel` node: runs Python in a session that keeps its variables between steps
-/// (see `engine::kernel`). Python that raises leaves by `error` with the traceback in
+/// (see `kernel`). Python that raises leaves by `error` with the traceback in
 /// `{{stderr}}`; the session stays alive. A session that cannot start, dies or overruns
 /// the time limit is also an `error` (its variables are lost); a missing setup fails the run.
 pub(super) async fn run_kernel_node(
@@ -96,18 +107,18 @@ pub(super) async fn run_kernel_node(
     cancel: &Arc<AtomicBool>,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    use crate::engine::kernel::{self, KernelError, Launch};
+    use crate::kernel::{self, KernelError, Launch};
     let iter = ctx.iteration;
-    let code = ctx.render_template(&config_str(node, "code", ""));
+    let code = ctx.render_template(&node.text("code", ""));
     if code.trim().is_empty() {
         return NodeStepOutcome::Finish(RunOutcomeKind::Failed, "Kernel node has no code.".into());
     }
     let chosen = match resolve_environment(
-        &config_str(node, "environment", ""),
-        &config_str(node, "dockerImage", ""),
-        config_bool(node, "allowHost", false),
-        &config_str(node, "interpreter", ""),
-        &config_str(node, "venvName", ""),
+        &node.text("environment", ""),
+        &node.text("dockerImage", ""),
+        node.flag("allowHost", false),
+        &node.text("interpreter", ""),
+        &node.text("venvName", ""),
     ) {
         Ok(chosen) => chosen,
         Err(why) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, why),
@@ -118,24 +129,24 @@ pub(super) async fn run_kernel_node(
             "Kernel sessions are only available inside a run.".into(),
         );
     };
-    let session = config_str(node, "session", "default");
+    let session = node.text("session", "default");
     let launch = Launch {
         workspace: effective_workspace(graph, node_map, node, ctx),
         docker_image: chosen.docker_image,
-        network: config_bool(node, "network", false),
-        memory: config_str(node, "memory", "1g"),
-        cpus: config_str(node, "cpus", "2"),
+        network: node.flag("network", false),
+        memory: node.text("memory", "1g"),
+        cpus: node.text("cpus", "2"),
         interpreter: chosen.interpreter,
         env_root: chosen.env_root,
         // One requirement per line (or separated by spaces; a requirement has none inside).
         packages: ctx
-            .render_template(&config_str(node, "packages", ""))
+            .render_template(&node.text("packages", ""))
             .split_whitespace()
             .map(str::to_string)
             .collect(),
-        snapshot: config_bool(node, "snapshot", false),
+        snapshot: node.flag("snapshot", false),
     };
-    let timeout = Duration::from_secs(config_u64(node, "timeoutSec", 120).clamp(1, 3600));
+    let timeout = Duration::from_secs(node.number("timeoutSec", 120).clamp(1, 3600));
     log(
         iter,
         LogStreamKind::System,
@@ -150,15 +161,15 @@ pub(super) async fn run_kernel_node(
             &launch,
             &code,
             timeout,
-            config_bool(node, "reset", false),
+            node.flag("reset", false),
             cancel,
         )
         .await;
     let failed = |ctx: &mut ExecutionContext, why: String| {
-        ctx.last_exit_code = Some(-1);
-        ctx.last_stdout.clear();
-        ctx.last_stderr = why.clone();
-        ctx.last_custom_output = why.clone();
+        ctx.last.exit_code = Some(-1);
+        ctx.last.stdout.clear();
+        ctx.last.stderr = why.clone();
+        ctx.last.custom_output = why.clone();
         log(iter, LogStreamKind::Stderr, why);
         NodeStepOutcome::Continue("error".into())
     };
@@ -168,10 +179,10 @@ pub(super) async fn run_kernel_node(
                 log(iter, LogStreamKind::Stdout, truncate(line, 2048));
             }
             let failed_code = reply.error.is_some();
-            ctx.last_stdout = reply.stdout.clone();
-            ctx.last_stderr = reply.error.clone().unwrap_or(reply.stderr);
-            ctx.last_exit_code = Some(i32::from(failed_code));
-            ctx.last_custom_output = reply.stdout;
+            ctx.last.stdout = reply.stdout.clone();
+            ctx.last.stderr = reply.error.clone().unwrap_or(reply.stderr);
+            ctx.last.exit_code = Some(i32::from(failed_code));
+            ctx.last.custom_output = reply.stdout;
             if let Some(error) = &reply.error {
                 log(iter, LogStreamKind::Stderr, truncate(error, 2048));
             }
@@ -195,8 +206,14 @@ pub(super) async fn run_kernel_node(
 #[cfg(test)]
 mod kernel_node_tests {
     use super::*;
+    use crate::engine::executor::execute_graph;
     use crate::engine::types::GraphNodeData;
+    use crate::engine::types::{EngineEvent, GraphEdge};
+    use crate::hardware::RuntimeBackendKind;
+    use crate::inference::llama_cpp::LlamaCppManager;
     use serde_json::json;
+    use serde_json::Value;
+    use std::sync::Mutex;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
         GraphNode {

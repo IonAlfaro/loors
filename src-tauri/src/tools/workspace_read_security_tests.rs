@@ -1,4 +1,8 @@
+//! Reads stay inside the workspace.
+
 use super::*;
+use serde_json::json;
+use std::fs;
 #[tokio::test]
 async fn rejects_absolute_file_outside_workspace() {
     let workspace = tempfile::tempdir().unwrap();

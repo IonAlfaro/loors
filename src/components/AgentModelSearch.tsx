@@ -1,3 +1,5 @@
+/** The search box of the model list, with the switch for hidden models. */
+
 import { Eye, EyeOff, Search, X } from "lucide-react";
 import { useRef } from "react";
 import { tr, type Locale } from "../translations/translate.ts";

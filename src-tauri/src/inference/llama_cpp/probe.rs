@@ -1,4 +1,14 @@
-use super::*;
+//! What the installed `llama-server` supports, and waits that can be cancelled.
+
+use super::load_plan::{parse_runtime_capabilities, RuntimeCapabilities};
+use crate::inference::ModelError;
+use std::collections::VecDeque;
+use std::net::TcpListener;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::process::Command;
 
 pub(super) async fn runtime_capabilities(binary: &str) -> RuntimeCapabilities {
     type Entry = (
@@ -81,9 +91,9 @@ pub(super) async fn probe_runtime_capabilities(binary: &str) -> Option<RuntimeCa
     Some(parse_runtime_capabilities(&format!("{stdout}\n{stderr}")))
 }
 
-pub(super) fn check_load_cancel(cancel: Option<&Arc<AtomicBool>>) -> Result<(), String> {
+pub(super) fn check_load_cancel(cancel: Option<&Arc<AtomicBool>>) -> Result<(), ModelError> {
     if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-        Err("__CANCELLED__".into())
+        Err(ModelError::Cancelled)
     } else {
         Ok(())
     }
@@ -94,11 +104,11 @@ pub(super) fn check_load_cancel(cancel: Option<&Arc<AtomicBool>>) -> Result<(), 
 pub(super) async fn wait_or_cancel<T>(
     future: impl std::future::Future<Output = T>,
     cancel: Option<&Arc<AtomicBool>>,
-) -> Result<T, String> {
+) -> Result<T, ModelError> {
     if let Some(flag) = cancel {
         tokio::select! {
             biased;
-            _ = wait_until_cancelled(flag) => Err("__CANCELLED__".into()),
+            _ = wait_until_cancelled(flag) => Err(ModelError::Cancelled),
             value = future => Ok(value),
         }
     } else {

@@ -98,7 +98,7 @@ fn read_hooks(path: &Path) -> Option<Result<(String, Vec<Hook>), String>> {
 }
 
 fn approvals_file() -> PathBuf {
-    crate::loors_data_dir().join("approved_hooks.json")
+    crate::paths::loors_data_dir().join("approved_hooks.json")
 }
 
 fn approved_hooks() -> Vec<String> {
@@ -136,7 +136,7 @@ where
         }
         let mut loaded = Hooks::default();
         if apply {
-            if let Some(read) = read_hooks(&crate::loors_data_dir().join("hooks.json")) {
+            if let Some(read) = read_hooks(&crate::paths::loors_data_dir().join("hooks.json")) {
                 match read {
                     Ok((_, hooks)) => loaded.hooks = hooks,
                     Err(error) => loaded.notes.push(unreadable("your hooks.json", &error)),

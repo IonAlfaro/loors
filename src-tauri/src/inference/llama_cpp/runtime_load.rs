@@ -1,6 +1,4 @@
-use super::*;
+//! Loading a model: starts the new one and goes back to the previous one if it fails.
 
 mod expert_recovery;
 mod server_launch;
-#[allow(unused_imports)] // Facade: re-exports pub(super) items to sibling modules.
-pub use self::server_launch::*;

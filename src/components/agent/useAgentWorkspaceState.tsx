@@ -1,3 +1,5 @@
+// Combines the hooks that power the agent workspace.
+
 import { type ReactNode } from "react";
 import { useAgentWorkspaceCore } from "./workspaceState/workspaceCore";
 import { useAgentWorkspaceSessions } from "./workspaceState/workspaceSessions";

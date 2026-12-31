@@ -1,4 +1,10 @@
-use super::*;
+//! Finds the definitions of functions and types in the project.
+
+use crate::tools::execution::typed_read;
+use crate::tools::search;
+use crate::tools::status::{resolve_safe_path, ToolResult};
+use serde_json::Value;
+use std::fs;
 
 pub(super) fn code_symbols(workspace: &str, args: &Value) -> ToolResult {
     let Some(symbol) = args.get("symbol").and_then(|v| v.as_str()) else {

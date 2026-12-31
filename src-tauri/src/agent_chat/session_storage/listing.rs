@@ -1,3 +1,5 @@
+//! Lists saved sessions and their summaries.
+
 use super::*;
 
 #[cfg(test)]

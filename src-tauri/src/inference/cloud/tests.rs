@@ -60,6 +60,8 @@ fn image_generation_skips_chat_only_builtins() {
     assert!(pick_image_provider(vec![off]).is_none());
 }
 
+use super::anthropic::{anthropic_request_body, stream_anthropic};
+use super::openai::{openai_request_body, stream_openai_compat};
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -279,7 +281,7 @@ async fn a_rejected_claude_request_says_why() {
         let (url, server) = answer_once(http(status, "application/json", body)).await;
         let request = claude_request(vec![chat("user", "hi")]);
         let failed = stream_anthropic(&url, "k", "claude-opus-5-6", request, None, |_, _| {}).await;
-        assert_eq!(failed.unwrap_err(), expected);
+        assert_eq!(failed.unwrap_err().to_string(), expected);
         server.await.unwrap();
     }
 }
@@ -348,13 +350,13 @@ async fn a_declined_claude_request_is_an_error_not_a_cut_off_answer() {
     let explained = json!({"stop_reason":"refusal","stop_details":{"type":"refusal","category":"cyber","explanation":"It could\nenable harm."}});
     let error = ending(explained).await.unwrap_err();
     assert_eq!(
-        error,
+        error.to_string(),
         "Claude declined to answer this request (claude-opus-5-6): It could enable harm."
     );
-    assert!(!is_transient_failure(&error));
+    assert!(!error.is_transient());
     let bare = json!({"stop_reason":"refusal","stop_details":null});
     assert_eq!(
-        ending(bare).await.unwrap_err(),
+        ending(bare).await.unwrap_err().to_string(),
         "Claude declined to answer this request (claude-opus-5-6)"
     );
 

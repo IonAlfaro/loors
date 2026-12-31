@@ -1,6 +1,11 @@
 //! Scrolling, clicking, hovering and dragging.
 
-use super::*;
+use super::{ActionInput, ActionOutcome};
+use crate::tools::browser::conn::Cdp;
+use crate::tools::browser::get_preferred_viewport;
+use crate::tools::browser::resolve::{recheck, resolve_ready, show_overlay, PageCtx};
+use serde_json::{json, Value};
+use std::time::Duration;
 
 /// Where the wheel would scroll at a point: the nearest scrollable ancestor, or the page itself.
 pub(super) const SCROLL_PROBE_JS: &str = r##"((x, y) => {

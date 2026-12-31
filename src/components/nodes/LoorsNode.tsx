@@ -1,3 +1,5 @@
+/** A node on the canvas: icon, summary, ports and run state. */
+
 import { useLayoutEffect } from "react";
 import { Handle, Position, useConnection, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
 import {
@@ -48,7 +50,7 @@ import {
   type LoorsNodeKind,
   type PortSpec,
 } from "../../types/graph";
-import { getNodeLabel } from "../../i18n";
+import { getNodeLabel, getNodeTitle } from "../../i18n";
 import { arePortsCompatible, getPortLabel, getVisibleNodePorts, PORT_COLORS } from "../nodePorts";
 import { useGraphStore } from "../../store/useGraphStore";
 import { formatDuration } from "../../lib/formatDuration";
@@ -177,7 +179,7 @@ export function LoorsNode({ id, data, selected }: NodeProps<LoorsFlowNode>) {
   const rows = Math.max(visibleInputs.length, visibleOutputs.length);
   const canAddNext = !isResource && visibleOutputs.some((port) => !port.id.endsWith("_ref"));
   const typeLabel = getNodeLabel(data.kind, locale);
-  const title = data.title === bp.label ? typeLabel : data.title;
+  const title = getNodeTitle(data, locale);
 
   const portClass = (port: PortSpec, type: "source" | "target") => {
     const compatible = fromHandle && fromHandle.type !== type

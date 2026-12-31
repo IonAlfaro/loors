@@ -1,3 +1,5 @@
+//! Defines the state and control flow of an agent turn.
+
 use super::*;
 
 pub(super) struct TurnLoop<'a, F>

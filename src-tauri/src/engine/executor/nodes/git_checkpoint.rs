@@ -1,4 +1,14 @@
-use super::*;
+//! The `git_checkpoint` node: saves the state of a repository, or goes back to it.
+
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::parsing::validate_json_output;
+use crate::engine::executor::workspace::{capture_git_diff, try_git};
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use std::collections::HashMap;
+use std::path::Path;
 
 pub(in crate::engine::executor) async fn run_git_checkpoint_node(
     node: &GraphNode,
@@ -7,14 +17,14 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
     ctx: &mut ExecutionContext,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> NodeStepOutcome {
-    let mode = config_str(node, "mode", "diff");
+    let mode = node.text("mode", "diff");
     let iter = ctx.iteration;
     let node_ws = effective_workspace(graph, node_map, node, ctx);
 
     match mode.as_str() {
         "delivery_branch" => {
             let plan =
-                validate_json_output(&ctx.last_agent_output, "object", &[]).and_then(|json| {
+                validate_json_output(&ctx.last.agent_output, "object", &[]).and_then(|json| {
                     serde_json::from_str::<crate::engine::delivery::DeliveryPlan>(&json)
                         .map_err(|err| format!("Missing data to create the branch: {err}"))
                 });
@@ -22,7 +32,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
                 Ok(plan) => plan,
                 Err(err) => return NodeStepOutcome::Finish(RunOutcomeKind::Failed, err),
             };
-            let remote = config_str(node, "remote", "origin");
+            let remote = node.text("remote", "origin");
             match crate::engine::delivery::prepare(Path::new(&node_ws), plan, remote.trim()).await {
                 Ok(delivery) => {
                     ctx.workspace = delivery.workspace.to_string_lossy().into_owned();
@@ -40,7 +50,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
             }
         }
         "delivery_publish" => {
-            let branch_node = config_str(node, "branchNodeId", "");
+            let branch_node = node.text("branchNodeId", "");
             let delivery = ctx.node_outputs.get(&branch_node).and_then(|value| {
                 serde_json::from_str::<crate::engine::delivery::DeliveryBranch>(value).ok()
             });
@@ -73,7 +83,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
                 log(iter, LogStreamKind::Stderr, msg.clone());
                 return NodeStepOutcome::Finish(RunOutcomeKind::Failed, msg);
             }
-            ctx.last_git_diff = capture_git_diff(&node_ws).await;
+            ctx.last.git_diff = capture_git_diff(&node_ws).await;
         }
         "snapshot" => {
             let hash = match try_git(&node_ws, &["stash", "create"]).await {
@@ -86,7 +96,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
                 }
             };
             let diff = capture_git_diff(&node_ws).await;
-            ctx.last_git_diff = diff;
+            ctx.last.git_diff = diff;
             let label = if hash.trim().is_empty() {
                 "clean working tree (no changes)".to_string()
             } else {
@@ -101,7 +111,7 @@ pub(in crate::engine::executor) async fn run_git_checkpoint_node(
         _ => {
             let diff = capture_git_diff(&node_ws).await;
             let lines = diff.lines().count();
-            ctx.last_git_diff = diff;
+            ctx.last.git_diff = diff;
             log(
                 iter,
                 LogStreamKind::System,

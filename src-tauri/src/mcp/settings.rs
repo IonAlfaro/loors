@@ -1,3 +1,5 @@
+//! The saved MCP servers and the checks on their commands, variables and addresses.
+
 use super::*;
 use crate::inference::cloud::{
     keyring_reference_parts, read_bound_native_credential, remove_native_credential,
@@ -65,7 +67,7 @@ impl SavedMcpServer {
 }
 
 pub(super) fn mcp_servers_path() -> std::path::PathBuf {
-    crate::loors_data_dir().join("mcp_servers.json")
+    crate::paths::loors_data_dir().join("mcp_servers.json")
 }
 
 pub(super) fn legacy_mcp_servers_path() -> std::path::PathBuf {
@@ -221,9 +223,7 @@ pub fn load_saved_mcp_servers() -> Vec<SavedMcpServer> {
                         .any(|v| !v.is_empty() && !v.starts_with("keyring:"))
                 }) && save_mcp_servers_to(&path, &old).is_err()
                 {
-                    eprintln!(
-                        "Loors: MCP credential migration failed; previous settings preserved"
-                    );
+                    log::warn!("MCP credential migration failed; previous settings preserved");
                 }
                 *last = Some(std::time::Instant::now());
             }
@@ -445,7 +445,7 @@ pub(super) fn save_mcp_servers_to(
             .collect();
         for reference in old_refs.difference(&active) {
             if remove_native_credential(reference).is_err() {
-                eprintln!("Loors: obsolete MCP credential could not be removed");
+                log::warn!("Obsolete MCP credential could not be removed");
             }
         }
     }

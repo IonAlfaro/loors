@@ -1,4 +1,6 @@
-﻿
+/** The browser the agent and the person share, drawn from its live frames. */
+
+
 import { ArrowLeft, ArrowRight, Check, Copy, ExternalLink, Globe, Lock, Maximize2, Minimize2, Plus, RotateCw, X } from "lucide-react";
 import { useState } from "react";
 import { invoke } from "../lib/bridge";

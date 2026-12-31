@@ -1,3 +1,5 @@
+//! What the standard sandbox lets a command do, and what it hides.
+
 use super::*;
 
 #[test]

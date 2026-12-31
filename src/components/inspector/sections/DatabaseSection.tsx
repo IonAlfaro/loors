@@ -1,5 +1,4 @@
-import {  } from "lucide-react";
-
+/** Inspector section of the database node. */
 
 import type { InspectorCtx } from "../nodeView";
 
@@ -77,7 +76,7 @@ export function DatabaseSection({ ctx }: { ctx: InspectorCtx }) {
                   <span>{L("Initial schema (runs only when the file is created)")}</span>
                   <textarea
                     rows={4}
-                    placeholder="CREATE TABLE notas (id INTEGER PRIMARY KEY, texto TEXT);"
+                    placeholder={L("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);")}
                     value={String(cfg.schemaSql ?? "")}
                     onChange={(e) => updateNodeConfig(node.id, { schemaSql: e.target.value })}
                   />

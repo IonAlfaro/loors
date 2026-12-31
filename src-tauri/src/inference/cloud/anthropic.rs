@@ -1,4 +1,7 @@
+//! The Anthropic Messages API.
+
 use super::*;
+use crate::inference::ModelError;
 
 pub(super) fn build_anthropic_messages(
     messages: &[ChatMessage],
@@ -245,7 +248,7 @@ pub(super) struct AnthropicStreamState {
 
 impl AnthropicStreamState {
     /// Applies one SSE event. `Ok(true)` means the message is complete.
-    fn apply_event<F>(&mut self, parsed: &Value, on_token: &mut F) -> Result<bool, String>
+    fn apply_event<F>(&mut self, parsed: &Value, on_token: &mut F) -> Result<bool, ModelError>
     where
         F: FnMut(bool, &str),
     {
@@ -452,7 +455,7 @@ impl AnthropicStreamState {
     }
 
     /// Checks the stream ended cleanly, records usage and builds the response.
-    fn finish(mut self, base_url: &str, model_id: &str) -> Result<ChatResponse, String> {
+    fn finish(mut self, base_url: &str, model_id: &str) -> Result<ChatResponse, ModelError> {
         // A declined answer is not to be used, not even the tool calls already written, and asking
         // again gets the same reply. It is billed like any other.
         if self.received_stop && self.finish_reason.as_deref() == Some("refusal") {
@@ -466,7 +469,8 @@ impl AnthropicStreamState {
             return Err(format!(
                 "Claude declined to answer this request ({model_id}){}",
                 self.refusal
-            ));
+            )
+            .into());
         }
         if matches!(
             self.finish_reason.as_deref(),
@@ -523,7 +527,7 @@ pub(super) async fn stream_anthropic<F>(
     request: ChatRequest,
     cancel: Option<&Arc<AtomicBool>>,
     mut on_token: F,
-) -> Result<ChatResponse, String>
+) -> Result<ChatResponse, ModelError>
 where
     F: FnMut(bool, &str),
 {
@@ -547,14 +551,16 @@ where
         cancel,
     )
     .await?
-    .map_err(|e| format!("Could not connect to Anthropic ({url}): {e}"))?;
+    .map_err(|e| ModelError::Unavailable(format!("Could not connect to Anthropic ({url}): {e}")))?;
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let wait = retry_after_note(resp.headers());
+        let wait = super::retry::retry_after(resp.headers());
         let reason = cloud_wait(rejection_reason(resp), cancel).await?;
-        return Err(format!(
-            "Anthropic API error {status} ({model_id}){wait}{reason}"
+        return Err(ModelError::from_status(
+            status.as_u16(),
+            format!("Anthropic API error {status} ({model_id}): {reason}"),
+            wait,
         ));
     }
     super::usage::record_rate_limits(resp.headers());

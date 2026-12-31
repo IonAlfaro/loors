@@ -405,50 +405,51 @@ const NODE_LABELS_ES: Partial<Record<LoorsNodeKind, string>> = {
   memory_file: "Archivo de estado",
 };
 
-const NODE_DESCRIPTIONS_EN: Record<LoorsNodeKind, string> = {
-  task_input: "Defines the initial task prompt and project workspace.",
-  trigger: "Starts the workflow from a Webhook, Cron, interval, Telegram, Slack or incoming e-mail.",
-  workspace: "Pluggable project folder: connect to Agent/Shell/RAG or run inline to switch workspace.",
-  local_model: "Selects the local GGUF model (llama.cpp) or Cloud API for connected agents and judges.",
-  skill: "Loads a Markdown Skill (.md) to inject specialized instructions into an Agent.",
-  mcp_server: "Connects an external MCP server (stdio) to expose extra tools to the Agent.",
-  knowledge_rag: "Indexes code, PDFs (with pages/OCR), and Office docs for hybrid BM25 + semantic vector search.",
-  agent: "Autonomous AI agent with file, shell, git, RAG, web search, and browser tools.",
-  shell: "Runs a shell command, build, or test suite and branches on exit code.",
-  http_request: "Calls external REST/JSON APIs (Jira, GitHub, Slack, webhooks) with template variables.",
-  memory_file: "Reads, appends, or overwrites a persistent Markdown/JSON state file across loop iterations.",
-  condition: "Branches execution based on exit code, output text match, or iteration count.",
-  llm_judge: "Evaluates output quality with an AI rubric and routes to pass or fail.",
-  llm_dispatcher: "Classifies input with AI and dynamically routes execution across multiple output ports.",
-  database: "Queries or writes SQLite, PostgreSQL, MySQL, SQL Server or Oracle with bound parameters; result in {{db_result}}.",
-  email: "Reads emails and attachments via IMAP, sends emails via SMTP, or saves drafts to IMAP Drafts / .eml.",
-  loop_guard: "Controls maximum loop iterations and injects feedback back into the agent.",
-  for_each: "Iterates over a JSON array or lines, emitting {{item}} to 'each' and finishing via 'done'.",
-  json_validator: "Extracts and validates strict JSON and required keys, routing to 'valid' or 'invalid'.",
-  parallel_map: "Runs N attempts of the connected steps in parallel, each with its own variant and budget, and collects the results for a Select Result node.",
-  knowledge_ingest: "Saves web pages (or project files) as text with their origin, notes them as sources in the research notebook and refreshes the knowledge index.",
-  kernel: "Runs Python in a session that keeps its variables between steps, for long calculations and data work. In Docker with no network, in a virtual environment Loors creates, in one of yours, or on this machine.",
-  select: "Chooses among the attempts of a Parallel Map: best score, first to pass, or merged. Never picks an attempt that broke a rule.",
-  research_state: "Writes to or reads from the run's shared research notebook: claims, evidence, dead ends and questions.",
-  verifier: "Checks the agent's work independently (command, repeated run or citations) and detects tampering and rule violations; routes to 'pass', 'fail' or 'violation'.",
-  data_transform: "Extracts a JSON value and selects or renames fields in an object or each element of an array.",
-  create_excel: "Writes JSON objects to a styled .xlsx workbook (frozen header, filters, real dates, several sheets).",
-  cloud_file: "Brings a file from OneDrive, SharePoint or Google Drive into the workspace, or uploads one to a folder there.",
-  excel_rows: "Adds rows to an .xlsx that already exists, or updates them by a key column, keeping its format.",
-  create_csv: "Writes an array of JSON objects to a CSV file, separated by commas or semicolons.",
-  create_word: "Creates an editable .docx from Markdown (or title and sections) with real styles, lists, tables, and page numbers.",
-  create_pdf: "Creates a PDF from Markdown (or title and sections), with headings, lists, tables, and code.",
-  read_document: "Extracts text and tables from .pdf (with pages & automatic OCR), .docx/.doc, .odt, .xlsx/.xls, .pptx/.ppt, .epub, .csv, and images.",
-  compare_documents: "Compares two documents (.pdf, .docx, .odt, .xlsx, .txt) and outputs a structured redline diff with page/section headers.",
-  git_checkpoint: "Creates a Git snapshot before edits or reverts changes on failure.",
-  context_compactor: "Compresses long conversation history and logs to stay within context budget.",
-  human_gate: "Pauses the workflow so you can review the content or Git diff and approve or send feedback.",
-  parallel_fanout: "Spawns isolated Git worktrees to run parallel branches concurrently.",
-  swarm: "Synchronized multi-agent team with shared @mention message board, safe GPU/cloud concurrency, and optional Git worktrees.",
-  subgraph: "Runs another saved .loors.json workflow as a reusable step.",
-  notify: "Sends notifications or reports to Teams, Telegram, Slack, Discord, e-mail or any webhook.",
-  custom: "User-defined reusable node: Shell, HTTP or Prompt.",
-  output: "Marks the final completion state and summarizes the workflow run.",
+// The English ones are in the blueprints.
+const NODE_DESCRIPTIONS_ES: Record<LoorsNodeKind, string> = {
+  task_input: "Define la tarea inicial y el workspace del proyecto.",
+  trigger: "Inicia el flujo de trabajo automáticamente mediante Cron, intervalo, Webhook HTTP, Bot de Telegram o Email entrante.",
+  workspace: "Carpeta de proyecto conectable: conéctala a Agent/Shell/RAG (workspace) o úsala en línea (exec) para cambiar de proyecto en mitad del flujo.",
+  local_model: "Carga un modelo GGUF en el runtime embebido de llama.cpp.",
+  skill: "Conecta una skill (SKILL.md o en línea) a un Agent (inject u on_demand).",
+  mcp_server: "Conecta un servidor MCP por stdio (Jira, GitHub, Postgres, Playwright...) a un agente.",
+  agent: "Ejecuta un agente con herramientas de código, skills y MCP conectados.",
+  shell: "Ejecuta un comando de terminal (tests, build, lint) y captura stdout/stderr.",
+  condition: "Evalúa una condición y bifurca el flujo en true o false.",
+  loop_guard: "Controla el límite de iteraciones e inyecta feedback de vuelta al agente.",
+  git_checkpoint: "Captura git diff ({{git_diff}}), crea un snapshot o hace rollback seguro.",
+  knowledge_rag: "Índice RAG híbrido (BM25 + Embeddings semánticos) sobre código, PDFs y documentos Office con citas de página/cláusula.",
+  context_compactor: "Compacta y formatea el contexto entre iteraciones para evitar saturación.",
+  human_gate: "Pausa el flujo de trabajo para revisar el git diff y aprobar o devolver feedback.",
+  memory_file: "Lee, sobrescribe o añade entradas a BACKLOG.md / DECISIONS.md ({{memory}}).",
+  llm_judge: "Evalúa calidad/mejora con IA local y decide pass (keep) o fail (revert/retry).",
+  llm_dispatcher: "Clasifica el contexto con IA y enruta dinámicamente el flujo hacia una de múltiples salidas.",
+  email: "Lee correos y adjuntos por IMAP, envía emails por SMTP o guarda borradores en Drafts / .eml.",
+  http_request: "Conecta el flujo de trabajo con Jira, GitHub, webhooks o APIs REST ({{http_response}}).",
+  database: "Consulta o escribe en SQLite, PostgreSQL, MySQL, SQL Server u Oracle con parámetros seguros ({{db_result}}).",
+  parallel_fanout: "Ejecuta Rama A y Rama B en paralelo en git worktrees aislados (Best-of-N) y fusiona resultados.",
+  swarm: "Equipo sincronizado de agentes especialistas con tablero de mensajes compartido (@menciones), concurrencia segura y worktrees opcionales.",
+  subgraph: "Ejecuta otro flujo .loors.json completo como un único bloque reutilizable.",
+  custom: "Nodo personalizado definido por el usuario (CLI, Prompt o HTTP).",
+  notify: "Envía resultados o alertas por Teams, Telegram, Slack, Discord, correo o Webhook HTTP.",
+  for_each: "Itera sobre un array JSON o líneas de texto, emitiendo {{item}} por 'each' y cerrando por 'done'.",
+  create_excel: "Convierte una lista de objetos JSON en un archivo .xlsx.",
+  excel_rows: "Añade o actualiza filas de un .xlsx que ya existe, sin cambiar su formato.",
+  cloud_file: "Trae un fichero de OneDrive o SharePoint a la carpeta de trabajo, o sube uno.",
+  create_csv: "Convierte una lista de objetos JSON en un archivo CSV separado por comas o puntos y comas.",
+  create_word: "Genera un .docx editable desde Markdown (o título y secciones) con estilos reales, listas y tablas.",
+  create_pdf: "Genera un PDF desde Markdown (o título y secciones) con títulos, listas, tablas y código.",
+  read_document: "Extrae texto y tablas de .pdf (con páginas y OCR automático), .docx/.doc, .odt, .xlsx/.xls, .pptx/.ppt, .epub, .csv e imágenes.",
+  compare_documents: "Compara dos documentos (.pdf, .docx, .odt, .xlsx, .txt) y genera el diff estructurado (redline) por cláusulas y páginas.",
+  data_transform: "Extrae un valor JSON y selecciona o renombra campos de un objeto o de cada elemento de una lista.",
+  json_validator: "Extrae y valida JSON estricto + claves obligatorias; enruta a 'valid' o 'invalid'.",
+  verifier: "Comprueba el trabajo del agente de forma independiente: ejecuta un comando, repite el cálculo o confirma citas, y detecta manipulaciones e infracciones (tests editados, patrones prohibidos). Sale por 'pass', 'fail' o 'violation'.",
+  research_state: "Guarda o lee el cuaderno de investigación del run (hipótesis, evidencia, callejones sin salida, preguntas), compartido por todos los nodos y ramas paralelas.",
+  knowledge_ingest: "Descarga páginas web (o toma ficheros del proyecto), las guarda como texto con su origen y fecha, las anota como fuentes del cuaderno de investigación y reindexa el conocimiento.",
+  kernel: "Ejecuta Python en una sesión que conserva sus variables entre pasos (cálculos largos, datos, simulaciones). En Docker sin red, en un entorno virtual que crea Loors, en uno tuyo (venv, conda) o en el Python de este equipo.",
+  parallel_map: "Lanza N intentos en paralelo de los pasos conectados a 'each' (cada uno con su variante y su presupuesto) y recoge los resultados para un nodo Select.",
+  select: "Elige entre los intentos de un Parallel Map: el mejor puntuado, el primero que pasa, o los junta. Nunca elige un intento que haya incumplido una regla.",
+  output: "Finaliza el flujo y resume iteraciones y cambios aplicados.",
 };
 
 const NODE_GUIDES: Record<LoorsNodeKind, { en: string; es: string }> = {
@@ -640,10 +641,12 @@ export function getNodeLabel(kind: LoorsNodeKind, locale: AppLocale): string {
 }
 
 export function getNodeDescription(kind: LoorsNodeKind, locale: AppLocale): string {
-  if (locale === "en") {
-    return NODE_DESCRIPTIONS_EN[kind] ?? NODE_BLUEPRINTS[kind]?.description ?? "";
-  }
-  return NODE_BLUEPRINTS[kind]?.description ?? "";
+  return (locale === "es" ? NODE_DESCRIPTIONS_ES[kind] : NODE_BLUEPRINTS[kind]?.description) ?? "";
+}
+
+/** The name a step shows: its own, or the translated one of its kind while nobody has renamed it. */
+export function getNodeTitle(data: { kind: LoorsNodeKind; title: string }, locale: AppLocale): string {
+  return data.title === NODE_BLUEPRINTS[data.kind]?.label ? getNodeLabel(data.kind, locale) : data.title;
 }
 
 export function useI18n() {

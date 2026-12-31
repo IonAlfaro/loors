@@ -1,8 +1,11 @@
 //! The frames of a page for one agent call: which document each runs, and how to reach the ones that
 //! live in another process (cross-site iframes), which need their own CDP session.
 
+use super::conn::Cdp;
 use super::refs::FrameKey;
-use super::*;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::time::Duration;
 
 pub(super) struct Frames {
     pub(super) main_id: String,

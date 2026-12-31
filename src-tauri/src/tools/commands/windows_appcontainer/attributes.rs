@@ -1,3 +1,5 @@
+//! Process attributes that put a new process inside its AppContainer.
+
 use super::*;
 
 pub(in crate::tools::commands) struct Attributes<'a> {

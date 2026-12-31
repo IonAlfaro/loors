@@ -1,3 +1,5 @@
+/** The button that shows the model in use and opens the list. */
+
 import { Cloud, ChevronUp } from "lucide-react";
 import { isCloudModelPath, parseCloudModelPath, type CloudProviderConfig } from "../types/graph";
 

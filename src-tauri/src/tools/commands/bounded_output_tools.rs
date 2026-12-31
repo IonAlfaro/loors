@@ -1,10 +1,11 @@
+//! Applying reviewed changes, and running commands with limits on time and output.
+
 use super::super::workspace_root;
 use super::*;
 use serde_json::Value;
 use tokio::process::Command;
 
 #[cfg(windows)]
-#[allow(dead_code)]
 impl PendingAppContainerLifecycle {
     pub(crate) fn changed_paths(&self) -> Vec<&str> {
         use broker_workspace::LifecycleChange;
@@ -154,7 +155,6 @@ pub(in super::super) fn windows_readonly_list(
 }
 
 #[cfg(windows)]
-#[allow(dead_code)]
 pub(crate) async fn propose_appcontainer_lifecycle(
     project: std::path::PathBuf,
     names: Vec<String>,

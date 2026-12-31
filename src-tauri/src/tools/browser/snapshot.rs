@@ -9,15 +9,18 @@
 //!   [7] textbox "Card number"
 //! ```
 
+use super::conn::Cdp;
 use super::frames::Frames;
 use super::refs::{FrameKey, TabRefs};
-use super::*;
+use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::Mutex;
 
 mod ax;
 mod render;
-use self::ax::*;
-use self::render::*;
+use ax::{collapse, collect_frames};
+use render::{is_interactive, Line, Renderer};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Scope {

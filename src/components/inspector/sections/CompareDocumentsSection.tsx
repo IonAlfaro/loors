@@ -1,3 +1,5 @@
+/** Inspector section of the node that compares two documents. */
+
 
 
 import { VarInserter } from "../helpers";
@@ -12,7 +14,7 @@ export function CompareDocumentsSection({ ctx }: { ctx: InspectorCtx }) {
               <span>{L("Base document (A)")}</span>
               <input
                 type="text"
-                placeholder="contratos/v1.docx"
+                placeholder={L("contracts/v1.docx")}
                 value={String(cfg.pathA ?? "")}
                 onChange={(e) => updateNodeConfig(node.id, { pathA: e.target.value })}
               />
@@ -22,7 +24,7 @@ export function CompareDocumentsSection({ ctx }: { ctx: InspectorCtx }) {
               <span>{L("Revised document (B)")}</span>
               <input
                 type="text"
-                placeholder="contratos/v2.docx"
+                placeholder={L("contracts/v2.docx")}
                 value={String(cfg.pathB ?? "")}
                 onChange={(e) => updateNodeConfig(node.id, { pathB: e.target.value })}
               />

@@ -1,6 +1,6 @@
 //! What is wrong with a workflow or a change the architect proposes, before it is accepted.
 
-use super::*;
+use super::types::{has_model_edge, node_id, node_kind};
 use serde_json::Value;
 
 pub(super) fn array_of<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Vec<&'a Value> {

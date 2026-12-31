@@ -1,4 +1,5 @@
-﻿import {  } from "../ModalBackdrop";
+/** Model library: searching Hugging Face and choosing a file. */
+
 import { Fragment } from "react";
 import { Check, Download, Heart, Pause, Play, Search, X } from "lucide-react";
 import { isDownloadInFlight, isSpeechModel, parseGgufMetadata } from "../../types/graph";

@@ -1,13 +1,21 @@
 //! The downloads that have not finished, kept on disk so that closing Loors (or the computer)
 //! does not lose them: the partial file was always there, but nothing remembered whose it was.
 
-use super::*;
+use super::download_transfer::persistent_partial_path;
+use super::downloads::{
+    hf_destination, lock_model_transfer, models_dir, open_model_lock, HfGgufFile,
+    ModelDownloadEvent, ModelDownloadManager,
+};
+use super::hub_search::split_gguf_name;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
+use std::time::Instant;
 
 const FILE: &str = ".pending-downloads.json";
 const LOCK: &str = ".pending-downloads.lock";
@@ -96,7 +104,7 @@ impl PendingDownloads {
     /// Remembering is a convenience: a failure here must never stop the download itself.
     fn change(&self, edit: impl FnOnce(&mut Vec<PendingDownload>)) {
         if let Err(err) = self.try_change(edit) {
-            eprintln!("Could not save the list of unfinished downloads: {err}");
+            log::warn!("Could not save the list of unfinished downloads: {err}");
         }
     }
 

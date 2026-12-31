@@ -1,4 +1,14 @@
-use super::*;
+//! The configured providers and their file.
+
+use super::credentials::{
+    keyring_reference_parts, native_references, provider_credential_binding,
+    remove_native_credential, NativeCredentialTransaction,
+};
+use super::stream::{expand_env_key, fetch_provider_models, is_secure_ref};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -249,7 +259,7 @@ pub fn default_providers() -> Vec<CloudProviderConfig> {
 }
 
 pub(super) fn providers_config_path() -> PathBuf {
-    crate::loors_data_dir().join("providers.json")
+    crate::paths::loors_data_dir().join("providers.json")
 }
 
 pub(super) static PROVIDER_CONFIG_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -267,7 +277,7 @@ pub fn load_cloud_providers() -> Vec<CloudProviderConfig> {
                         if providers.iter().any(|p| !p.api_key.is_empty())
                             && save_cloud_providers_unlocked(&path, &providers).is_err()
                         {
-                            eprintln!("Loors: credential migration could not complete; existing configuration preserved. Check the system credential store.");
+                            log::warn!("Credential migration could not complete; existing configuration preserved. Check the system credential store.");
                         }
                     }
                 }
@@ -522,7 +532,7 @@ pub(super) fn save_cloud_providers_unlocked(
     if path == providers_config_path() {
         for obsolete in old_references.difference(&active) {
             if remove_native_credential(obsolete).is_err() {
-                eprintln!("Loors: obsolete credential could not be removed from the system store");
+                log::warn!("Obsolete credential could not be removed from the system store");
             }
         }
     }

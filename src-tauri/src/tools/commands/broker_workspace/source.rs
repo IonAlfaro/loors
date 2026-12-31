@@ -1,3 +1,5 @@
+//! The Windows file operations behind reviewed changes. Everything goes through open handles.
+
 use super::*;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};

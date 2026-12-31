@@ -1,13 +1,15 @@
+//! The workers' side of a swarm: one task each, in a checkout of their own.
+
 use super::super::{
     compute_hardware_concurrency, create_worker_checkout, integrate_worker_checkout, run_git_cmd,
     run_single_swarm_agent_turn, unfit_claimed_files, EventEmitter, FileFormat, SwarmBoard,
-    SwarmConfig, SwarmModelDefaults, SwarmRunResult, SwarmWorkerSpec,
+    SwarmConfig, SwarmError, SwarmModelDefaults, SwarmRunResult, SwarmWorkerSpec, TurnSpec,
 };
-use crate::engine::executor::{LLM_BUDGET_EXHAUSTED, RUN_LLM_BUDGET};
-use crate::engine::research_store;
+use crate::engine::executor::RUN_LLM_BUDGET;
 use crate::engine::types::EngineEvent;
 use crate::hardware::{detect_hardware_profile, RuntimeBackendKind};
 use crate::inference::llama_cpp::LlamaCppManager;
+use crate::research_store;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,9 +17,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-pub(super) const CANCELLED: &str = "__CANCELLED__";
-
-pub(super) type WorkerOutcome = (String, Result<Vec<String>, String>);
+pub(super) type WorkerOutcome = (String, Result<Vec<String>, SwarmError>);
 
 pub(super) fn format_board_lines(entries: &[super::super::SwarmBoardEntry]) -> String {
     entries
@@ -134,38 +134,40 @@ impl WorkerJob {
         user_prompt: &str,
         workspace: &str,
         model_path: &str,
-    ) -> Result<(String, Vec<String>), String> {
+    ) -> Result<(String, Vec<String>), SwarmError> {
         let mut attempt_prompt = user_prompt.to_string();
         let mut attempt = 0;
         loop {
             let res = run_single_swarm_agent_turn(
-                &self.run_id,
-                &self.node_id,
-                &self.node_title,
-                self.iteration,
-                &self.worker.id,
-                &self.worker.name,
-                &self.worker.role,
-                false,
-                false,
-                false,
+                TurnSpec {
+                    run_id: &self.run_id,
+                    node_id: &self.node_id,
+                    node_title: &self.node_title,
+                    iteration: self.iteration,
+                    agent_id: &self.worker.id,
+                    agent_name: &self.worker.name,
+                    agent_role: &self.worker.role,
+                    is_coordinator: false,
+                    allow_spawn: false,
+                    can_finish: false,
+                    workspace,
+                    model_path,
+                    defaults: &self.defaults,
+                    enabled_tools: &self.worker.tools,
+                    max_steps: self.worker.max_steps,
+                    required_files: &self.required_files,
+                    file_format: self.file_format.as_ref(),
+                    limit_mentions: self.limit_mentions,
+                    roster: &self.roster,
+                    board: &self.board,
+                    backend: &self.backend,
+                    llama: &self.llama,
+                    gpu_semaphore: &self.gpu_semaphore,
+                    cancel: &self.cancel,
+                    emit: &self.emit,
+                },
                 system_prompt,
                 &attempt_prompt,
-                workspace,
-                model_path,
-                &self.defaults,
-                &self.worker.tools,
-                self.worker.max_steps,
-                &self.required_files,
-                self.file_format.as_ref(),
-                self.limit_mentions,
-                &self.roster,
-                &self.board,
-                &self.backend,
-                &self.llama,
-                &self.gpu_semaphore,
-                &self.cancel,
-                &self.emit,
             )
             .await;
             if res.is_err() || self.required_files.is_empty() {
@@ -182,10 +184,9 @@ impl WorkerJob {
                 return res;
             }
             if attempt >= 1 {
-                return Err(format!(
-                    "Desk without a valid delivery: {}",
-                    problems.join("; ")
-                ));
+                return Err(
+                    format!("Desk without a valid delivery: {}", problems.join("; ")).into(),
+                );
             }
             attempt += 1;
             attempt_prompt = format!(
@@ -195,7 +196,7 @@ impl WorkerJob {
         }
     }
 
-    pub(super) async fn run(self) -> Result<Vec<String>, String> {
+    pub(super) async fn run(self) -> Result<Vec<String>, SwarmError> {
         self.emit_status(
             "queued",
             if self.worker.task.is_empty() {
@@ -208,10 +209,10 @@ impl WorkerJob {
             .concurrency_sem
             .acquire()
             .await
-            .map_err(|_| "Concurrency semaphore closed".to_string())?;
+            .map_err(|_| "Concurrency semaphore closed")?;
 
         if self.cancel.load(Ordering::SeqCst) {
-            return Err(CANCELLED.into());
+            return Err(SwarmError::Cancelled);
         }
         let isolated = self.create_isolated_checkout().await?;
         let effective_ws = isolated
@@ -237,20 +238,19 @@ impl WorkerJob {
                 &worker_model,
             )
             .await;
-        let (_, mentions) = res.map_err(|err| {
-            if self.use_worktree && err != CANCELLED && err != LLM_BUDGET_EXHAUSTED {
-                format!("{err}. Worktree preserved at {effective_ws}")
-            } else {
-                err
+        let (_, mentions) = res.map_err(|err| match err {
+            SwarmError::Model(reason) | SwarmError::Failed(reason) if self.use_worktree => {
+                SwarmError::Failed(format!("{reason}. Worktree preserved at {effective_ws}"))
             }
+            err => err,
         })?;
         if self.cancel.load(Ordering::SeqCst) {
-            return Err(CANCELLED.into());
+            return Err(SwarmError::Cancelled);
         }
         if let Some(iso) = isolated {
             let _guard = self.git_apply_lock.lock().await;
             if self.cancel.load(Ordering::SeqCst) {
-                return Err(CANCELLED.into());
+                return Err(SwarmError::Cancelled);
             }
             integrate_worker_checkout(&iso.root, &iso.checkout, &iso.base).await?;
         }
@@ -267,7 +267,7 @@ pub(super) fn spawn_worker_job(join_set: &mut JoinSet<WorkerOutcome>, job: Worke
     join_set.spawn(async move {
         let worker_id = job.worker.id.clone();
         let run_worker: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Vec<String>, String>> + Send>,
+            Box<dyn std::future::Future<Output = Result<Vec<String>, SwarmError>> + Send>,
         > = match research {
             Some(store) => Box::pin(research_store::scope(store, job.run())),
             None => Box::pin(job.run()),
@@ -306,21 +306,37 @@ pub(super) struct SwarmRun<'a> {
     pub(super) failed_workers: HashSet<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What a swarm node asks for.
+pub struct SwarmRequest<'a> {
+    pub run_id: &'a str,
+    pub node_id: &'a str,
+    pub node_title: &'a str,
+    pub iteration: u32,
+    pub workspace: &'a str,
+    pub cfg: SwarmConfig,
+    pub defaults: SwarmModelDefaults,
+    /// What the connected skills, knowledge and memory add to the goal.
+    pub extra_context: &'a str,
+}
+
+/// Runs the team until the coordinator closes the work or the rounds run out.
 pub async fn run_swarm_node(
-    run_id: &str,
-    node_id: &str,
-    node_title: &str,
-    iteration: u32,
-    workspace: &str,
-    cfg: SwarmConfig,
-    defaults: SwarmModelDefaults,
-    extra_context: &str,
+    request: SwarmRequest<'_>,
     backend: RuntimeBackendKind,
     llama: LlamaCppManager,
     cancel: Arc<AtomicBool>,
     emit: EventEmitter,
-) -> Result<SwarmRunResult, String> {
+) -> Result<SwarmRunResult, SwarmError> {
+    let SwarmRequest {
+        run_id,
+        node_id,
+        node_title,
+        iteration,
+        workspace,
+        cfg,
+        defaults,
+        extra_context,
+    } = request;
     let hw = detect_hardware_profile();
     let (hw_slots, hw_note) =
         compute_hardware_concurrency(&hw, &defaults.model_path, cfg.use_worktrees);

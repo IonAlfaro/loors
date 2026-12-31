@@ -1,4 +1,11 @@
-use super::*;
+//! Runs, queues or drops the events of a service, and keeps the list of services.
+
+use super::http::TriggerHttpRequest;
+use super::types::{
+    now_epoch_secs, ConcurrencyPolicy, ServiceRuntime, TriggerEventSink, TriggerStatus,
+    DESKTOP_CRON_ID, DESKTOP_EMAIL_ID, DESKTOP_INTERVAL_ID, DESKTOP_TELEGRAM_ID,
+    DESKTOP_WEBHOOK_ID,
+};
 use crate::engine::types::{EngineEvent, RunOutcomeKind};
 use crate::engine::{EngineManager, WorkflowGraph};
 use crate::hardware::RuntimeBackendKind;
@@ -56,14 +63,30 @@ where
     }
 }
 
+/// The workflow a trigger starts, and the engine that runs it.
+#[derive(Clone)]
+pub(super) struct RunTarget {
+    pub(super) graph: WorkflowGraph,
+    pub(super) backend: RuntimeBackendKind,
+    pub(super) engine: EngineManager,
+    pub(super) emit: TriggerEventSink,
+}
+
+/// A running trigger service: its state and what it starts. The listener or loop of each kind of
+/// trigger holds one and hands it the graph of every event, with the event's data already in it.
+#[derive(Clone)]
+pub(super) struct Service {
+    pub(super) runtime: Arc<ServiceRuntime>,
+    pub(super) target: RunTarget,
+}
+
+/// Starts a run and keeps the service's counters; the receiver resolves when the run ends.
 pub(super) fn start_run_tracked(
-    runtime: &Arc<ServiceRuntime>,
+    service: &Service,
     graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: &EngineManager,
-    emit: &TriggerEventSink,
     event_id: Option<&str>,
 ) -> Result<(String, tokio::sync::oneshot::Receiver<()>), String> {
+    let Service { runtime, target } = service;
     let seq = runtime.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let tab_id = format!("svc:{}:run:{seq}", runtime.id);
     runtime.active_runs.fetch_add(1, Ordering::SeqCst);
@@ -77,25 +100,28 @@ pub(super) fn start_run_tracked(
     let finished_once = Arc::new(AtomicBool::new(false));
     let active_ref = runtime.active_runs.clone();
     let failed_ref = runtime.failed_runs.clone();
-    let emit_clone = emit.clone();
+    let emit_clone = target.emit.clone();
     let emit_tab = tab_id.clone();
 
-    let res = engine.start_run_in_tab(Some(tab_id), graph, backend, None, move |ev| {
-        if let EngineEvent::RunFinished { ref outcome, .. } = ev {
-            if !finished_once.swap(true, Ordering::SeqCst) {
-                active_ref.fetch_sub(1, Ordering::SeqCst);
-                if matches!(outcome, RunOutcomeKind::Failed | RunOutcomeKind::Exhausted) {
-                    failed_ref.fetch_add(1, Ordering::SeqCst);
-                }
-                if let Ok(mut guard) = done_tx_cell.lock() {
-                    if let Some(tx) = guard.take() {
-                        let _ = tx.send(());
+    let backend = target.backend.clone();
+    let res = target
+        .engine
+        .start_run_in_tab(Some(tab_id), graph, backend, None, move |ev| {
+            if let EngineEvent::RunFinished { ref outcome, .. } = ev {
+                if !finished_once.swap(true, Ordering::SeqCst) {
+                    active_ref.fetch_sub(1, Ordering::SeqCst);
+                    if matches!(outcome, RunOutcomeKind::Failed | RunOutcomeKind::Exhausted) {
+                        failed_ref.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if let Ok(mut guard) = done_tx_cell.lock() {
+                        if let Some(tx) = guard.take() {
+                            let _ = tx.send(());
+                        }
                     }
                 }
             }
-        }
-        emit_clone(emit_tab.clone(), ev);
-    });
+            emit_clone(emit_tab.clone(), ev);
+        });
 
     match res {
         Ok(run_id) => {
@@ -112,27 +138,15 @@ pub(super) fn start_run_tracked(
     }
 }
 
-pub(super) fn dispatch_service_event(
-    runtime: &Arc<ServiceRuntime>,
-    graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: &EngineManager,
-    emit: &TriggerEventSink,
-) -> Result<DispatchResult, String> {
-    dispatch_keyed(runtime, graph, backend, engine, emit, None)
-}
-
 /// Stores the event, then hands it to the engine according to the service's concurrency policy.
 /// The stored copy is what makes the event survive a restart, a full queue or a failing run.
 /// A second event with the same idempotency key is reported as a duplicate and not run again.
 pub(super) fn dispatch_keyed(
-    runtime: &Arc<ServiceRuntime>,
+    service: &Service,
     graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: &EngineManager,
-    emit: &TriggerEventSink,
     idempotency_key: Option<&str>,
 ) -> Result<DispatchResult, String> {
+    let runtime = &service.runtime;
     if runtime.stop_flag.load(Ordering::SeqCst) {
         return Err("Trigger service is stopping".into());
     }
@@ -149,15 +163,15 @@ pub(super) fn dispatch_keyed(
         Some(Ok(event)) if event.duplicate => return Ok(DispatchResult::Duplicate(event.id)),
         Some(Ok(event)) => Some(event.id),
         Some(Err(err)) => {
-            eprintln!(
-                "[trigger:{}] event not stored, running it without a durable copy: {err}",
+            log::warn!(
+                "trigger {}: event not stored, running it without a durable copy: {err}",
                 runtime.id
             );
             None
         }
         None => None,
     };
-    match dispatch_event(runtime, graph, backend, engine, emit, event_id.as_deref()) {
+    match dispatch_event(service, graph, event_id.as_deref()) {
         Ok(DispatchResult::Skipped) => {
             if let Some(id) = &event_id {
                 crate::runstore::trigger_skipped(
@@ -181,12 +195,8 @@ pub(super) fn dispatch_keyed(
 
 /// Dispatches the events that are waiting in the store for this service: retries of failed runs
 /// and events left over from a previous process.
-pub(super) async fn run_event_dispatcher(
-    runtime: Arc<ServiceRuntime>,
-    backend: RuntimeBackendKind,
-    engine: EngineManager,
-    emit: TriggerEventSink,
-) {
+pub(super) async fn run_event_dispatcher(service: Service) {
+    let runtime = &service.runtime;
     while !runtime.stop_flag.load(Ordering::SeqCst) {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(1)) => {}
@@ -212,14 +222,7 @@ pub(super) async fn run_event_dispatcher(
                     continue;
                 }
             };
-            match dispatch_event(
-                &runtime,
-                graph,
-                backend.clone(),
-                &engine,
-                &emit,
-                Some(&event.id),
-            ) {
+            match dispatch_event(&service, graph, Some(&event.id)) {
                 Ok(DispatchResult::Skipped) => {
                     crate::runstore::trigger_requeue(&event.id, 2_000, "The service is busy.")
                 }
@@ -230,14 +233,13 @@ pub(super) async fn run_event_dispatcher(
     }
 }
 
+/// Runs, queues or drops an event, as the service's concurrency policy says.
 pub(super) fn dispatch_event(
-    runtime: &Arc<ServiceRuntime>,
+    service: &Service,
     graph: WorkflowGraph,
-    backend: RuntimeBackendKind,
-    engine: &EngineManager,
-    emit: &TriggerEventSink,
     event_id: Option<&str>,
 ) -> Result<DispatchResult, String> {
+    let runtime = &service.runtime;
     if runtime.stop_flag.load(Ordering::SeqCst) {
         return Err("Trigger service is stopping".into());
     }
@@ -246,8 +248,7 @@ pub(super) fn dispatch_event(
             if runtime.active_runs.load(Ordering::SeqCst) > 0 {
                 return Ok(DispatchResult::Skipped);
             }
-            let (run_id, _done_rx) =
-                start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
+            let (run_id, _done_rx) = start_run_tracked(service, graph, event_id)?;
             Ok(DispatchResult::Started(run_id))
         }
         ConcurrencyPolicy::Queue => {
@@ -263,15 +264,13 @@ pub(super) fn dispatch_event(
         }
         ConcurrencyPolicy::Parallel => {
             let Some(sem) = runtime.parallel_sem.clone() else {
-                let (run_id, _done_rx) =
-                    start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
+                let (run_id, _done_rx) = start_run_tracked(service, graph, event_id)?;
                 return Ok(DispatchResult::Started(run_id));
             };
             let Ok(permit) = sem.try_acquire_owned() else {
                 return Ok(DispatchResult::Skipped);
             };
-            let (run_id, done_rx) =
-                start_run_tracked(runtime, graph, backend, engine, emit, event_id)?;
+            let (run_id, done_rx) = start_run_tracked(service, graph, event_id)?;
             spawn_async(async move {
                 let _permit = permit;
                 let _ = done_rx.await;

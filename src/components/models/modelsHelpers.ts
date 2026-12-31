@@ -1,5 +1,5 @@
-﻿import {  } from "../ModalBackdrop";
-import {  } from "lucide-react";
+/** Types, provider details and formatting used by the model library. */
+
 import { type DxgiMemoryBudget } from "../../types/graph";
 import { tr, type Locale, type Text } from "../../translations/translate.ts";
 

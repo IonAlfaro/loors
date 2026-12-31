@@ -1,4 +1,6 @@
-use super::*;
+//! What is refused before a load: unsafe extra arguments and missing files.
+
+use std::path::Path;
 
 /// Extra arguments are tuning-only. Never permit overriding the model path,
 /// networking, file access, context budget, parallelism or managed runtime flags.

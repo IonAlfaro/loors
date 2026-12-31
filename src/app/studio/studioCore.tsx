@@ -1,29 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MarkerType, useNodesInitialized, useReactFlow, useStore, type Viewport } from "@xyflow/react";
-import { checkHeadlessHealth, invoke, listen, ignoreFailure} from "../../lib/bridge";
+/** The state of the Studio: what is open, what is running and the canvas. */
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNodesInitialized, useReactFlow, useStore, type Viewport } from "@xyflow/react";
+import { invoke, ignoreFailure} from "../../lib/bridge";
 import { useTheme } from "../../lib/theme";
 import type { SettingsTab } from "../../components/SettingsModal";
 import { type UpdateCheckResult } from "../../components/UpdateModal";
-import { snapshotActiveTab } from "../../store/harnessRunState";
-import { resyncRuns } from "../../store/runResync";
-import { useTriggerProblems } from "./useTriggerProblems";
-import { BOOT_REJECTED_DRAFTS, useGraphStore } from "../../store/useGraphStore";
+import { useGraphStore } from "../../store/useGraphStore";
 import { useI18n } from "../../i18n";
-import { isResourceKind, type EngineEvent, type ModelLoadProgressEvent, type RuntimeStatusSnapshot } from "../../types/graph";
-import { tr } from "../../translations/translate.ts";
-
-/** Workflows keep the colour their connections were created with: draw it with the current palette. */
-const EDGE_STROKES: Record<string, string> = {
-  "#a855f7": "var(--node-model)",
-  "#22c55e": "var(--node-yes)",
-  "#4ade80": "var(--node-yes)",
-  "#ef4444": "var(--node-no)",
-  "#2dd4bf": "var(--node-skill)",
-  "#fb923c": "var(--node-mcp)",
-  "#0ea5e9": "var(--node-technical)",
-  "#06b6d4": "var(--node-read)",
-};
-const edgeStroke = (stroke: string | undefined) => (stroke ? EDGE_STROKES[stroke.toLowerCase()] ?? stroke : undefined);
+import { useWebAccess } from "./useWebAccess";
+import { useBanner } from "./useBanner";
+import { useEngineSummary } from "./useEngineSummary";
+import { useStudioShortcuts } from "./useStudioShortcuts";
+import { useBackendEvents } from "./useBackendEvents";
+import { useDisplayGraph } from "./useDisplayGraph";
 
 export function useStudioCore() {
   const { locale, t } = useI18n();
@@ -112,18 +102,7 @@ export function useStudioCore() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [ioOpen, setIoOpen] = useState(false);
-  const [webAuthRequired, setWebAuthRequired] = useState(false);
-
-  useEffect(() => {
-    void checkHeadlessHealth().then((res) => {
-      if (res.isHeadlessServer && res.authRequired && !res.authenticated) {
-        setWebAuthRequired(true);
-      }
-    });
-    const onAuthRequired = () => setWebAuthRequired(true);
-    window.addEventListener("loors:auth-required", onAuthRequired);
-    return () => window.removeEventListener("loors:auth-required", onAuthRequired);
-  }, []);
+  const webAccess = useWebAccess();
   const leftPanelOpen = useGraphStore((s) => s.leftPanelOpen);
   const setLeftPanelOpen = useGraphStore((s) => s.setLeftPanelOpen);
   const rightPanelOpen = useGraphStore((s) => s.rightPanelOpen);
@@ -140,28 +119,8 @@ export function useStudioCore() {
     return Number.isFinite(saved) && saved >= 280 && saved <= 640 ? saved : 360;
   });
 
-  const [banner, setBannerText] = useState<string | null>(null);
-  // Notices are transient: each call restarts the timer, even for a repeated
-  // message, and hovering the toast keeps it on screen.
-  const [bannerSeq, setBannerSeq] = useState(0);
-  const [bannerHovered, setBannerHovered] = useState(false);
-  const setBanner = useCallback((text: string | null) => {
-    setBannerText(text);
-    setBannerSeq((n) => n + 1);
-  }, []);
-  // A restored draft that is malformed was dropped at boot: say so once instead of starting silently.
-  useEffect(() => {
-    if (BOOT_REJECTED_DRAFTS.length === 0) return;
-    const first = BOOT_REJECTED_DRAFTS[0];
-    setBanner(tr(locale, "The workflow \"{name}\" is malformed and was not loaded: {reason}", { name: first.name, reason: first.reason }));
-    BOOT_REJECTED_DRAFTS.length = 0;
-  }, [locale, setBanner]);
-  useEffect(() => {
-    if (!banner || bannerHovered) return;
-    const ms = Math.min(9000, 3500 + banner.length * 40);
-    const timer = window.setTimeout(() => setBannerText(null), ms);
-    return () => window.clearTimeout(timer);
-  }, [banner, bannerSeq, bannerHovered]);
+  const notices = useBanner({ locale });
+  const { setBanner } = notices;
   const [renamingHarness, setRenamingHarness] = useState(false);
   const [harnessNotice, setHarnessNotice] = useState<{ tabId: string; text: string } | null>(null);
   // Only whether the canvas is far away: the exact zoom changes on every wheel step, and state
@@ -173,8 +132,6 @@ export function useStudioCore() {
   const [closingHarnessId, setClosingHarnessId] = useState<string | null>(null);
   const closeInProgress = useRef(false);
   const saveQueue = useRef(Promise.resolve());
-  const [runtimeSnap, setRuntimeSnap] = useState<RuntimeStatusSnapshot | null>(null);
-  const [triggerArmed, setTriggerArmed] = useState(false);
   const [quickAdd, setQuickAdd] = useState<{
     screenX: number;
     screenY: number;
@@ -209,68 +166,18 @@ export function useStudioCore() {
       .catch(() => {});
   }, [launcherOpen, ioOpen, savedLibraryName]);
 
-  useTriggerProblems(triggerArmed, (workflowName, reason) => setBanner(tr(locale, "The trigger of \"{workflowName}\" is not receiving anything: {reason}", { workflowName, reason })));
+  const engine = useEngineSummary({ locale, selectedBackend, settingsOpen, setBanner });
 
-  useEffect(() => {
-    invoke<RuntimeStatusSnapshot>("get_runtime_status")
-      .then(setRuntimeSnap)
-      .catch(() => {});
-    invoke<{
-      webhook_running: boolean;
-      interval_running: boolean;
-      telegram_running?: boolean;
-      services?: Array<{ running: boolean }>;
-    }>("get_trigger_status")
-      .then((st) =>
-        setTriggerArmed(
-          Boolean(st.services?.some((service) => service.running) ||
-            st.webhook_running || st.interval_running || st.telegram_running)
-        )
-      )
-      .catch(() => {});
-  }, [settingsOpen, selectedBackend]);
-
-  const activeRuntimeInfo = useMemo(() => {
-    const installed = runtimeSnap?.installed ?? [];
-    if (installed.length === 0) return null;
-    if (selectedBackend !== "auto") {
-      return (
-        installed.find((rt) => rt.backend === selectedBackend) ?? installed[0]
-      );
-    }
-    // The backend says which one Auto picks (the recommended one for this hardware when installed).
-    return installed.find((rt) => rt.backend === runtimeSnap?.auto_backend) ?? installed[0];
-  }, [runtimeSnap, selectedBackend]);
-
-  const activeRuntimeLabel = activeRuntimeInfo
-    ? `llama.cpp ${activeRuntimeInfo.backend}`
-    : `llama.cpp ${selectedBackend}`;
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector("dialog.loors-dialog[open]")) return;
-      if ((e.ctrlKey || e.metaKey) && e.key === "1") {
-        e.preventDefault();
-        setAppMode("agent");
-      } else if ((e.ctrlKey || e.metaKey) && e.key === "2") {
-        e.preventDefault();
-        setAppMode("harness");
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "b" || e.key === "B")) {
-        e.preventDefault();
-        setRightPanelOpen(!rightPanelOpen);
-      } else if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B")) {
-        e.preventDefault();
-        setLeftPanelOpen(!leftPanelOpen);
-      } else if ((e.ctrlKey || e.metaKey) && (e.key === "j" || e.key === "J")) {
-        if (appMode === "harness") {
-          e.preventDefault();
-          setConsoleOpen(!consoleOpen);
-        }
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [appMode, consoleOpen, leftPanelOpen, rightPanelOpen, setAppMode, setConsoleOpen, setLeftPanelOpen, setRightPanelOpen]);
+  useStudioShortcuts({
+    appMode,
+    setAppMode,
+    consoleOpen,
+    setConsoleOpen,
+    leftPanelOpen,
+    setLeftPanelOpen,
+    rightPanelOpen,
+    setRightPanelOpen,
+  });
 
   // Silent background check for app updates on startup
   useEffect(() => {
@@ -283,128 +190,7 @@ export function useStudioCore() {
       .catch(ignoreFailure("update check"));
   }, []);
 
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    invoke<import("../../types/graph").ModelDownloadEvent[]>("list_active_model_downloads")
-      .then((list) => {
-        if (cancelled || !Array.isArray(list)) return;
-        for (const ev of list) {
-          upsertModelDownload(ev);
-        }
-        return useGraphStore.getState().restoreModelDownloads();
-      })
-      .catch(() => {});
-
-    listen<import("../../types/graph").ModelDownloadEvent>("loors://model-download", (ev) => {
-      if (cancelled) return;
-      upsertModelDownload(ev.payload);
-      if (ev.payload.stage === "done") {
-        window.dispatchEvent(new CustomEvent("loors:models-changed"));
-      }
-    })
-      .then((fn) => {
-        if (cancelled) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      if (unlisten) unlisten();
-    };
-  }, [upsertModelDownload]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    listen<EngineEvent>("loors://engine-event", (event) => {
-      if (!cancelled) applyEngineEvent(event.payload);
-    })
-      .then((fn) => {
-        if (cancelled) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      })
-      .catch(() => {
-        // Running outside Tauri (plain Vite browser preview)
-      });
-
-    return () => {
-      cancelled = true;
-      if (unlisten) unlisten();
-    };
-  }, [applyEngineEvent]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    let again: number | undefined;
-    const resync = () => {
-      const tabs = () => {
-        const state = useGraphStore.getState();
-        return state.harnessTabs.map((tab) => tab.id === state.activeHarnessTabId ? snapshotActiveTab(state) : tab);
-      };
-      void resyncRuns(tabs, invoke, applyEngineEvent).catch(ignoreFailure("checking the runs after a reconnection"));
-    };
-    listen("loors://events-missed", () => {
-      if (cancelled) return;
-      resync();
-      // The history is written a moment after the event: a run that has just ended may still say "running".
-      window.clearTimeout(again);
-      again = window.setTimeout(resync, 5000);
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      window.clearTimeout(again);
-      unlisten?.();
-    };
-  }, [applyEngineEvent]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    let clearTimer: ReturnType<typeof setTimeout> | undefined;
-    listen<ModelLoadProgressEvent>("loors://model-load-progress", (event) => {
-      if (cancelled) return;
-      if (clearTimer) clearTimeout(clearTimer);
-      const p = event.payload;
-      if (p.stage === "ready" || p.stage === "unloaded") {
-        setModelLoadProgress(p);
-        clearTimer = setTimeout(() => {
-          if (!cancelled) setModelLoadProgress(null);
-        }, 1400);
-      } else if (p.stage === "crashed") {
-        applyEngineEvent({ type: "model_state", loaded: false, model_name: null, context_size: null });
-        setModelLoadProgress(null);
-      } else if (p.stage === "error" || p.stage === "cancelled") {
-        setModelLoadProgress(null);
-      } else {
-        setModelLoadProgress(p);
-      }
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlisten = fn;
-      })
-      .catch(ignoreFailure("event listener (studio)"));
-
-    return () => {
-      cancelled = true;
-      if (clearTimer) clearTimeout(clearTimer);
-      if (unlisten) unlisten();
-    };
-  }, [setModelLoadProgress, applyEngineEvent]);
+  useBackendEvents({ setModelLoadProgress, upsertModelDownload, applyEngineEvent });
 
   const focusHarnessNode = (id: string) => {
     setSelectedNodeId(id);
@@ -413,71 +199,17 @@ export function useStudioCore() {
     void fitView({ nodes: [{ id }], minZoom: 0.75, maxZoom: 1.15, padding: 0.4, duration: 200 });
   };
 
-  const showEdgeLabels = !canvasFar;
-  // Selecting a node keeps it and the nodes wired to it at full strength and
-  // fades everything else, so its neighbourhood reads at a glance.
-  const focusIds = useMemo(() => {
-    if (!selectedNodeId || !nodes.some((node) => node.id === selectedNodeId)) return null;
-    const ids = new Set([selectedNodeId]);
-    for (const edge of edges) {
-      if (edge.source === selectedNodeId) ids.add(edge.target);
-      else if (edge.target === selectedNodeId) ids.add(edge.source);
-    }
-    return ids;
-  }, [nodes, edges, selectedNodeId]);
-  const displayNodes = useMemo(() => {
-    if (!focusIds) return nodes;
-    return nodes.map((node) => focusIds.has(node.id)
-      ? node
-      : { ...node, className: [node.className, "is-faded"].filter(Boolean).join(" ") });
-  }, [nodes, focusIds]);
-  const nodeResults = useGraphStore((s) => s.nodeResults);
-  const displayEdges = useMemo(() => {
-    const kindById = new Map(nodes.map((node) => [node.id, node.data.kind]));
-    const nodeById = new Map(nodes.map((node) => [node.id, node]));
-    let loopbacks = 0;
-    return edges.map((edge) => {
-      const sourceKind = kindById.get(edge.source);
-      const resource = Boolean(edge.sourceHandle?.endsWith("_ref")
-        || (sourceKind && isResourceKind(sourceKind) && edge.sourceHandle !== "exec"));
-      const connected = edge.source === selectedNodeId || edge.target === selectedNodeId;
-      const highlighted = connected && edge.id === inspectorEdgeId && rightPanelTab === "inspector" && !rightPanelCollapsed;
-      const source = nodeById.get(edge.source);
-      const target = nodeById.get(edge.target);
-      const loopback = !resource && source && target && target.position.x <= source.position.x;
-      // Below every node between both ends; each further loop gets its own lane.
-      const laneY = loopback
-        ? Math.max(...nodes
-          .filter((node) => node.position.x >= target.position.x - 240 && node.position.x <= source.position.x + 240)
-          .map((node) => node.position.y + (node.measured?.height ?? 160))) + 28 + 16 * loopbacks++
-        : 0;
-      const taken = !resource && nodeResults[edge.source]?.out_port === (edge.sourceHandle ?? "exec");
-      const stroke = highlighted ? "var(--accent-fg)"
-        : taken ? "var(--success)"
-        : edgeStroke(edge.style?.stroke) ?? (resource ? "var(--muted)" : "var(--text)");
-      const retryLabel = edge.sourceHandle === "retry" && (!edge.label || edge.label === "loop retry");
-      return {
-        ...edge,
-        ...(loopback ? { type: "loopback", data: { ...edge.data, laneY } } : {}),
-        markerEnd: (taken ? undefined : edge.markerEnd) ?? (resource ? undefined : {
-          type: MarkerType.ArrowClosed, color: stroke, width: 15, height: 15,
-        }),
-        label: retryLabel
-          ? (connected || showEdgeLabels ? (tr(locale, "Retry")) : undefined)
-          : edge.label,
-        className: connected
-          ? [edge.className, "is-connected-to-selection"].filter(Boolean).join(" ")
-          : edge.className,
-        style: {
-          ...edge.style,
-          stroke,
-          strokeDasharray: edge.style?.strokeDasharray ?? (resource ? "5 4" : loopback && !taken ? "7 5" : undefined),
-          opacity: connected ? 1 : focusIds ? 0.15 : dimResourceEdges && resource ? 0.35 : loopback && !taken ? 0.6 : edge.style?.opacity ?? 1,
-          strokeWidth: highlighted ? 4 : connected || taken ? 3 : loopback ? 1.6 : edge.style?.strokeWidth ?? (resource ? 1.4 : 2.4),
-        },
-      };
-    });
-  }, [edges, nodes, focusIds, dimResourceEdges, selectedNodeId, showEdgeLabels, locale, inspectorEdgeId, rightPanelTab, rightPanelCollapsed, nodeResults]);
+  const display = useDisplayGraph({
+    locale,
+    rightPanelTab,
+    dimResourceEdges,
+    selectedNodeId,
+    nodes,
+    edges,
+    rightPanelCollapsed,
+    canvasFar,
+    inspectorEdgeId,
+  });
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -520,7 +252,7 @@ export function useStudioCore() {
     workflowName,
     setWorkflowName,
     nodes,
-    displayNodes,
+    ...display,
     edges,
     onNodesChange,
     onEdgesChange,
@@ -567,8 +299,7 @@ export function useStudioCore() {
     setUpdateInfo,
     ioOpen,
     setIoOpen,
-    webAuthRequired,
-    setWebAuthRequired,
+    ...webAccess,
     leftPanelOpen,
     setLeftPanelOpen,
     rightPanelOpen,
@@ -580,13 +311,7 @@ export function useStudioCore() {
     setHarnessLeftWidth,
     harnessRightWidth,
     setHarnessRightWidth,
-    banner,
-    setBannerText,
-    bannerSeq,
-    setBannerSeq,
-    bannerHovered,
-    setBannerHovered,
-    setBanner,
+    ...notices,
     renamingHarness,
     setRenamingHarness,
     harnessNotice,
@@ -602,18 +327,11 @@ export function useStudioCore() {
     setClosingHarnessId,
     closeInProgress,
     saveQueue,
-    runtimeSnap,
-    setRuntimeSnap,
-    triggerArmed,
-    setTriggerArmed,
+    ...engine,
     quickAdd,
     setQuickAdd,
     addNodeConnected,
-    activeRuntimeInfo,
-    activeRuntimeLabel,
     focusHarnessNode,
-    showEdgeLabels,
-    displayEdges,
   };
 }
 

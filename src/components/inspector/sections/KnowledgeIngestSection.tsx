@@ -1,3 +1,5 @@
+/** Inspector section of the node that indexes documents. */
+
 
 
 import type { InspectorCtx } from "../nodeView";

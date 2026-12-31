@@ -1,5 +1,11 @@
-use super::*;
+//! Tokens and cost of each run, and the budgets that limit them.
+
+use super::queries::{db_err, open_ro, open_rw, period_start_ms, spent_since};
+use super::schema::{now_ms, BudgetRow, Msg, RunStore, UsageRecord, DROPPED_EVENTS};
 use crate::ignored::LogFailure;
+use rusqlite::{params, OptionalExtension};
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 
 impl RunStore {
     pub fn record_usage(&self, usage: UsageRecord) {
@@ -138,8 +144,8 @@ impl RunStore {
                     params![id, now as i64],
                 )
                 .log_failure("runstore budget alert");
-                eprintln!(
-                    "[budget] {scope} ({period}) is at {}% of its limit: ${:.2} of ${:.2} estimated spend.",
+                log::info!(
+                    "{scope} ({period}) is at {}% of its limit: ${:.2} of ${:.2} estimated spend.",
                     spent.saturating_mul(100) / limit.max(1),
                     spent as f64 / 1e6,
                     limit as f64 / 1e6

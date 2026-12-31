@@ -1,3 +1,5 @@
+/** The custom nodes, and which one is being edited. */
+
 import type { StateCreator } from "zustand";
 import type { GraphStoreState } from "./useGraphStore";
 

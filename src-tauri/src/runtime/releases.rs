@@ -1,4 +1,11 @@
-use super::*;
+//! Finding, downloading and unpacking a runtime release.
+
+use super::config::{
+    archive_dir, archive_installed, backend_key, build_number, compatible_release,
+    drop_archived_copy_of_active, fetch_releases, get_runtime_status, read_manifest,
+    release_client, resolve_backend, runtimes_base_dir, GithubAsset, GithubRelease,
+    RuntimeDownloadEvent, RuntimeInstallInfo, SERVER_BINARY,
+};
 use crate::hardware::RuntimeBackendKind;
 use crate::ignored::LogFailure;
 use futures_util::StreamExt;
@@ -8,13 +15,13 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-pub async fn check_runtime_updates(spanish: bool) -> Result<BTreeMap<String, String>, String> {
+pub async fn check_runtime_updates() -> Result<BTreeMap<String, String>, String> {
     let installed = get_runtime_status().installed;
     if installed.is_empty() {
         return Ok(BTreeMap::new());
     }
 
-    let releases = fetch_releases(&release_client(spanish)?, spanish).await?;
+    let releases = fetch_releases(&release_client()?).await?;
     Ok(available_runtime_updates(&installed, &releases))
 }
 
@@ -65,7 +72,6 @@ const UNPACKED: &str = "runtime";
 /// Downloads the latest official release for a backend, without touching the installed one.
 pub(super) async fn prepare_latest_release<F>(
     requested: RuntimeBackendKind,
-    spanish: bool,
     on_progress: F,
 ) -> Result<PreparedRuntime, String>
 where
@@ -78,38 +84,19 @@ where
         downloaded_bytes: 0,
         total_bytes: None,
         percent: None,
-        message: if spanish {
-            format!(
-                "Looking for the latest official llama.cpp release for {}...",
-                backend_key(&backend)
-            )
-        } else {
-            format!(
-                "Checking the latest official llama.cpp release for {}...",
-                backend_key(&backend)
-            )
-        },
+        detail: backend_key(&backend).to_string(),
     });
 
-    let client = release_client(spanish)?;
-    let releases = fetch_releases(&client, spanish).await?;
+    let client = release_client()?;
+    let releases = fetch_releases(&client).await?;
     let (release, assets_to_download) =
         compatible_release(&releases, &backend).ok_or_else(|| {
-            if spanish {
-                format!(
-                    "No compatible package found in the last 10 llama.cpp releases for {} ({}-{}).",
-                    backend_key(&backend),
-                    std::env::consts::OS,
-                    std::env::consts::ARCH
-                )
-            } else {
-                format!(
-            "No compatible package was found in the last 10 llama.cpp releases for {} ({}-{}).",
-            backend_key(&backend),
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        )
-            }
+            format!(
+                "No compatible package was found in the last 10 llama.cpp releases for {} ({}-{}).",
+                backend_key(&backend),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )
         })?;
 
     prepare_release(
@@ -118,7 +105,6 @@ where
         &release.tag_name,
         &assets_to_download,
         backend,
-        spanish,
         &on_progress,
     )
     .await
@@ -132,7 +118,6 @@ pub(super) async fn prepare_release<F>(
     version: &str,
     assets_to_download: &[GithubAsset],
     backend: RuntimeBackendKind,
-    spanish: bool,
     on_progress: &F,
 ) -> Result<PreparedRuntime, String>
 where
@@ -152,7 +137,7 @@ where
 
     for asset in assets_to_download {
         let archive_path = target_dir.join(&asset.name);
-        download_asset(client, asset, &archive_path, &backend, spanish, on_progress).await?;
+        download_asset(client, asset, &archive_path, &backend, on_progress).await?;
 
         on_progress(RuntimeDownloadEvent {
             backend: backend.clone(),
@@ -160,16 +145,12 @@ where
             downloaded_bytes: asset.size,
             total_bytes: Some(asset.size),
             percent: Some(100.0),
-            message: if spanish {
-                format!("Extrayendo {}...", asset.name)
-            } else {
-                format!("Extracting {}...", asset.name)
-            },
+            detail: asset.name.clone(),
         });
 
         let destination = target_dir.clone();
         tokio::task::spawn_blocking(move || {
-            extract_archive(&archive_path, &destination, spanish)?;
+            extract_archive(&archive_path, &destination)?;
             let _ = fs::remove_file(&archive_path);
             Ok::<_, String>(())
         })
@@ -178,11 +159,13 @@ where
     }
 
     let binary_path = find_file_recursive(&target_dir, SERVER_BINARY).ok_or_else(|| {
-        if spanish { format!("Se extrajo el paquete pero no se encontró '{SERVER_BINARY}' dentro de {target_dir:?}.") } else { format!("The package was extracted, but '{SERVER_BINARY}' was not found inside {target_dir:?}.") }
+        format!(
+            "The package was extracted, but '{SERVER_BINARY}' was not found inside {target_dir:?}."
+        )
     })?;
 
     #[cfg(unix)]
-    ensure_executable(&binary_path, spanish)?;
+    ensure_executable(&binary_path)?;
 
     let active_dir = base.join(backend_key(&backend));
     let relative = binary_path
@@ -195,20 +178,10 @@ where
         asset_name: primary_name,
     };
 
-    let manifest_raw = serde_json::to_string_pretty(&info).map_err(|e| {
-        if spanish {
-            format!("Error serializando manifest: {e}")
-        } else {
-            format!("Error serializing manifest: {e}")
-        }
-    })?;
-    fs::write(target_dir.join("manifest.json"), manifest_raw).map_err(|e| {
-        if spanish {
-            format!("Error guardando manifest.json: {e}")
-        } else {
-            format!("Error saving manifest.json: {e}")
-        }
-    })?;
+    let manifest_raw = serde_json::to_string_pretty(&info)
+        .map_err(|e| format!("Error serializing manifest: {e}"))?;
+    fs::write(target_dir.join("manifest.json"), manifest_raw)
+        .map_err(|e| format!("Error saving manifest.json: {e}"))?;
     Ok(PreparedRuntime {
         base: base.to_path_buf(),
         work,
@@ -369,7 +342,6 @@ pub(super) async fn download_asset<F>(
     asset: &GithubAsset,
     dest: &Path,
     backend: &RuntimeBackendKind,
-    spanish: bool,
     on_progress: &F,
 ) -> Result<(), String>
 where
@@ -379,21 +351,9 @@ where
         .get(&asset.browser_download_url)
         .send()
         .await
-        .map_err(|e| {
-            if spanish {
-                format!("Error descargando {}: {e}", asset.name)
-            } else {
-                format!("Error downloading {}: {e}", asset.name)
-            }
-        })?
+        .map_err(|e| format!("Error downloading {}: {e}", asset.name))?
         .error_for_status()
-        .map_err(|e| {
-            if spanish {
-                format!("Error HTTP descargando {}: {e}", asset.name)
-            } else {
-                format!("HTTP error downloading {}: {e}", asset.name)
-            }
-        })?;
+        .map_err(|e| format!("HTTP error downloading {}: {e}", asset.name))?;
 
     let total = resp.content_length().or(Some(asset.size));
     let mut file =
@@ -404,13 +364,7 @@ where
     let mut last_reported = std::time::Instant::now();
 
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| {
-            if spanish {
-                format!("Error leyendo descarga: {e}")
-            } else {
-                format!("Error reading download: {e}")
-            }
-        })?;
+        let bytes = chunk.map_err(|e| format!("Error reading download: {e}"))?;
         file.write_all(&bytes)
             .map_err(|e| format!("Error writing file: {e}"))?;
         hasher.update(&bytes);
@@ -431,11 +385,7 @@ where
                 downloaded_bytes: downloaded,
                 total_bytes: total,
                 percent: pct,
-                message: if spanish {
-                    format!("Descargando {}...", asset.name)
-                } else {
-                    format!("Downloading {}...", asset.name)
-                },
+                detail: asset.name.clone(),
             });
         }
     }
@@ -446,44 +396,29 @@ where
         .and_then(|digest| digest.strip_prefix("sha256:"))
     {
         if !expected.eq_ignore_ascii_case(&hex::encode(hasher.finalize())) {
-            return Err(if spanish {
-                format!(
-                    "{} llegó dañado: no coincide con el publicado. Inténtalo de nuevo.",
-                    asset.name
-                )
-            } else {
-                format!(
-                    "{} arrived damaged: it does not match the published file. Try again.",
-                    asset.name
-                )
-            });
+            return Err(format!(
+                "{} arrived damaged: it does not match the published file. Try again.",
+                asset.name
+            ));
         }
     }
     Ok(())
 }
 
-pub(super) fn extract_archive(
-    archive_path: &Path,
-    dest_dir: &Path,
-    spanish: bool,
-) -> Result<(), String> {
+pub(super) fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     let lower = archive_path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default()
         .to_lowercase();
     if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
-        extract_tar_gz(archive_path, dest_dir, spanish)
+        extract_tar_gz(archive_path, dest_dir)
     } else {
-        extract_zip(archive_path, dest_dir, spanish)
+        extract_zip(archive_path, dest_dir)
     }
 }
 
-pub(super) fn extract_tar_gz(
-    archive_path: &Path,
-    dest_dir: &Path,
-    spanish: bool,
-) -> Result<(), String> {
+pub(super) fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<(), String> {
     let mut cmd = crate::host_env::host(std::process::Command::new("tar"));
     cmd.arg("-xzf").arg(archive_path).arg("-C").arg(dest_dir);
     #[cfg(target_os = "windows")]
@@ -491,26 +426,18 @@ pub(super) fn extract_tar_gz(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let output = cmd.output().map_err(|e| {
-        if spanish {
-            format!("Error ejecutando 'tar' para extraer el paquete: {e}")
-        } else {
-            format!("Error running 'tar' to extract package: {e}")
-        }
-    })?;
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Error running 'tar' to extract package: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if spanish {
-            format!("Error extracting the .tar.gz file: {stderr}")
-        } else {
-            format!("Error extracting .tar.gz archive: {stderr}")
-        });
+        return Err(format!("Error extracting .tar.gz archive: {stderr}"));
     }
     Ok(())
 }
 
 #[cfg(unix)]
-pub(super) fn ensure_executable(path: &Path, _spanish: bool) -> Result<(), String> {
+pub(super) fn ensure_executable(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let meta = fs::metadata(path)
         .map_err(|e| format!("Could not read permissions of {}: {e}", path.display()))?;
@@ -524,51 +451,23 @@ pub(super) fn ensure_executable(path: &Path, _spanish: bool) -> Result<(), Strin
     Ok(())
 }
 
-pub(super) fn extract_zip(zip_path: &Path, dest_dir: &Path, spanish: bool) -> Result<(), String> {
-    let file = File::open(zip_path).map_err(|e| {
-        if spanish {
-            format!("Error abriendo zip: {e}")
-        } else {
-            format!("Error opening ZIP file: {e}")
-        }
-    })?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| {
-        if spanish {
-            format!("Invalid zip file: {e}")
-        } else {
-            format!("Invalid ZIP file: {e}")
-        }
-    })?;
+pub(super) fn extract_zip(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    let file = File::open(zip_path).map_err(|e| format!("Error opening ZIP file: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid ZIP file: {e}"))?;
 
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| {
-            if spanish {
-                format!("Error leyendo entrada zip: {e}")
-            } else {
-                format!("Error reading ZIP entry: {e}")
-            }
-        })?;
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Error reading ZIP entry: {e}"))?;
         let Some(enclosed) = entry.enclosed_name() else {
             continue;
         };
         let out_path = dest_dir.join(enclosed);
         if entry.is_dir() {
-            fs::create_dir_all(&out_path).map_err(|e| {
-                if spanish {
-                    format!("Error creating folder: {e}")
-                } else {
-                    format!("Error creating directory: {e}")
-                }
-            })?;
+            fs::create_dir_all(&out_path).map_err(|e| format!("Error creating directory: {e}"))?;
         } else {
             if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    if spanish {
-                        format!("Error creating folder: {e}")
-                    } else {
-                        format!("Error creating directory: {e}")
-                    }
-                })?;
+                fs::create_dir_all(parent).map_err(|e| format!("Error creating directory: {e}"))?;
             }
             let mut outfile =
                 File::create(&out_path).map_err(|e| format!("Error creating file: {e}"))?;

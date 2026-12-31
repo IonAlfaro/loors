@@ -1,4 +1,6 @@
-﻿import { useCallback, useEffect, useMemo, useState } from "react";
+/** The node palette: search, categories and custom nodes. */
+
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -261,7 +263,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                 role="button"
                 tabIndex={0}
                 className="palette-item compact-row"
-                title={def.description || `${def.runner} custom`}
+                title={def.description || tr(locale, "Custom node ({runner})", { runner: def.runner })}
                 onContextMenu={(event) => contextMenu.open(event, [
                   { id: "add", icon: <Plus size={14} />, label: tr(locale, "Add to workflow"), onSelect: () => addCustomNodeToCanvas(def) },
                   {

@@ -1,11 +1,12 @@
-//! Tools that let an agent keep a research notebook while it works (`engine::research_store`).
+//! Tools that let an agent keep a research notebook while it works (`research_store`).
 //!
 //! `research_record` writes a claim, evidence, source, dead end or question; `research_recall`
 //! reads the notebook back (a summary, what is open, what was already ruled out, a search).
 //! They only work inside a workflow run, which owns the store; there is no store in a plain chat.
 //! An agent cannot write scores or the engine's reserved keys: see `Store::record`.
 use super::ToolResult;
-use crate::engine::research_store::{self, kind_name, Kind};
+use crate::research_store::{self, kind_name, Kind};
+use crate::tool_rules::definition;
 use serde_json::{json, Map, Value};
 
 /// Fields a record may carry, all text.
@@ -14,49 +15,43 @@ const FIELDS: &[&str] = &[
 ];
 
 pub fn record_definition() -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": "research_record",
-            "description": "Write to the shared research notebook of this run. Record every hypothesis (claim), the evidence for or against it, where something came from (source), approaches you tried and dropped (dead_end) and open questions. Other steps and parallel branches read it, so write what you would want to know if you started over. Without `key` a new entry is created; with the key of an existing entry only the fields you give are updated.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "kind": { "type": "string", "enum": ["claim", "evidence", "source", "dead_end", "question"], "description": "What you are recording" },
-                    "key": { "type": "string", "description": "Name of the entry (optional for a new one; give it to update one)" },
-                    "text": { "type": "string", "description": "The statement, finding, question or approach, in a sentence or two" },
-                    "status": { "type": "string", "description": "claim: open, supported or refuted. question: open or answered" },
-                    "claim": { "type": "string", "description": "evidence only: the key of the claim it is about" },
-                    "stance": { "type": "string", "enum": ["supports", "refutes", "neutral"], "description": "evidence only" },
-                    "why": { "type": "string", "description": "dead_end only: why it was dropped" },
-                    "source": { "type": "string", "description": "evidence only: the key of a source or a URL it comes from" },
-                    "url": { "type": "string", "description": "source only" },
-                    "path": { "type": "string", "description": "source only: a file in the workspace" }
-                },
-                "required": ["kind"]
-            }
-        }
-    })
+    definition(
+        "research_record",
+        "Write to the shared research notebook of this run. Record every hypothesis (claim), the evidence for or against it, where something came from (source), approaches you tried and dropped (dead_end) and open questions. Other steps and parallel branches read it, so write what you would want to know if you started over. Without `key` a new entry is created; with the key of an existing entry only the fields you give are updated.",
+        json!({
+            "type": "object",
+            "properties": {
+                "kind": { "type": "string", "enum": ["claim", "evidence", "source", "dead_end", "question"], "description": "What you are recording" },
+                "key": { "type": "string", "description": "Name of the entry (optional for a new one; give it to update one)" },
+                "text": { "type": "string", "description": "The statement, finding, question or approach, in a sentence or two" },
+                "status": { "type": "string", "description": "claim: open, supported or refuted. question: open or answered" },
+                "claim": { "type": "string", "description": "evidence only: the key of the claim it is about" },
+                "stance": { "type": "string", "enum": ["supports", "refutes", "neutral"], "description": "evidence only" },
+                "why": { "type": "string", "description": "dead_end only: why it was dropped" },
+                "source": { "type": "string", "description": "evidence only: the key of a source or a URL it comes from" },
+                "url": { "type": "string", "description": "source only" },
+                "path": { "type": "string", "description": "source only: a file in the workspace" }
+            },
+            "required": ["kind"]
+        }),
+    )
 }
 
 pub fn recall_definition() -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": "research_recall",
-            "description": "Read the shared research notebook. Use it before starting a line of work, to see what is already claimed, proven or ruled out.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "view": { "type": "string", "enum": ["digest", "open_claims", "dead_ends", "search", "entry"], "description": "digest (default): a summary with open work first. open_claims. dead_ends: approaches already dropped. search: entries containing `query`. entry: one entry in full (`kind` and `key`)" },
-                    "query": { "type": "string", "description": "for view=search" },
-                    "kind": { "type": "string", "description": "for view=entry" },
-                    "key": { "type": "string", "description": "for view=entry" },
-                    "chars": { "type": "integer", "description": "for view=digest: size limit (default 4000)" }
-                }
+    definition(
+        "research_recall",
+        "Read the shared research notebook. Use it before starting a line of work, to see what is already claimed, proven or ruled out.",
+        json!({
+            "type": "object",
+            "properties": {
+                "view": { "type": "string", "enum": ["digest", "open_claims", "dead_ends", "search", "entry"], "description": "digest (default): a summary with open work first. open_claims. dead_ends: approaches already dropped. search: entries containing `query`. entry: one entry in full (`kind` and `key`)" },
+                "query": { "type": "string", "description": "for view=search" },
+                "kind": { "type": "string", "description": "for view=entry" },
+                "key": { "type": "string", "description": "for view=entry" },
+                "chars": { "type": "integer", "description": "for view=digest: size limit (default 4000)" }
             }
-        }
-    })
+        }),
+    )
 }
 
 pub fn run(name: &str, args: &Value) -> ToolResult {

@@ -1,3 +1,5 @@
+/** The hardware and the llama.cpp runtime, as the backend describes them. */
+
 
 
 export type RuntimeBackendKind = "auto" | "cuda" | "vulkan" | "rocm" | "metal" | "cpu";
@@ -50,11 +52,12 @@ export interface RuntimeStatusSnapshot {
 
 export interface RuntimeDownloadEvent {
   backend: RuntimeBackendKind;
-  stage: string;
+  stage: "fetching_release" | "downloading" | "extracting" | "done";
   downloaded_bytes: number;
   total_bytes: number | null;
   percent: number | null;
-  message: string;
+  /** What the stage works on: the backend, the file or the version installed. */
+  detail: string;
 }
 
 export interface ModelLoadProgressEvent {

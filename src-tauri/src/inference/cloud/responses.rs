@@ -4,7 +4,7 @@
 
 use super::chatgpt_auth::forget_access_token;
 use super::*;
-use crate::inference::ToolCall;
+use crate::inference::{ModelError, ToolCall};
 
 pub(super) const RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
 const MODELS_URL: &str = "https://api.openai.com/v1/models";
@@ -120,25 +120,41 @@ pub(super) fn responses_body(model_id: &str, request: &ChatRequest) -> Result<Va
 /// How every message about a spent ChatGPT plan starts. Its limits renew by themselves.
 pub const PLAN_LIMIT_REACHED: &str = "The ChatGPT plan limit for Loors has been reached";
 
-/// A plan error as the user should read it. Usage-limit text avoids "error 429" on purpose:
-/// waiting a few seconds does not help, so it must not be retried like one.
-pub(super) fn plan_error(status: Option<u16>, code: &str, message: &str, param: &str) -> String {
+/// A plan error as the user should read it.
+pub(super) fn plan_error(
+    status: Option<u16>,
+    code: &str,
+    message: &str,
+    param: &str,
+    retry_after: Option<u64>,
+) -> ModelError {
     match code {
-        "subscription_sharing_usage_limit_exceeded" => format!("{PLAN_LIMIT_REACHED} (the app's weekly cap, the five-hour window on Plus, or the plan itself). See https://chatgpt.com/settings/usage."),
+        "subscription_sharing_usage_limit_exceeded" => ModelError::UsageLimit(format!("{PLAN_LIMIT_REACHED} (the app's weekly cap, the five-hour window on Plus, or the plan itself). See https://chatgpt.com/settings/usage.")),
         "subscription_sharing_user_not_eligible" => "This ChatGPT account cannot use its plan in other apps (it needs Plus or Pro, and a workspace that allows it).".into(),
         "subscription_sharing_invalid_user" => "ChatGPT did not accept the sign-in. If you disconnected Loors in ChatGPT, sign in again under Models -> APIs / Cloud -> ChatGPT.".into(),
-        "subscription_sharing_unsupported_capability" => format!("The ChatGPT plan does not support part of this request ({}).", if param.is_empty() { message } else { param }),
+        "subscription_sharing_unsupported_capability" => format!("The ChatGPT plan does not support part of this request ({}).", if param.is_empty() { message } else { param }).into(),
         "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" => {
-            format!("API error 503 (ChatGPT plan usage is temporarily unavailable: {code})")
+            ModelError::Unavailable(format!("ChatGPT plan usage is temporarily unavailable ({code})."))
         }
         _ => {
             let detail = if message.is_empty() { code } else { message };
-            match status {
-                Some(status) => format!("API error {status} (ChatGPT plan): {detail}"),
-                None => format!("ChatGPT plan request failed: {detail}"),
+            let error = match status {
+                Some(status) => ModelError::from_status(status, format!("API error {status} (ChatGPT plan): {detail}"), retry_after),
+                None => ModelError::Failed(format!("ChatGPT plan request failed: {detail}")),
+            };
+            match error {
+                ModelError::Failed(message) if is_limit_code(code) => ModelError::UsageLimit(message),
+                error => error,
             }
         }
     }
+}
+
+/// Whether OpenAI's error code speaks of a limit of the account.
+fn is_limit_code(code: &str) -> bool {
+    ["usage_limit", "rate_limit", "quota"]
+        .iter()
+        .any(|limit| code.contains(limit))
 }
 
 fn error_parts(value: &Value) -> (String, String, String) {
@@ -175,7 +191,11 @@ pub(super) struct ResponsesStreamState {
 }
 
 impl ResponsesStreamState {
-    pub(super) fn apply_event<F>(&mut self, event: &Value, on_token: &mut F) -> Result<(), String>
+    pub(super) fn apply_event<F>(
+        &mut self,
+        event: &Value,
+        on_token: &mut F,
+    ) -> Result<(), ModelError>
     where
         F: FnMut(bool, &str),
     {
@@ -256,7 +276,7 @@ impl ResponsesStreamState {
                         .and_then(Value::as_str)
                         .unwrap_or("unknown");
                     if reason != "max_output_tokens" {
-                        return Err(format!("ChatGPT stopped the answer early ({reason})."));
+                        return Err(format!("ChatGPT stopped the answer early ({reason}).").into());
                     }
                     self.truncated = true;
                 }
@@ -265,18 +285,18 @@ impl ResponsesStreamState {
             "response.failed" => {
                 let (code, message, param) =
                     event.get("response").map(error_parts).unwrap_or_default();
-                return Err(plan_error(None, &code, &message, &param));
+                return Err(plan_error(None, &code, &message, &param, None));
             }
             "error" => {
                 let (code, message, param) = error_parts(event);
-                return Err(plan_error(None, &code, &message, &param));
+                return Err(plan_error(None, &code, &message, &param, None));
             }
             _ => {}
         }
         Ok(())
     }
 
-    pub(super) fn finish(mut self, model_id: &str) -> Result<ChatResponse, String> {
+    pub(super) fn finish(mut self, model_id: &str) -> Result<ChatResponse, ModelError> {
         if !self.completed {
             return Err("Cloud stream ended before completion".into());
         }
@@ -326,15 +346,14 @@ fn plan_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("Could not create the HTTP client: {e}"))
 }
 
-async fn http_error(response: reqwest::Response) -> String {
+async fn http_error(response: reqwest::Response) -> ModelError {
     let status = response.status().as_u16();
-    let retry = retry_after_note(response.headers());
+    let wait = retry_after(response.headers());
     let body = bounded_provider_json(response, 64 * 1024)
         .await
         .unwrap_or(Value::Null);
     let (code, message, param) = error_parts(&body);
-    let text = plan_error(Some(status), &code, &message, &param);
-    format!("{text}{retry}")
+    plan_error(Some(status), &code, &message, &param, wait)
 }
 
 pub(super) async fn stream_chatgpt_plan<F>(
@@ -343,7 +362,7 @@ pub(super) async fn stream_chatgpt_plan<F>(
     request: ChatRequest,
     cancel: Option<&Arc<AtomicBool>>,
     mut on_token: F,
-) -> Result<ChatResponse, String>
+) -> Result<ChatResponse, ModelError>
 where
     F: FnMut(bool, &str),
 {
@@ -368,7 +387,9 @@ where
             forget_access_token();
         }
         let error = http_error(response).await;
-        let about_reasoning = error.contains("include") || error.contains("encrypted_content");
+        let description = error.to_string();
+        let about_reasoning =
+            description.contains("include") || description.contains("encrypted_content");
         if !about_reasoning || REASONING_REFUSED.swap(true, Ordering::Relaxed) {
             return Err(error);
         }
@@ -379,9 +400,10 @@ where
     let mut state = ResponsesStreamState::default();
     while let Some(chunk) = cloud_wait(stream.next(), cancel).await? {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Err("__CANCELLED__".into());
+            return Err(ModelError::Cancelled);
         }
-        let chunk = chunk.map_err(|e| format!("Could not read the API stream: {e}"))?;
+        let chunk = chunk
+            .map_err(|e| ModelError::Unavailable(format!("Could not read the API stream: {e}")))?;
         received = received.saturating_add(chunk.len());
         if received > 32 * 1024 * 1024 {
             return Err("Provider stream exceeds size limit".into());
@@ -411,7 +433,9 @@ where
 
 /// The models this ChatGPT account may use, in OpenAI's order.
 pub(super) async fn fetch_plan_models() -> Result<Vec<String>, String> {
-    let token = chatgpt_access_token().await?;
+    let token = chatgpt_access_token()
+        .await
+        .map_err(|error| error.to_string())?;
     let response = plan_client()?
         .get(MODELS_URL)
         .bearer_auth(&token)
@@ -420,7 +444,7 @@ pub(super) async fn fetch_plan_models() -> Result<Vec<String>, String> {
         .await
         .map_err(|e| format!("Could not connect to OpenAI ({MODELS_URL}): {e}"))?;
     if !response.status().is_success() {
-        return Err(http_error(response).await);
+        return Err(http_error(response).await.to_string());
     }
     let value = bounded_provider_json(response, 4 * 1024 * 1024).await?;
     let models = plan_model_slugs(&value);

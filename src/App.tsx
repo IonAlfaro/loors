@@ -1,3 +1,5 @@
+/** The Studio: the rail, the canvas and what opens over them. */
+
 import { RecoveryNotice } from "./components/RecoveryNotice";
 import { Suspense } from "react";
 import { ReactFlowProvider } from "@xyflow/react";

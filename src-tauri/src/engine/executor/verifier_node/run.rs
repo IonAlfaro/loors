@@ -1,4 +1,14 @@
-use super::*;
+//! Runs the checks of a verifier node and turns them into a verdict.
+
+use super::baselines::{failed, Findings, VerifierCheck};
+use crate::engine::executor::graph_helpers::find_next_node;
+use crate::engine::executor::node_config::effective_workspace;
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{ExecutionContext, GraphNode, LogStreamKind, WorkflowGraph};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 pub(super) fn store_fields(value: Value) -> serde_json::Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
@@ -21,15 +31,15 @@ pub(in super::super) async fn run_verifier_node(
     } else {
         ws.as_str()
     });
-    let group = Some(config_str(node, "baselineGroup", "default"))
+    let group = Some(node.text("baselineGroup", "default"))
         .filter(|g| !g.trim().is_empty())
         .unwrap_or_else(|| "default".into());
     let check = VerifierCheck {
         node,
-        protected: v::paths_of(node.data.config.get("protectedPaths")),
+        protected: v::paths_of(node.setting("protectedPaths")),
         baseline_key: format!("baseline:{}", group.trim()),
         group,
-        store: crate::engine::research_store::current(),
+        store: crate::research_store::current(),
         iter: ctx.iteration,
         cancel,
         log,
@@ -37,7 +47,7 @@ pub(in super::super) async fn run_verifier_node(
         root,
     };
 
-    if config_str(node, "phase", "check") == "baseline" {
+    if node.text("phase", "check") == "baseline" {
         return check.record_baseline();
     }
 
@@ -81,8 +91,18 @@ pub(in super::super) async fn run_verifier_node(
 #[cfg(test)]
 mod verifier_node_tests {
     use super::*;
+    use crate::engine::executor::execute_graph;
+    use crate::engine::executor::verifier_node::baselines::{
+        baseline_hashes, remembered_baselines, remembered_key,
+    };
     use crate::engine::types::GraphNodeData;
+    use crate::engine::types::RunOutcomeKind;
+    use crate::engine::types::{EngineEvent, GraphEdge};
+    use crate::hardware::RuntimeBackendKind;
+    use crate::inference::llama_cpp::LlamaCppManager;
     use serde_json::json;
+    use std::path::Path;
+    use std::sync::Mutex;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
         GraphNode {
@@ -212,14 +232,16 @@ mod verifier_node_tests {
     }
 
     fn scores(ws: &Path, campaign: &str) -> Vec<String> {
-        let store = crate::engine::research_store::Store::new(
-            crate::engine::research_store::campaign_dir(ws.to_str().unwrap(), campaign, campaign),
-        );
+        let store = crate::research_store::Store::new(crate::research_store::campaign_dir(
+            ws.to_str().unwrap(),
+            campaign,
+            campaign,
+        ));
         store
             .state()
             .entries
             .iter()
-            .filter(|e| e.kind == crate::engine::research_store::Kind::Score)
+            .filter(|e| e.kind == crate::research_store::Kind::Score)
             .map(|e| e.data["verdict"].as_str().unwrap_or("").to_string())
             .collect()
     }
@@ -379,7 +401,7 @@ mod verifier_node_tests {
 
     #[test]
     fn a_rewritten_notebook_does_not_change_what_a_check_compares_against() {
-        use crate::engine::research_store::{Kind, Store};
+        use crate::research_store::{Kind, Store};
         let dir = tempfile::tempdir().unwrap();
         let store = Store::with_run(dir.path().join("r"), "run-x");
         let honest: crate::engine::verifier::Hashes =

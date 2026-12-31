@@ -399,5 +399,6 @@ export function useAgentEventStream(deps: AgentEventStreamDeps) {
       if (unlistenAgent) unlistenAgent();
       if (unlistenBrowser) unlistenBrowser();
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- one subscription for the life of the view; what changes is read through refs
+  }, []);
 }

@@ -1,250 +1,189 @@
-use super::*;
+//! What each HTTP endpoint of the server answers. `http.rs` decides which one a request is for.
+
+use super::audit::{append_audit_event, AuditRecord};
+use super::auth::AuthenticatedClient;
+use super::http::{identify, mime_for_path, respond, respond_json, ResponseOptions};
+use super::rpc::{
+    approval_link_reply, artifact_download_reply, artifact_path, dispatch_rpc_as, RpcAccess,
+};
+use super::status::list_workflows_json;
+use super::HeadlessState;
+use crate::gateway::{ParsedRequest, Reply, ReplyBody};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
 use std::time::Instant;
+use tokio::sync::broadcast;
 
-/// Outcome of a request step: keep going, or end the one-pass request loop.
-pub(super) enum StepFlow<T> {
-    Next(T),
-    Break,
-    Continue,
-    /// End the whole request with `Ok(())`.
-    Return,
-}
-
-impl StepFlow<()> {
-    /// Whether a route has answered, so the request is done.
-    pub(super) fn ends_request(&self) -> bool {
-        !matches!(self, StepFlow::Next(()))
-    }
-}
-
-pub(super) async fn serve_health(
-    can_keep_alive: &bool,
-    out: &mut Reply,
-    req: &ParsedRequest,
-    resp_opts: &ResponseOptions,
-    state: &Arc<HeadlessState>,
-) -> Result<StepFlow<()>, std::io::Error> {
-    if req.method == "GET" && req.path == "/api/health" {
-        write_json_opts(
-            out,
-            200,
-            "OK",
-            &json!({
-                "ok": true,
-                "mode": "headless",
-                "version": env!("CARGO_PKG_VERSION"),
-                "authRequired": state.auth_enabled(),
-                "harnessRunning": state.engine.is_running(),
-                "agentRunning": state.agent.is_running(),
-            }),
-            *resp_opts,
-        )
-        .await?;
-        if !(*can_keep_alive) {
-            return Ok(StepFlow::Break);
-        }
-        return Ok(StepFlow::Continue);
-    }
-    Ok(StepFlow::Next(()))
+pub(super) fn serve_health(out: &mut Reply, state: &HeadlessState, opts: ResponseOptions) {
+    let body = json!({
+        "ok": true,
+        "mode": "headless",
+        "version": env!("CARGO_PKG_VERSION"),
+        "authRequired": state.auth_enabled(),
+        "harnessRunning": state.engine.is_running(),
+        "agentRunning": state.agent.is_running(),
+    });
+    respond_json(out, 200, &body, opts);
 }
 
 pub(super) async fn serve_webhook(
     out: &mut Reply,
-    peer_str: &str,
+    peer: &str,
     req: &ParsedRequest,
     started: &Instant,
-    state: &Arc<HeadlessState>,
-) -> Result<StepFlow<()>, std::io::Error> {
-    if let Some(service_id) = req.path.strip_prefix("/webhooks/") {
-        let answer = if service_id.is_empty() || service_id.contains('/') {
-            None
-        } else {
-            state.triggers.handle_http(service_id, req).await
-        };
-        let reply = answer.unwrap_or_else(|| {
-            Reply::json(
-                404,
-                &json!({"ok": false, "error": "No webhook service with that id"}),
-            )
-        });
-        append_audit_event(&AuditRecord {
-            principal: "webhook",
-            role: "none",
-            peer: peer_str,
-            method: &req.method,
-            path: &req.path,
-            cmd: Some("webhook"),
-            status: reply.status,
-            duration_ms: started.elapsed().as_millis() as u64,
-            ok: reply.status < 400,
-        });
-        *out = reply;
-        return Ok(StepFlow::Return);
-    }
-    Ok(StepFlow::Next(()))
+    state: &HeadlessState,
+    service_id: &str,
+) {
+    let answer = if service_id.is_empty() || service_id.contains('/') {
+        None
+    } else {
+        state.triggers.handle_http(service_id, req).await
+    };
+    let reply = answer.unwrap_or_else(|| {
+        Reply::json(
+            404,
+            &json!({"ok": false, "error": "No webhook service with that id"}),
+        )
+    });
+    append_audit_event(&AuditRecord {
+        principal: "webhook",
+        role: "none",
+        peer,
+        method: &req.method,
+        path: &req.path,
+        cmd: Some("webhook"),
+        status: reply.status,
+        duration_ms: started.elapsed().as_millis() as u64,
+        ok: reply.status < 400,
+    });
+    *out = reply;
 }
 
 pub(super) async fn serve_approval(
     out: &mut Reply,
-    peer_str: &str,
-    req: &ParsedRequest,
-    started: &Instant,
-    state: &Arc<HeadlessState>,
-) -> Result<StepFlow<()>, std::io::Error> {
-    if let Some(token) = req.path.strip_prefix("/approve/") {
-        let (reply, principal) = approval_link_reply(state, req, token).await;
-        append_audit_event(&AuditRecord {
-            principal: &principal,
-            role: "approver",
-            peer: peer_str,
-            method: &req.method,
-            path: "/approve/<token>",
-            cmd: Some("approval_link"),
-            status: reply.status,
-            duration_ms: started.elapsed().as_millis() as u64,
-            ok: reply.status < 400,
-        });
-        *out = reply;
-        return Ok(StepFlow::Return);
-    }
-    Ok(StepFlow::Next(()))
-}
-
-fn audit_request(
-    client: &AuthenticatedClient,
-    role: RpcAccess,
     peer: &str,
     req: &ParsedRequest,
     started: &Instant,
-    cmd: Option<&str>,
-    status: u16,
+    state: &Arc<HeadlessState>,
+    token: &str,
 ) {
+    let (reply, principal) = approval_link_reply(state, req, token).await;
     append_audit_event(&AuditRecord {
-        principal: &client.principal,
-        role: role.as_str(),
+        principal: &principal,
+        role: "approver",
         peer,
         method: &req.method,
-        path: &req.path,
-        cmd,
-        status,
+        // The token is a credential: it stays out of the log.
+        path: "/approve/<token>",
+        cmd: Some("approval_link"),
+        status: reply.status,
         duration_ms: started.elapsed().as_millis() as u64,
-        ok: status < 400,
+        ok: reply.status < 400,
     });
+    *out = reply;
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn serve_metrics(
-    can_keep_alive: &bool,
-    client: &AuthenticatedClient,
-    effective_role: &RpcAccess,
-    out: &mut Reply,
-    peer_str: &str,
-    req: &ParsedRequest,
-    resp_opts: &ResponseOptions,
-    started: &Instant,
-    state: &Arc<HeadlessState>,
-) -> Result<StepFlow<()>, std::io::Error> {
-    let audit = |cmd: Option<&str>, status: u16| {
-        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
-    };
-    if req.method == "GET" && matches!(req.path.as_str(), "/metrics" | "/api/metrics") {
-        let status = state.triggers.status();
+/// A request to a protected endpoint, once we know who is asking.
+pub(super) struct ApiCall<'a> {
+    pub(super) client: &'a AuthenticatedClient,
+    /// What the client may do here: its own role, never above the server's ceiling.
+    pub(super) role: RpcAccess,
+    pub(super) peer: &'a str,
+    pub(super) req: &'a ParsedRequest,
+    pub(super) started: Instant,
+    pub(super) state: &'a Arc<HeadlessState>,
+    pub(super) opts: ResponseOptions,
+}
+
+impl ApiCall<'_> {
+    fn audit(&self, cmd: &str, status: u16) {
+        self.audit_path(&self.req.path, cmd, status);
+    }
+
+    fn audit_path(&self, path: &str, cmd: &str, status: u16) {
+        append_audit_event(&AuditRecord {
+            principal: &self.client.principal,
+            role: self.role.as_str(),
+            peer: self.peer,
+            method: &self.req.method,
+            path,
+            cmd: Some(cmd),
+            status,
+            duration_ms: self.started.elapsed().as_millis() as u64,
+            ok: status < 400,
+        });
+    }
+
+    fn answer(&self, out: &mut Reply, body: &Value) {
+        respond_json(out, 200, body, self.opts);
+    }
+
+    pub(super) fn fail(&self, out: &mut Reply, status: u16, error: &str) {
+        respond_json(
+            out,
+            status,
+            &json!({"ok": false, "error": error}),
+            self.opts,
+        );
+    }
+
+    /// The JSON object in the body, with who is asking stamped on it.
+    fn arguments(&self) -> Option<Value> {
+        let mut args = serde_json::from_slice::<Value>(&self.req.body)
+            .ok()
+            .filter(Value::is_object)?;
+        stamp_identity(&mut args, self.client);
+        Some(args)
+    }
+
+    /// Runs a command and keeps the counters the metrics show.
+    async fn dispatch(&self, cmd: &str, args: Value) -> Result<Value, String> {
+        let metrics = &self.state.metrics;
+        metrics.rpc_calls_total.fetch_add(1, Ordering::Relaxed);
+        let result = dispatch_rpc_as(self.state.clone(), self.role, cmd, args).await;
+        if result.is_err() {
+            metrics.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
+        }
+        result
+    }
+
+    pub(super) fn metrics(&self, out: &mut Reply) {
+        let state = self.state;
         let body = state.metrics.render_prometheus(
             state.engine.is_running(),
             state.agent.is_running(),
-            status.services.len(),
+            state.triggers.status().services.len(),
             state.triggers.active_run_count(),
         );
-        audit(Some("metrics"), 200);
-        write_response_opts(
-            out,
-            200,
-            "OK",
-            "text/plain; version=0.0.4; charset=utf-8",
-            body.as_bytes(),
-            *resp_opts,
-        )
-        .await?;
-        if !(*can_keep_alive) {
-            return Ok(StepFlow::Break);
-        }
-        return Ok(StepFlow::Continue);
+        self.audit("metrics", 200);
+        let content_type = "text/plain; version=0.0.4; charset=utf-8";
+        respond(out, 200, content_type, body.as_bytes(), self.opts);
     }
-    Ok(StepFlow::Next(()))
-}
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn serve_auth_verify(
-    can_keep_alive: &bool,
-    client: &AuthenticatedClient,
-    effective_role: &RpcAccess,
-    out: &mut Reply,
-    peer_str: &str,
-    req: &ParsedRequest,
-    resp_opts: &ResponseOptions,
-    started: &Instant,
-) -> Result<StepFlow<()>, std::io::Error> {
-    let audit = |cmd: Option<&str>, status: u16| {
-        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
-    };
-    if req.method == "POST" && req.path == "/api/auth/verify" {
-        audit(Some("auth_verify"), 200);
-        write_json_opts(
-            out,
-            200,
-            "OK",
-            &json!({
-                "ok": true,
-                "principal": client.principal,
-                "role": effective_role.as_str(),
-            }),
-            *resp_opts,
-        )
-        .await?;
-        if !(*can_keep_alive) {
-            return Ok(StepFlow::Break);
-        }
-        return Ok(StepFlow::Continue);
+    pub(super) fn verify_access(&self, out: &mut Reply) {
+        self.audit("auth_verify", 200);
+        let body = json!({
+            "ok": true,
+            "principal": self.client.principal,
+            "role": self.role.as_str(),
+        });
+        self.answer(out, &body);
     }
-    Ok(StepFlow::Next(()))
-}
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn serve_workflows(
-    can_keep_alive: &bool,
-    client: &AuthenticatedClient,
-    effective_role: &RpcAccess,
-    out: &mut Reply,
-    peer_str: &str,
-    req: &ParsedRequest,
-    resp_opts: &ResponseOptions,
-    started: &Instant,
-) -> Result<StepFlow<()>, std::io::Error> {
-    let audit = |cmd: Option<&str>, status: u16| {
-        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
-    };
-    if req.method == "GET" && req.path == "/api/workflows" {
-        audit(Some("list_saved_workflows"), 200);
-        write_json_opts(out, 200, "OK", &list_workflows_json(), *resp_opts).await?;
-        if !(*can_keep_alive) {
-            return Ok(StepFlow::Break);
-        }
-        return Ok(StepFlow::Continue);
+    pub(super) fn list_workflows(&self, out: &mut Reply) {
+        self.audit("list_saved_workflows", 200);
+        self.answer(out, &list_workflows_json());
     }
-    Ok(StepFlow::Next(()))
-}
 
-pub(super) async fn serve_artifact(
-    can_keep_alive: &bool,
-    client: &AuthenticatedClient,
-    effective_role: &RpcAccess,
-    out: &mut Reply,
-    peer_str: &str,
-    req: &ParsedRequest,
-    started: &Instant,
-) -> Result<StepFlow<()>, std::io::Error> {
-    if let (true, Some((run_id, name))) = (req.method == "GET", artifact_path(&req.path)) {
-        let reply = if effective_role.allows("list_run_artifacts") {
+    pub(super) async fn download_artifact(&self, out: &mut Reply) {
+        let Some((run_id, name)) = artifact_path(&self.req.path) else {
+            return self.fail(out, 404, "API route not found");
+        };
+        let reply = if self.role.allows("list_run_artifacts") {
             artifact_download_reply(&run_id, &name).await
         } else {
             Reply::json(
@@ -252,302 +191,89 @@ pub(super) async fn serve_artifact(
                 &json!({"ok": false, "error": "This role cannot download run files"}),
             )
         };
-        append_audit_event(&AuditRecord {
-            principal: &client.principal,
-            role: effective_role.as_str(),
-            peer: peer_str,
-            method: &req.method,
-            path: "/api/runs/<id>/artifacts/<file>",
-            cmd: Some("download_run_artifact"),
-            status: reply.status,
-            duration_ms: started.elapsed().as_millis() as u64,
-            ok: reply.status < 400,
-        });
+        let path = "/api/runs/<id>/artifacts/<file>";
+        self.audit_path(path, "download_run_artifact", reply.status);
         *out = reply;
-        if !(*can_keep_alive) {
-            return Ok(StepFlow::Break);
-        }
-        return Ok(StepFlow::Continue);
     }
-    Ok(StepFlow::Next(()))
-}
 
-/// Writes who is calling into the arguments. Always overwritten: a value the client sent must
-/// never pass as identity.
-fn stamp_identity(args: &mut Value, client: &AuthenticatedClient) {
-    if let Some(args) = args.as_object_mut() {
-        args.insert("__principal".to_string(), json!(client.principal));
-        args.remove("__channel");
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn the_identity_a_client_sends_is_replaced() {
-    let client = AuthenticatedClient {
-        principal: "ops".into(),
-        role: RpcAccess::Full,
-    };
-    let mut args = json!({"__principal": "boss", "__channel": "mail", "backend": "auto"});
-    stamp_identity(&mut args, &client);
-    assert_eq!(args, json!({"__principal": "ops", "backend": "auto"}));
-}
-
-/// Whether the client behind `req` may follow the event stream right now.
-pub(super) fn may_follow_events(req: &ParsedRequest, state: &HeadlessState) -> bool {
-    identify(req, state).is_some_and(|c| c.role.cap(state.rpc_access) == RpcAccess::Full)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn serve_rpc(
-    can_keep_alive: &bool,
-    client: &AuthenticatedClient,
-    effective_role: &RpcAccess,
-    out: &mut Reply,
-    peer_str: &str,
-    req: &ParsedRequest,
-    resp_opts: &ResponseOptions,
-    started: &Instant,
-    state: &Arc<HeadlessState>,
-) -> Result<StepFlow<()>, std::io::Error> {
-    let audit = |cmd: Option<&str>, status: u16| {
-        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
-    };
-    if req.method == "POST" && req.path.starts_with("/api/rpc/") {
-        let cmd = req.path.trim_start_matches("/api/rpc/").trim();
-        if !effective_role.allows(cmd) {
-            audit(Some(cmd), 403);
-            write_json_opts(
-                out,
-                403,
-                "Forbidden",
-                &json!({"ok":false,"error":"RPC method disabled by server policy"}),
-                *resp_opts,
-            )
-            .await?;
-            if !(*can_keep_alive) {
-                return Ok(StepFlow::Break);
-            }
-            return Ok(StepFlow::Continue);
+    /// `POST /api/rpc/<cmd>`: the same commands the desktop app has.
+    pub(super) async fn rpc(&self, out: &mut Reply, cmd: &str) {
+        if !self.role.allows(cmd) {
+            self.audit(cmd, 403);
+            return self.fail(out, 403, "RPC method disabled by server policy");
         }
-        let mut args: Value = if req.body.is_empty() {
-            json!({})
+        let args = if self.req.body.is_empty() {
+            let mut none = json!({});
+            stamp_identity(&mut none, self.client);
+            Some(none)
         } else {
-            match serde_json::from_slice::<Value>(&req.body) {
-                Ok(v) if v.is_object() => v,
-                _ => {
-                    audit(Some(cmd), 400);
-                    write_json_opts(
-                        out,
-                        400,
-                        "Bad Request",
-                        &json!({"ok":false,"error":"Invalid JSON object"}),
-                        *resp_opts,
-                    )
-                    .await?;
-                    if !(*can_keep_alive) {
-                        return Ok(StepFlow::Break);
-                    }
-                    return Ok(StepFlow::Continue);
-                }
-            }
+            self.arguments()
         };
-        stamp_identity(&mut args, client);
-        state
-            .metrics
-            .rpc_calls_total
-            .fetch_add(1, Ordering::Relaxed);
+        let Some(args) = args else {
+            self.audit(cmd, 400);
+            return self.fail(out, 400, "Invalid JSON object");
+        };
         // Record *what* was decided on a Human Gate, not only who called the RPC.
-        let gate_audit = (cmd == "resolve_human_gate").then(|| {
-            let d = args.get("decision");
-            let rid = d
-                .and_then(|d| d.get("request_id"))
-                .and_then(Value::as_str)
-                .unwrap_or("?");
-            let approved = d
-                .and_then(|d| d.get("approved"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            format!(
-                "human_gate:{}:{rid}",
-                if approved { "approved" } else { "rejected" }
-            )
-        });
-        match dispatch_rpc_as(state.clone(), *effective_role, cmd, args).await {
+        let decided = (cmd == "resolve_human_gate").then(|| gate_audit_entry(&args));
+        match self.dispatch(cmd, args).await {
             Ok(data) => {
-                if let Some(detail) = gate_audit.as_deref() {
-                    audit(Some(detail), 200);
+                if let Some(entry) = &decided {
+                    self.audit(entry, 200);
                 }
-                audit(Some(cmd), 200);
-                write_json_opts(
-                    out,
-                    200,
-                    "OK",
-                    &json!({ "ok": true, "data": data }),
-                    *resp_opts,
-                )
-                .await?;
+                self.audit(cmd, 200);
+                self.answer(out, &json!({ "ok": true, "data": data }));
             }
-            Err(err) => {
-                state
-                    .metrics
-                    .rpc_errors_total
-                    .fetch_add(1, Ordering::Relaxed);
-                audit(Some(cmd), 400);
-                write_json_opts(
-                    out,
-                    400,
-                    "Bad Request",
-                    &json!({ "ok": false, "error": err }),
-                    *resp_opts,
-                )
-                .await?;
+            Err(error) => {
+                self.audit(cmd, 400);
+                self.fail(out, 400, &error);
             }
         }
-        if !(*can_keep_alive) {
-            return Ok(StepFlow::Break);
-        }
-        return Ok(StepFlow::Continue);
     }
-    Ok(StepFlow::Next(()))
-}
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn serve_runs(
-    can_keep_alive: &bool,
-    client: &AuthenticatedClient,
-    effective_role: &RpcAccess,
-    out: &mut Reply,
-    peer_str: &str,
-    req: &ParsedRequest,
-    resp_opts: &ResponseOptions,
-    started: &Instant,
-    state: &Arc<HeadlessState>,
-) -> Result<StepFlow<()>, std::io::Error> {
-    let audit = |cmd: Option<&str>, status: u16| {
-        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
-    };
-    if req.method == "POST" && req.path == "/api/runs" {
-        if !effective_role.allows("start_workflow") {
-            audit(Some("start_workflow"), 403);
-            write_json_opts(
-                out,
-                403,
-                "Forbidden",
-                &json!({"ok":false,"error":"Workflow execution disabled by server policy"}),
-                *resp_opts,
-            )
-            .await?;
-            if !(*can_keep_alive) {
-                return Ok(StepFlow::Break);
-            }
-            return Ok(StepFlow::Continue);
+    /// `POST /api/runs`: starts a workflow, for automation that does not speak RPC.
+    pub(super) async fn start_run(&self, out: &mut Reply) {
+        const CMD: &str = "start_workflow";
+        if !self.role.allows(CMD) {
+            self.audit(CMD, 403);
+            return self.fail(out, 403, "Workflow execution disabled by server policy");
         }
-        let mut body_val: Value = match serde_json::from_slice::<Value>(&req.body) {
-            Ok(v) if v.is_object() => v,
-            _ => {
-                audit(Some("start_workflow"), 400);
-                write_json_opts(
-                    out,
-                    400,
-                    "Bad Request",
-                    &json!({"ok":false,"error":"Invalid JSON object"}),
-                    *resp_opts,
-                )
-                .await?;
-                if !(*can_keep_alive) {
-                    return Ok(StepFlow::Break);
-                }
-                return Ok(StepFlow::Continue);
-            }
+        let Some(args) = self.arguments() else {
+            self.audit(CMD, 400);
+            return self.fail(out, 400, "Invalid JSON object");
         };
-        state
-            .metrics
-            .rpc_calls_total
-            .fetch_add(1, Ordering::Relaxed);
-        stamp_identity(&mut body_val, client);
-        match dispatch_rpc_as(state.clone(), *effective_role, "start_workflow", body_val).await {
+        match self.dispatch(CMD, args).await {
             Ok(run_id) => {
-                audit(Some("start_workflow"), 200);
-                write_json_opts(
-                    out,
-                    200,
-                    "OK",
-                    &json!({ "ok": true, "runId": run_id }),
-                    *resp_opts,
-                )
-                .await?;
+                self.audit(CMD, 200);
+                self.answer(out, &json!({ "ok": true, "runId": run_id }));
             }
-            Err(err) => {
-                state
-                    .metrics
-                    .rpc_errors_total
-                    .fetch_add(1, Ordering::Relaxed);
-                audit(Some("start_workflow"), 400);
-                write_json_opts(
-                    out,
-                    400,
-                    "Bad Request",
-                    &json!({ "ok": false, "error": err }),
-                    *resp_opts,
-                )
-                .await?;
+            Err(error) => {
+                self.audit(CMD, 400);
+                self.fail(out, 400, &error);
             }
         }
-        if !(*can_keep_alive) {
-            return Ok(StepFlow::Break);
-        }
-        return Ok(StepFlow::Continue);
     }
-    Ok(StepFlow::Next(()))
-}
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn serve_events(
-    client: &AuthenticatedClient,
-    close_opts: &ResponseOptions,
-    effective_role: &RpcAccess,
-    out: &mut Reply,
-    peer_str: &str,
-    req: &ParsedRequest,
-    started: &Instant,
-    state: &Arc<HeadlessState>,
-) -> Result<StepFlow<()>, std::io::Error> {
-    let audit = |cmd: Option<&str>, status: u16| {
-        audit_request(client, *effective_role, peer_str, req, started, cmd, status)
-    };
-    if req.method == "GET" && req.path == "/api/events" {
-        if *effective_role != RpcAccess::Full {
-            audit(Some("events"), 403);
-            write_json_opts(
-                out,
-                403,
-                "Forbidden",
-                &json!({"ok":false,"error":"Event stream disabled by server policy"}),
-                *close_opts,
-            )
-            .await?;
-            return Ok(StepFlow::Return);
-        }
-        let Ok(_event_permit) = state.event_connections.clone().try_acquire_owned() else {
-            write_json_opts(
-                out,
-                503,
-                "Service Unavailable",
-                &json!({"ok":false,"error":"Event stream limit reached"}),
-                *close_opts,
-            )
-            .await?;
-            return Ok(StepFlow::Return);
+    /// Sends the client every event of the server until it leaves or loses access.
+    pub(super) fn follow_events(&self, out: &mut Reply, close: ResponseOptions) {
+        let refuse = |out: &mut Reply, status: u16, error: &str| {
+            respond_json(out, status, &json!({"ok": false, "error": error}), close);
         };
-        audit(Some("events"), 200);
+        if self.role != RpcAccess::Full {
+            self.audit("events", 403);
+            return refuse(out, 403, "Event stream disabled by server policy");
+        }
+        let connections = self.state.event_connections.clone();
+        let Ok(_event_permit) = connections.try_acquire_owned() else {
+            return refuse(out, 503, "Event stream limit reached");
+        };
+        self.audit("events", 200);
         let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
-        let mut events = state.events_tx.subscribe();
+        let mut events = self.state.events_tx.subscribe();
         let (state, request) = (
-            state.clone(),
+            self.state.clone(),
             ParsedRequest {
                 body: Vec::new(),
-                ..req.clone()
+                ..self.req.clone()
             },
         );
         tokio::spawn(async move {
@@ -597,22 +323,57 @@ pub(super) async fn serve_events(
             body: ReplyBody::Stream(rx),
             close: false,
         };
-        return Ok(StepFlow::Return);
     }
-    Ok(StepFlow::Next(()))
 }
 
-pub(super) async fn serve_static(
+/// How the audit log names a decision on a human gate.
+fn gate_audit_entry(args: &Value) -> String {
+    let decision = args.get("decision");
+    let field = |name: &str| decision.and_then(|d| d.get(name));
+    let request_id = field("request_id").and_then(Value::as_str).unwrap_or("?");
+    let approved = field("approved").and_then(Value::as_bool).unwrap_or(false);
+    let verdict = if approved { "approved" } else { "rejected" };
+    format!("human_gate:{verdict}:{request_id}")
+}
+
+/// Writes who is calling into the arguments. Always overwritten: a value the client sent must
+/// never pass as identity.
+fn stamp_identity(args: &mut Value, client: &AuthenticatedClient) {
+    if let Some(args) = args.as_object_mut() {
+        args.insert("__principal".to_string(), json!(client.principal));
+        args.remove("__channel");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_identity_a_client_sends_is_replaced() {
+    let client = AuthenticatedClient {
+        principal: "ops".into(),
+        role: RpcAccess::Full,
+    };
+    let mut args = json!({"__principal": "boss", "__channel": "mail", "backend": "auto"});
+    stamp_identity(&mut args, &client);
+    assert_eq!(args, json!({"__principal": "ops", "backend": "auto"}));
+}
+
+/// Whether the client behind `req` may follow the event stream right now.
+pub(super) fn may_follow_events(req: &ParsedRequest, state: &HeadlessState) -> bool {
+    identify(req, state).is_some_and(|c| c.role.cap(state.rpc_access) == RpcAccess::Full)
+}
+
+/// The files of the built web panel; any other path gets its `index.html`.
+pub(super) fn serve_static(
     out: &mut Reply,
     req: &ParsedRequest,
     state: &Arc<HeadlessState>,
     resp_opts: ResponseOptions,
-) -> std::io::Result<()> {
+) {
     // Serve static Web UI bundle (dist/)
     let Some(dist_root) = &state.dist_dir else {
         let msg = b"Loors Headless API is running.\nNo frontend dist/ bundle found. Run `npm run build` or pass `--dist <path>` to enable the Web Panel.\n";
-        write_response_opts(out, 200, "OK", "text/plain; charset=utf-8", msg, resp_opts).await?;
-        return Ok(());
+        respond(out, 200, "text/plain; charset=utf-8", msg, resp_opts);
+        return;
     };
 
     let rel_raw = req.path.trim_start_matches('/');
@@ -622,23 +383,14 @@ pub(super) async fn serve_static(
         rel_raw
     };
     if req.method != "GET" {
-        write_response_opts(
-            out,
-            405,
-            "Method Not Allowed",
-            "text/plain",
-            b"Method Not Allowed",
-            resp_opts,
-        )
-        .await?;
-        return Ok(());
+        respond(out, 405, "text/plain", b"Method Not Allowed", resp_opts);
+        return;
     }
     let root = match dist_root.canonicalize() {
         Ok(p) => p,
         Err(_) => {
-            write_response_opts(out, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
-                .await?;
-            return Ok(());
+            respond(out, 404, "text/plain", b"Not Found", resp_opts);
+            return;
         }
     };
     let mut safe_path = root.clone();
@@ -653,8 +405,8 @@ pub(super) async fn serve_static(
         }
     }
     if invalid_comp {
-        write_response_opts(out, 404, "Not Found", "text/plain", b"Not Found", resp_opts).await?;
-        return Ok(());
+        respond(out, 404, "text/plain", b"Not Found", resp_opts);
+        return;
     }
     let target = if safe_path.is_file() {
         safe_path
@@ -684,14 +436,12 @@ pub(super) async fn serve_static(
     })();
     match bytes {
         Ok((target, bytes)) => {
-            write_response_opts(out, 200, "OK", mime_for_path(&target), &bytes, resp_opts).await?;
+            respond(out, 200, mime_for_path(&target), &bytes, resp_opts);
         }
         Err(_) => {
-            write_response_opts(out, 404, "Not Found", "text/plain", b"Not Found", resp_opts)
-                .await?;
+            respond(out, 404, "text/plain", b"Not Found", resp_opts);
         }
     }
-    Ok(())
 }
 
 /// What to send a live client for `event`: nothing when it is too large, an error when there will

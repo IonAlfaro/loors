@@ -1,10 +1,20 @@
-use super::*;
+//! What protected files looked like at the start, to notice and undo tampering.
+
+use super::run::store_fields;
+use crate::engine::executor::shell::{run_shell_command, sandboxed_command, ShellRunError};
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind};
+use crate::outbound::private_network_allowed;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Puts back every protected file that differs from its recorded baseline. Called by the
 /// parallel node after all of its attempts have been checked.
 pub(in super::super) fn restore_protected_files(log: &impl Fn(String)) {
-    use crate::engine::research_store::{self, Kind};
     use crate::engine::verifier as v;
+    use crate::research_store::{self, Kind};
     let Some(store) = research_store::current() else {
         return;
     };
@@ -58,14 +68,14 @@ pub(super) fn remembered_baselines(
     MAP.get_or_init(Default::default)
 }
 
-pub(super) fn remembered_key(store: &crate::engine::research_store::Store, key: &str) -> String {
+pub(super) fn remembered_key(store: &crate::research_store::Store, key: &str) -> String {
     format!("{}|{}|{key}", store.dir().display(), store.run_id())
 }
 
 /// The hashes of a baseline: the ones remembered by this process, else those in the notebook.
 pub(super) fn baseline_hashes(
-    store: &crate::engine::research_store::Store,
-    entry: &crate::engine::research_store::Entry,
+    store: &crate::research_store::Store,
+    entry: &crate::research_store::Entry,
 ) -> Option<crate::engine::verifier::Hashes> {
     if let Some(found) = remembered_baselines()
         .lock()
@@ -81,8 +91,8 @@ pub(super) fn baseline_hashes(
 /// runs; a baseline left by an earlier one describes files that may since have been edited on
 /// purpose, and putting its copies back would undo that work.
 pub(super) fn baseline_is_current(
-    store: &crate::engine::research_store::Store,
-    entry: &crate::engine::research_store::Entry,
+    store: &crate::research_store::Store,
+    entry: &crate::research_store::Entry,
 ) -> bool {
     entry
         .data
@@ -154,7 +164,7 @@ pub(super) struct VerifierCheck<'a, L: Fn(u32, LogStreamKind, String)> {
     pub(super) protected: Vec<String>,
     pub(super) group: String,
     pub(super) baseline_key: String,
-    pub(super) store: Option<Arc<crate::engine::research_store::Store>>,
+    pub(super) store: Option<Arc<crate::research_store::Store>>,
     pub(super) iter: u32,
     pub(super) cancel: &'a Arc<AtomicBool>,
     pub(super) log: &'a L,
@@ -162,17 +172,14 @@ pub(super) struct VerifierCheck<'a, L: Fn(u32, LogStreamKind, String)> {
 
 impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
     pub(super) fn config(&self, key: &str) -> Option<&Value> {
-        self.node.data.config.get(key)
+        self.node.setting(key)
     }
 
     pub(super) fn say(&self, stream: LogStreamKind, text: String) {
         (self.log)(self.iter, stream, text);
     }
 
-    pub(super) fn copies_dir(
-        &self,
-        store: &crate::engine::research_store::Store,
-    ) -> std::path::PathBuf {
+    pub(super) fn copies_dir(&self, store: &crate::research_store::Store) -> std::path::PathBuf {
         store
             .dir()
             .join("baseline-files")
@@ -181,8 +188,8 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
 
     /// Phase "baseline": remember what the protected files look like before the agent works.
     pub(super) fn record_baseline(&self) -> NodeStepOutcome {
-        use crate::engine::research_store::Kind;
         use crate::engine::verifier as v;
+        use crate::research_store::Kind;
         let Some(store) = &self.store else {
             return failed(
                 "The verifier needs the run's research store to keep its baseline.".into(),
@@ -265,7 +272,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         &self,
         notes: &mut Vec<String>,
     ) -> Result<crate::engine::verifier::Hashes, NodeStepOutcome> {
-        use crate::engine::research_store::Kind;
+        use crate::research_store::Kind;
         let recorded = self.store.as_ref().and_then(|s| {
             s.state()
                 .get(Kind::Source, &self.baseline_key)
@@ -287,7 +294,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         ctx: &mut ExecutionContext,
         found: &mut Findings,
     ) -> Result<(), NodeStepOutcome> {
-        let runner = config_str(self.node, "runner", "command");
+        let runner = self.node.text("runner", "command");
         match runner.as_str() {
             "command" | "rerun" => self.run_commands(ctx, &runner, found).await,
             "citation" => self.check_citations(ctx, found).await,
@@ -306,10 +313,10 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
     ) -> Result<(), NodeStepOutcome> {
         use crate::engine::verifier as v;
         let node = self.node;
-        let image = config_str(node, "dockerImage", "");
+        let image = node.text("dockerImage", "");
         let command = ctx
             .render_command(
-                &config_str(node, "command", ""),
+                &node.text("command", ""),
                 crate::engine::command_template::Dialect::of(&image),
                 |_| None,
             )
@@ -318,11 +325,11 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
             return Err(failed("The verifier has no command to run.".into()));
         }
         let times = if runner == "rerun" {
-            config_u64(node, "repeat", 3).clamp(2, 10)
+            node.number("repeat", 3).clamp(2, 10)
         } else {
             1
         };
-        let seed = config_u64(node, "seed", 1);
+        let seed = node.number("seed", 1);
         // Running the tests refills these, and a planted one must not stand in for a test.
         v::clear_caches(&self.root, &self.protected);
         for n in 0..times {
@@ -337,7 +344,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
             let result = run_shell_command(
                 &to_run,
                 &self.ws,
-                config_u64(node, "timeoutSec", 120),
+                node.number("timeoutSec", 120),
                 self.cancel,
                 |s, l| (self.log)(self.iter, s, l),
             )
@@ -345,9 +352,9 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
             match result {
                 Ok((exit_code, stdout, stderr)) => {
                     container.finished();
-                    ctx.last_exit_code = Some(exit_code);
-                    ctx.last_stdout = stdout.clone();
-                    ctx.last_stderr = stderr;
+                    ctx.last.exit_code = Some(exit_code);
+                    ctx.last.stdout = stdout.clone();
+                    ctx.last.stderr = stderr;
                     found.runs.push(v::RunResult { exit_code, stdout });
                 }
                 Err(ShellRunError::Cancelled) => return Err(stopped_by_user()),
@@ -363,11 +370,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         found: &mut Findings,
     ) -> Result<(), NodeStepOutcome> {
         use crate::engine::verifier as v;
-        let source = ctx.render_template(&config_str(
-            self.node,
-            "citationsSource",
-            "{{agent_output}}",
-        ));
+        let source = ctx.render_template(&self.node.text("citationsSource", "{{agent_output}}"));
         let items = match v::parse_citations(&source) {
             Ok(items) => items,
             Err(why) => {
@@ -401,11 +404,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         found: &mut Findings,
     ) -> Result<(), NodeStepOutcome> {
         use crate::engine::verifier as v;
-        let subject = ctx.render_template(&config_str(
-            self.node,
-            "subjectTemplate",
-            "{{agent_output}}",
-        ));
+        let subject = ctx.render_template(&self.node.text("subjectTemplate", "{{agent_output}}"));
         found
             .violations
             .extend(v::find_forbidden(&subject, "the agent's output", patterns));
@@ -427,8 +426,8 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         before: &crate::engine::verifier::Hashes,
         found: &mut Findings,
     ) -> Result<(), NodeStepOutcome> {
-        use crate::engine::research_store::Kind;
         use crate::engine::verifier as v;
+        use crate::research_store::Kind;
         if self.protected.is_empty() {
             return Ok(());
         }
@@ -497,7 +496,7 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
                         .and_then(Value::as_str)
                         .and_then(|s| s.trim().parse().ok())
                 }),
-            agree: &config_str(node, "agree", "stdout"),
+            agree: &node.text("agree", "stdout"),
             violations: found.violations,
             extra_diagnostics: found.extra,
         });
@@ -526,13 +525,13 @@ impl<L: Fn(u32, LogStreamKind, String)> VerifierCheck<'_, L> {
         ctx: &mut ExecutionContext,
         verdict: &crate::engine::verifier::Verdict,
     ) {
-        use crate::engine::research_store::Kind;
-        ctx.last_custom_output = verdict.to_json();
-        ctx.last_verdict = verdict.to_json();
-        ctx.last_judge_reason = verdict.feedback();
+        use crate::research_store::Kind;
+        ctx.last.custom_output = verdict.to_json();
+        ctx.last.verdict = verdict.to_json();
+        ctx.last.judge_reason = verdict.feedback();
         if verdict.verdict != "pass" {
-            let raw: String = ctx.last_stderr.chars().take(2000).collect();
-            ctx.last_stderr = if raw.trim().is_empty() {
+            let raw: String = ctx.last.stderr.chars().take(2000).collect();
+            ctx.last.stderr = if raw.trim().is_empty() {
                 verdict.feedback()
             } else {
                 format!("{}\n\nCommand stderr:\n{raw}", verdict.feedback())

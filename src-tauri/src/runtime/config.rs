@@ -1,4 +1,6 @@
-use super::*;
+//! Where the `llama.cpp` runtimes are, which one is active and the versions kept.
+
+use super::releases::{find_file_recursive, put_in_place, select_release_assets};
 use crate::hardware::{detect_hardware_profile, RuntimeBackendKind};
 use crate::ignored::LogFailure;
 use serde::{Deserialize, Serialize};
@@ -35,7 +37,7 @@ pub(super) struct CustomRuntimeConfig {
 }
 
 pub(super) fn custom_runtime_config_path() -> PathBuf {
-    crate::loors_data_dir().join("runtime_custom.json")
+    crate::paths::loors_data_dir().join("runtime_custom.json")
 }
 
 pub fn load_custom_runtime_path() -> Option<String> {
@@ -49,14 +51,10 @@ pub fn load_custom_runtime_path() -> Option<String> {
     }
 }
 
-pub fn save_custom_runtime_path(path: &str, spanish: bool) -> Result<(), String> {
+pub fn save_custom_runtime_path(path: &str) -> Result<(), String> {
     let trimmed = path.trim();
     if !trimmed.is_empty() && !Path::new(trimmed).is_file() {
-        return Err(if spanish {
-            format!("El binario especificado no existe: {trimmed}")
-        } else {
-            format!("The specified binary does not exist: {trimmed}")
-        });
+        return Err(format!("The specified binary does not exist: {trimmed}"));
     }
     let cfg_path = custom_runtime_config_path();
     if let Some(parent) = cfg_path.parent() {
@@ -78,7 +76,8 @@ pub struct RuntimeDownloadEvent {
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     pub percent: Option<f32>,
-    pub message: String,
+    /// What the stage works on: the backend, the file or the version installed.
+    pub detail: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,17 +191,11 @@ pub fn find_installed_binary(requested: RuntimeBackendKind) -> Option<RuntimeIns
         .or_else(|| status.installed.into_iter().next())
 }
 
-pub fn uninstall_runtime(backend: RuntimeBackendKind, spanish: bool) -> Result<(), String> {
+pub fn uninstall_runtime(backend: RuntimeBackendKind) -> Result<(), String> {
     let resolved = resolve_backend(backend);
     let dir = runtimes_base_dir().join(backend_key(&resolved));
     if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| {
-            if spanish {
-                format!("Could not delete the runtime: {e}")
-            } else {
-                format!("Could not remove the runtime: {e}")
-            }
-        })?;
+        fs::remove_dir_all(&dir).map_err(|e| format!("Could not remove the runtime: {e}"))?;
     }
     Ok(())
 }
@@ -351,44 +344,25 @@ pub(super) fn archived_versions(base: &Path, backend: &RuntimeBackendKind) -> Ve
 pub fn activate_runtime_version(
     backend: RuntimeBackendKind,
     version: &str,
-    spanish: bool,
 ) -> Result<RuntimeInstallInfo, String> {
-    activate_in(&runtimes_base_dir(), backend, version, spanish)
+    activate_in(&runtimes_base_dir(), backend, version)
 }
 
 pub(super) fn activate_in(
     base: &Path,
     backend: RuntimeBackendKind,
     version: &str,
-    spanish: bool,
 ) -> Result<RuntimeInstallInfo, String> {
-    let message = |es: &str, en: &str| {
-        if spanish {
-            es.to_string()
-        } else {
-            en.to_string()
-        }
-    };
     if !valid_version_name(version) {
-        return Err(message(
-            "Invalid runtime version.",
-            "Invalid runtime version.",
-        ));
+        return Err("Invalid runtime version.".to_string());
     }
     let backend = resolve_backend(backend);
     let source = archive_dir(base, &backend).join(version);
     let Some(mut info) = read_manifest(&source) else {
-        return Err(message(
-            "That version is no longer saved.",
-            "That version is no longer stored.",
-        ));
+        return Err("That version is no longer stored.".to_string());
     };
-    let binary = find_file_recursive(&source, SERVER_BINARY).ok_or_else(|| {
-        message(
-            "The saved version does not contain llama-server.",
-            "The stored version has no llama-server.",
-        )
-    })?;
+    let binary = find_file_recursive(&source, SERVER_BINARY)
+        .ok_or_else(|| "The stored version has no llama-server.".to_string())?;
     let relative = binary.strip_prefix(&source).map_err(|e| e.to_string())?;
     let active = base.join(backend_key(&backend));
     info.binary_path = active.join(relative).to_string_lossy().to_string();
@@ -410,59 +384,34 @@ pub(super) fn activate_in(
 }
 
 /// Deletes an archived version (never the active one).
-pub fn delete_runtime_version(
-    backend: RuntimeBackendKind,
-    version: &str,
-    spanish: bool,
-) -> Result<(), String> {
+pub fn delete_runtime_version(backend: RuntimeBackendKind, version: &str) -> Result<(), String> {
     if !valid_version_name(version) {
         return Err("Invalid runtime version.".into());
     }
     let dir = archive_dir(&runtimes_base_dir(), &resolve_backend(backend)).join(version);
     if dir.exists() {
-        fs::remove_dir_all(&dir).map_err(|e| {
-            if spanish {
-                format!("Could not delete that version: {e}")
-            } else {
-                format!("Could not remove that version: {e}")
-            }
-        })?;
+        fs::remove_dir_all(&dir).map_err(|e| format!("Could not remove that version: {e}"))?;
     }
     Ok(())
 }
 
-pub(super) fn release_client(spanish: bool) -> Result<reqwest::Client, String> {
+pub(super) fn release_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("loors-studio/0.1")
         // A server that stops answering would leave the installation waiting for ever.
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))
         .build()
-        .map_err(|e| {
-            if spanish {
-                format!("Error creando cliente HTTP: {e}")
-            } else {
-                format!("Error creating HTTP client: {e}")
-            }
-        })
+        .map_err(|e| format!("Error creating HTTP client: {e}"))
 }
 
-pub(super) async fn fetch_releases(
-    client: &reqwest::Client,
-    spanish: bool,
-) -> Result<Vec<GithubRelease>, String> {
+pub(super) async fn fetch_releases(client: &reqwest::Client) -> Result<Vec<GithubRelease>, String> {
     client
         .get(GITHUB_RELEASES_URL)
         .timeout(Duration::from_secs(10))
         .send()
         .await
-        .map_err(|e| {
-            if spanish {
-                format!("Error consultando GitHub Releases: {e}")
-            } else {
-                format!("Error fetching GitHub releases: {e}")
-            }
-        })?
+        .map_err(|e| format!("Error fetching GitHub releases: {e}"))?
         .error_for_status()
         .map_err(|e| format!("GitHub returned an HTTP error: {e}"))?
         .json()

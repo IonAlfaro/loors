@@ -22,36 +22,12 @@
 //! of tests. If engine branches are moved to `tokio::spawn`, that new task must explicitly be
 //! wrapped in the same policy scope.
 use super::types::{ExecutionContext, GraphNode};
+use crate::engine::types::NodeKind;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-
-/// Node kinds whose work reaches outside the run.
-pub const KINDS: &[&str] = &[
-    "agent",
-    "llm_judge",
-    "llm_dispatcher",
-    "shell",
-    "custom",
-    "git_checkpoint",
-    "email",
-    "notify",
-    "database",
-    "http_request",
-    "human_gate",
-    "create_excel",
-    "excel_rows",
-    "cloud_file",
-    "create_csv",
-    "create_word",
-    "create_pdf",
-    "memory_file",
-    "verifier",
-    "kernel",
-    "knowledge_ingest",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -64,7 +40,7 @@ pub enum Mode {
 pub struct Call {
     pub node_id: String,
     pub title: String,
-    pub kind: String,
+    pub kind: NodeKind,
     /// The settings that say what would have happened (address, query, command...), with variables filled in.
     pub summary: Map<String, Value>,
     pub port: String,
@@ -154,11 +130,9 @@ pub fn mocks_from_cassette(cassette: &Value) -> Result<Map<String, Value>, Strin
 
 /// Local knowledge search reads files and runs normally; searching the company's service does not.
 fn is_effect(node: &GraphNode) -> bool {
-    let kind = node.data.kind.as_str();
-    KINDS.contains(&kind)
+    node.data.kind.has_effects()
         || super::document_nodes::renders_pages(node)
-        || (kind == "knowledge_rag"
-            && node.data.config.get("mode").and_then(Value::as_str) == Some("external"))
+        || (node.data.kind == NodeKind::KnowledgeRag && node.text("mode", "") == "external")
 }
 
 fn current() -> Option<Arc<EffectPolicy>> {
@@ -173,34 +147,42 @@ pub(crate) fn rehearsing() -> bool {
 /// Steps that keep files of their own: the search index and the research notebook. A rehearsal
 /// holds them back; a test runs them, in its throw-away workspace.
 fn keeps_files(node: &GraphNode) -> bool {
-    matches!(node.data.kind.as_str(), "knowledge_rag" | "research_state")
+    matches!(
+        node.data.kind,
+        NodeKind::KnowledgeRag | NodeKind::ResearchState
+    )
 }
 
-fn default_port(kind: &str, fixture: &Value) -> String {
+fn default_port(kind: &NodeKind, fixture: &Value) -> String {
     let flag = |key: &str| fixture.get(key).and_then(Value::as_bool);
     match kind {
-        "human_gate" => {
+        NodeKind::HumanGate => {
             if flag("approved").unwrap_or(true) {
                 "approved"
             } else {
                 "rejected"
             }
         }
-        "llm_judge" | "verifier" => {
+        NodeKind::LlmJudge | NodeKind::Verifier => {
             if flag("passed").unwrap_or(true) {
                 "pass"
             } else {
                 "fail"
             }
         }
-        "llm_dispatcher" => {
+        NodeKind::LlmDispatcher => {
             return fixture
                 .get("route")
                 .and_then(Value::as_str)
                 .unwrap_or("fallback")
                 .to_string()
         }
-        "email" | "database" | "http_request" | "kernel" | "knowledge_ingest" => "ok",
+        NodeKind::Email
+        | NodeKind::Database
+        | NodeKind::HttpRequest
+        | NodeKind::Kernel
+        | NodeKind::KnowledgeIngest
+        | NodeKind::Custom => "ok",
         _ => "exec",
     }
     .to_string()
@@ -242,7 +224,7 @@ fn summarise(node: &GraphNode, ctx: &ExecutionContext) -> Map<String, Value> {
     SUMMARY_KEYS
         .iter()
         .filter_map(|key| {
-            let value = node.data.config.get(*key)?.as_str()?;
+            let value = node.setting(key)?.as_str()?;
             let rendered: String = ctx.render_template(value).chars().take(300).collect();
             (!rendered.trim().is_empty()).then(|| (key.to_string(), Value::String(rendered)))
         })
@@ -251,7 +233,7 @@ fn summarise(node: &GraphNode, ctx: &ExecutionContext) -> Map<String, Value> {
 
 /// Gives the node its fixture's result. Returns the port to leave by.
 fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> String {
-    let kind = node.data.kind.as_str();
+    let kind = &node.data.kind;
     let output = text(fixture.get("output"));
     let port = fixture
         .get("port")
@@ -262,20 +244,20 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
     ctx.node_outputs
         .insert(node.data.title.clone(), output.clone());
     match kind {
-        "agent" => ctx.last_agent_output = output,
-        "shell" | "kernel" => {
-            ctx.last_stdout = output;
-            ctx.last_stderr = text(fixture.get("stderr"));
-            ctx.last_exit_code = Some(
+        NodeKind::Agent => ctx.last.agent_output = output,
+        NodeKind::Shell | NodeKind::Kernel => {
+            ctx.last.stdout = output;
+            ctx.last.stderr = text(fixture.get("stderr"));
+            ctx.last.exit_code = Some(
                 fixture
                     .get("exit_code")
                     .and_then(Value::as_i64)
                     .unwrap_or(0) as i32,
             );
         }
-        "verifier" => {
+        NodeKind::Verifier => {
             // The same shape the real node leaves, so a Select after it sees a verdict.
-            ctx.last_verdict = json!({
+            ctx.last.verdict = json!({
                 "verdict": port,
                 "score": fixture.get("score").and_then(Value::as_f64),
                 "diagnostics": [],
@@ -283,20 +265,20 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
                 "runs": 0
             })
             .to_string();
-            ctx.last_custom_output = if output.is_empty() {
-                ctx.last_verdict.clone()
+            ctx.last.custom_output = if output.is_empty() {
+                ctx.last.verdict.clone()
             } else {
                 output
             };
         }
-        "custom" | "knowledge_ingest" => ctx.last_custom_output = output,
-        "http_request" => {
-            ctx.last_http_response = output;
-            ctx.last_http_status =
+        NodeKind::Custom | NodeKind::KnowledgeIngest => ctx.last.custom_output = output,
+        NodeKind::HttpRequest => {
+            ctx.last.http.response = output;
+            ctx.last.http.status =
                 Some(fixture.get("status").and_then(Value::as_u64).unwrap_or(200) as u16);
         }
-        "database" => {
-            ctx.last_db_row_count = fixture
+        NodeKind::Database => {
+            ctx.last.db.row_count = fixture
                 .get("rows")
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
@@ -306,26 +288,26 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
                         .and_then(|v| v.as_array().map(Vec::len))
                 })
                 .unwrap_or(0);
-            ctx.last_db_result = output;
+            ctx.last.db.result = output;
         }
-        "email" => ctx.last_email_output = output,
-        "llm_judge" => ctx.last_judge_reason = output,
-        "knowledge_rag" => ctx.last_rag_context = output,
-        "llm_dispatcher" => {
-            ctx.last_dispatch_route = port.clone();
-            ctx.last_dispatch_reason = output;
+        NodeKind::Email => ctx.last.email.output = output,
+        NodeKind::LlmJudge => ctx.last.judge_reason = output,
+        NodeKind::KnowledgeRag => ctx.last.rag_context = output,
+        NodeKind::LlmDispatcher => {
+            ctx.last.dispatch.route = port.clone();
+            ctx.last.dispatch.reason = output;
         }
-        "human_gate" => {
-            ctx.last_gate_outcome = if port == "approved" {
+        NodeKind::HumanGate => {
+            ctx.last.gate.outcome = if port == "approved" {
                 "approved"
             } else {
                 "rejected"
             }
             .to_string();
-            ctx.last_gate_feedback = text(fixture.get("feedback"));
-            ctx.last_gate_decided_by = "mock".to_string();
-            ctx.last_gate_channel = "mock".to_string();
-            ctx.last_gate_data = text(fixture.get("data"));
+            ctx.last.gate.feedback = text(fixture.get("feedback"));
+            ctx.last.gate.decided_by = "mock".to_string();
+            ctx.last.gate.channel = "mock".to_string();
+            ctx.last.gate.data = text(fixture.get("data"));
         }
         _ => {}
     }
@@ -335,7 +317,7 @@ fn apply(node: &GraphNode, ctx: &mut ExecutionContext, fixture: &Value) -> Strin
 /// Called before a node runs. `None` means the node runs normally.
 pub fn before(node: &GraphNode, ctx: &mut ExecutionContext) -> Option<Intercept> {
     let policy = current()?;
-    let kind = node.data.kind.as_str();
+    let kind = &node.data.kind;
     let held = is_effect(node) || (policy.mode == Mode::DryRun && keeps_files(node));
     if policy.mode == Mode::Record || !held {
         return None;
@@ -354,7 +336,7 @@ pub fn before(node: &GraphNode, ctx: &mut ExecutionContext) -> Option<Intercept>
         journal.push(Call {
             node_id: node.id.clone(),
             title: node.data.title.clone(),
-            kind: kind.to_string(),
+            kind: kind.clone(),
             summary,
             port: port.clone(),
             from_fixture,
@@ -366,19 +348,19 @@ pub fn before(node: &GraphNode, ctx: &mut ExecutionContext) -> Option<Intercept>
 /// Called after a node ran live, to keep its result when recording.
 pub fn after(node: &GraphNode, ctx: &ExecutionContext, port: Option<&str>) {
     let Some(policy) = current() else { return };
-    let kind = node.data.kind.as_str();
+    let kind = &node.data.kind;
     let Some(port) = port.filter(|_| policy.mode == Mode::Record && is_effect(node)) else {
         return;
     };
     let mut fixture = json!({ "output": ctx.node_outputs.get(&node.id).cloned().unwrap_or_default(), "port": port });
     match kind {
-        "shell" => {
-            fixture["exit_code"] = json!(ctx.last_exit_code.unwrap_or(0));
-            fixture["stderr"] = json!(ctx.last_stderr);
+        NodeKind::Shell => {
+            fixture["exit_code"] = json!(ctx.last.exit_code.unwrap_or(0));
+            fixture["stderr"] = json!(ctx.last.stderr);
         }
-        "http_request" => fixture["status"] = json!(ctx.last_http_status.unwrap_or(0)),
-        "human_gate" => {
-            fixture["feedback"] = json!(ctx.last_gate_feedback);
+        NodeKind::HttpRequest => fixture["status"] = json!(ctx.last.http.status.unwrap_or(0)),
+        NodeKind::HumanGate => {
+            fixture["feedback"] = json!(ctx.last.gate.feedback);
         }
         _ => {}
     }
@@ -402,6 +384,18 @@ mod tests {
                 title: format!("T-{id}"),
                 config: serde_json::from_value(config).unwrap(),
             },
+        }
+    }
+
+    #[test]
+    fn a_step_that_is_only_rehearsed_leaves_by_a_port_it_really_has() {
+        for kind in NodeKind::ALL.iter().filter(|kind| kind.has_effects()) {
+            let port = default_port(kind, &json!({}));
+            assert!(
+                crate::engine::workflow_contract::ports(kind.as_str(), "outputs")
+                    .contains(&port.as_str()),
+                "{kind} has no port '{port}'"
+            );
         }
     }
 
@@ -445,7 +439,7 @@ mod tests {
                 ctx.initial_prompt = "items".into();
                 assert!(matches!(before(&web, &mut ctx), Some(Intercept::Port(p)) if p == "ok"));
                 assert_eq!(
-                    (ctx.last_http_response.as_str(), ctx.last_http_status),
+                    (ctx.last.http.response.as_str(), ctx.last.http.status),
                     ("{\"id\":1}", Some(201))
                 );
                 assert!(matches!(before(&web, &mut ctx), Some(Intercept::Port(p)) if p == "error"));
@@ -456,7 +450,7 @@ mod tests {
                 let sh = node("sh", "shell", json!({"command": "make"}));
                 assert!(matches!(before(&sh, &mut ctx), Some(Intercept::Port(p)) if p == "exec"));
                 assert_eq!(
-                    (ctx.last_stdout.as_str(), ctx.last_exit_code),
+                    (ctx.last.stdout.as_str(), ctx.last.exit_code),
                     ("built", Some(2)),
                     "found by title too"
                 );
@@ -466,8 +460,8 @@ mod tests {
                 );
                 assert_eq!(
                     (
-                        ctx.last_gate_outcome.as_str(),
-                        ctx.last_gate_feedback.as_str()
+                        ctx.last.gate.outcome.as_str(),
+                        ctx.last.gate.feedback.as_str()
                     ),
                     ("rejected", "no")
                 );
@@ -534,7 +528,7 @@ mod tests {
                     before(&node("ag", "agent", json!({})), &mut ctx),
                     Some(Intercept::Port(_))
                 ));
-                assert_eq!(ctx.last_agent_output, "the answer");
+                assert_eq!(ctx.last.agent_output, "the answer");
             })
             .await;
         assert!(mocks_from_cassette(&json!({})).is_err());
@@ -559,14 +553,14 @@ mod tests {
                         let node = node("nested", "memory_file", json!({"path":"nested.txt"}));
                         let mut ctx = ExecutionContext::default();
                         let result = before(&node, &mut ctx);
-                        (result, ctx.last_custom_output)
+                        (result, ctx.last.custom_output)
                     },
                     async {
                         tokio::task::yield_now().await;
                         let node = node("parallel", "email", json!({"to":"nobody@example.test"}));
                         let mut ctx = ExecutionContext::default();
                         let result = before(&node, &mut ctx);
-                        (result, ctx.last_custom_output)
+                        (result, ctx.last.custom_output)
                     }
                 )
             })

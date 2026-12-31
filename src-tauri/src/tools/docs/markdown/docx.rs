@@ -1,7 +1,13 @@
 //! DOCX to Markdown: styles, numbering, runs, hyperlinks, tables, footnotes.
 
 use super::omml::omml_to_latex;
-use super::*;
+use super::{
+    cap_output, finish_inline, is_on, join_blocks, md_table, open_archive, parse_xml, plain_seg,
+    read_entry, read_rels, read_xml, render_segs, safe_link, Archive, Block, Elem, Fmt, Node, Rel,
+    Seg, BREAK,
+};
+use std::collections::HashMap;
+use std::path::Path;
 
 #[derive(Default)]
 struct StyleInfo {

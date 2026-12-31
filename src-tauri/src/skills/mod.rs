@@ -1,3 +1,5 @@
+//! Skills: folders with instructions an agent loads when it needs them.
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +21,7 @@ pub struct LoadedSkill {
 }
 
 pub fn global_skills_dir() -> PathBuf {
-    crate::loors_data_dir().join("skills")
+    crate::paths::loors_data_dir().join("skills")
 }
 
 #[cfg(target_os = "linux")]

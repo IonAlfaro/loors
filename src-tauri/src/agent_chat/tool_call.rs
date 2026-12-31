@@ -1,3 +1,5 @@
+//! Handles permissions and dispatch for individual tool calls.
+
 use super::*;
 
 /// Per-call inputs of `TurnLoop::run_tool_call`.

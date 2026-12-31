@@ -1,10 +1,22 @@
 //! Download of one GGUF file from Hugging Face: cache reuse, recovery of a partial file,
 //! the (pausable, resumable) transfer and the final integrity check.
 
-use super::*;
+use super::download_transfer::{
+    hash_partial, hf_download_url, prepare_model_destination, resume_gguf_response,
+    retryable_download_status, verify_cached_gguf, wait_for_download_cancel,
+    wait_for_download_pause, GgufStaging, ModelFileRequest,
+};
+use super::downloads::{lock_model_use, ModelDownloadEvent};
 use bytes::Bytes;
+use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Write;
 use std::io::{Seek, SeekFrom};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
+use std::time::Instant;
 
 type ByteStream =
     std::pin::Pin<Box<dyn futures_util::Stream<Item = reqwest::Result<Bytes>> + Send>>;
@@ -82,21 +94,23 @@ struct Download<'a, F> {
     url: reqwest::Url,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn download_single_gguf_inner<F>(
-    repo_id: &str,
-    revision: &str,
-    filename: &str,
-    expected_size: Option<u64>,
-    expected_hash: Option<&str>,
+    file: ModelFileRequest<'_>,
     cancel: Arc<AtomicBool>,
     pause: Arc<AtomicBool>,
-    model_lock_held: bool,
     on_progress: F,
 ) -> Result<String, String>
 where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
+    let ModelFileRequest {
+        repo_id,
+        revision,
+        filename,
+        expected_size,
+        expected_hash,
+        model_lock_held,
+    } = file;
     let final_path = prepare_model_destination(repo_id, revision, filename)?;
     let dest_dir = final_path.parent().ok_or("Invalid GGUF destination")?;
     let url = hf_download_url(repo_id, revision, filename)?;

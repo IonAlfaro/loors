@@ -1,3 +1,5 @@
+//! Tracks commands and checks that support the agent’s final report.
+
 use super::*;
 
 pub(super) fn permission_commands<'a>(

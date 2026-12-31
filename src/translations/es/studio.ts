@@ -260,4 +260,9 @@ export const studio = {
   "Zoom out": "Alejar",
   "{title} (copy)": "{title} (copia)",
   "\"{name}\" was already open": "«{name}» ya estaba abierto",
+  "Workflow tabs": "Pestañas de flujos",
+  "Logs": "Registro",
+  "Diff": "Cambios",
+  "Team": "Equipo",
+  "Iteration {number}": "Iteración {number}",
 };

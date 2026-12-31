@@ -1,3 +1,5 @@
+//! Handles model responses that contain no tool calls.
+
 use super::*;
 
 impl<'a, F> TurnLoop<'a, F>

@@ -1,15 +1,21 @@
+//! Screenshots and live frames of the page, and where the agent may navigate.
+
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
+/// Where the agent points on the page, and the name of what is there.
+pub(super) struct Pointer {
+    pub(super) label: Option<String>,
+    pub(super) x: Option<f64>,
+    pub(super) y: Option<f64>,
+}
+
 pub(super) async fn emit_live_jpeg<S>(
     session_id: &str,
     ws: &mut S,
     next_id: &mut u64,
     url: &str,
     action: &str,
-    target_label: Option<String>,
-    cursor_x: Option<f64>,
-    cursor_y: Option<f64>,
+    pointer: Pointer,
 ) where
     S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
         + futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error>
@@ -29,9 +35,9 @@ pub(super) async fn emit_live_jpeg<S>(
                 url: url.to_string(),
                 title: String::new(),
                 action: action.to_string(),
-                target_label,
-                cursor_x,
-                cursor_y,
+                target_label: pointer.label,
+                cursor_x: pointer.x,
+                cursor_y: pointer.y,
                 frame_base64: b64.to_string(),
                 console_errors: Vec::new(),
                 network_errors: Vec::new(),
@@ -40,16 +46,13 @@ pub(super) async fn emit_live_jpeg<S>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn capture_and_emit<S>(
     session_id: &str,
     ws: &mut S,
     next_id: &mut u64,
     screenshot_path: &Path,
     action: &str,
-    target_label: Option<String>,
-    cursor_x: Option<f64>,
-    cursor_y: Option<f64>,
+    pointer: Pointer,
 ) -> (Option<String>, Option<String>)
 where
     S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
@@ -81,15 +84,15 @@ where
         }
     }
 
-    if cursor_x.is_some() {
+    if pointer.x.is_some() {
         emit_browser_frame(BrowserFrameEvent {
             session_id: session_id.to_owned(),
             url: String::new(),
             title: String::new(),
             action: format!("{action} (cursor)"),
-            target_label,
-            cursor_x,
-            cursor_y,
+            target_label: pointer.label,
+            cursor_x: pointer.x,
+            cursor_y: pointer.y,
             frame_base64: b64.to_string(),
             console_errors: Vec::new(),
             network_errors: Vec::new(),

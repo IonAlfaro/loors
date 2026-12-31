@@ -1,5 +1,7 @@
+//! Keeps agent conversations inside the model context window.
+
 use super::{truncate_chars, AgentChatMessage};
-use crate::engine::executor::{chat_prompt_tokens, local_tool_preview};
+use crate::inference::context_window::{chat_prompt_tokens, local_tool_preview};
 use crate::inference::ChatMessage;
 use std::collections::{HashMap, HashSet};
 

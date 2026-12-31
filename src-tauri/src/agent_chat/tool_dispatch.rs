@@ -1,3 +1,5 @@
+//! Routes tool calls to their implementation.
+
 use super::*;
 
 #[allow(clippy::too_many_arguments)]

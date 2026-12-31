@@ -1,6 +1,10 @@
 //! "Test this step": runs one step with what earlier steps produced before, and nothing after it.
 
-use super::*;
+use super::manager::{EngineManager, RunStart};
+use super::run_state::LastRunSnapshot;
+use crate::engine::types::{EngineEvent, MainOutput, NodeKind, WorkflowGraph};
+use crate::hardware::RuntimeBackendKind;
+use std::collections::HashMap;
 
 /// The graph that ends at `node_id`. Failure alerts are left out: a test is not a failure to
 /// tell anyone about.
@@ -9,7 +13,7 @@ fn ending_at(mut graph: WorkflowGraph, node_id: &str) -> WorkflowGraph {
         .nodes
         .iter()
         .filter(|n| {
-            n.id != node_id && n.data.kind == "notify" && config_bool(n, "onFailure", false)
+            n.id != node_id && n.data.kind == NodeKind::Notify && n.flag("onFailure", false)
         })
         .map(|n| n.id.clone())
         .collect();
@@ -26,8 +30,8 @@ fn seeded(graph: &WorkflowGraph, outputs: &HashMap<String, String>) -> LastRunSn
         workspace: graph
             .nodes
             .iter()
-            .find(|n| matches!(n.data.kind.as_str(), "task_input" | "trigger"))
-            .map_or_else(|| ".".into(), |n| config_str(n, "workspace", ".")),
+            .find(|n| n.data.kind.is_entry())
+            .map_or_else(|| ".".into(), |n| n.text("workspace", ".")),
         ..Default::default()
     };
     for node in &graph.nodes {
@@ -37,16 +41,19 @@ fn seeded(graph: &WorkflowGraph, outputs: &HashMap<String, String>) -> LastRunSn
         seed.node_outputs.insert(node.id.clone(), value.clone());
         seed.node_outputs
             .insert(node.data.title.clone(), value.clone());
-        let slot = match node.data.kind.as_str() {
-            "agent" => &mut seed.last_agent_output,
-            "shell" => &mut seed.last_stdout,
-            "llm_judge" => &mut seed.last_judge_reason,
-            "email" => &mut seed.last_email_output,
-            "memory_file" => &mut seed.last_memory,
-            "knowledge_rag" => &mut seed.last_rag_context,
-            "http_request" => &mut seed.last_http_response,
-            "database" => &mut seed.last_db_result,
-            _ => &mut seed.last_custom_output,
+        let slot = match node.data.kind.main_output() {
+            MainOutput::Agent => &mut seed.last.agent_output,
+            MainOutput::Stdout => &mut seed.last.stdout,
+            MainOutput::JudgeReason => &mut seed.last.judge_reason,
+            MainOutput::Email => &mut seed.last.email.output,
+            MainOutput::Memory => &mut seed.last.memory,
+            MainOutput::Knowledge => &mut seed.last.rag_context,
+            MainOutput::HttpResponse => &mut seed.last.http.response,
+            MainOutput::DatabaseResult => &mut seed.last.db.result,
+            MainOutput::Custom
+            | MainOutput::CurrentItem
+            | MainOutput::GitDiff
+            | MainOutput::Own => &mut seed.last.custom_output,
         };
         slot.clone_from(value);
     }
@@ -69,12 +76,14 @@ impl EngineManager {
         let graph = ending_at(graph, &node_id);
         let seed = seeded(&graph, &outputs);
         self.start_run_inner(
-            tab_id,
-            graph,
-            backend,
-            Some(node_id),
-            None,
-            Some(seed),
+            RunStart {
+                tab_id,
+                graph,
+                backend,
+                start_node_id: Some(node_id),
+                resume: None,
+                seed: Some(seed),
+            },
             emit,
         )
     }
@@ -83,6 +92,7 @@ impl EngineManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::types::RunOutcomeKind;
 
     #[tokio::test]
     async fn only_the_step_runs_and_it_sees_the_earlier_data() {

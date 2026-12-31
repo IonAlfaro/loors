@@ -1,3 +1,5 @@
+//! Prepares the conversation and runtime for an agent turn.
+
 use super::*;
 
 mod history;

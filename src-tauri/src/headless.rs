@@ -1,3 +1,5 @@
+//! Loors without a window: command-line runs, the HTTP server and long-running services.
+
 mod audit;
 mod auth;
 mod compare;
@@ -13,66 +15,33 @@ mod run;
 mod server;
 mod service;
 mod status;
-use self::audit::*;
 pub use self::auth::*;
 pub use self::enroll::{create_code, enrolled, revoke, Enrolled, DEFAULT_DAYS};
-use self::http::*;
-use self::http_routes::*;
+pub use self::live_turns::run_editor_agent_turn;
 pub use self::metrics::*;
 pub use self::rpc::*;
-use self::rpc_commands::*;
 pub use self::run::*;
 pub use self::server::*;
 pub use self::service::*;
 pub use self::status::*;
+pub use crate::mcp::McpServerConfig;
 
-use crate::agent_chat::{
-    clear_workspace_memory_file, delete_session_in, fork_session_in, list_commands,
-    list_sessions_checked, load_session_in, read_workspace_memory_files, recover_session_in,
-    restore_rewound_in, rewind_session_in, run_agent_turn_with_retry, save_session_in,
-    sessions_dir, undo_tool_call_in_dir, workflow_of_session, AgentChatState, AgentSession,
-    PermissionDecision, QuestionDecision,
-};
-use crate::architect::{
-    ensure_and_load_architect_skill, run_architect_chat, ArchitectMessageInput, ArchitectState,
-};
-use crate::custom_nodes::{delete_custom_node, list_custom_nodes, save_custom_node, CustomNodeDef};
-use crate::engine::{
-    capture_git_diff,
-    executor::{missing_required_settings, push_live_instruction, validate_workflow_graph},
-    types::{EngineEvent, LogStreamKind, RunOutcomeKind},
-    EngineManager, HumanDecision, WorkflowGraph,
-};
-use crate::hardware::detect_hardware_profile;
+use crate::agent_chat::AgentChatState;
+use crate::architect::ArchitectState;
+use crate::engine::EngineManager;
 pub use crate::hardware::RuntimeBackendKind;
 use crate::inference;
 pub use crate::inference::{inference_usage_snapshot, InferenceUsageSnapshot};
-use crate::mcp::{McpServerConfig, SavedMcpServer};
-use crate::models::{
-    list_hf_gguf_files, run_managed_download, search_hf_models, ModelDownloadManager,
-};
-use crate::runtime::{
-    check_runtime_updates, get_runtime_status, install_runtime, remove_runtime,
-    save_custom_runtime_path,
-};
-use crate::skills::discover_skills;
-use crate::tools::{
-    browser_interact, set_browser_frame_listener, set_browser_screencast_listener,
-    shutdown_browser, BrowserInteractRequest,
-};
+use crate::models::ModelDownloadManager;
+pub use crate::random_token::generate_random_token;
+use crate::tools::{set_browser_frame_listener, set_browser_screencast_listener, shutdown_browser};
 pub use crate::triggers::ConcurrencyPolicy;
-use crate::triggers::{parse_trigger_config, ServiceOverrides, TriggerEventSink, TriggerManager};
-use crate::updater;
+use crate::triggers::TriggerManager;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::{Component, Path, PathBuf};
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
-};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::net::{TcpListener, TcpStream};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 
 /// Resolves when the process receives Ctrl+C (SIGINT) or, on Unix, SIGTERM.
@@ -303,8 +272,6 @@ impl HeadlessState {
         }
     }
 }
-
-use crate::gateway::{ConnInfo, ParsedRequest, Reply, ReplyBody};
 
 #[cfg(test)]
 mod tests;

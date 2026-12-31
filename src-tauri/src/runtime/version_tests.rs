@@ -1,3 +1,5 @@
+//! Updating a runtime and going back to an earlier version.
+
 use super::*;
 use crate::headless::RuntimeBackendKind;
 use std::fs;
@@ -35,7 +37,7 @@ fn an_update_keeps_the_previous_version_and_it_can_be_made_active_again() {
         .join("b100")
         .is_dir());
 
-    let back = activate_in(base.path(), RuntimeBackendKind::Vulkan, "b100", false).unwrap();
+    let back = activate_in(base.path(), RuntimeBackendKind::Vulkan, "b100").unwrap();
     assert_eq!(back.version, "b100");
     assert_eq!(fs::read_to_string(&back.binary_path).unwrap(), "b100");
     assert!(back
@@ -73,7 +75,7 @@ fn an_older_version_can_be_chosen_even_when_the_archive_is_full() {
     install(base.path(), "b4");
     // b1 was pruned; b2 and b3 are kept. Choosing the oldest kept one must work, and the
     // version it replaces must still be there to go back to.
-    let back = activate_in(base.path(), kind.clone(), "b2", false).unwrap();
+    let back = activate_in(base.path(), kind.clone(), "b2").unwrap();
     assert_eq!(back.version, "b2");
     let mut left: Vec<String> = fs::read_dir(archive_dir(base.path(), &kind))
         .unwrap()
@@ -98,8 +100,8 @@ fn only_the_newest_old_versions_are_kept_and_odd_names_are_refused() {
         .collect();
     left.sort();
     assert_eq!(left, vec!["b3", "b4"]);
-    assert!(activate_in(base.path(), RuntimeBackendKind::Vulkan, "../x", false).is_err());
-    assert!(activate_in(base.path(), RuntimeBackendKind::Vulkan, "b1", false).is_err());
+    assert!(activate_in(base.path(), RuntimeBackendKind::Vulkan, "../x").is_err());
+    assert!(activate_in(base.path(), RuntimeBackendKind::Vulkan, "b1").is_err());
 }
 
 /// A ZIP with a llama-server that contains `content`.
@@ -145,7 +147,6 @@ async fn update(base: &Path, asset: GithubAsset) -> Result<RuntimeInstallInfo, S
         "b200",
         &[asset],
         RuntimeBackendKind::Vulkan,
-        false,
         &|_| {},
     )
     .await?
@@ -223,7 +224,7 @@ fn archived_versions_are_listed_where_they_are_now() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].version, "b100");
     assert!(Path::new(&listed[0].binary_path).is_file());
-    let back = activate_in(base.path(), kind, "b100", false).unwrap();
+    let back = activate_in(base.path(), kind, "b100").unwrap();
     assert_eq!(fs::read_to_string(&back.binary_path).unwrap(), "b100");
 }
 

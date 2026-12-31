@@ -1,3 +1,5 @@
+//! Changes waiting for a person to approve or reject them.
+
 use super::{
     broker_workspace::{LifecycleChange, RecoveryGroup},
     PendingAppContainerChanges, PendingAppContainerLifecycle, ReviewEntry,

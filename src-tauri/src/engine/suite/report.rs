@@ -1,5 +1,7 @@
+//! Reading a suite from its file, and its results as JUnit XML.
+
 use super::super::effects::Call;
-use super::*;
+use super::model::{clip, mode_of, CaseResult, Suite};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -83,6 +85,7 @@ pub fn describe_calls(calls: &[Call]) -> String {
 mod tests {
     use super::*;
     use crate::engine::effects::{EffectPolicy, Mode};
+    use crate::engine::suite::model::{check, observe, run_case, Expect, Observed};
     use crate::engine::types::RunOutcomeKind;
     use crate::engine::WorkflowGraph;
     use serde_json::json;
@@ -336,7 +339,7 @@ mod tests {
     /// `tokio::spawn`; this keeps them honest.
     #[tokio::test]
     async fn parallel_branches_see_the_effect_policy_and_the_research_store() {
-        use super::super::super::research_store::{campaign_dir, Kind, Store};
+        use crate::research_store::{campaign_dir, Kind, Store};
         let ws = tempfile::tempdir().unwrap();
         let ws_path = ws.path().to_str().unwrap().to_string();
         let store = Store::new(campaign_dir(&ws_path, "camp", "test-run"));

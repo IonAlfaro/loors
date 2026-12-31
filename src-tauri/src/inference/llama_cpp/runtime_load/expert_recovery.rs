@@ -1,4 +1,33 @@
-use super::*;
+//! The load itself and its recovery steps when graphics memory runs out.
+
+use super::server_launch::{
+    announce_storage_pressure, build_server_command, estimate_storage_pressure,
+    expert_weight_bytes, spawn_stderr_reader, stop_active_runtime, ServerLaunch, StartupWatch,
+};
+use crate::inference::llama_cpp::load_plan::{
+    compatible_moe_recovery_modes, gpu_args_for_placement, memory_retry_config, moe_offload_args,
+    profile_fit_margin_mb, shared_gpu_fit_margin_mb, with_fit_margin, LoadAttempt, LoadOutcome,
+    MoeOffload,
+};
+use crate::inference::llama_cpp::local_api::{local_api_key_file, local_client};
+use crate::inference::llama_cpp::metrics::RuntimeMemoryHistory;
+use crate::inference::llama_cpp::model_identity::PromptCountCache;
+use crate::inference::llama_cpp::probe::{
+    check_load_cancel, pick_free_port, runtime_capabilities, wait_or_cancel,
+};
+use crate::inference::llama_cpp::progress::{
+    emit_load_progress, LoadProgressGate, StartupDiagnostics,
+};
+use crate::inference::llama_cpp::validation::{
+    short_model_name, validate_model_files, validated_extra_args,
+};
+use crate::inference::llama_cpp::{ActiveRuntime, LlamaCppManager};
+use crate::inference::{ModelError, ModelLoadConfig};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Semaphore;
 
 /// What the expert-offload recovery needs from the load that just failed.
 pub(super) struct ExpertRecovery<'a> {
@@ -10,6 +39,14 @@ pub(super) struct ExpertRecovery<'a> {
     pub(super) preventive_moe: Option<MoeOffload>,
 }
 
+/// Another way to load the same model.
+pub(super) struct Retry<'a> {
+    pub(super) config: ModelLoadConfig,
+    pub(super) attempt: LoadAttempt<'a>,
+    /// What the error says before the reason when this one fails too.
+    pub(super) failure: &'a str,
+}
+
 impl LlamaCppManager {
     // The caller must hold admission and the exclusive lease. Both explicit
     // reloads and agent-driven switches use this transaction. Never return the
@@ -19,7 +56,7 @@ impl LlamaCppManager {
         config: ModelLoadConfig,
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
-    ) -> Result<u16, String> {
+    ) -> Result<u16, ModelError> {
         check_load_cancel(cancel)?;
         let previous = self.active.lock().await.as_mut().and_then(|current| {
             matches!(current.child.try_wait(), Ok(None)).then(|| {
@@ -47,7 +84,7 @@ impl LlamaCppManager {
 
         // Restore only once. An independent, bounded cancellation flag keeps
         // rollback from inheriting the cancelled replacement request.
-        let cancelled = error == "__CANCELLED__" || check_load_cancel(cancel).is_err();
+        let cancelled = error == ModelError::Cancelled || check_load_cancel(cancel).is_err();
         let name = short_model_name(&config.model_path);
         emit_load_progress("starting", &name, Some(5), "Restoring previous model");
         let rollback_cancel = Arc::new(AtomicBool::new(false));
@@ -73,9 +110,9 @@ impl LlamaCppManager {
                     runtime.retry_original = original;
                 }
                 if cancelled || check_load_cancel(cancel).is_err() {
-                    Err("__CANCELLED__".into())
+                    Err(ModelError::Cancelled)
                 } else {
-                    Err(format!("{error}\nPrevious model restored."))
+                    Err(error.explained("Previous model restored."))
                 }
             }
             Err(restore_error) => {
@@ -86,11 +123,10 @@ impl LlamaCppManager {
                     format!("Could not restore previous model: {restore_error}"),
                 );
                 if cancelled || check_load_cancel(cancel).is_err() {
-                    Err("__CANCELLED__".into())
+                    Err(ModelError::Cancelled)
                 } else {
-                    Err(format!(
-                        "{error}\nCould not restore previous model: {restore_error}"
-                    ))
+                    Err(error
+                        .explained(format!("Could not restore previous model: {restore_error}")))
                 }
             }
         }
@@ -102,7 +138,7 @@ impl LlamaCppManager {
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
         cold_load: bool,
-    ) -> Result<u16, String> {
+    ) -> Result<u16, ModelError> {
         check_load_cancel(cancel)?;
         let mut outcome = LoadOutcome::default();
         let mut suggested_experts = None;
@@ -125,8 +161,8 @@ impl LlamaCppManager {
             Err(error) => error,
         };
         // A cancellation should not trigger a potentially expensive recovery.
-        if error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
-            return Err("__CANCELLED__".into());
+        if error == ModelError::Cancelled || check_load_cancel(cancel).is_err() {
+            return Err(ModelError::Cancelled);
         }
         // A failed preflight may have left the original process running.
         if self.active_model().await.is_some() {
@@ -142,13 +178,15 @@ impl LlamaCppManager {
             );
             if let Some(port) = self
                 .retry_load(
-                    config.clone(),
+                    Retry {
+                        config: config.clone(),
+                        attempt: LoadAttempt::new(true, MoeOffload::None),
+                        failure: "Normal placement retry failed",
+                    },
                     slots,
                     cancel,
-                    LoadAttempt::new(true, MoeOffload::None),
                     &mut outcome,
                     &mut error,
-                    "Normal placement retry failed",
                 )
                 .await?
             {
@@ -165,13 +203,15 @@ impl LlamaCppManager {
             );
             if let Some(port) = self
                 .retry_load(
-                    config.clone(),
+                    Retry {
+                        config: config.clone(),
+                        attempt: LoadAttempt::new(false, MoeOffload::None),
+                        failure: "Non-MTP retry failed",
+                    },
                     slots,
                     cancel,
-                    LoadAttempt::new(false, MoeOffload::None),
                     &mut outcome,
                     &mut error,
-                    "Non-MTP retry failed",
                 )
                 .await?
             {
@@ -193,13 +233,15 @@ impl LlamaCppManager {
             );
             if let Some(port) = self
                 .retry_load(
-                    retry,
+                    Retry {
+                        config: retry,
+                        attempt: LoadAttempt::new(false, MoeOffload::None),
+                        failure: "Reduced-microbatch retry failed",
+                    },
                     slots,
                     cancel,
-                    LoadAttempt::new(false, MoeOffload::None),
                     &mut outcome,
                     &mut error,
-                    "Reduced-microbatch retry failed",
                 )
                 .await?
             {
@@ -228,30 +270,29 @@ impl LlamaCppManager {
 
     /// One recovery attempt: `Ok(Some(port))` when it loads, `Ok(None)` after noting why it
     /// failed in `error`, `Err` when the load was cancelled.
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn retry_load(
         &self,
-        config: ModelLoadConfig,
+        retry: Retry<'_>,
         slots: Option<u32>,
         cancel: Option<&Arc<AtomicBool>>,
-        attempt: LoadAttempt<'_>,
         outcome: &mut LoadOutcome,
-        error: &mut String,
-        failure: &str,
-    ) -> Result<Option<u16>, String> {
+        error: &mut ModelError,
+    ) -> Result<Option<u16>, ModelError> {
+        let Retry {
+            config,
+            attempt,
+            failure,
+        } = retry;
         match self
             .load_runtime(config, slots, cancel, attempt, outcome)
             .await
         {
             Ok(port) => Ok(Some(port)),
             Err(retry_error) => {
-                if retry_error == "__CANCELLED__" || check_load_cancel(cancel).is_err() {
-                    return Err("__CANCELLED__".into());
+                if retry_error == ModelError::Cancelled || check_load_cancel(cancel).is_err() {
+                    return Err(ModelError::Cancelled);
                 }
-                *error = format!(
-                    "{error}
-{failure}: {retry_error}"
-                );
+                *error = error.clone().explained(format!("{failure}: {retry_error}"));
                 Ok(None)
             }
         }
@@ -261,8 +302,8 @@ impl LlamaCppManager {
     pub(super) async fn recover_with_cpu_experts(
         &self,
         request: ExpertRecovery<'_>,
-        error: &mut String,
-    ) -> Result<Option<u16>, String> {
+        error: &mut ModelError,
+    ) -> Result<Option<u16>, ModelError> {
         let ExpertRecovery {
             config,
             retry_config: moe_retry_config,
@@ -374,13 +415,14 @@ impl LlamaCppManager {
                                 return Ok(Some(port));
                             }
                             Err(retry_error) => {
-                                if retry_error == "__CANCELLED__"
+                                if retry_error == ModelError::Cancelled
                                     || check_load_cancel(cancel).is_err()
                                 {
-                                    return Err("__CANCELLED__".into());
+                                    return Err(ModelError::Cancelled);
                                 }
-                                *error =
-                                    format!("{error}\nCPU expert offload retry: {retry_error}");
+                                *error = error
+                                    .clone()
+                                    .explained(format!("CPU expert offload retry: {retry_error}"));
                                 // Only escalate placement after another GPU OOM, or when
                                 // the current mode is unsupported (full-only runtimes).
                                 if !recovery_outcome.gpu_oom && !recovery_outcome.moe_unsupported {
@@ -392,7 +434,9 @@ impl LlamaCppManager {
                 }
             }
             Err(lock_error) => {
-                *error = format!("{error}\nCPU expert offload preflight: {lock_error}");
+                *error = error
+                    .clone()
+                    .explained(format!("CPU expert offload preflight: {lock_error}"));
             }
         }
         Ok(None)
@@ -405,7 +449,7 @@ impl LlamaCppManager {
         cancel: Option<&Arc<AtomicBool>>,
         attempt: LoadAttempt<'_>,
         outcome: &mut LoadOutcome,
-    ) -> Result<u16, String> {
+    ) -> Result<u16, ModelError> {
         let LoadAttempt {
             allow_mtp,
             moe: mut cpu_moe_retry,
@@ -524,7 +568,7 @@ impl LlamaCppManager {
 
         if check_load_cancel(cancel).is_err() {
             emit_load_progress("cancelled", &target_name, None, "Model loading cancelled");
-            return Err("__CANCELLED__".into());
+            return Err(ModelError::Cancelled);
         }
         emit_load_progress(
             "starting",

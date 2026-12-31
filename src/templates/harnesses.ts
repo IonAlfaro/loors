@@ -1,3 +1,5 @@
+// The workflows offered in the template picker.
+
 import type { LoorsFlowEdge, LoorsFlowNode } from "../types/graph.ts";
 import { novelist } from "./novelist.ts";
 import { priceTracker } from "./priceTracker.ts";

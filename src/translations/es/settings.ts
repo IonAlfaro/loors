@@ -369,4 +369,5 @@ export const settings = {
   "Wrap lines": "Ajustar líneas",
   "Wrong project.": "Proyecto incorrecto.",
   "You're on the latest version (v{currentVersion})": "Ya tienes la última versión (v{currentVersion})",
+  "https://loors.company.com": "https://loors.empresa.com",
 };

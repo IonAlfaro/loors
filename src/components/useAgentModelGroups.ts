@@ -1,3 +1,5 @@
+/** The local models that match the search, grouped by model with their quantizations. */
+
 import { useMemo } from "react";
 import { isAuxiliaryModel, parseGgufMetadata, type LocalModelFile } from "../types/graph";
 

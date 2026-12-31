@@ -1,3 +1,5 @@
+//! Decides which tools the agent can offer and run.
+
 use super::*;
 
 pub const READONLY_TOOLS: &[&str] = &[
@@ -14,40 +16,11 @@ pub const READONLY_TOOLS: &[&str] = &[
     "fetch_url",
 ];
 
-pub const ALL_MODE_TOOLS: &[&str] = &[
-    "list_files",
-    "find_files",
-    "grep_search",
-    "code_symbols",
-    "read_file",
-    "compare_documents",
-    "binary_inspect",
-    "edit_file",
-    "write_file",
-    "create_excel",
-    "create_csv",
-    "create_word",
-    "create_pdf",
-    "delete_file",
-    "run_cmd",
-    "git_diff",
-    "git_log",
-    "debug_crash",
-    "differential_test",
-    "web_search",
-    "fetch_url",
-    "browser_action",
-    "sql_query",
-    "docker_exec",
-];
-
 pub fn enabled_tools_for_mode(mode: &PermissionMode) -> Vec<String> {
-    match mode {
-        PermissionMode::ReadOnly => READONLY_TOOLS.iter().map(|s| s.to_string()).collect(),
-        PermissionMode::Ask | PermissionMode::AutoReview | PermissionMode::FullAuto => {
-            ALL_MODE_TOOLS.iter().map(|s| s.to_string()).collect()
-        }
-    }
+    crate::tool_rules::shared_tools()
+        .filter(|name| *mode != PermissionMode::ReadOnly || crate::tool_rules::only_reads(name))
+        .map(str::to_owned)
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,32 +93,7 @@ fn modes_enforce_tool_boundaries() {
 }
 
 pub fn tool_requires_permission(name: &str) -> bool {
-    if name.starts_with("mcp__") {
-        return true;
-    }
-    matches!(
-        name,
-        "edit_file"
-            | "write_file"
-            | "create_excel"
-            | "create_csv"
-            | "create_word"
-            | "create_pdf"
-            | "delete_file"
-            | "run_cmd"
-            | "run_isolated_cmd"
-            | "run_bg_cmd"
-            | "kill_bg_task"
-            | "schedule_task"
-            | "cancel_scheduled_task"
-            | "generate_image"
-            | "docker_exec"
-            | "debug_crash"
-            | "differential_test"
-            | "browser_action"
-            | "sql_query"
-            | "take_worker_changes"
-    )
+    crate::tool_rules::approval(name) != crate::tool_rules::Approval::Never
 }
 
 // Automatic review is not an authorization boundary for arbitrary execution.

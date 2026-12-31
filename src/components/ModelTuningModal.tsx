@@ -1,3 +1,5 @@
+/** The load options of a model. */
+
 import { ModalBackdrop } from "./ModalBackdrop";
 import { Trash2, X } from "lucide-react";
 import { isCloudModelPath, parseGgufMetadata } from "../types/graph";

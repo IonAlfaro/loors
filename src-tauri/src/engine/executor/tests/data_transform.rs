@@ -1,6 +1,20 @@
+//! Routing, data transformation, compaction and the limits a run shares.
+
 use super::*;
+use crate::engine::executor::helpers::DispatcherRoute;
+use crate::engine::executor::parsing::{
+    parse_dispatcher_routes, parse_dispatcher_verdict, transform_json, validate_json_output,
+};
 use crate::engine::types::GraphNodeData;
+use crate::engine::types::{GraphEdge, LastOutputs};
+use crate::inference::context_window::{
+    compact_agent_messages, compact_local_agent_messages, compaction_threshold,
+    local_compaction_threshold,
+};
+use crate::inference::ChatMessage;
 use serde_json::json;
+use serde_json::Value;
+use std::sync::Mutex;
 
 #[test]
 pub(super) fn dispatcher_verdict_matches_route_id_label_and_fallback() {
@@ -369,17 +383,25 @@ pub(super) async fn cyclic_loop_guard_retries_until_exhausted() {
 #[test]
 pub(super) fn snapshot_keeps_database_and_gate_variables_for_resumed_runs() {
     let active = ExecutionContext {
-        last_db_result: "[{\"id\":1}]".into(),
-        last_db_row_count: 1,
-        last_gate_code: "ABC123".into(),
-        last_gate_outcome: "approved".into(),
-        last_gate_decided_by: "email:ana@corp.com".into(),
-        last_gate_feedback: "ok".into(),
+        last: LastOutputs {
+            db: crate::engine::types::DbAnswer {
+                result: "[{\"id\":1}]".into(),
+                row_count: 1,
+            },
+            gate: crate::engine::types::GateAnswer {
+                code: "ABC123".into(),
+                outcome: "approved".into(),
+                decided_by: "email:ana@corp.com".into(),
+                feedback: "ok".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut resumed = ExecutionContext::default();
     LastRunSnapshot::from_ctx(&active).hydrate_into(&mut resumed);
-    assert_eq!(resumed.last_db_row_count, 1);
+    assert_eq!(resumed.last.db.row_count, 1);
     assert_eq!(
         resumed.render_template(
             "{{db_result}} {{gate_code}} {{gate_outcome}} {{gate_decided_by}} {{gate_feedback}}"

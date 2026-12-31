@@ -1,26 +1,35 @@
 //! The model wired to a node: what it is, how to load it and how to ask it something.
 
-use super::*;
+use crate::engine::executor::graph_helpers::find_connected_model_node;
+use crate::engine::executor::helpers::judge_unavailable;
+use crate::engine::executor::node_config::node_reasoning_effort;
+use crate::engine::executor::NodeStepOutcome;
+use crate::engine::types::{GraphNode, RunOutcomeKind, WorkflowGraph};
+use crate::hardware::RuntimeBackendKind;
 use crate::inference::cloud::{chat_stream_cloud, is_cloud_model, parse_cloud_model};
+use crate::inference::llama_cpp::LlamaCppManager;
 use crate::inference::llama_cpp::RuntimeLease;
-use crate::inference::{ChatResponse, ModelLoadConfig, ModelTuningProfile};
+use crate::inference::{resolve_load_config_with_profile, ChatMessage, ChatRequest};
+use crate::inference::{ChatResponse, ModelError, ModelLoadConfig, ModelTuningProfile};
+use crate::runtime::find_installed_binary;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 /// Context assumed for a cloud model whose node does not say one.
 const CLOUD_CONTEXT_SIZE: u32 = 128_000;
 
-/// How a cancelled model call reports itself.
-pub(super) const MODEL_CANCELLED: &str = "__CANCELLED__";
-
 /// How a step that needs a decision ends when its model gave none: cancelled if the run was
 /// stopped, also while the model was loading.
-pub(super) fn no_decision(err: &str, step: &str) -> NodeStepOutcome {
-    if err == MODEL_CANCELLED {
+pub(super) fn no_decision(err: &ModelError, step: &str) -> NodeStepOutcome {
+    if *err == ModelError::Cancelled {
         return NodeStepOutcome::Finish(
             RunOutcomeKind::Cancelled,
             format!("Run stopped during {step}."),
         );
     }
-    judge_unavailable(err)
+    judge_unavailable(&err.to_string())
 }
 
 pub(super) enum MissingModel {
@@ -73,8 +82,8 @@ impl<'a> ConnectedModel<'a> {
     ) -> Result<Self, MissingModel> {
         let model_node = find_connected_model_node(graph, node_map, &node.id)
             .ok_or(MissingModel::NotConnected)?;
-        let path = config_str(model_node, "modelPath", "");
-        let context_size = config_u64(model_node, "contextSize", 0) as u32;
+        let path = model_node.text("modelPath", "");
+        let context_size = model_node.number("contextSize", 0) as u32;
         if is_cloud_model(&path) {
             return Ok(Self {
                 node: model_node,
@@ -98,7 +107,7 @@ impl<'a> ConnectedModel<'a> {
             runtime.binary_path,
             &path,
             (context_size > 0).then_some(context_size),
-            opt_config_str(model_node, "mmprojPath"),
+            model_node.optional("mmprojPath"),
         );
         Ok(Self {
             node: model_node,
@@ -130,7 +139,7 @@ impl<'a> ConnectedModel<'a> {
 
     /// The output limit set in the Model node, or in the profile of a local model.
     pub(super) fn max_tokens(&self) -> Option<u32> {
-        let in_node = config_u64(self.node, "maxTokens", 0) as u32;
+        let in_node = self.node.number("maxTokens", 0) as u32;
         let limit = if in_node == 0 && !self.is_cloud() {
             self.profile.max_tokens
         } else {
@@ -145,8 +154,8 @@ impl<'a> ConnectedModel<'a> {
         ChatRequest {
             messages,
             tools: Vec::new(),
-            temperature: config_f32(self.node, "temperature", profile.temperature),
-            top_p: Some(config_f32(self.node, "topP", profile.top_p)),
+            temperature: self.node.decimal("temperature", profile.temperature),
+            top_p: Some(self.node.decimal("topP", profile.top_p)),
             max_tokens: None,
             min_p: Some(profile.min_p),
             repeat_penalty: Some(profile.repeat_penalty),
@@ -165,7 +174,8 @@ impl<'a> ConnectedModel<'a> {
         ChatRequest {
             temperature: 0.1,
             top_p: Some(self.profile.top_p),
-            reasoning_effort: opt_config_str(node, "reasoningEffort")
+            reasoning_effort: node
+                .optional("reasoningEffort")
                 .or_else(|| Some("low".to_string())),
             ..self.request(node, messages)
         }
@@ -176,7 +186,7 @@ impl<'a> ConnectedModel<'a> {
         &self,
         llama: &'l LlamaCppManager,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<Option<RuntimeLease<'l>>, String> {
+    ) -> Result<Option<RuntimeLease<'l>>, ModelError> {
         match &self.load {
             Some(load) => llama
                 .lease_for_request(load.clone(), Some(cancel))
@@ -194,7 +204,7 @@ impl<'a> ConnectedModel<'a> {
         request: ChatRequest,
         cancel: &Arc<AtomicBool>,
         on_token: impl FnMut(bool, &str),
-    ) -> Result<ChatResponse, String> {
+    ) -> Result<ChatResponse, ModelError> {
         match port {
             Some(port) => {
                 llama
@@ -212,14 +222,14 @@ mod tests {
 
     #[test]
     fn a_decision_stopped_while_the_model_loads_is_cancelled_not_failed() {
-        let ends = |err: &str| match no_decision(err, "LLM Judge") {
+        let ends = |err: ModelError| match no_decision(&err, "LLM Judge") {
             NodeStepOutcome::Finish(outcome, summary) => (outcome, summary),
             _ => panic!("it must end the run"),
         };
-        let (outcome, summary) = ends(MODEL_CANCELLED);
+        let (outcome, summary) = ends(ModelError::Cancelled);
         assert!(matches!(outcome, RunOutcomeKind::Cancelled));
         assert_eq!(summary, "Run stopped during LLM Judge.");
-        let (outcome, summary) = ends("no memory left");
+        let (outcome, summary) = ends("no memory left".into());
         assert!(matches!(outcome, RunOutcomeKind::Failed));
         assert!(summary.contains("no memory left"));
     }

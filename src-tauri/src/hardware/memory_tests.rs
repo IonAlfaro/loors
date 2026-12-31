@@ -1,3 +1,5 @@
+//! Memory readings that are missing, ambiguous or shared.
+
 use super::*;
 #[cfg(unix)]
 use std::process::Command;

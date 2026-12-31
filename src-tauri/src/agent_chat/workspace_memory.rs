@@ -1,3 +1,5 @@
+//! Reads and manages project memory files.
+
 use super::*;
 
 pub fn read_workspace_memory_files(workspace: &str) -> Vec<WorkspaceMemoryFileInfo> {

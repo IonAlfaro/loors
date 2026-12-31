@@ -1,44 +1,14 @@
-use super::*;
+//! Sends a tool call to the function that carries it out.
+
+use super::execution::{typed_json_result, typed_read};
+use super::status::{resolve_safe_path, workspace_root, ToolResult};
+use super::{binary, browser, commands, docs, files, python, report, research, spreadsheet, web};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 mod code_search;
 mod repository;
 
-pub(super) fn handles_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "list_files"
-            | "find_files"
-            | "grep_search"
-            | "create_excel"
-            | "create_csv"
-            | "create_word"
-            | "create_pdf"
-            | "read_file"
-            | "compare_documents"
-            | "edit_file"
-            | "write_file"
-            | "delete_file"
-            | "run_cmd"
-            | "git_diff"
-            | "fetch_url"
-            | "web_search"
-            | "browser_action"
-            | "code_symbols"
-            | "git_log"
-            | "debug_crash"
-            | "differential_test"
-            | "binary_inspect"
-            | "sql_query"
-            | "docker_exec"
-            | "research_record"
-            | "research_recall"
-            | "python_exec"
-    )
-}
-
 pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value) -> ToolResult {
-    if !handles_tool(name) {
-        return ToolResult::failed(format!("Unknown tool: '{name}'"));
-    }
     match name {
         "list_files" | "find_files" | "grep_search" => {
             files::execute_file_tool(workspace, name, args).await
@@ -170,7 +140,6 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
                 .and_then(|v| v.as_str())
                 .unwrap_or("summary");
             let filter = args.get("filter").and_then(|v| v.as_str());
-            let ghidra_script = args.get("ghidra_script").and_then(|v| v.as_str());
 
             let root = match workspace_root(workspace)
                 .and_then(|p| p.canonicalize().map_err(|e| e.to_string()))
@@ -194,15 +163,10 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
                     )
                 }
             };
-            if ghidra_script.is_some() {
-                return ToolResult::failed(
-                    "Error: custom Ghidra scripts are not permitted by this tool",
-                );
-            }
             let Some(target) = target.to_str() else {
                 return ToolResult::failed("Error: invalid binary path encoding");
             };
-            binary::run_binary_inspect(workspace, target, mode, filter, None).await
+            binary::run_binary_inspect(workspace, target, mode, filter).await
         }
 
         "sql_query" => {
@@ -229,65 +193,40 @@ pub(super) async fn execute_tool_typed(workspace: &str, name: &str, args: &Value
             commands::run_docker_exec(workspace, image, command).await
         }
 
-        _ => unreachable!("every dispatched tool must have a matching handler"),
+        _ => ToolResult::failed(format!("Unknown tool: '{name}'")),
     }
 }
 
 #[cfg(test)]
 mod contract_tests {
-    use super::*;
+    use crate::tool_rules;
+    use crate::tools::catalog;
+    use crate::tools::catalog::tool_definitions;
 
     #[test]
-    fn every_catalog_tool_has_a_dispatch_handler() {
-        let names = [
-            "binary_inspect",
-            "browser_action",
-            "code_symbols",
-            "compare_documents",
-            "debug_crash",
-            "delete_file",
-            "differential_test",
-            "docker_exec",
-            "research_record",
-            "research_recall",
-            "python_exec",
-            "edit_file",
-            "fetch_url",
-            "find_files",
-            "git_diff",
-            "git_log",
-            "grep_search",
-            "list_files",
-            "read_file",
-            "run_cmd",
-            "sql_query",
-            "web_search",
-            "write_file",
-        ];
-        let enabled = names
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect::<Vec<_>>();
-        let definitions = tool_definitions(&enabled);
-        let mut defined_names = definitions
-            .iter()
-            .filter_map(|definition| definition["function"]["name"].as_str())
-            .collect::<Vec<_>>();
-        let mut expected_names = names.to_vec();
-        defined_names.sort_unstable();
-        expected_names.sort_unstable();
-        assert_eq!(defined_names, expected_names);
-        for definition in definitions {
+    fn every_defined_tool_has_a_rule_and_a_handler() {
+        let handlers = include_str!("dispatch.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        for definition in catalog::all_definitions() {
             let name = definition["function"]["name"].as_str().unwrap();
+            assert!(tool_rules::runs_in_tools(name), "{name} has no rule");
             assert!(
-                handles_tool(name),
-                "catalog exposes {name} without a dispatch handler"
+                handlers.contains(&format!("\"{name}\"")),
+                "{name} has no handler"
             );
             assert_eq!(
                 definition["function"]["parameters"]["type"], "object",
                 "{name}"
             );
         }
-        assert!(!handles_tool("unknown_tool"));
+        for name in tool_rules::shared_tools() {
+            assert_eq!(
+                tool_definitions(&[name.to_string()]).len(),
+                1,
+                "{name} has no definition"
+            );
+        }
     }
 }

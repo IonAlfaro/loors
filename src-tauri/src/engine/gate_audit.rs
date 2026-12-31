@@ -48,7 +48,7 @@ fn log_path() -> Option<PathBuf> {
         }
         return Some(PathBuf::from(trimmed));
     }
-    Some(crate::loors_data_dir().join("gate_decisions.jsonl"))
+    Some(crate::paths::loors_data_dir().join("gate_decisions.jsonl"))
 }
 
 fn clean(s: &str, max: usize) -> String {

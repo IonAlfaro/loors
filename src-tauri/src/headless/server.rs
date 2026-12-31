@@ -1,4 +1,16 @@
-use super::*;
+//! `loors serve`: listens for the web panel and the API.
+
+use super::auth::{validate_token, GroupRoleMap, TokenEntry};
+use super::http::handle_http_connection;
+use super::rpc::{resume_interrupted_runs, RpcAccess};
+use super::{shutdown_signal, HeadlessState};
+use crate::hardware::RuntimeBackendKind;
+use crate::tools::shutdown_browser;
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
 
 #[derive(Debug, Clone)]
 pub struct HeadlessServerConfig {
@@ -120,7 +132,7 @@ pub async fn run_headless_server(cfg: HeadlessServerConfig) -> Result<(), String
                         });
                     }
                     Err(e) => {
-                        eprintln!("[loors-server] accept error: {e}");
+                        log::error!("Accept error: {e}");
                         tokio::time::sleep(crate::gateway::ACCEPT_RETRY_PAUSE).await;
                     }
                 }

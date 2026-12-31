@@ -1,3 +1,5 @@
+/** The list of local and provider models inside the model pickers. */
+
 import { Check, ChevronDown, ChevronRight, Cloud, Eye, EyeOff, Pin, PinOff } from "lucide-react";
 import { isAuxiliaryModel, parseGgufMetadata, type CloudProviderConfig, type LocalModelFile } from "../types/graph";
 import type { useAgentModelGroups } from "./useAgentModelGroups";

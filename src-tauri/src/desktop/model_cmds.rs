@@ -1,8 +1,26 @@
-use super::*;
+//! Commands of the window for the workflow library, hardware, the runtime and models.
+
+use crate::engine::EngineManager;
+use crate::hardware::{detect_hardware_profile, HardwareProfile, RuntimeBackendKind};
+use crate::models::{
+    list_hf_gguf_files as do_list_hf_gguf_files,
+    run_managed_download as do_download_hf_model_cancellable,
+    search_hf_models as do_search_hf_models, HfGgufFile, HfModelRepo, LocalModelFile,
+    ModelDownloadEvent, ModelDownloadManager, MODEL_FILE_OPERATIONS,
+};
+use crate::runtime::{
+    check_runtime_updates as do_check_runtime_updates,
+    get_runtime_status as runtime_status_snapshot, RuntimeInstallInfo, RuntimeStatusSnapshot,
+};
+use crate::workflow_library::SavedWorkflowEntry;
+use crate::{engine, inference, models, runtime};
+use std::fs;
+use std::path::Path;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
 pub(super) async fn list_saved_workflows() -> Result<Vec<SavedWorkflowEntry>, String> {
-    tokio::task::spawn_blocking(crate::list_saved_workflows_blocking)
+    tokio::task::spawn_blocking(crate::workflow_library::list_saved_workflows_blocking)
         .await
         .map_err(|e| format!("list_saved_workflows worker failed: {e}"))
 }
@@ -14,7 +32,7 @@ pub(super) async fn save_workflow_to_library(
     create_only: Option<bool>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        crate::save_workflow_to_library_blocking(name, content, create_only)
+        crate::workflow_library::save_workflow_to_library_blocking(name, content, create_only)
     })
     .await
     .map_err(|e| format!("save_workflow_to_library worker failed: {e}"))?
@@ -22,16 +40,20 @@ pub(super) async fn save_workflow_to_library(
 
 #[tauri::command]
 pub(super) async fn load_workflow_from_library(path: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || crate::load_workflow_from_library_blocking(path))
-        .await
-        .map_err(|e| format!("load_workflow_from_library worker failed: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        crate::workflow_library::load_workflow_from_library_blocking(path)
+    })
+    .await
+    .map_err(|e| format!("load_workflow_from_library worker failed: {e}"))?
 }
 
 #[tauri::command]
 pub(super) async fn delete_workflow_from_library(path: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || crate::delete_workflow_from_library_blocking(path))
-        .await
-        .map_err(|e| format!("delete_workflow_from_library worker failed: {e}"))?
+    tokio::task::spawn_blocking(move || {
+        crate::workflow_library::delete_workflow_from_library_blocking(path)
+    })
+    .await
+    .map_err(|e| format!("delete_workflow_from_library worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -54,9 +76,8 @@ pub(super) fn get_runtime_status_blocking() -> RuntimeStatusSnapshot {
 
 #[tauri::command]
 pub(super) async fn check_runtime_updates(
-    locale: Option<String>,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    do_check_runtime_updates(locale.as_deref() == Some("es")).await
+    do_check_runtime_updates().await
 }
 
 #[tauri::command]
@@ -64,13 +85,8 @@ pub(super) async fn install_runtime(
     app: AppHandle,
     engine: State<'_, EngineManager>,
     backend: RuntimeBackendKind,
-    locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
-    runtime::install_runtime(&engine.llama, backend, is_spanish(&locale), &emitter(app)).await
-}
-
-fn is_spanish(locale: &Option<String>) -> bool {
-    locale.as_deref() == Some("es")
+    runtime::install_runtime(&engine.llama, backend, &emitter(app)).await
 }
 
 fn emitter(app: AppHandle) -> impl Fn(&str, serde_json::Value) + Send + Sync {
@@ -107,23 +123,18 @@ pub(super) async fn activate_runtime_version(
     engine: State<'_, EngineManager>,
     backend: RuntimeBackendKind,
     version: String,
-    locale: Option<String>,
 ) -> Result<RuntimeInstallInfo, String> {
-    let spanish = is_spanish(&locale);
-    runtime::change_runtime_version(&engine.llama, backend, version, spanish, &emitter(app)).await
+    runtime::change_runtime_version(&engine.llama, backend, version, &emitter(app)).await
 }
 
 #[tauri::command]
 pub(super) async fn delete_runtime_version(
     backend: RuntimeBackendKind,
     version: String,
-    locale: Option<String>,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        runtime::delete_runtime_version(backend, &version, locale.as_deref() == Some("es"))
-    })
-    .await
-    .map_err(|e| format!("delete_runtime_version worker failed: {e}"))?
+    tokio::task::spawn_blocking(move || runtime::delete_runtime_version(backend, &version))
+        .await
+        .map_err(|e| format!("delete_runtime_version worker failed: {e}"))?
 }
 
 #[tauri::command]
@@ -131,26 +142,19 @@ pub(super) async fn uninstall_runtime(
     app: AppHandle,
     engine: State<'_, EngineManager>,
     backend: RuntimeBackendKind,
-    locale: Option<String>,
 ) -> Result<(), String> {
-    runtime::remove_runtime(&engine.llama, backend, is_spanish(&locale), &emitter(app)).await
+    runtime::remove_runtime(&engine.llama, backend, &emitter(app)).await
 }
 
 #[tauri::command]
-pub(super) async fn set_custom_runtime_binary(
-    path: String,
-    locale: Option<String>,
-) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || set_custom_runtime_binary_blocking(path, locale))
+pub(super) async fn set_custom_runtime_binary(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || set_custom_runtime_binary_blocking(path))
         .await
         .map_err(|e| format!("set_custom_runtime_binary worker failed: {e}"))?
 }
 
-pub(super) fn set_custom_runtime_binary_blocking(
-    path: String,
-    locale: Option<String>,
-) -> Result<(), String> {
-    runtime::save_custom_runtime_path(&path, locale.as_deref() == Some("es"))
+pub(super) fn set_custom_runtime_binary_blocking(path: String) -> Result<(), String> {
+    runtime::save_custom_runtime_path(&path)
 }
 
 #[tauri::command]
@@ -267,7 +271,7 @@ pub(super) async fn clear_model_partials(
 // libraries; run it off the main thread so the window never freezes.
 #[tauri::command]
 pub(super) async fn scan_local_models() -> Result<Vec<LocalModelFile>, String> {
-    tokio::task::spawn_blocking(crate::scan_local_models_sync)
+    tokio::task::spawn_blocking(crate::models::scan_local_models_sync)
         .await
         .map_err(|e| format!("Model scan failed: {e}"))
 }
@@ -342,7 +346,7 @@ pub(super) async fn reload_model_with_profile(
     );
     let result = engine.llama.reload(load_cfg).await;
     announce_active_model(&app, &engine).await;
-    result?;
+    result.map_err(|error| error.to_string())?;
     // Persist only a configuration that actually loaded.
     inference::save_model_profile(&model_path, &normalized)
         .map_err(|e| format!("Model loaded, but profile was not saved: {e}"))
@@ -404,7 +408,7 @@ pub(super) async fn delete_local_model(path: String) -> Result<(), String> {
         "Cannot delete a model while partial downloads are being cleared.".to_string()
     })?;
     let _filesystem_operations = models::lock_model_operations(false)?;
-    let targets = crate::local_model_delete_targets(&path)?;
+    let targets = crate::models::local_model_delete_targets(&path)?;
     let _model_use =
         models::lock_model_use(targets.first().ok_or("No GGUF files to delete")?, true).map_err(
             |e| {

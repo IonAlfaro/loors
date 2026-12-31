@@ -1,3 +1,5 @@
+/** Inspector section of the research notebook node. */
+
 
 
 import type { InspectorCtx } from "../nodeView";

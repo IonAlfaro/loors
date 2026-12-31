@@ -1,3 +1,5 @@
+/** Settings of the requests the agent makes to web pages: identity and headers. */
+
 import { useEffect, useState } from "react";
 import { invoke } from "../lib/bridge";
 import { useI18n } from "../i18n";

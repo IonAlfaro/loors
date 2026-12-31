@@ -1,5 +1,10 @@
-use super::*;
+//! Human gates by e-mail: the request, its approval links and reading the reply.
+
+use super::telegram::{
+    gate_is_waiting, parse_reply, resolve_slot, short_code, GateReply, EMAIL_POLL_SECS,
+};
 use crate::engine::executor::OpenGates;
+use crate::text::truncate;
 use std::time::Duration;
 
 pub(super) const EMAIL_DIFF_PREVIEW_CHARS: usize = 20_000;
@@ -62,19 +67,29 @@ pub fn email_subject(code: &str, title: &str) -> String {
     format!("[Loors Human Gate {code}] {title}")
 }
 
+/// What a message about a waiting gate says, whatever the reason for sending it.
+pub struct GateNotice<'a> {
+    pub request_id: &'a str,
+    pub title: &'a str,
+    pub message: &'a str,
+    pub links: Option<&'a LinkPlan>,
+}
+
 /// A reminder or an escalation for a gate that is still waiting. It only informs: the answer
 /// goes through the usual channels (the panel, or the code in the original message).
-#[allow(clippy::too_many_arguments)]
 pub async fn notify_sla_email(
     cfg: &EmailGateConfig,
     to: Vec<String>,
-    request_id: &str,
-    title: &str,
+    notice: GateNotice<'_>,
     escalated: bool,
-    message: &str,
     waited_minutes: u64,
-    links: Option<&LinkPlan>,
 ) -> Result<(), String> {
+    let GateNotice {
+        request_id,
+        title,
+        message,
+        links,
+    } = notice;
     let code = short_code(request_id);
     let label = if escalated { "ESCALATED" } else { "Reminder" };
     let body = format!(
@@ -118,7 +133,7 @@ pub(super) fn email_body(
     );
     if let Some(d) = diff.map(str::trim).filter(|d| !d.is_empty()) {
         out.push_str("\n\n--- Preview ---\n");
-        out.push_str(&truncate_chars(d, EMAIL_DIFF_PREVIEW_CHARS));
+        out.push_str(&truncate(d, EMAIL_DIFF_PREVIEW_CHARS));
     }
     out
 }
@@ -165,17 +180,19 @@ pub fn reply_from_email(body: &str, code: &str) -> Option<GateReply> {
 
 /// Sends the notification email, verifies the mailbox is reachable, and starts
 /// polling for the reply. Errors are returned (sanitised) so the node can log them.
-#[allow(clippy::too_many_arguments)]
 pub async fn notify_email(
     cfg: &EmailGateConfig,
     open_gates: OpenGates,
-    request_id: &str,
-    title: &str,
+    notice: GateNotice<'_>,
     iteration: u32,
-    message: &str,
     diff: &str,
-    links: Option<&LinkPlan>,
 ) -> Result<String, String> {
+    let GateNotice {
+        request_id,
+        title,
+        message,
+        links,
+    } = notice;
     let code = short_code(request_id);
     let body = email_body(
         title,
@@ -205,12 +222,14 @@ pub async fn notify_email(
     let mut cursor = 0u32;
     crate::email::fetch_imap_messages(
         &cfg.imap,
-        "INBOX",
-        &query,
-        10,
-        false,
-        &scratch.path().join("inbox"),
-        scratch.path(),
+        crate::email::ImapFetch {
+            mailbox: "INBOX",
+            search_query: &query,
+            max_messages: 10,
+            mark_seen: false,
+            attachment_dir: &scratch.path().join("inbox"),
+            workspace_root: scratch.path(),
+        },
         Some(&mut cursor),
         |_, _| false,
     )
@@ -235,12 +254,14 @@ pub async fn notify_email(
             let allowed = cfg.to.clone();
             let found = crate::email::fetch_imap_messages(
                 &cfg.imap,
-                "INBOX",
-                &format!("SUBJECT \"{poll_code}\""),
-                10,
-                false,
-                &scratch.path().join("inbox"),
-                scratch.path(),
+                crate::email::ImapFetch {
+                    mailbox: "INBOX",
+                    search_query: &format!("SUBJECT \"{poll_code}\""),
+                    max_messages: 10,
+                    mark_seen: false,
+                    attachment_dir: &scratch.path().join("inbox"),
+                    workspace_root: scratch.path(),
+                },
                 Some(&mut cursor),
                 move |from, _| sender_is_allowed(from, &allowed),
             )
@@ -265,6 +286,9 @@ pub async fn notify_email(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::gate_channels::telegram::{
+        build_message, TelegramGateConfig, TELEGRAM_MAX_CHARS,
+    };
     use crate::engine::HumanDecision;
     use std::sync::Arc;
     use std::sync::Mutex;

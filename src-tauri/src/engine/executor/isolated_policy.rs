@@ -1,23 +1,7 @@
-use super::*;
+//! Which nodes and tools may run when strict isolation is required.
 
-pub(super) fn isolated_workflow_node_allowed(kind: &str) -> bool {
-    matches!(
-        kind,
-        "trigger"
-            | "task_input"
-            | "local_model"
-            | "agent"
-            | "llm_judge"
-            | "llm_dispatcher"
-            | "shell"
-            | "condition"
-            | "loop_guard"
-            | "for_each"
-            | "data_transform"
-            | "json_validator"
-            | "output"
-    )
-}
+use crate::engine::types::{GraphNode, NodeKind};
+use std::path::Path;
 
 pub(super) fn isolated_agent_tool_allowed(tool: &str) -> bool {
     matches!(
@@ -38,13 +22,13 @@ pub(super) fn isolated_workflow_node_policy(node: &GraphNode) -> Result<(), Stri
     if !crate::tools::commands::isolated_tools_required() {
         return Ok(());
     }
-    if !isolated_workflow_node_allowed(&node.data.kind) {
+    if !node.data.kind.allowed_in_isolation() {
         return Err(format!(
             "Workflow node '{}' disabled by isolated tools policy",
             node.data.kind
         ));
     }
-    if node.data.kind == "shell" && !config_str(node, "dockerImage", "").trim().is_empty() {
+    if node.data.kind == NodeKind::Shell && !node.text("dockerImage", "").trim().is_empty() {
         return Err("Docker shell nodes are disabled by isolated tools policy".into());
     }
     Ok(())
@@ -66,4 +50,61 @@ pub(super) fn isolated_workflow_workspace(root: &Path, allowed: &Path) -> Result
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_workflow_policy_rejects_unreviewed_nodes_and_workspace_escape() {
+        for kind in [
+            "custom",
+            "http_request",
+            "database",
+            "email",
+            "git_checkpoint",
+            "human_gate",
+            "notify",
+            "parallel_fanout",
+            "subgraph",
+            "swarm",
+            "memory_file",
+            "mcp_server",
+            "skill",
+            "knowledge_rag",
+            "unknown",
+        ] {
+            assert!(
+                !NodeKind::from(kind).allowed_in_isolation(),
+                "should reject {kind}"
+            );
+        }
+        for kind in [
+            "shell",
+            "data_transform",
+            "local_model",
+            "agent",
+            "llm_judge",
+            "llm_dispatcher",
+        ] {
+            assert!(
+                NodeKind::from(kind).allowed_in_isolation(),
+                "should allow {kind}"
+            );
+        }
+        assert!(isolated_agent_tool_allowed("read_file"));
+        assert!(isolated_agent_tool_allowed("run_cmd"));
+        assert!(!isolated_agent_tool_allowed("docker_exec"));
+        assert!(!isolated_agent_tool_allowed("browser_action"));
+        assert!(!isolated_agent_tool_allowed("sql_query"));
+        assert!(!isolated_agent_tool_allowed("web_fetch"));
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let subdir = root.join("nested");
+        std::fs::create_dir(&subdir).unwrap();
+        assert!(isolated_workflow_workspace(&subdir, &root).is_ok());
+        assert!(isolated_workflow_workspace(&other.path().canonicalize().unwrap(), &root).is_err());
+    }
 }

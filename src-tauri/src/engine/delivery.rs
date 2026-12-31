@@ -1,3 +1,5 @@
+//! Handing finished work over through git: a branch, a commit and, if asked, a push.
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

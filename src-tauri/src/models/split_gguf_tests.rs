@@ -1,5 +1,12 @@
-use super::*;
+//! Models in several files, partial downloads and catalogue filters.
 
+use super::*;
+use sha2::Sha256;
+use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use sha2::Digest;
+use std::io::Write;
 #[test]
 fn hf_catalog_filters_by_task_not_gguf_format() {
     for (task, expected) in [

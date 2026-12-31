@@ -1,5 +1,15 @@
+//! Finding models and their files on Hugging Face.
+
+use super::download_transfer::{
+    download_single_gguf, hf_download_url, persistent_partial_path, prepare_model_destination,
+    wait_for_download_cancel, ModelFileRequest,
+};
+use super::downloads::{
+    hf_destination, is_hf_chat_candidate, lock_model_operations, lock_model_transfer,
+    lock_model_use, HfApiModel, HfGgufFile, HfModelRepo, HfTreeEntry, ModelDownloadEvent,
+    TransferReservation,
+};
 use super::pending_downloads::PendingDownloads;
-use super::*;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -505,9 +515,11 @@ where
     F: Fn(ModelDownloadEvent) + Send + Sync,
 {
     // Shared with deletions of other models; only clearing partial downloads is exclusive.
-    let _operation = crate::MODEL_FILE_OPERATIONS.try_read().map_err(|_| {
-        "Cannot download a model while partial downloads are being cleared".to_string()
-    })?;
+    let _operation = crate::models::MODEL_FILE_OPERATIONS
+        .try_read()
+        .map_err(|_| {
+            "Cannot download a model while partial downloads are being cleared".to_string()
+        })?;
     hf_destination(repo_id, filename)?;
     if has_numeric_shard_suffix(filename) && split_gguf_name(filename).is_none() {
         return Err("Invalid numeric GGUF shard suffix".into());
@@ -585,14 +597,16 @@ where
                 return Err("Download cancelled by the user.".into());
             }
             let path = download_single_gguf(
-                repo_id,
-                &revision,
-                &part.filename,
-                Some(part.size_bytes),
-                part.sha256.as_deref(),
+                ModelFileRequest {
+                    repo_id,
+                    revision: &revision,
+                    filename: &part.filename,
+                    expected_size: Some(part.size_bytes),
+                    expected_hash: part.sha256.as_deref(),
+                    model_lock_held: true,
+                },
                 cancel.clone(),
                 pause.clone(),
-                true,
                 |mut ev| {
                     ev.filename = filename.to_owned();
                     ev.downloaded_bytes =
@@ -636,14 +650,16 @@ where
         .ok_or_else(|| "Non-empty GGUF file not found in pinned revision".to_string())?;
     PendingDownloads::open().note_files(repo_id, filename, std::iter::once(file));
     download_single_gguf(
-        repo_id,
-        &revision,
-        filename,
-        Some(file.size_bytes),
-        file.sha256.as_deref(),
+        ModelFileRequest {
+            repo_id,
+            revision: &revision,
+            filename,
+            expected_size: Some(file.size_bytes),
+            expected_hash: file.sha256.as_deref(),
+            model_lock_held: false,
+        },
         cancel,
         pause,
-        false,
         on_progress,
     )
     .await

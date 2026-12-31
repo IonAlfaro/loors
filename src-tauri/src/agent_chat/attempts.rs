@@ -55,7 +55,9 @@ impl Attempts {
 
 /// Where the files of undone attempts are kept.
 pub(super) fn attempts_dir(session_id: &str) -> PathBuf {
-    crate::loors_data_dir().join("attempts").join(session_id)
+    crate::paths::loors_data_dir()
+        .join("attempts")
+        .join(session_id)
 }
 
 /// What an attempt said at its end.

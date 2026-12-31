@@ -2,7 +2,9 @@
 //! "run from here".
 use super::git_changes::{graph, node, run};
 use super::*;
+use crate::engine::types::NodeStatusKind;
 use serde_json::json;
+use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
@@ -174,22 +176,23 @@ async fn run_from_here_gives_a_step_the_prompt_it_had() {
     for start in [None, Some("end".to_string())] {
         let summary = Arc::new(Mutex::new(String::new()));
         let sink = summary.clone();
-        execute_graph_with_depth(
-            "again".into(),
-            flow.clone(),
-            RuntimeBackendKind::Cpu,
-            LlamaCppManager::new(),
-            Arc::default(),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(move |event| {
+        execute_graph_run(GraphRun {
+            run_id: "again".into(),
+            graph: flow.clone(),
+            backend: RuntimeBackendKind::Cpu,
+            llama: LlamaCppManager::new(),
+            open_gates: Arc::default(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            emit: Arc::new(move |event| {
                 if let EngineEvent::RunFinished { summary, .. } = event {
                     *sink.lock().unwrap() = summary;
                 }
             }),
-            0,
-            start,
-            Some(slot.clone()),
-        )
+            depth: 0,
+            start_node_id: start,
+            resume_slot: Some(slot.clone()),
+            checkpoint: None,
+        })
         .await;
         let summary = summary.lock().unwrap();
         assert!(summary.starts_with("short raw"), "{summary}");

@@ -1,6 +1,7 @@
+/** Inspector section of the skill node. */
+
 import { Sparkles } from "lucide-react";
-
-
+import { RichText } from "../../RichText";
 import type { InspectorCtx } from "../nodeView";
 
 export function SkillSection({ ctx }: { ctx: InspectorCtx }) {
@@ -17,10 +18,10 @@ export function SkillSection({ ctx }: { ctx: InspectorCtx }) {
                 }
               >
                 <option value="inject">
-                  Inyectar en system prompt (siempre activa)
+                  {L("Inject into the system prompt (always active)")}
                 </option>
                 <option value="on_demand">
-                  Bajo demanda (expone tool load_skill — ahorra contexto)
+                  {L("On demand (adds the load_skill tool — saves context)")}
                 </option>
               </select>
             </label>
@@ -28,7 +29,7 @@ export function SkillSection({ ctx }: { ctx: InspectorCtx }) {
               <span>{L("Path to SKILL.md (optional if using inline)")}</span>
               <input
                 type="text"
-                placeholder="Ej: .loors/skills/android-tdd/SKILL.md"
+                placeholder={L("e.g. .loors/skills/android-tdd/SKILL.md")}
                 value={String(cfg.skillPath ?? "")}
                 onChange={(e) =>
                   updateNodeConfig(node.id, { skillPath: e.target.value })
@@ -41,16 +42,13 @@ export function SkillSection({ ctx }: { ctx: InspectorCtx }) {
               onClick={handleScanSkills}
             >
               <Sparkles size={14} />
-              <span>Detectar Skills (global y workspace)</span>
+              <span>{L("Find skills (global and workspace)")}</span>
             </button>
             {discoveredSkills !== null && (
               <div className="scanned-models">
                 {discoveredSkills.length === 0 ? (
                   <div className="hw-note">
-                    No se encontraron SKILL.md en{" "}
-                    <code>%LOCALAPPDATA%/loors/skills</code> ni en{" "}
-                    <code>.loors/skills</code>, <code>.agents/skills</code> o{" "}
-                    <code>.claude/skills</code>.
+                    <RichText text={L("No SKILL.md found in <code>%LOCALAPPDATA%/loors/skills</code>, <code>.loors/skills</code>, <code>.agents/skills</code> or <code>.claude/skills</code>.")} />
                   </div>
                 ) : (
                   discoveredSkills.map((sk) => (

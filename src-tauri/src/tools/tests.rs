@@ -9,6 +9,8 @@ fn file_tools_reject_links_outside_workspace() {
     assert!(super::resolve_safe_path(root, "local/new-file").is_ok());
 }
 use super::*;
+use serde_json::{json, Value};
+use std::fs;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 

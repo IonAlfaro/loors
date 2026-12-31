@@ -1,3 +1,5 @@
+/** The frame of every dialog: it keeps the focus inside and gives it back on closing. */
+
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 

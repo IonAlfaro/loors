@@ -1,5 +1,17 @@
-use super::*;
+//! The `knowledge_ingest` node: brings documents and pages into the knowledge folder.
+
+use super::node_config::effective_workspace;
+use super::NodeStepOutcome;
 use crate::engine::ingest::{self, Ingested};
+use crate::engine::types::{
+    ExecutionContext, GraphNode, LogStreamKind, RunOutcomeKind, WorkflowGraph,
+};
+use crate::outbound::private_network_allowed;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// One source read successfully: where it was saved, its title, text and whether it changed.
 struct Fetched {
@@ -142,7 +154,7 @@ pub(super) async fn run_ingest_node(
 ) -> NodeStepOutcome {
     let iter = ctx.iteration;
     let sources = crate::engine::verifier::lines_of(Some(&Value::String(
-        ctx.render_template(&config_str(node, "sources", "")),
+        ctx.render_template(&node.text("sources", "")),
     )));
     if sources.is_empty() {
         return NodeStepOutcome::Finish(
@@ -166,7 +178,7 @@ pub(super) async fn run_ingest_node(
             )
         }
     };
-    let folder = config_str(node, "folder", ".loors/sources");
+    let folder = node.text("folder", ".loors/sources");
     let folder_path = match crate::engine::verifier::resolve_inside(&root, folder.trim()) {
         Ok(path) => path,
         Err(why) => {
@@ -179,10 +191,10 @@ pub(super) async fn run_ingest_node(
     let site = IngestSite {
         root: &root,
         folder_path: &folder_path,
-        allow_private: private_network_allowed(config_bool(node, "allowPrivateNetwork", false)),
+        allow_private: private_network_allowed(node.flag("allowPrivateNetwork", false)),
         cancel,
     };
-    let store = crate::engine::research_store::current();
+    let store = crate::research_store::current();
     let (mut done, mut failed): (Vec<Ingested>, Vec<(String, String)>) = (Vec::new(), Vec::new());
     for source in sources.iter().take(50) {
         if cancel.load(Ordering::SeqCst) {
@@ -210,17 +222,17 @@ pub(super) async fn run_ingest_node(
             }
         }
     }
-    if config_bool(node, "index", true) && !done.is_empty() {
+    if node.flag("index", true) && !done.is_empty() {
         refresh_knowledge_index(&root, folder.trim(), iter, log).await;
     }
-    ctx.last_custom_output = serde_json::json!({
+    ctx.last.custom_output = serde_json::json!({
         "ingested": done,
         "failed": failed.iter().map(|(source, why)| serde_json::json!({ "source": source, "why": why })).collect::<Vec<_>>(),
         "folder": folder.trim(),
     })
     .to_string();
     if done.is_empty() {
-        ctx.last_stderr = failed
+        ctx.last.stderr = failed
             .iter()
             .map(|(s, w)| format!("{s}: {w}"))
             .collect::<Vec<_>>()
@@ -234,12 +246,12 @@ pub(super) async fn run_ingest_node(
 fn note_ingested(
     source: &str,
     fetched: Fetched,
-    store: Option<&crate::engine::research_store::Store>,
+    store: Option<&crate::research_store::Store>,
     node_id: &str,
     iter: u32,
     log: &impl Fn(u32, LogStreamKind, String),
 ) -> Ingested {
-    use crate::engine::research_store::Kind;
+    use crate::research_store::Kind;
     let Fetched {
         path,
         title,
@@ -325,8 +337,13 @@ async fn refresh_knowledge_index(
 #[cfg(test)]
 mod ingest_node_tests {
     use super::*;
+    use crate::engine::executor::execute_graph;
     use crate::engine::types::GraphNodeData;
+    use crate::engine::types::{EngineEvent, GraphEdge};
+    use crate::hardware::RuntimeBackendKind;
+    use crate::inference::llama_cpp::LlamaCppManager;
     use serde_json::json;
+    use std::sync::Mutex;
 
     fn node(id: &str, kind: &str, config: Value) -> GraphNode {
         GraphNode {
@@ -462,9 +479,11 @@ mod ingest_node_tests {
             "{text}"
         );
 
-        let store = crate::engine::research_store::Store::new(
-            crate::engine::research_store::campaign_dir(ws.path().to_str().unwrap(), "ing", "ing"),
-        );
+        let store = crate::research_store::Store::new(crate::research_store::campaign_dir(
+            ws.path().to_str().unwrap(),
+            "ing",
+            "ing",
+        ));
         let digest = store.search("primes", 10).join("\n");
         assert!(
             digest.contains("source ["),

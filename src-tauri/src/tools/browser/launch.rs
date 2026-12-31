@@ -1,4 +1,13 @@
-use super::*;
+//! Starts Chromium with a profile of its own.
+
+use super::cdp::PersistentBrowser;
+use super::portable::{ensure_portable_browser, find_system_browser, pick_free_port};
+use super::wait_for_page_target_checked;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use tokio::process::Command;
 
 pub(super) fn normalize_browser_url(raw: &str) -> String {
     let trimmed = raw.trim();

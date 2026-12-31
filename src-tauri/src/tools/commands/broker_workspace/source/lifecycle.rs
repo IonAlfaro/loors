@@ -1,3 +1,5 @@
+//! Creating, deleting and moving files, keeping their times and permissions.
+
 use super::*;
 
 #[allow(clippy::too_many_arguments)]

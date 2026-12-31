@@ -1,6 +1,14 @@
 //! Getting the page ready: recovering it, going to an address and waiting for it.
 
-use super::*;
+use super::{ActionInput, ActionOutcome};
+use crate::tools::browser::capture::{check_navigation, same_url};
+use crate::tools::browser::cdp::PersistentBrowser;
+use crate::tools::browser::conn::Cdp;
+use crate::tools::browser::events::{emit_browser_frame, BrowserFrameEvent};
+use crate::tools::browser::resolve::{is_visible, PageCtx};
+use crate::tools::browser::{get_preferred_viewport, resolve};
+use serde_json::{json, Value};
+use std::time::Duration;
 
 /// When the tab came back blank (browser restarted, tab replaced) after the agent had a page open,
 /// go back to that page and say so, instead of letting the agent search a blank page.

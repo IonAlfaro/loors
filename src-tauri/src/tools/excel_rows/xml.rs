@@ -1,6 +1,7 @@
 //! The parts of a workbook: elements, shared strings, styles and cell references.
 
-use super::*;
+use quick_xml::events::{BytesStart, Event};
+use std::collections::BTreeSet;
 
 /// An element with its attributes and where it sits in the text.
 #[derive(Clone)]

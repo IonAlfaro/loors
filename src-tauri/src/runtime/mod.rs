@@ -1,3 +1,5 @@
+//! Installing and updating the `llama.cpp` runtime.
+
 mod change;
 mod config;
 mod releases;

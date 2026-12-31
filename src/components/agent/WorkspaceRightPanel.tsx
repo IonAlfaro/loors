@@ -1,3 +1,5 @@
+/** The panel beside a conversation: files, changes, browser and terminals. */
+
 import { AgentDiff } from "../AgentDiff";
 import { PanelResizer } from "../PanelResizer";
 import { Folder, GitBranch, Globe, SquareTerminal, Pin, RefreshCw, Search } from "lucide-react";

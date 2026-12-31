@@ -88,13 +88,18 @@ fn response_tools_validate_basic_schema_constraints() {
     ] {
         let error = validate_response_tools(&[call(args)], &offered).unwrap_err();
         // The agent recognizes it as the model's to correct, and learns what was wrong.
-        assert!(error.starts_with(INVALID_TOOL_ARGUMENTS), "{error}");
-        assert!(error.contains("'read_file'"), "{error}");
+        assert!(
+            matches!(error, ModelError::InvalidToolArguments(_)),
+            "{error}"
+        );
+        assert!(error.to_string().contains("'read_file'"), "{error}");
     }
     let error =
         validate_response_tools(&[call(r#"{"path":"a","mode":"invalid"}"#)], &offered).unwrap_err();
     assert!(
-        error.contains(r#"got "invalid", allowed ["text","binary"]"#),
+        error
+            .to_string()
+            .contains(r#"got "invalid", allowed ["text","binary"]"#),
         "{error}"
     );
     assert!(validate_response_tools(

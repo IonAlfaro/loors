@@ -1,3 +1,5 @@
+// Shared helpers for agent messages and sessions.
+
 import { type AgentSession, type AgentSessionSummary } from "../../types/graph";
 import { tr, type Locale } from "../../translations/translate.ts";
 
@@ -75,3 +77,10 @@ export function saveStoredProjects(list: string[], storageKey = "loors_agent_pro
     // ignore
   }
 }
+
+/** Tools that require a fresh approval each time, matching the backend policy. */
+export const ALWAYS_ASK_TOOLS = new Set([
+  "run_isolated_cmd", "docker_exec", "sql_query", "debug_crash", "differential_test",
+  "schedule_task", "cancel_scheduled_task", "kill_bg_task", "delete_file", "browser_action",
+  "take_worker_changes",
+]);

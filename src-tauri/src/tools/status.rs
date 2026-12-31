@@ -1,4 +1,6 @@
-use super::*;
+//! How a tool call ended, and its result.
+
+use super::commands;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
@@ -141,6 +143,9 @@ pub(crate) fn workspace_root(workspace: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// How the refusal of a path starts. A tool that gets it was denied; it did not fail.
+pub(super) const PATH_REJECTED: &str = "Path rejected:";
+
 pub(crate) fn resolve_safe_path(workspace: &str, rel: &str) -> Result<PathBuf, String> {
     let base = workspace_root(workspace)?;
     let rel_path = Path::new(rel);
@@ -149,9 +154,9 @@ pub(crate) fn resolve_safe_path(workspace: &str, rel: &str) -> Result<PathBuf, S
     }
     for comp in rel_path.components() {
         if matches!(comp, Component::ParentDir) {
-            return Err(
-                "Path rejected: leaving the workspace with '..' is not allowed.".to_string(),
-            );
+            return Err(format!(
+                "{PATH_REJECTED} leaving the workspace with '..' is not allowed."
+            ));
         }
     }
     let root = base.canonicalize().map_err(|err| err.to_string())?;
@@ -165,7 +170,9 @@ pub(crate) fn resolve_safe_path(workspace: &str, rel: &str) -> Result<PathBuf, S
             Ok(_) => {
                 resolved = resolved.canonicalize().map_err(|err| err.to_string())?;
                 if !resolved.starts_with(&root) {
-                    return Err("Path rejected: the destination is outside the workspace.".into());
+                    return Err(format!(
+                        "{PATH_REJECTED} the destination is outside the workspace."
+                    ));
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

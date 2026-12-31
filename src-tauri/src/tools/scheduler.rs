@@ -1,3 +1,5 @@
+//! Tasks an agent leaves for later.
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -72,7 +74,7 @@ pub fn schedule_task(
     if map.len() >= 32 {
         return Err("Scheduled task limit reached".into());
     }
-    let id = format!("sched-{}", crate::headless::generate_random_token());
+    let id = format!("sched-{}", crate::random_token::generate_random_token());
     let runs_completed = Arc::new(AtomicU32::new(0));
     let active = Arc::new(AtomicBool::new(true));
     let last_output = Arc::new(Mutex::new(String::new()));

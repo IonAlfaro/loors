@@ -1,3 +1,5 @@
+//! Starts the broker process and the pipe it talks through.
+
 use super::*;
 
 pub(in crate::tools::commands) fn run_pipe_diagnostic(nonce: &str, parent_pid: u32) -> i32 {

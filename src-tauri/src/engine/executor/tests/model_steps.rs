@@ -2,6 +2,7 @@
 
 use super::git_changes::{graph, node, run};
 use super::*;
+use crate::engine::types::GraphEdge;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -31,7 +32,7 @@ async fn made_up_model(answers: Vec<Value>) -> tokio::task::JoinHandle<Vec<Value
         "baseUrl": format!("http://{}/v1", listener.local_addr().unwrap()),
         "models": ["m"], "enabled": true
     }]);
-    let dir = crate::loors_data_dir();
+    let dir = crate::paths::loors_data_dir();
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("providers.json"), provider.to_string()).unwrap();
     tokio::spawn(async move {

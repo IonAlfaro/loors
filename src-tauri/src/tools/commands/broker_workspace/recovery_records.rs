@@ -1,3 +1,5 @@
+//! The record of each change, with all it takes to put the original back.
+
 use super::*;
 use std::io::{self};
 use std::path::Path;

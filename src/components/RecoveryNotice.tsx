@@ -1,3 +1,5 @@
+/** Windows: file changes an interrupted isolated command left, and how to recover them. */
+
 import { useEffect, useRef, useState } from "react";
 import { invoke, isTauriDesktop } from "../lib/bridge";
 import { AlertTriangle, RefreshCw } from "lucide-react";

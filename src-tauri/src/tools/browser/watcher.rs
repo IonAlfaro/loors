@@ -3,8 +3,17 @@
 //! console and network errors) would be lost. The watcher stays connected, attaches to every page,
 //! and keeps a bounded record the agent calls read from.
 
-use super::*;
+use super::http_client;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Message;
 
 const MAX_ERRORS: usize = 30;
 const MAX_REQUESTS: usize = 300;
