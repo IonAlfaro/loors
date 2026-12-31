@@ -128,6 +128,21 @@ describe("HumanGateModal", () => {
     expect(useGraphStore.getState().pendingGates).toEqual([]);
   });
 
+  it("closes when the gate is answered through another channel", () => {
+    setStore({ pendingGate: gate() });
+    render(<HumanGateModal />);
+    act(() => useGraphStore.getState().applyEngineEvent({ type: "human_gate_resolved", request_id: "req-1", run_id: "run-1" }));
+    expect(screen.queryByText("Please review")).toBeNull();
+  });
+
+  it("leaves open a gate that arrived while the previous one was being answered", async () => {
+    invoke.mockImplementationOnce(async () => setStore({ pendingGate: gate({ requestId: "req-2" }) }));
+    setStore({ pendingGate: gate() });
+    render(<HumanGateModal />);
+    await userEvent.click(screen.getByRole("button", { name: /Approve and continue/ }));
+    expect(useGraphStore.getState().pendingGate?.requestId).toBe("req-2");
+  });
+
   it("rejects with trimmed feedback and sends no form data", async () => {
     setStore({ pendingGates: [gate()] });
     render(<HumanGateModal />);
