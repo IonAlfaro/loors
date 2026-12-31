@@ -1,7 +1,10 @@
 /** Model library: the models on this machine. */
 
+import { useState } from "react";
+import { invoke, isTauriDesktop } from "../../lib/bridge";
 import {
   Check,
+  FolderPlus,
   ChevronDown,
   Globe,
   HardDrive,
@@ -33,6 +36,10 @@ export function LocalTab({ ctx }: { ctx: ModelsModalState }) {
     openTuningModal,
     effectiveActivePath,
     refreshLocal,
+    modelDirectory,
+    savingDirectory,
+    directoryLoaded,
+    saveDirectory,
     memoryBudget,
     localFamilies,
     groupedLocalModels,
@@ -40,6 +47,18 @@ export function LocalTab({ ctx }: { ctx: ModelsModalState }) {
     handleClearPartials,
     handleDeleteLocalModel,
   } = ctx;
+  const [showLibraries, setShowLibraries] = useState(false);
+  const [folderPath, setFolderPath] = useState("");
+  const [pickerError, setPickerError] = useState("");
+  const browseFolder = async () => {
+    try {
+      setPickerError("");
+      const picked = await invoke<string | null>("pick_folder", { initialDir: folderPath || null });
+      if (picked) setFolderPath(picked);
+    } catch (err) {
+      setPickerError(String(err));
+    }
+  };
   return (
     <>
             <div className="hub-local-view">
@@ -75,6 +94,14 @@ export function LocalTab({ ctx }: { ctx: ModelsModalState }) {
                     ))}
                   </select>
                 )}
+                <button type="button" className="btn-secondary" aria-expanded={showLibraries}
+                  onClick={() => {
+                    setFolderPath(modelDirectory);
+                    setShowLibraries((value) => !value);
+                  }}>
+                  <FolderPlus size={14} />
+                  <span>{tr(locale, "Model folder")}</span>
+                </button>
                 <button
                   type="button"
                   className="btn-secondary"
@@ -101,6 +128,27 @@ export function LocalTab({ ctx }: { ctx: ModelsModalState }) {
                   <span>{tr(locale, "Clear partials")}</span>
                 </button>
               </div>
+
+              {showLibraries && (
+                <section className="model-library-settings">
+                  <p>{tr(locale, "This folder is used for downloads and to find existing GGUF models, including subfolders.")}</p>
+                  <form className="hub-toolbar" onSubmit={async (event) => {
+                    event.preventDefault();
+                    if (folderPath.trim() && await saveDirectory(folderPath.trim())) setShowLibraries(false);
+                  }}>
+                    <input className="cloud-field-input" aria-label={tr(locale, "Model folder path")}
+                      placeholder={tr(locale, "Model folder path")} value={folderPath}
+                      onChange={(event) => setFolderPath(event.target.value)} />
+                    {isTauriDesktop() && <button type="button" className="btn-secondary" onClick={() => void browseFolder()}>
+                      {tr(locale, "Browse")}
+                    </button>}
+                    <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || savingDirectory || !directoryLoaded}>
+                      {tr(locale, "Save model folder")}
+                    </button>
+                  </form>
+                  {pickerError && <p role="alert">{pickerError}</p>}
+                </section>
+              )}
 
               {scanningLocal && !hasScannedLocal ? (
                 <div className="local-scan-state" role="status" aria-live="polite">

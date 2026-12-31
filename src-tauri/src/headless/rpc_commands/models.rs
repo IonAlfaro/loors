@@ -48,6 +48,11 @@ pub(super) async fn dispatch(
             save_custom_runtime_path(&path)?;
             Ok(json!(null))
         }
+        "get_model_directory" => Ok(json!(crate::models::get_model_directory()?)),
+        "set_model_directory" => Ok(json!(crate::models::set_model_directory(get_str(
+            args,
+            &["path"]
+        ))?)),
         "scan_local_models" => {
             let models = tokio::task::spawn_blocking(crate::models::scan_local_models_sync)
                 .await

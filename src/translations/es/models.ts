@@ -1,5 +1,11 @@
 /** Spanish of the English texts in the code (see `translate.ts`). */
 export const models = {
+  "Model folder": "Carpeta de modelos",
+  "This folder is used for downloads and to find existing GGUF models, including subfolders.": "Esta carpeta se usa para las descargas y para detectar modelos GGUF existentes, incluidas sus subcarpetas.",
+  "Save model folder": "Guardar carpeta de modelos",
+  "Model folder path": "Ruta de la carpeta de modelos",
+  "Browse": "Examinar",
+  "For Ollama or a running LM Studio server, use the Providers tab.": "Para Ollama o el servidor de LM Studio, usa la pestaña Proveedores.",
   "Custom OpenAI-compatible or Anthropic API":
     "API personalizada compatible con OpenAI o Anthropic",
   " · Recommended": " · Recomendado",

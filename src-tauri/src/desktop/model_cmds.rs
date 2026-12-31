@@ -423,3 +423,13 @@ pub(super) async fn delete_local_model(path: String) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[tauri::command]
+pub(super) fn get_model_directory() -> Result<String, String> {
+    models::get_model_directory()
+}
+
+#[tauri::command]
+pub(super) fn set_model_directory(path: String) -> Result<String, String> {
+    models::set_model_directory(path)
+}

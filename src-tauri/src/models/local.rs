@@ -20,15 +20,7 @@ pub(crate) static MODEL_FILE_OPERATIONS: tokio::sync::RwLock<()> =
     tokio::sync::RwLock::const_new(());
 
 fn local_model_roots() -> Vec<PathBuf> {
-    // Loors' own first: a big library of another program must not push out what was downloaded here.
-    let mut candidate_roots: Vec<PathBuf> = vec![super::models_dir()];
-    if let Some(home) = dirs::home_dir() {
-        candidate_roots.push(home.join(".lmstudio").join("models"));
-        candidate_roots.push(home.join(".cache").join("lm-studio").join("models"));
-    }
-    candidate_roots.push(PathBuf::from("models"));
-
-    candidate_roots
+    vec![super::models_dir()]
 }
 
 pub(crate) fn scan_local_models_sync() -> Vec<LocalModelFile> {
@@ -194,4 +186,52 @@ pub(crate) fn local_model_delete_targets(path: &str) -> Result<Vec<PathBuf>, Str
         return Err("Refusing to delete non-regular GGUF file".into());
     }
     Ok(targets)
+}
+
+// The selected directory lives outside the model directory so it remains discoverable
+// when the user changes drives.
+pub(crate) fn model_directory_config() -> PathBuf {
+    crate::paths::loors_data_dir().join("model-directory.json")
+}
+
+pub fn get_model_directory() -> Result<String, String> {
+    match fs::read(model_directory_config()) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|e| format!("Invalid model directory: {e}"))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Ok(super::default_models_dir().to_string_lossy().into_owned())
+        }
+        Err(e) => Err(format!("Cannot read model directory: {e}")),
+    }
+}
+
+pub fn set_model_directory(path: String) -> Result<String, String> {
+    let _operation = MODEL_FILE_OPERATIONS
+        .try_write()
+        .map_err(|_| "Cannot change the model directory while model operations are active")?;
+    let _filesystem = if super::models_dir().is_dir() {
+        Some(super::lock_model_operations(true)?)
+    } else {
+        None
+    };
+    if path.trim().is_empty() {
+        return Err("Model directory cannot be empty".into());
+    }
+    let root = PathBuf::from(path.trim());
+    fs::create_dir_all(&root).map_err(|e| format!("Cannot create model directory: {e}"))?;
+    let root = fs::canonicalize(root).map_err(|e| format!("Cannot access model directory: {e}"))?;
+    // Verify that downloads can actually be written to the selected directory.
+    let _probe = tempfile::NamedTempFile::new_in(&root)
+        .map_err(|e| format!("Cannot write to model directory: {e}"))?;
+    let selected = strip_windows_verbatim_prefix(&root);
+    let file = model_directory_config();
+    let parent = file
+        .parent()
+        .ok_or("Invalid model directory configuration path")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut temp, &selected).map_err(|e| e.to_string())?;
+    temp.persist(&file).map_err(|e| e.to_string())?;
+    Ok(selected)
 }

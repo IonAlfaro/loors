@@ -451,6 +451,8 @@ pub(crate) fn run() {
             uninstall_runtime,
             set_custom_runtime_binary,
             scan_local_models,
+            get_model_directory,
+            set_model_directory,
             speech_status,
             transcribe_audio,
             cancel_transcription,

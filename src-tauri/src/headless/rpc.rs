@@ -120,6 +120,7 @@ impl RpcAccess {
                 | "detect_hardware"
                 | "get_runtime_status"
                 | "scan_local_models"
+                | "get_model_directory"
                 | "get_engine_busy_state"
                 | "list_saved_workflows"
                 | "list_agent_sessions"

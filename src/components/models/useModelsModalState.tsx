@@ -33,6 +33,9 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
   );
   const [localModels, setLocalModels] = useState<LocalModelFile[]>([]);
   const [scanningLocal, setScanningLocal] = useState(false);
+  const [modelDirectory, setModelDirectory] = useState("");
+  const [savingDirectory, setSavingDirectory] = useState(false);
+  const [directoryLoaded, setDirectoryLoaded] = useState(false);
   const [hasScannedLocal, setHasScannedLocal] = useState(false);
   const localScanSeq = useRef(0);
   const [clearingPartials, setClearingPartials] = useState(false);
@@ -60,9 +63,6 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
       .then((list) => {
         if (seq !== localScanSeq.current) return;
         setLocalModels(list);
-        if (list.length === 0 && !initialTab) {
-          setHubTab((prev) => (prev === "local" ? "discover" : prev));
-        }
       })
       .catch(() => {
         if (seq === localScanSeq.current) setLocalModels([]);
@@ -73,6 +73,21 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
         setHasScannedLocal(true);
       });
   }, [initialTab]);
+
+  const saveDirectory = async (path: string) => {
+    setSavingDirectory(true);
+    try {
+      const saved = await invoke<string>("set_model_directory", { path });
+      setModelDirectory(saved);
+      refreshLocal();
+      return true;
+    } catch (err) {
+      setError(String(err));
+      return false;
+    } finally {
+      setSavingDirectory(false);
+    }
+  };
 
   const selectModel = (modelPath: string) => {
     const local = localModels.find((m) => m.path === modelPath);
@@ -96,11 +111,22 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
     }
     setError(null);
     refreshLocal();
+    let current = true;
+    setDirectoryLoaded(false);
+    invoke<string>("get_model_directory")
+      .then((path) => {
+        if (current) {
+          setModelDirectory(path);
+          setDirectoryLoaded(true);
+        }
+      })
+      .catch((err) => { if (current) setError(String(err)); });
     refreshCloudProviders();
     const onModelsChanged = () => refreshLocal();
     window.addEventListener("loors:models-changed", onModelsChanged);
 
     return () => {
+      current = false;
       window.removeEventListener("loors:models-changed", onModelsChanged);
     };
   }, [open, initialTab, refreshLocal, refreshCloudProviders]);
@@ -280,6 +306,10 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
     resumeModelDownload,
     effectiveActivePath,
     refreshLocal,
+    modelDirectory,
+    savingDirectory,
+    directoryLoaded,
+    saveDirectory,
     localFamilies,
     groupedLocalModels,
     selectModel,
