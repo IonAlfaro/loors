@@ -388,60 +388,66 @@ pub(super) async fn pick_json_file(
     let Some(_open) = super::picker_guard::PickerOpen::acquire() else {
         return Ok(None);
     };
-    let output = {
-        #[cfg(target_os = "windows")]
-        {
-            let dialog = if save { "SaveFileDialog" } else { "OpenFileDialog" };
-            let name = default_name.replace('\'', "''");
-            let script = format!(
-                "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
-                 Add-Type -AssemblyName System.Windows.Forms; \
-                 $d = New-Object System.Windows.Forms.{dialog}; \
-                 $d.Title = '{title}'; \
-                 $d.Filter = 'JSON|*.json|All files (*.*)|*.*'; \
-                 $d.FileName = '{name}'; \
-                 $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
-                 if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}"
-            );
-            let mut cmd = crate::host_env::host(tokio::process::Command::new("powershell"));
-            cmd.args(["-NoProfile", "-STA", "-Command", &script]);
-            cmd.creation_flags(0x0800_0000);
-            cmd.output().await
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let name = default_name.replace(['"', '\\'], "");
-            let script = if save {
-                format!("POSIX path of (choose file name with prompt \"{title}\" default name \"{name}\")")
-            } else {
-                format!("POSIX path of (choose file with prompt \"{title}\")")
-            };
-            crate::host_env::host(tokio::process::Command::new("osascript"))
-                .args(["-e", &script])
-                .output()
-                .await
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let mut cmd = crate::host_env::host(tokio::process::Command::new("zenity"));
-            cmd.args(["--file-selection", "--file-filter=*.json"]);
-            cmd.arg(format!("--title={title}"));
-            if save {
-                cmd.args(["--save", "--confirm-overwrite"])
-                    .arg(format!("--filename={default_name}"));
-            }
-            cmd.output().await
-        }
-    }
-    .map_err(|e| format!("Could not open the file picker: {e}"))?;
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     {
-        if let Some(err) = crate::host_env::zenity_failure(&output) {
-            return Err(err);
-        }
+        let action = if save {
+            gtk::FileChooserAction::Save
+        } else {
+            gtk::FileChooserAction::Open
+        };
+        Ok(super::picker_guard::pick_with_gtk(
+            title.to_owned(),
+            action,
+            None,
+            save.then(|| default_name.to_owned()),
+            Some("*.json"),
+            false,
+        )
+        .await?
+        .into_iter()
+        .next())
     }
-    let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok((!selected.is_empty()).then(|| std::path::PathBuf::from(selected)))
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let output = {
+            #[cfg(target_os = "windows")]
+            {
+                let dialog = if save { "SaveFileDialog" } else { "OpenFileDialog" };
+                let name = default_name.replace('\'', "''");
+                let script = format!(
+                    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+                     Add-Type -AssemblyName System.Windows.Forms; \
+                     $d = New-Object System.Windows.Forms.{dialog}; \
+                     $d.Title = '{title}'; \
+                     $d.Filter = 'JSON|*.json|All files (*.*)|*.*'; \
+                     $d.FileName = '{name}'; \
+                     $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
+                     if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}"
+                );
+                let mut cmd = crate::host_env::host(tokio::process::Command::new("powershell"));
+                cmd.args(["-NoProfile", "-STA", "-Command", &script]);
+                cmd.creation_flags(0x0800_0000);
+                cmd.output().await
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let name = default_name.replace(['"', '\\'], "");
+                let script = if save {
+                    format!("POSIX path of (choose file name with prompt \"{title}\" default name \"{name}\")")
+                } else {
+                    format!("POSIX path of (choose file with prompt \"{title}\")")
+                };
+                crate::host_env::host(tokio::process::Command::new("osascript"))
+                    .args(["-e", &script])
+                    .output()
+                    .await
+            }
+        }
+        .map_err(|e| format!("Could not open the file picker: {e}"))?;
+        let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Ok((!selected.is_empty()).then(|| std::path::PathBuf::from(selected)))
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -614,26 +620,19 @@ pub(super) async fn pick_folder(initial_dir: Option<String>) -> Result<Option<St
         })
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     {
-        let _ = initial_dir;
-        let output = crate::host_env::host(tokio::process::Command::new("zenity"))
-            .args([
-                "--file-selection",
-                "--directory",
-                "--title=Select Workspace",
-            ])
-            .output()
-            .await
-            .map_err(|e| format!("Could not open the folder picker (zenity): {e}"))?;
-        if let Some(err) = crate::host_env::zenity_failure(&output) {
-            return Err(err);
-        }
-        let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok(if selected.is_empty() {
-            None
-        } else {
-            Some(selected)
-        })
+        Ok(super::picker_guard::pick_with_gtk(
+            "Select Workspace".into(),
+            gtk::FileChooserAction::SelectFolder,
+            initial_dir,
+            None,
+            None,
+            false,
+        )
+        .await?
+        .into_iter()
+        .next()
+        .map(|path| path.to_string_lossy().into_owned()))
     }
 }

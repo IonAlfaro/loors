@@ -131,20 +131,6 @@ pub(crate) fn var(key: &str) -> Result<String, std::env::VarError> {
         .map_err(std::env::VarError::NotUnicode)
 }
 
-/// A zenity run that ended with neither a choice nor a cancel (exit 1) failed:
-/// its stderr says why. `None` means the output can be read as usual.
-pub(crate) fn zenity_failure(output: &std::process::Output) -> Option<String> {
-    if output.status.success() || output.status.code() == Some(1) {
-        return None;
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    Some(if stderr.is_empty() {
-        format!("The file picker (zenity) failed: {}", output.status)
-    } else {
-        format!("The file picker (zenity) failed: {stderr}")
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

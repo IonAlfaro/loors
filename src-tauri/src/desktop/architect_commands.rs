@@ -70,27 +70,20 @@ pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String
             .collect())
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     {
-        let _ = initial_dir;
-        let output = crate::host_env::host(tokio::process::Command::new("zenity"))
-            .args([
-                "--file-selection",
-                "--multiple",
-                "--separator=\n",
-                "--title=Attach files",
-            ])
-            .output()
-            .await
-            .map_err(|e| format!("Could not open the file picker (zenity): {e}"))?;
-        if let Some(err) = crate::host_env::zenity_failure(&output) {
-            return Err(err);
-        }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect())
+        Ok(super::picker_guard::pick_with_gtk(
+            "Attach files".into(),
+            gtk::FileChooserAction::Open,
+            initial_dir,
+            None,
+            None,
+            true,
+        )
+        .await?
+        .into_iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect())
     }
 }
 
