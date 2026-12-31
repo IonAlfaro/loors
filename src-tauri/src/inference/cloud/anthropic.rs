@@ -559,7 +559,7 @@ where
         let reason = cloud_wait(rejection_reason(resp), cancel).await?;
         return Err(ModelError::from_status(
             status.as_u16(),
-            format!("Anthropic API error {status} ({model_id}): {reason}"),
+            format!("Anthropic API error {status} ({model_id}){reason}"),
             wait,
         ));
     }

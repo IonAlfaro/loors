@@ -351,10 +351,12 @@ where
 
     if !resp.status().is_success() {
         let status = resp.status();
+        let wait = retry_after(resp.headers());
+        let reason = cloud_wait(super::anthropic::rejection_reason(resp), cancel).await?;
         return Err(ModelError::from_status(
             status.as_u16(),
-            format!("API error {status} ({model_id})"),
-            retry_after(resp.headers()),
+            format!("API error {status} ({model_id}){reason}"),
+            wait,
         ));
     }
     super::usage::record_rate_limits(resp.headers());
