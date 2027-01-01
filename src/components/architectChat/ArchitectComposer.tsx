@@ -1,12 +1,12 @@
 /** Where the person writes to the Workflow Designer. */
 
-import { FolderPlus, Paperclip, RefreshCw, Square, X } from "lucide-react";
+import { Square } from "lucide-react";
 import { ReasoningEffortSelect } from "../ChatActivity";
 import { DictationButton } from "../DictationButton";
 import type { ArchitectChatState } from "./useArchitectChatState";
 import { DesignerComposer, DesignerSendButton } from "./DesignerComposer";
 import { DesignerModelPicker } from "./DesignerModelPicker";
-import { getAttachTag } from "./useArchitectChatState";
+import { DesignerAttachmentControls, DesignerAttachmentTray } from "./DesignerAttachments";
 
 export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
   const {
@@ -16,8 +16,6 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
     setInput,
     sending,
     pendingAttachments,
-    setPendingAttachments,
-    stagingFiles,
     localModels,
     cloudProviders,
     setOverrideModel,
@@ -26,47 +24,13 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
     inputRef,
     activeModelPath,
     stageExternalFiles,
-    handlePickFiles,
-    handlePickFolder,
     sendPrompt,
     handleStop,
     L,
   } = s;
   return (
     <>
-      {(pendingAttachments.length > 0 || stagingFiles) && (
-        <div className="composer-attachments-tray architect-att-tray">
-          {pendingAttachments.map((att) => {
-            const badge = getAttachTag(att);
-            const name = att.split(/[\\/]/).pop() ?? att;
-            return (
-              <span key={att} className="attachment-chip" title={att}>
-                <span className={`attachment-ext-badge ${badge.cls}`}>
-                  {badge.tag}
-                </span>
-                <span className="truncate-text" style={{ maxWidth: 140 }}>
-                  {name}
-                </span>
-                <button
-                  type="button"
-                  title={L("Remove attachment")}
-                  onClick={() =>
-                    setPendingAttachments((prev) => prev.filter((x) => x !== att))
-                  }
-                >
-                  <X size={12} />
-                </button>
-              </span>
-            );
-          })}
-          {stagingFiles && (
-            <span className="attachment-chip">
-              <RefreshCw size={12} className="spin" />
-              <span>{L("Processing…")}</span>
-            </span>
-          )}
-        </div>
-      )}
+      <DesignerAttachmentTray attachments={s} L={L} />
 
       <DesignerComposer input={{
         ref: inputRef,
@@ -86,24 +50,7 @@ export function ArchitectComposer({ s }: { s: ArchitectChatState }) {
           }
         },
       }} controls={<>
-        <button
-          type="button"
-          className="composer-icon-pill"
-          title={L("Attach files or images")}
-          aria-label={L("Attach files or images")}
-          onClick={() => void handlePickFiles()}
-        >
-          <Paperclip size={14} />
-        </button>
-        <button
-          type="button"
-          className="composer-icon-pill"
-          title={L("Attach a project folder")}
-          aria-label={L("Attach a project folder")}
-          onClick={() => void handlePickFolder()}
-        >
-          <FolderPlus size={14} />
-        </button>
+        <DesignerAttachmentControls attachments={s} L={L} />
 
         <DesignerModelPicker models={{ activeModelPath, localModels, cloudProviders, setOverrideModel }}
           locale={s.locale} disabled={false} onSelect={setGlobalActiveModelPath} />

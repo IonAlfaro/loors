@@ -1,3 +1,4 @@
+/** Helpers for applying PDF page edits. */
 import type { PDFDocumentProxy } from "pdfjs-dist";
 
 export interface PdfEdit {

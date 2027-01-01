@@ -60,7 +60,7 @@ export function CurrentWorkflow({ ctx, contextMenu }: { ctx: StudioCtx; contextM
             }, items);
           }}
         >
-          <span className="truncate-text">{title}</span>
+          <span className="workflow-title-text">{title}</span>
           {dirty && <span className="workflow-title-unsaved" aria-label={tr(locale, "Unsaved changes")} />}
           <ChevronDown size={14} aria-hidden="true" />
         </button>

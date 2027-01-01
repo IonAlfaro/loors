@@ -82,6 +82,31 @@ export function TelegramFields({ ctx }: { ctx: InspectorCtx }) {
         />
         {fieldWarning("allowedChatId")}
       </label>
+      <label className="field">
+        <span>{L("Also run on its own every (minutes, 0 = never)")}</span>
+        <input
+          type="number"
+          min={0}
+          value={Number(cfg.scheduleMinutes ?? 0)}
+          onChange={(e) =>
+            updateNodeConfig(node.id, {
+              scheduleMinutes: Math.max(0, Math.round(Number(e.target.value)) || 0),
+            })
+          }
+        />
+      </label>
+      {Number(cfg.scheduleMinutes ?? 0) > 0 ? (
+        <label className="field">
+          <span>{L("Message those runs receive")}</span>
+          <input
+            type="text"
+            placeholder="/check"
+            value={String(cfg.scheduleMessage ?? "")}
+            onChange={(e) => updateNodeConfig(node.id, { scheduleMessage: e.target.value })}
+          />
+          <small>{L("As if the first allowed chat had sent it: a Condition on {{prompt}} can tell them apart, and Notify nodes write to that chat.")}</small>
+        </label>
+      ) : null}
       <div className="hw-note">
         {<RichText text={L("Uses long polling (<code>getUpdates</code>) with persisted offset checkpoint: no public IP or open ports needed. Supports comma-separated IDs and <code>${ENV}</code> variables.")} />}
       </div>

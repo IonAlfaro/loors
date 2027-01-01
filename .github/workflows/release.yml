@@ -282,7 +282,7 @@ jobs:
           fetch-depth: 0
 
       # The in-app updater shows the release body as the changelog.
-      - name: Write release notes from the commits since the previous release
+      - name: Write release notes from the changelog
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -290,22 +290,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --tags --force
-          # Notes from the conventional-commit subjects since the previous tag.
-          prev=$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)
-          subjects=$(git log --no-merges --format=%s "${prev:+$prev..}$TAG" | grep -vE '^chore(\(.*\))?: release ' || true)
-          section() { # title, regex of commit types
-            local lines
-            lines=$(grep -E "^($2)(\(.*\))?!?: " <<<"$subjects" | sed -E 's/^[a-z]+(\([^)]*\))?!?: //' | sed -E 's/^(.)/\u\1/' | sed 's/^/- /' || true)
-            [ -n "$lines" ] && printf '### %s\n%s\n\n' "$1" "$lines"
-            return 0
-          }
-          {
-            section "New" "feat"
-            section "Fixed" "fix"
-            section "Improved" "perf|refactor|style"
-          } > notes.md
-          printf 'Installers for Windows (.exe), Linux (.AppImage) and macOS on Apple Silicon (.app.tar.gz). On Linux and macOS: `curl -fsSL https://github.com/%s/releases/latest/download/install.sh | sh`\n' "$GH_REPO" >> notes.md
+          python3 - "$TAG" <<'PYNOTES' > notes.md
+          import re
+          import sys
+          from pathlib import Path
+
+          version = sys.argv[1].removeprefix("v")
+          changelog = Path("docs/CHANGELOG.md").read_text(encoding="utf-8")
+          section = re.search(
+              r"^## \[" + re.escape(version) + r"\][^\n]*\n(.*?)(?=^## |\Z)",
+              changelog,
+              re.MULTILINE | re.DOTALL,
+          )
+          if not section:
+              sys.exit(f"No changelog section for {version}")
+          print(section.group(1).strip())
+          PYNOTES
+          printf '\nInstallers for Windows (.exe), Linux (.AppImage) and macOS on Apple Silicon (.app.tar.gz). On Linux and macOS: \x60curl -fsSL https://github.com/%s/releases/latest/download/install.sh | sh\x60\n' "$GH_REPO" >> notes.md
           gh release edit "$TAG" --notes-file notes.md
 
       # SHA256SUMS.txt lists every asset and is signed, which covers manual

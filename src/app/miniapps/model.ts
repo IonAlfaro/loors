@@ -1,6 +1,7 @@
 /** Declarative interface documents and the values that flow through their ports. */
 
 import type { LoorsFlowNode } from "../../types/graph";
+import { canvasWithinLimits } from "./canvasBounds";
 import { readAppIcon, type AppIconName } from "./appIcons";
 
 export interface MiniAppInput {
@@ -37,6 +38,10 @@ export interface MiniAppColumn {
 
 export interface MiniAppWidget {
   directoryRequired?: boolean;
+  viewGroup?: string;
+  viewLabel?: string;
+  editPrefix?: string;
+  contentTag?: string;
   id: string;
   kind: WidgetKind;
   label: string;
@@ -127,9 +132,9 @@ export function defaultWidgetSizing(kind: WidgetKind): NonNullable<MiniAppWidget
 function readWidgetBounds(value: unknown): MiniAppWidget["bounds"] {
   const { x, y, width, height, unit } = record(value);
   if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number"
-    || ![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width <= 0 || height <= 0) return undefined;
+    || ![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return undefined;
   if (unit === "px") return { x, y, width, height, unit };
-  if (x >= 100 || width > 100 - x + 0.01) return undefined;
+  if (x < 0 || x >= 100 || width > 100 - x + 0.01) return undefined;
   return { x, y, width, height };
 }
 
@@ -176,6 +181,10 @@ export function parseDesignProposal(value: unknown, allowEmpty = false): { name:
     .map((row): MiniAppWidget => ({
       id: string(row.id), kind: row.kind as WidgetKind, label: string(row.label),
       directoryRequired: row.directoryRequired !== false,
+      viewGroup: string(row.viewGroup).trim() || undefined,
+      viewLabel: string(row.viewLabel).trim() || undefined,
+      editPrefix: string(row.editPrefix, 400) || undefined,
+      contentTag: string(row.contentTag, 64).trim() || undefined,
       input: string(row.input), output: string(row.output), field: string(row.field),
       valuePath: string(row.valuePath), payload: string(row.payload, 16000),
       latitude: string(row.latitude), longitude: string(row.longitude), wide: row.wide === true,
@@ -194,7 +203,8 @@ export function parseDesignProposal(value: unknown, allowEmpty = false): { name:
         required: field.required === true,
       })) : undefined,
     }));
-  if (widgets.length !== raw.widgets.length) return null;
+  if (widgets.length !== raw.widgets.length
+    || raw.widgets.some((row, index) => record(row).bounds != null && !widgets[index].bounds)) return null;
   for (const group of [inputs, outputs, widgets]) {
     if (new Set(group.map(({ id }) => id)).size !== group.length
       || group.some(({ id }) => !/^[A-Za-z0-9_-]{1,80}$/.test(id))) return null;
@@ -242,7 +252,7 @@ export function validPorts(design: MiniAppDesign, nodes: LoorsFlowNode[]) {
 }
 
 export function validDesign(design: MiniAppDesign, nodes: LoorsFlowNode[]) {
-  return design.widgets.length > 0 && validPorts(design, nodes)
+  return design.widgets.length > 0 && canvasWithinLimits(design.widgets) && validPorts(design, nodes)
     && design.widgets.every((widget) => !Object.values(widgetIssues(widget, design)).some(Boolean));
 }
 

@@ -406,6 +406,10 @@ pub(super) async fn read_workspace_pdf(workspace: String, path: String) -> Resul
     crate::workspace_files::read_workspace_pdf(workspace, path).await
 }
 #[tauri::command]
-pub(super) async fn save_edited_pdf(workspace: String, name: String, base64_data: String) -> Result<String, String> {
+pub(super) async fn save_edited_pdf(
+    workspace: String,
+    name: String,
+    base64_data: String,
+) -> Result<String, String> {
     crate::workspace_files::save_edited_pdf(workspace, name, base64_data).await
 }

@@ -1,6 +1,7 @@
 /** The list of local and provider models inside the model pickers. */
 
 import { Check, ChevronDown, ChevronRight, Cloud, Eye, EyeOff, Pin, PinOff, Settings } from "lucide-react";
+import { hasAvailableCloudModels } from "../lib/cloudProviders";
 import { isAuxiliaryModel, parseGgufMetadata, type CloudProviderConfig, type LocalModelFile } from "../types/graph";
 import type { useAgentModelGroups } from "./useAgentModelGroups";
 import { tr, type Locale } from "../translations/translate.ts";
@@ -200,7 +201,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                           })()}
 
                           {cloudProviders
-                            .filter((p) => p.enabled && p.models.length > 0)
+                            .filter(hasAvailableCloudModels)
                             .map((prov) => {
                               const q = modelPickerQuery.trim().toLowerCase();
                               const matchingModels = prov.models.filter((m) => {
@@ -297,7 +298,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                             })}
 
                           {groupedPickerModels.length === 0 ? (
-                            cloudProviders.some((p) => p.enabled && p.models.length > 0) ? null : (
+                            cloudProviders.some(hasAvailableCloudModels) ? null : (
                               <div className="muted-empty" style={{ padding: 10 }}>
                                 {localModels.length === 0
                                   ? (tr(locale, "No downloaded models or active APIs yet."))

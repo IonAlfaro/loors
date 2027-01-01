@@ -6,7 +6,7 @@ use crate::inference::{self, llama_cpp::LlamaCppManager, ChatRequest};
 use serde_json::Value;
 use std::{path::Path, time::Duration};
 
-const INSTRUCTIONS: &str = r#"Design a Loors miniapp interface. Return only one JSON object with keys name and design.
+const INSTRUCTIONS: &str = r#"Design a Loors workflow app interface. Return only one JSON object with keys name and design.
 The design is {version:1,inputs:[],outputs:[],widgets:[]}. Every row has a unique id (letters, numbers,
 underscore, hyphen), and a label in the user's language. Preserve IDs of rows you keep from the current design.
 Input rows also have nodeId, selected from the supplied entry nodes. Output rows also have nodeId
@@ -35,14 +35,45 @@ pub(crate) async fn generate_miniapp_design(
     reasoning_effort: Option<String>,
     context: Value,
 ) -> Result<Value, String> {
+    let mut context = context;
+    let attachments = context
+        .as_object_mut()
+        .and_then(|object| object.remove("attachments"))
+        .unwrap_or(Value::Null);
+    let paths = attachments.as_array().cloned().unwrap_or_default();
+    if paths.len() > 12 {
+        return Err("Attach at most 12 files or folders.".into());
+    }
     let content = context.to_string();
     if content.len() > 96 * 1024 {
         return Err("The interface design request is too large.".into());
     }
+    let mut user_content = content;
+    let mut image_paths = Vec::new();
+    let has_mmproj = if inference::cloud::is_cloud_model(&model_path) {
+        true
+    } else {
+        crate::runtime::find_installed_binary(backend.clone()).is_some_and(|runtime| {
+            let (config, _) = inference::resolve_load_config_with_profile(
+                runtime.binary_path,
+                &model_path,
+                None,
+                None,
+            );
+            config.mmproj_path.is_some()
+        })
+    };
+    for path in paths.iter().filter_map(Value::as_str) {
+        user_content.push_str(
+            &super::architect_tools::attachment_note(path, has_mmproj, &mut image_paths).await,
+        );
+    }
+    let mut user_message = chat_message("user", Some(user_content));
+    user_message.image_paths = image_paths;
     let request = ChatRequest {
         messages: vec![
             chat_message("system", Some(INSTRUCTIONS.into())),
-            chat_message("user", Some(content)),
+            user_message,
         ],
         tools: Vec::new(),
         temperature: 0.2,

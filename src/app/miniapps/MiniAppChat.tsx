@@ -1,7 +1,7 @@
 /** Conversation bubbles and the composer shared by the published chat and the designer preview. */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Bot, MessageCircle, Send } from "lucide-react";
+import { Bot, LoaderCircle, MessageCircle, Send } from "lucide-react";
 import type { Translate } from "../../translations/translate";
 import { valueText, type PublishedValue } from "./model";
 
@@ -61,7 +61,11 @@ export function MiniAppChat({ label, records, send, busy, sample, L }: {
               <span className="sr-only">{entry.outgoing ? L("You") : label}: </span><span>{entry.text}</span>
             </p>
           </div>
-        )) : <div className="miniapp-chat-empty"><MessageCircle size={22} aria-hidden="true" />{L("No messages yet.")}</div>}
+        )) : !busy && <div className="miniapp-chat-empty">
+          <span className="miniapp-chat-empty-icon"><MessageCircle size={25} aria-hidden="true" /></span>
+          <span>{L(send ? "Write a message to start." : "No messages yet.")}</span>
+        </div>}
+        {busy && <div className="miniapp-chat-progress"><LoaderCircle size={15} aria-hidden="true" />{L("Running")}</div>}
       </div>
       {(send || sample) && <form className="miniapp-chat-composer" onSubmit={(event) => void submit(event)}>
         <input value={message} onChange={(event) => setMessage(event.target.value)}

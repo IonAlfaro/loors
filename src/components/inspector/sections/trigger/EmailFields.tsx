@@ -6,9 +6,9 @@ import type { InspectorCtx } from "../../nodeView";
 
 export function EmailFields({ ctx }: { ctx: InspectorCtx }) {
   const { cfg, L, updateNodeConfig, node, fieldWarning } = ctx;
-          const emailMode = String(cfg.emailMode ?? "webhook");
-          const emailPort = Number(cfg.emailWebhookPort ?? 14291);
-          const emailPollSecs = Number(cfg.emailPollSeconds ?? 60);
+  const emailMode = String(cfg.emailMode ?? "webhook");
+  const emailPort = Number(cfg.emailWebhookPort ?? 14291);
+  const emailPollSecs = Number(cfg.emailPollSeconds ?? 60);
   return (
     <>
       <label className="field">

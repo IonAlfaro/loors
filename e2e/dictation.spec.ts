@@ -59,6 +59,7 @@ test("what is dictated in Agent Mode lands in the message, unsent", async ({ pag
   const recordings = await standInBackend(page);
   await page.getByText("Dictation", { exact: true }).first().click();
   const box = page.getByPlaceholder("Describe the task…");
+  await expect(page.getByRole("textbox", { name: "Conversation title" })).toHaveValue("Dictation");
   await box.fill("Please");
   await dictate(page);
   await expect(box).toHaveValue("Please add a test");

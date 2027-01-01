@@ -15,13 +15,14 @@ pub(super) async fn dispatch(
             let cmd = cmd.to_string();
             let args = args.clone();
             tokio::task::spawn_blocking(move || {
-                let store = crate::runstore::global().ok_or("The miniapp store is unavailable.")?;
+                let store =
+                    crate::runstore::global().ok_or("The workflow app store is unavailable.")?;
                 match cmd.as_str() {
                     "list_miniapps" => Ok(json!(store.list_miniapps()?)),
                     "save_miniapp" => {
                         let app =
                             serde_json::from_value(args.get("app").cloned().unwrap_or(Value::Null))
-                                .map_err(|e| format!("Invalid miniapp document: {e}"))?;
+                                .map_err(|e| format!("Invalid workflow app document: {e}"))?;
                         store.save_miniapp(app)?;
                         Ok(Value::Null)
                     }

@@ -1,3 +1,4 @@
+/** PDF page editing controls for mini apps. */
 import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { Translate } from "../../translations/translate";

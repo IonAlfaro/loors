@@ -1,7 +1,6 @@
-/** How a new workflow starts: described in words, from a template or empty. */
+/** How a new workflow starts: from a template or a basic graph. */
 
-import { useEffect, useRef, useState } from "react";
-import { ArrowRight, ChevronRight, LayoutTemplate, Sparkles, SquarePlus, X } from "lucide-react";
+import { ChevronRight, LayoutTemplate, SquarePlus, X } from "lucide-react";
 import { ModalBackdrop } from "./ModalBackdrop";
 import { NodeIcon } from "./nodes/LoorsNode";
 import { useI18n } from "../i18n";
@@ -14,8 +13,6 @@ import { WorkflowOpeningStatus } from "../app/studio/WorkflowOpeningStatus";
 interface NewHarnessLauncherProps {
   open: boolean;
   onClose: () => void;
-  /** Build the harness from a plain-language description with the Workflow Designer. */
-  onDescribe: (description: string) => void;
   onTemplate: (templateId: string) => void;
   onBasic: () => void;
 }
@@ -28,26 +25,11 @@ function templateSteps(template: HarnessTemplate) {
     .slice(0, 5);
 }
 
-export function NewHarnessLauncher({ open, onClose, onDescribe, onTemplate, onBasic }: NewHarnessLauncherProps) {
+export function NewHarnessLauncher({ open, onClose, onTemplate, onBasic }: NewHarnessLauncherProps) {
   const { locale } = useI18n();
   const L = translator(locale);
   const opening = useWorkflowOpening((state) => state.opening);
-  const [description, setDescription] = useState("");
-  const describeRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setDescription("");
-    const id = window.setTimeout(() => describeRef.current?.focus(), 40);
-    return () => window.clearTimeout(id);
-  }, [open]);
-
   if (!open) return null;
-
-  const submitDescription = () => {
-    const text = description.trim();
-    if (text && !opening) onDescribe(text);
-  };
 
   return (
     <ModalBackdrop label={L("New workflow")} onClose={opening ? undefined : onClose}>
@@ -55,40 +37,13 @@ export function NewHarnessLauncher({ open, onClose, onDescribe, onTemplate, onBa
         <header className="harness-launcher-head">
           <div>
             <h2>{L("New workflow")}</h2>
-            <p>{L("Describe what you want, start from a template, or build it yourself.")}</p>
+            <p>{L("Start from a template or build your own workflow.")}</p>
           </div>
           <button type="button" className="icon-btn" aria-label={L("Close")} onClick={onClose} disabled={opening}>
             <X size={16} />
           </button>
         </header>
         {opening && <WorkflowOpeningStatus locale={locale} />}
-
-        <section className="harness-launcher-describe" aria-labelledby="launcher-describe-title">
-          <div className="harness-launcher-section-title" id="launcher-describe-title">
-            <Sparkles size={16} aria-hidden="true" />
-            {L("Describe it")}
-          </div>
-          <div className="harness-launcher-prompt">
-            <textarea
-              ref={describeRef}
-              rows={2}
-              value={description}
-              aria-label={L("Describe the workflow")}
-              placeholder={L("Every night, run the tests, fix what fails and retry up to 3 times")}
-              onChange={(event) => setDescription(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-                  event.preventDefault();
-                  submitDescription();
-                }
-              }}
-            />
-            <button type="button" className="btn-primary" disabled={opening || !description.trim()} onClick={submitDescription}>
-              {L("Build it")} <ArrowRight size={16} />
-            </button>
-          </div>
-          <small className="harness-launcher-hint">{L("Ctrl + Enter to send")}</small>
-        </section>
 
         <button type="button" className="harness-launcher-basic" onClick={onBasic} disabled={opening}>
           <SquarePlus size={16} aria-hidden="true" />

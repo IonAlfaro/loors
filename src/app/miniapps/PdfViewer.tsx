@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { ChevronLeft, ChevronRight, Download, Save, Undo2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, FileText, Save, Undo2 } from "lucide-react";
 import { invoke } from "../../lib/bridge";
 import type { Translate } from "../../translations/translate";
 import { PdfPageEditor } from "./PdfPageEditor";
@@ -84,24 +84,52 @@ export function PdfViewer({ source, workspace, L }: { source: string; workspace?
       {local && source && <button type="button" className="btn-secondary" onClick={() => setLocal(null)}>{L("Workflow PDF")}</button>}
       {document && <>
         <button type="button" className="btn-secondary" aria-label={L("Previous page")} disabled={page <= 1} onClick={() => { setPage(page - 1); setSelected(null); }}><ChevronLeft size={15} /></button>
-        <span>{page} / {document.numPages}</span>
+        <span className="miniapp-pdf-count">{page} / {document.numPages}</span>
         <button type="button" className="btn-secondary" aria-label={L("Next page")} disabled={page >= document.numPages} onClick={() => { setPage(page + 1); setSelected(null); }}><ChevronRight size={15} /></button>
         <button type="button" className="btn-secondary" aria-label={L("Undo")} disabled={!edits.length} onClick={() => { setEdits(edits.slice(0, -1)); setSelected(null); }}><Undo2 size={15} /></button>
         <button type="button" className="btn-secondary" disabled={saving} onClick={() => void save(false)}><Download size={15} />{L("Download")}</button>
-        {workspace && <button type="button" className="btn-secondary" disabled={saving} onClick={() => void save(true)}><Save size={15} />{L("Save a copy")}</button>}
+        {workspace && <button type="button" className="btn-primary" disabled={saving} onClick={() => void save(true)}><Save size={15} />{L("Save a copy")}</button>}
       </>}
     </div>
     {document && <>
       <p className="miniapp-pdf-help">{L("Drag a rectangle on the page to add or replace text. Select an edit to change it.")}</p>
-      <p className="miniapp-pdf-help">{L("Covered text can remain in the PDF.")}</p>
       <div className="miniapp-pdf-tools">
-        <label>{L("Text")}<textarea rows={2} value={text} onChange={(event) => { setText(event.target.value); update({ text: event.target.value }); }} /></label>
-        <label>{L("Font size")}<input type="number" min={6} max={72} value={fontSize} onChange={(event) => {
-          const size = Math.max(6, Math.min(72, Number(event.target.value) || 12)); setFontSize(size); update({ fontSize: size });
-        }} /></label>
-        <label className="miniapp-pdf-check"><input type="checkbox" checked={cover} onChange={(event) => { setCover(event.target.checked); update({ cover: event.target.checked }); }} />{L("Cover area")}</label>
-        {selected !== null && <button type="button" className="btn-secondary" onClick={() => { setEdits(edits.filter((edit) => edit.id !== selected)); setSelected(null); }}>{L("Remove edit")}</button>}
-        {selected !== null && <button type="button" className="btn-secondary" onClick={() => setSelected(null)}>{L("Add another edit")}</button>}
+        <label className="miniapp-pdf-text-field">
+          <span>{L("Text to add")}</span>
+          <textarea rows={2} value={text} placeholder={L("Type the text to place on the page")}
+            onChange={(event) => {
+              setText(event.target.value);
+              update({ text: event.target.value });
+            }} />
+        </label>
+        <div className="miniapp-pdf-format">
+          <label className="miniapp-pdf-size-field">
+            <span>{L("Font size")}</span>
+            <span className="miniapp-pdf-size-control">
+              <input type="number" min={6} max={72} value={fontSize} onChange={(event) => {
+                const size = Math.max(6, Math.min(72, Number(event.target.value) || 12));
+                setFontSize(size);
+                update({ fontSize: size });
+              }} />
+              <span aria-hidden="true">pt</span>
+            </span>
+          </label>
+          <label className="miniapp-pdf-check">
+            <input type="checkbox" checked={cover} onChange={(event) => {
+              setCover(event.target.checked);
+              update({ cover: event.target.checked });
+            }} />
+            {L("Cover area")}
+          </label>
+        </div>
+        {cover && <p className="miniapp-pdf-help miniapp-pdf-cover-note">{L("Covered text can remain in the PDF.")}</p>}
+        {selected !== null && <div className="miniapp-pdf-edit-actions">
+          <button type="button" className="btn-secondary" onClick={() => {
+            setEdits(edits.filter((edit) => edit.id !== selected));
+            setSelected(null);
+          }}>{L("Remove edit")}</button>
+          <button type="button" className="btn-secondary" onClick={() => setSelected(null)}>{L("Add another edit")}</button>
+        </div>}
       </div>
       <PdfPageEditor document={document} pageNumber={page} edits={edits} selected={selected} onSelect={select} L={L}
         onArea={(area) => {
@@ -110,7 +138,7 @@ export function PdfViewer({ source, workspace, L }: { source: string; workspace?
           setSelected(id); setStatus("");
         }} />
     </>}
-    {!document && !error && <p className="miniapp-empty">{L("Waiting for workflow output.")}</p>}
+    {!document && !error && <p className="miniapp-empty miniapp-output-empty"><FileText size={24} aria-hidden="true" />{L("Open a PDF to start editing.")}</p>}
     {error && <p role="alert">{error}</p>}
     {status && <p role="status">{status}</p>}
   </div>;

@@ -61,7 +61,7 @@ test("pins the workflow and publishes a chat and two views of the same JSON outp
   const settings = page.getByRole("region", { name: "Component settings" });
   await page.getByRole("button", { name: "Icon", exact: true }).click();
   await page.getByRole("group", { name: "Choose an icon" }).getByRole("button", { name: "Book" }).click();
-  await expect(canvas.getByText("Choose a component to start designing your miniapp.")).toBeVisible();
+  await expect(canvas.getByText("Choose a component to start designing your application.")).toBeVisible();
   await page.getByRole("button", { name: "Add output" }).click();
   await page.getByRole("button", { name: "Add output" }).click();
   await page.getByLabel("Format").nth(1).selectOption("json");
@@ -94,6 +94,7 @@ test("pins the workflow and publishes a chat and two views of the same JSON outp
   await settings.getByLabel("Show output").selectOption({ label: "Places" });
   await settings.getByLabel("Display field").fill("name");
   await settings.getByLabel("Data path").fill("places");
+  await designer.getByRole("button", { name: "Fit to view" }).click();
   await chat.scrollIntoViewIfNeeded();
   const chatBounds = await chat.boundingBox();
   if (!chatBounds) throw new Error("Chat widget is not visible");
@@ -146,9 +147,16 @@ test("pins the workflow and publishes a chat and two views of the same JSON outp
   expect(generationArgs.reasoningEffort).toBe("high");
   expect(generationArgs.context.entries).toEqual([{ id: "in", title: "Start", kind: "task_input" }]);
   await expect(page.getByLabel("Application name")).toHaveValue("Field journal");
+  await page.getByRole("tab", { name: "Inspector", exact: true }).click();
+  await canvas.getByRole("button", { name: "Chat", exact: true }).click();
+  await designer.getByRole("button", { name: "Fit to view" }).click();
+  for (const label of ["List", "Map"]) {
+    await canvas.getByRole("button", { name: label, exact: true }).press("Enter");
+    await settings.getByRole("textbox", { name: /View group/ }).fill("Observations");
+  }
   expect(app).toBeUndefined();
-  await page.getByRole("button", { name: "Publish miniapp" }).click();
-  const shortcut = rail.getByRole("group", { name: "My miniapps" }).getByRole("button", { name: "Open Field journal" });
+  await page.getByRole("button", { name: "Publish application" }).click();
+  const shortcut = rail.getByRole("group", { name: "Applications" }).getByRole("button", { name: "Open Field journal" });
   await expect(shortcut).toBeVisible();
   await expect(shortcut.locator(".lucide-book-open")).toHaveCount(1);
   expect(savedGraph?.nodes.find(({ id }) => id === "places")?.data.config).toHaveProperty("miniAppOutput.format", "json");
@@ -158,6 +166,9 @@ test("pins the workflow and publishes a chat and two views of the same JSON outp
   await expect(runtime.getByRole("button", { name: "Edit interface" })).toHaveCount(0);
   await expect(runtime.getByText("First message", { exact: true })).toBeVisible();
   await expect(runtime.getByRole("listitem", { name: "" })).toContainText("Bilbao");
+  const outputViews = runtime.getByRole("group", { name: "Observations" });
+  await expect(outputViews.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
+  await outputViews.getByRole("button", { name: "Map" }).click();
   await expect(runtime.getByRole("group", { name: "Coordinate grid" }).getByRole("button", { name: "Bilbao" })).toBeVisible();
   await rail.getByRole("button", { name: "Workflows" }).click();
   await page.getByRole("dialog", { name: "Workflow library" }).waitFor();
@@ -175,7 +186,7 @@ test("pins the workflow and publishes a chat and two views of the same JSON outp
   await rail.getByRole("button", { name: "Workflows" }).click();
   await page.keyboard.press("Escape");
   await views.getByRole("button", { name: "Interface", exact: true }).click();
-  await designer.getByRole("button", { name: "Remove from sidebar" }).click();
+  await page.getByRole("button", { name: "Remove from sidebar" }).click();
   await expect(runtime).toBeHidden();
   await expect(shortcut).toHaveCount(0);
 });

@@ -96,7 +96,7 @@ export function AppRail({ ctx, miniapps }: { ctx: StudioCtx; miniapps: MiniApps 
           </div>
         )}
         {published.length > 0 && (
-          <div className="app-rail-shortcuts" role="group" aria-label={tr(locale, "My miniapps")}>
+          <div className="app-rail-shortcuts" role="group" aria-label={tr(locale, "Applications")}>
             {published.map((app) => {
               const AppIcon = appIcons[readAppIcon(app.design.icon)];
               return (

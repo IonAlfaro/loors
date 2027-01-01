@@ -421,6 +421,15 @@ pub(super) async fn pick_json_file(
     default_name: &str,
     title: &str,
 ) -> Result<Option<std::path::PathBuf>, String> {
+    pick_transfer_file(save, default_name, title, false).await
+}
+
+async fn pick_transfer_file(
+    save: bool,
+    default_name: &str,
+    title: &str,
+    application: bool,
+) -> Result<Option<std::path::PathBuf>, String> {
     let Some(_open) = super::picker_guard::PickerOpen::acquire() else {
         return Ok(None);
     };
@@ -436,7 +445,7 @@ pub(super) async fn pick_json_file(
             action,
             None,
             save.then(|| default_name.to_owned()),
-            Some("*.json"),
+            Some(if application { "*.loorsapp" } else { "*.json" }),
             false,
         )
         .await?
@@ -451,12 +460,13 @@ pub(super) async fn pick_json_file(
             {
                 let dialog = if save { "SaveFileDialog" } else { "OpenFileDialog" };
                 let name = default_name.replace('\'', "''");
+                let filter = if application { "Loors applications|*.loorsapp" } else { "JSON|*.json" };
                 let script = format!(
                     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
                      Add-Type -AssemblyName System.Windows.Forms; \
                      $d = New-Object System.Windows.Forms.{dialog}; \
                      $d.Title = '{title}'; \
-                     $d.Filter = 'JSON|*.json|All files (*.*)|*.*'; \
+                     $d.Filter = '{filter}|All files (*.*)|*.*'; \
                      $d.FileName = '{name}'; \
                      $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
                      if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}"
@@ -495,7 +505,7 @@ pub(super) enum HarnessExport {
 }
 
 #[tauri::command]
-pub(super) async fn export_harness_file(
+pub(super) async fn export_workflow_app_file(
     window: tauri::WebviewWindow,
     name: String,
     content: String,
@@ -521,13 +531,13 @@ pub(super) async fn export_harness_file(
     } else {
         safe_name
     };
-    let filename = format!("{safe_name}.loors.json");
+    let filename = format!("{safe_name}.loorsapp");
     let title = if spanish {
-        "Exportar flujo de trabajo"
+        "Exportar aplicación"
     } else {
-        "Export workflow"
+        "Export application"
     };
-    let path = match pick_json_file(true, &filename, title).await {
+    let path = match pick_transfer_file(true, &filename, title, true).await {
         Ok(Some(path)) => path,
         Ok(None) => return Ok(HarnessExport::Cancelled),
         Err(_) => return Ok(HarnessExport::PickerUnavailable),

@@ -1,6 +1,6 @@
 /** Settings and direct workflow connections for the component selected on the canvas. */
 
-import { ArrowDown, ArrowUp, Columns2, Square, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import type { Translate } from "../../translations/translate";
 import { WidgetSizingFields } from "./WidgetSizingFields";
 import { CanvasBoundsFields } from "./CanvasBoundsFields";
@@ -44,7 +44,7 @@ function ComponentOptions({ widget, patch, L }: {
 }) {
   return <>
     {widget.kind === "pdf" && <label className="field"><span>{L("PDF path")}</span>
-      <input value={widget.content ?? ""} onChange={(event) => patch({ content: event.target.value })} placeholder="cv-studio/cv.pdf" />
+      <input value={widget.content ?? ""} onChange={(event) => patch({ content: event.target.value })} placeholder="documents/file.pdf" />
     </label>}
     {widget.kind === "directory" && <label className="miniapp-check">
       <input type="checkbox" checked={widget.directoryRequired !== false}
@@ -105,41 +105,24 @@ export function ComponentInspector({ editor, L }: { editor: Editor; L: Translate
     {!needsInput(widget.kind) && <ConnectionField editor={editor} widget={widget} direction="output" L={L} />}
     {issues.input && <p className="interface-help">{L("Connect this action to a workflow input.")}</p>}
     {issues.output && <p className="interface-help">{L("Choose the workflow output this component will display.")}</p>}
-    <ComponentOptions widget={widget} patch={patch} L={L} />
-    {widget.bounds ? <CanvasBoundsFields bounds={widget.bounds} update={(bounds) => patch({ bounds })} L={L} /> : <><div className="field">
-      <span>{L("Layout")}</span>
-      <div className="miniapp-width-options" role="group" aria-label={L("Layout")}>
-        <button type="button" aria-pressed={!widget.wide} onClick={() => patch({ wide: false, placement: undefined })}>
-          <Columns2 size={15} aria-hidden="true" />{L("Half width")}
-        </button>
-        <button type="button" aria-pressed={widget.wide} onClick={() => patch({ wide: true, placement: undefined })}>
-          <Square size={15} aria-hidden="true" />{L("Full width")}
-        </button>
-      </div>
-      <label className="miniapp-check">
-        <input type="checkbox" checked={Boolean(widget.placement)} onChange={(event) => patch({
-          placement: event.target.checked ? { column: 1, row: index + 1, width: widget.wide ? 12 : 6, height: 1 } : undefined,
-        })} />
-        {L("Custom position and size")}
+    <label className="field"><span>{L("View group")}</span>
+      <input value={widget.viewGroup ?? ""} maxLength={120} onChange={(event) => patch({ viewGroup: event.target.value })} />
+      <small>{L("Grouped views share the position and size of the first component in the group.")}</small>
+    </label>
+    {widget.viewGroup?.trim() && <label className="field"><span>{L("View label")}</span>
+      <input value={widget.viewLabel ?? ""} maxLength={120} onChange={(event) => patch({ viewLabel: event.target.value })} />
+    </label>}
+    {widget.kind === "text" && widget.input && widget.output && <>
+      <label className="field"><span>{L("Document tag")}</span>
+        <input value={widget.contentTag ?? ""} maxLength={64} onChange={(event) => patch({ contentTag: event.target.value })} />
+        <small>{L("Leave blank to edit the entire output.")}</small>
       </label>
-      {widget.placement && <div className="miniapp-position-fields">
-        {([
-          ["column", "Grid column", 12],
-          ["row", "Grid row", 100],
-          ["width", "Columns spanned", 13 - widget.placement.column],
-          ["height", "Rows spanned", 24],
-        ] as const).map(([key, label, max]) => <label className="field" key={key}>
-          <span>{L(label)}</span>
-          <input type="number" min={1} max={max} value={widget.placement?.[key]} onChange={(event) => {
-            const value = event.currentTarget.valueAsNumber;
-            if (!widget.placement || !Number.isInteger(value)) return;
-            const placement = { ...widget.placement, [key]: Math.min(max, Math.max(1, value)) };
-            placement.width = Math.min(placement.width, 13 - placement.column);
-            patch({ placement });
-          }} />
-        </label>)}
-      </div>}
-    </div>
-    <WidgetSizingFields widget={widget} patch={patch} L={L} /></>}
+      <label className="field"><span>{L("Saved text prefix")}</span>
+        <input value={widget.editPrefix ?? ""} maxLength={400} onChange={(event) => patch({ editPrefix: event.target.value })} />
+      </label>
+    </>}
+    <ComponentOptions widget={widget} patch={patch} L={L} />
+    {widget.bounds ? <CanvasBoundsFields bounds={widget.bounds} update={(bounds) => patch({ bounds })} L={L} />
+      : <WidgetSizingFields widget={widget} patch={patch} L={L} />}
   </section>;
 }

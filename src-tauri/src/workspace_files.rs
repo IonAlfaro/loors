@@ -37,12 +37,21 @@ pub(crate) async fn read_workspace_pdf(workspace: String, path: String) -> Resul
         return Err("Choose a workspace first.".into());
     }
     let resolved = tools::resolve_safe_path(&workspace, &path)?;
-    if resolved.extension().and_then(|ext| ext.to_str()).is_none_or(|ext| !ext.eq_ignore_ascii_case("pdf")) {
+    if resolved
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("pdf"))
+    {
         return Err("The selected file is not a PDF.".into());
     }
-    let file = tokio::fs::File::open(resolved).await.map_err(|error| error.to_string())?;
+    let file = tokio::fs::File::open(resolved)
+        .await
+        .map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
-    file.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes).await.map_err(|error| error.to_string())?;
+    file.take(32 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| error.to_string())?;
     if bytes.len() > 32 * 1024 * 1024 || !bytes.starts_with(b"%PDF-") {
         return Err("Invalid PDF or file exceeds 32 MiB.".into());
     }
@@ -50,24 +59,46 @@ pub(crate) async fn read_workspace_pdf(workspace: String, path: String) -> Resul
 }
 
 /// Saves an edited PDF as a new workspace file, preserving the original.
-pub(crate) async fn save_edited_pdf(workspace: String, name: String, base64_data: String) -> Result<String, String> {
+pub(crate) async fn save_edited_pdf(
+    workspace: String,
+    name: String,
+    base64_data: String,
+) -> Result<String, String> {
     use base64::Engine as _;
     use tokio::io::AsyncWriteExt;
-    if workspace.trim().is_empty() || workspace.trim() == "." || base64_data.len() > 44 * 1024 * 1024 {
+    if workspace.trim().is_empty()
+        || workspace.trim() == "."
+        || base64_data.len() > 44 * 1024 * 1024
+    {
         return Err("Invalid workspace or PDF size.".into());
     }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(base64_data).map_err(|_| "Invalid PDF encoding.")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64_data)
+        .map_err(|_| "Invalid PDF encoding.")?;
     if !bytes.starts_with(b"%PDF-") || bytes.len() > 32 * 1024 * 1024 {
         return Err("Invalid PDF or file exceeds 32 MiB.".into());
     }
-    let stem: String = Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("document")
-        .chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').take(80).collect();
+    let stem: String = Path::new(&name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("document")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+        .take(80)
+        .collect();
     let stem = if stem.is_empty() { "document" } else { &stem };
-    let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?.as_millis();
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis();
     let relative = format!("{stem}.edited-{timestamp}.pdf");
     let path = tools::resolve_safe_path(&workspace, &relative)?;
-    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).open(path).await.map_err(|e| e.to_string())?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .await
+        .map_err(|e| e.to_string())?;
     file.write_all(&bytes).await.map_err(|e| e.to_string())?;
     Ok(relative)
 }

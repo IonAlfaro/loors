@@ -3,7 +3,6 @@
 import { ModalBackdrop } from "./ModalBackdrop";
 import { useMemo, useState } from "react";
 import {
-  ClipboardCopy,
   Download,
   FolderOpen,
   Pin,
@@ -50,7 +49,7 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onCloseWorkflow
   const pins = useWorkflowShortcuts((s) => s.pins);
   const setPinned = useWorkflowShortcuts((s) => s.setPinned);
 
-  const [tab, setTab] = useState<"library" | "templates" | "json">("library");
+  const [tab, setTab] = useState<"library" | "templates">("library");
   const library = useWorkflowLibrary({
     open,
     onOpenWorkflow,
@@ -67,7 +66,6 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onCloseWorkflow
     handleSaveLibrary,
     handleDownloadFile,
     exporting,
-    handleCopyJson,
     savedList,
     setSearch,
     fileRef,
@@ -78,9 +76,6 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onCloseWorkflow
     handleLoadFromLibrary,
     handleExportFromLibrary,
     handleDeleteFromLibrary,
-    pasteJson,
-    setPasteJson,
-    handleImportPaste,
   } = library;
 
   const query = search.trim().toLowerCase();
@@ -139,10 +134,7 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onCloseWorkflow
                 <span>{t("library.save")}</span>
               </button>
               <button type="button" className="icon-btn" title={t("library.export")} aria-label={t("library.export")} onClick={handleDownloadFile} disabled={exporting || !hasHarness}>
-                <Download size={16} />
-              </button>
-              <button type="button" className="icon-btn" title={t("library.copyJson")} aria-label={t("library.copyJson")} onClick={handleCopyJson} disabled={!hasHarness}>
-                <ClipboardCopy size={16} />
+                <Upload size={16} />
               </button>
             </div>
           </div>
@@ -169,19 +161,9 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onCloseWorkflow
                 <span>{L("Templates")}</span>
                 <span className="io-tab-count">{HARNESS_TEMPLATES.length}</span>
               </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "json"}
-                className={`io-tab-btn ${tab === "json" ? "active" : ""}`}
-                onClick={() => setTab("json")}
-              >
-                <span>{L("Paste JSON")}</span>
-              </button>
             </div>
 
-            {tab !== "json" && (
-              <div className="io-search-box">
+            <div className="io-search-box">
                 <Search size={14} />
                 <input
                   type="text"
@@ -193,13 +175,12 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onCloseWorkflow
                       : L("Filter templates...")
                   }
                 />
-              </div>
-            )}
+            </div>
             <button type="button" className="btn-secondary io-import-btn" onClick={() => fileRef.current?.click()}>
-              <Upload size={14} />
+              <Download size={14} />
               <span>{t("library.import")}</span>
             </button>
-            <input ref={fileRef} type="file" accept=".json,.loors.json" hidden onChange={handleImportFile} />
+            <input ref={fileRef} type="file" accept=".loorsapp" hidden onChange={handleImportFile} />
           </div>
         </div>
 
@@ -254,7 +235,7 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onCloseWorkflow
                   {filteredSaved.length === 0 ? (
                     <div className="hw-note">
                       {savedList.length === 0
-                        ? L("No saved workflows yet. Click Save to library, or drag & drop any .loors.json directly onto the canvas.")
+                        ? L("No saved workflows yet. Click Save to library or drop a .loorsapp file onto the canvas.")
                         : L("No saved workflows match your search.")}
                     </div>
                   ) : (
@@ -293,7 +274,7 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onCloseWorkflow
                           disabled={exporting}
                           onClick={() => handleExportFromLibrary(entry)}
                         >
-                          <Download size={14} />
+                          <Upload size={14} />
                         </button>
                         <button
                           type="button"
@@ -348,32 +329,7 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onCloseWorkflow
             </div>
           )}
 
-          {tab === "json" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <label className="field">
-                <span>
-                  {L("Import by pasting JSON directly")}
-                </span>
-                <textarea
-                  rows={10}
-                  placeholder={L("Paste .loors.json content here {\"schemaVersion\": 1, \"name\": \"...\", \"nodes\": [...], \"edges\": [...]}")}
-                  value={pasteJson}
-                  onChange={(e) => setPasteJson(e.target.value)}
-                />
-              </label>
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={opening || !pasteJson.trim()}
-                  onClick={() => void handleImportPaste()}
-                >
-                  <Upload size={14} />
-                  <span>{L("Import pasted JSON")}</span>
-                </button>
-              </div>
-            </div>
-          )}
+
         </div>
 
       </div>

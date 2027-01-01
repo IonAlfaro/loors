@@ -37,6 +37,54 @@ fn valid_key(key: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
 }
 
+fn canvas_within_limits(design: &Value, maximum: f64) -> bool {
+    let Some(widgets) = design.get("widgets").and_then(Value::as_array) else {
+        return true;
+    };
+    let mut left = f64::INFINITY;
+    let mut right = f64::NEG_INFINITY;
+    let mut top = f64::INFINITY;
+    let mut bottom = f64::NEG_INFINITY;
+    let mut missing = Vec::new();
+    for (index, widget) in widgets.iter().enumerate() {
+        let Some(bounds) = widget.get("bounds").filter(|value| !value.is_null()) else {
+            missing.push(index);
+            continue;
+        };
+        let [Some(x), Some(y), Some(width), Some(height)] =
+            ["x", "y", "width", "height"].map(|key| bounds.get(key).and_then(Value::as_f64))
+        else {
+            return false;
+        };
+        let pixels = bounds.get("unit").and_then(Value::as_str) == Some("px");
+        if width <= 0.0
+            || height <= 0.0
+            || width > maximum
+            || height > maximum
+            || (!pixels && (x < 0.0 || x >= 100.0 || width > 100.0 - x + 0.01))
+            || [x, y, x + width, y + height]
+                .iter()
+                .any(|value| value.abs() > 9_007_199_254_740_991.0)
+        {
+            return false;
+        }
+        if pixels {
+            left = left.min(x);
+            right = right.max(x + width);
+        }
+        top = top.min(y);
+        bottom = bottom.max(y + height);
+    }
+    if bottom == f64::NEG_INFINITY {
+        return true;
+    }
+    let fallback_top = bottom + 12.0;
+    for index in missing {
+        bottom = bottom.max(fallback_top + index as f64 * 160.0 + 148.0);
+    }
+    right - left <= maximum && bottom - top <= maximum
+}
+
 impl RunStore {
     pub(crate) fn list_miniapps(&self) -> Result<Vec<MiniApp>, String> {
         let conn = open_ro(&self.path)?;
@@ -58,11 +106,25 @@ impl RunStore {
             || app.workflow_path.trim().is_empty()
             || !app.design.is_object()
         {
-            return Err("Invalid miniapp document.".into());
+            return Err("Invalid workflow app document.".into());
+        }
+        static MAX_EXTENT: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+            let limits: Value = serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../src/app/miniapps/canvasLimits.json"
+            )))
+            .expect("valid workflow app canvas limits");
+            limits["maxExtent"].as_u64().expect("maxExtent") as u32
+        });
+        if !app.hidden && !canvas_within_limits(&app.design, f64::from(*MAX_EXTENT)) {
+            return Err(format!(
+                "The layout must fit within {0} × {0} px.",
+                *MAX_EXTENT
+            ));
         }
         let document = serde_json::to_string(&app).map_err(|e| e.to_string())?;
         if document.len() > MAX_DOCUMENT_BYTES {
-            return Err("The miniapp document is too large.".into());
+            return Err("The workflow app document is too large.".into());
         }
         let conn = open_rw(&self.path)?;
         conn.execute(
@@ -80,9 +142,10 @@ impl RunStore {
         after_seq: u64,
     ) -> Result<Vec<MiniAppOutput>, String> {
         if !valid_key(app_id) {
-            return Err("Invalid miniapp id.".into());
+            return Err("Invalid workflow app ID.".into());
         }
-        let after_seq = i64::try_from(after_seq).map_err(|_| "Invalid miniapp output cursor.")?;
+        let after_seq =
+            i64::try_from(after_seq).map_err(|_| "Invalid workflow app output cursor.")?;
         let conn = open_ro(&self.path)?;
         let mut query = conn
             .prepare(
@@ -113,14 +176,14 @@ pub(crate) async fn publish_miniapp_output(
     value: Value,
 ) -> Result<(), String> {
     if !valid_key(&app_id) || !valid_key(&port) {
-        return Err("Invalid miniapp output address.".into());
+        return Err("Invalid workflow app output address.".into());
     }
     let serialized = serde_json::to_string(&value).map_err(|e| e.to_string())?;
     if serialized.len() > MAX_OUTPUT_BYTES {
-        return Err("The miniapp output is too large.".into());
+        return Err("The workflow app output is too large.".into());
     }
     let path = with_current(|store| store.path.clone())
-        .ok_or("The miniapp output store is unavailable.")?;
+        .ok_or("The workflow app output store is unavailable.")?;
     tokio::task::spawn_blocking(move || {
         let mut conn = open_rw(&path)?;
         let tx = conn.transaction().map_err(db_err)?;
@@ -242,5 +305,21 @@ mod tests {
             .miniapp_outputs("app-1", records[0].seq as u64)
             .unwrap()
             .is_empty());
+    }
+}
+
+#[cfg(test)]
+mod canvas_tests {
+    use super::canvas_within_limits;
+    use serde_json::json;
+
+    #[test]
+    fn canvas_limit_checks_the_span_at_any_origin() {
+        let first = json!({ "bounds": { "x": -40000, "y": 30000, "width": 420, "height": 560, "unit": "px" } });
+        let last = json!({ "bounds": { "x": -24176, "y": 30000, "width": 560, "height": 560, "unit": "px" } });
+        let mut design = json!({ "widgets": [first, last] });
+        assert!(canvas_within_limits(&design, 16384.0));
+        design["widgets"][1]["bounds"]["x"] = json!(-24175);
+        assert!(!canvas_within_limits(&design, 16384.0));
     }
 }

@@ -115,10 +115,13 @@ test("the host context menu is suppressed on the rail, in dialogs and on selecte
 
   await rail.getByRole("button", { name: "New workflow" }).click();
   const dialog = page.getByRole("dialog", { name: "New workflow" });
-  const input = dialog.getByRole("textbox", { name: "Describe the workflow" });
-  await input.fill("Selected text");
-  expect(await input.evaluate((el: HTMLTextAreaElement) => {
-    el.select();
+  const heading = dialog.getByRole("heading", { name: "New workflow" });
+  expect(await heading.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
     return el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
   })).toBe(false);
 });

@@ -53,7 +53,7 @@
 .loors-workspace.palette-overlay > .loors-sidebar,
 .loors-workspace.palette-overlay > .interface-panel-slot > .loors-sidebar {
   position: absolute;
-  top: var(--header-h); /* keep the header (and its panel toggles) reachable */
+  top: calc(var(--header-h) + 0.5rem); /* keep the panel toggles reachable */
   bottom: 0;
   left: 0;
   width: min(280px, 80vw);
@@ -63,7 +63,7 @@
 .loors-workspace.inspector-overlay > .loors-right-panel,
 .loors-workspace.inspector-overlay > .interface-panel-slot > .loors-right-panel {
   position: absolute;
-  top: var(--header-h);
+  top: calc(var(--header-h) + 0.5rem);
   bottom: 0;
   right: 0;
   width: min(380px, 92vw);

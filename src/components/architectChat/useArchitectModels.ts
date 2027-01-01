@@ -1,6 +1,7 @@
 /** The model the architect answers with and those that can be chosen. */
 
 import { useEffect, useState } from "react";
+import { hasAvailableCloudModels } from "../../lib/cloudProviders";
 import { invoke } from "../../lib/bridge";
 import { type CloudProviderConfig, isAuxiliaryModel, type LocalModelFile, type LoorsFlowNode } from "../../types/graph";
 
@@ -26,7 +27,7 @@ export function useArchitectModels({
       : rawGraphModelPath;
   const graphContextSize = Number(graphModelNode?.data.config.contextSize ?? 0);
   const firstCloudModel = (() => {
-    const p = cloudProviders.find((cp) => cp.enabled && cp.models.length > 0);
+    const p = cloudProviders.find(hasAvailableCloudModels);
     return p ? `cloud::${p.id}::${p.models[0]}` : "";
   })();
   const activeModelPath =

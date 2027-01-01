@@ -546,7 +546,7 @@ pub(crate) fn run() {
             get_web_fetch_settings,
             set_web_fetch_settings,
             export_agent_sessions,
-            export_harness_file,
+            export_workflow_app_file,
             import_agent_sessions,
             save_cloud_providers,
             fetch_cloud_provider_models,

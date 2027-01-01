@@ -11,6 +11,7 @@ import { Sidebar } from "../components/Sidebar";
 import { ConsolePanel } from "../components/ConsolePanel";
 import { useGraphStore } from "../store/useGraphStore";
 import { useContextMenu } from "../components/ContextMenu";
+import { SegmentedControl } from "../components/SegmentedControl";
 import { PanelToggle } from "../components/PanelToggle";
 import type { StudioCtx } from "./useStudioState";
 import { tr } from "../translations/translate.ts";
@@ -45,6 +46,8 @@ export function StudioWorkspace({ ctx, miniapps }: { ctx: StudioCtx; miniapps: M
   useEffect(() => { if (!designing) setInterfacePreview(false); }, [designing]);
   const [interfaceLeft, setInterfaceLeft] = useState<HTMLDivElement | null>(null);
   const [interfaceRight, setInterfaceRight] = useState<HTMLDivElement | null>(null);
+  const [interfaceActions, setInterfaceActions] = useState<HTMLDivElement | null>(null);
+  const [interfaceIdentity, setInterfaceIdentity] = useState<HTMLDivElement | null>(null);
   const viewportWidth = useViewportWidth();
   const paletteOverlay = viewportWidth < NARROW_PALETTE_PX;
   const inspectorOverlay = viewportWidth < NARROW_INSPECTOR_PX;
@@ -105,26 +108,27 @@ export function StudioWorkspace({ ctx, miniapps }: { ctx: StudioCtx; miniapps: M
             </div>
           )}
           <div className="harness-header" role="group" aria-label={tr(locale, "Workflow editor")}>
-            <PanelToggle side="left" locale={locale} />
+            <div className="workflow-header-tools">
+              <PanelToggle side="left" locale={locale} />
+              {!noHarness && <SegmentedControl
+                label={tr(locale, "Editor views")} value={designing ? "interface" : "workflow"}
+                options={[
+                  { value: "workflow", label: tr(locale, "Workflow"), icon: Workflow },
+                  { value: "interface", label: tr(locale, "Interface"), icon: PanelsTopLeft },
+                ]}
+                onChange={(view) => view === "interface" ? miniapps.openDesigner() : miniapps.closeDesigner()}
+              />}
+              {designing && <div ref={setInterfaceActions} className="harness-header-actions workflow-interface-actions" />}
+              {!designing && <WorkflowActions ctx={ctx} noHarness={noHarness} />}
+              <PanelToggle side="right" locale={locale} />
+            </div>
             <div className="workflow-header-document">
               <CurrentWorkflow key={activeHarnessTabId} ctx={ctx} contextMenu={contextMenu} />
-              {!noHarness && <div className="workflow-view-switch" role="group" aria-label={tr(locale, "Editor views")}>
-                <button type="button" aria-pressed={!designing} onClick={miniapps.closeDesigner}>
-                  <Workflow size={15} aria-hidden="true" />
-                  {tr(locale, "Workflow")}
-                </button>
-                <button type="button" aria-pressed={designing} onClick={() => miniapps.openDesigner()}>
-                  <PanelsTopLeft size={15} aria-hidden="true" />
-                  {tr(locale, "Interface")}
-                </button>
-              </div>}
+              {designing && <div ref={setInterfaceIdentity} className="workflow-interface-identity" />}
+              {harnessNotice?.tabId === activeHarnessTabId && (
+                <span className="harness-tab-notice" role="status" title={harnessNotice.text}>{harnessNotice.text}</span>
+              )}
             </div>
-            {harnessNotice?.tabId === activeHarnessTabId && (
-              <span className="harness-tab-notice" role="status" title={harnessNotice.text}>{harnessNotice.text}</span>
-            )}
-
-            {!designing && <WorkflowActions ctx={ctx} noHarness={noHarness} />}
-            <PanelToggle side="right" locale={locale} />
           </div>
 
           <div className="workflow-graph-pane" hidden={designing}>
@@ -135,7 +139,7 @@ export function StudioWorkspace({ ctx, miniapps }: { ctx: StudioCtx; miniapps: M
             <p className="interface-loading" role="status">{tr(locale, "Loading interface…")}</p>
           )}
           {designer && !miniapps.loading && (
-            <MiniAppDesigner preview={interfacePreview} setPreview={setInterfacePreview} leftPanel={interfaceLeft} rightPanel={interfaceRight} key={activeHarnessTabId} ctx={ctx} onSave={miniapps.save}
+            <MiniAppDesigner preview={interfacePreview} setPreview={setInterfacePreview} actionsHost={interfaceActions} identityHost={interfaceIdentity} leftPanel={interfaceLeft} rightPanel={interfaceRight} key={activeHarnessTabId} ctx={ctx} onSave={miniapps.save}
               onOpenApp={miniapps.setActive}
               onHideApp={(app) => miniapps.save({ ...app, hidden: true })}
               visible={designing} nodeId={designer.nodeId}

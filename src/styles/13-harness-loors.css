@@ -1,34 +1,113 @@
 /* ---- Current workflow in the editor header ------------------------ */
-.workflow-header-document {
+.loors-center > .harness-header {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 0;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+}
+
+.workflow-header-document,
+.workflow-header-tools {
   display: flex;
-  flex: 1;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2, 0.5rem);
   min-width: 0;
+  padding: 0.5rem clamp(0.75rem, 2cqi, 1.5rem);
+}
+
+.workflow-header-document > .panel-toggle { flex-shrink: 0; }
+.workflow-header-tools {
+  flex-wrap: wrap;
+}
+.workflow-header-tools > .panel-toggle:last-child { margin-inline-start: 0; }
+.workflow-header-document {
+  border-top: 1px solid var(--border);
+  min-height: 3.5rem;
+  padding-block: 0.5rem;
+  box-sizing: border-box;
+}
+
+.harness-header .workflow-header-tools .harness-header-actions {
+  margin-inline-start: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
 }
 
 .workflow-current {
+  flex: 1 1 0%;
   min-width: 0;
-  max-width: 240px;
+}
+
+.workflow-header-document:has(.workflow-interface-identity) {
+  flex-wrap: nowrap;
+}
+.workflow-header-document:has(.workflow-interface-identity) .workflow-current {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+.workflow-interface-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 0 1 19rem;
+  min-width: 0;
+  margin-inline-start: auto;
+  padding-inline-start: 0.75rem;
+  border-inline-start: 1px solid var(--border);
+}
+.workflow-interface-identity .interface-name {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+}
+.workflow-interface-identity .interface-name > span,
+.workflow-interface-identity .interface-icon-picker > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.workflow-interface-identity .interface-name input {
+  width: 100%;
+  min-width: 0;
 }
 
 .workflow-title-button {
   display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 4px 7px;
+  justify-content: flex-start;
+  gap: 0.5rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: var(--fs-md);
-  font-weight: 600;
+  font-size: 1.125rem;
+  line-height: 1.2;
+  font-weight: 650;
   text-align: left;
   cursor: pointer;
 }
 
+.workflow-title-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .workflow-title-button:hover { background: var(--hover); }
 .workflow-title-button svg { flex-shrink: 0; }
 
@@ -40,44 +119,29 @@
 }
 
 .workflow-title-input {
-  width: min(100%, 240px);
+  width: 100%;
   padding: 4px 7px;
   border: 1px solid var(--accent);
   border-radius: var(--r-xs);
   background: var(--panel);
   color: var(--text);
   font: inherit;
+  font-size: 1.125rem;
 }
 
-.workflow-view-switch {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--panel-2);
-}
-
-.workflow-view-switch button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-  color: var(--muted);
-  background: transparent;
-  border: 0;
-  border-radius: var(--r-sm);
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.workflow-view-switch button:hover { color: var(--text); }
-.workflow-view-switch button[aria-pressed="true"] {
-  color: var(--accent-fg);
-  background: color-mix(in srgb, var(--accent) 15%, var(--panel));
+@container (max-width: 32rem) {
+  .workflow-interface-identity { flex-basis: 12rem; }
+  .harness-header .workflow-header-tools .harness-header-actions {
+    margin-inline-start: 0;
+    justify-content: flex-start;
+  }
+  .workflow-header-tools .harness-header-actions .header-status {
+    flex: 1 1 100%;
+    overflow: visible;
+  }
+  .workflow-header-tools > .panel-toggle:last-child {
+    margin-inline-start: auto;
+  }
 }
 
 .workflow-graph-pane {
@@ -636,42 +700,10 @@
   margin: 0 6px 0 2px;
 }
 
-.harness-launcher-prompt {
-  display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  padding: 10px 10px 10px 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-lg);
-  background: var(--panel-2);
-}
 
-.harness-launcher-prompt:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
-}
 
-.harness-launcher-prompt textarea {
-  flex: 1;
-  min-height: 60px;
-  resize: none;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-lg);
-  line-height: 1.5;
-  outline: none;
-}
 
-.harness-launcher-prompt textarea::placeholder { color: var(--subtle); }
 
-.harness-launcher-hint {
-  display: block;
-  margin-top: 6px;
-  color: var(--subtle);
-  font-size: var(--fs-xs);
-}
 
 .harness-launcher-templates {
   display: grid;
@@ -920,9 +952,6 @@
   inset: -6px -6px -6px -16px;
 }
 
-.harness-launcher-prompt textarea:focus-visible {
-  box-shadow: none;
-}
 
 /* ---- AI Architect chat --------------------------------------------- */
 .architect-drawer {

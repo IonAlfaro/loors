@@ -1,5 +1,6 @@
 // The workflows offered in the template picker.
 
+import type { MiniAppPreset } from "./miniAppPresets.ts";
 import type { LoorsFlowEdge, LoorsFlowNode } from "../types/graph.ts";
 import { novelist } from "./novelist.ts";
 import { priceTracker } from "./priceTracker.ts";
@@ -14,6 +15,7 @@ export interface HarnessTemplate {
   copy: { en: TemplateCopy; es: TemplateCopy };
   nodes: LoorsFlowNode[];
   edges: LoorsFlowEdge[];
+  miniApp?: MiniAppPreset;
 }
 
 export const HARNESS_TEMPLATES: HarnessTemplate[] = [softwareBuilder, novelist, writingWorkshop, cvStudio, priceTracker];

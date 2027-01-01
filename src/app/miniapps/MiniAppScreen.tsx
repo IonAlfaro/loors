@@ -16,7 +16,8 @@ export function MiniAppScreen({ app, ctx, miniapps }: { app: MiniApp; ctx: Studi
       const saved = localStorage.getItem(workspaceKey);
       if (!saved) return {};
       if (saved.startsWith("{")) return JSON.parse(saved) as Record<string, string>;
-      const input = app.design.widgets.find((widget) => widget.id === "workshop-chat")?.input;
+      const input = app.design.widgets.find((widget) => widget.kind === "directory" && widget.input)?.input
+        ?? app.design.inputs[0]?.id;
       return input ? { [input]: saved } : {};
     } catch { return {}; }
   });

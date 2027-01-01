@@ -2,7 +2,7 @@
 
 
 
-import { WorkspaceField } from "../helpers";
+import { WorkspaceOverrideField } from "../WorkspaceOverrideField";
 import type { InspectorCtx } from "../nodeView";
 
 export function MemoryFileSection({ ctx }: { ctx: InspectorCtx }) {
@@ -43,12 +43,7 @@ export function MemoryFileSection({ ctx }: { ctx: InspectorCtx }) {
                 }
               />
             </label>
-            <WorkspaceField
-              label={L("Workspace override (optional, multi-project)")}
-              value={String(cfg.workspace ?? "")}
-              placeholder={L("Empty = inherit from Task Input")}
-              onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
-            />
+            <WorkspaceOverrideField ctx={ctx} />
           </>
     </>
   );

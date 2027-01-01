@@ -9,6 +9,7 @@ export function DirectorySelector({ path, required, choose, L }: {
   L: Translate;
 }) {
   return <div className="miniapp-directory">
+    <span className="miniapp-directory-icon"><FolderOpen size={18} aria-hidden="true" /></span>
     <span className="miniapp-directory-path" title={path}>
       {path || L(required ? "Choose a directory to continue." : "No directory selected")}
     </span>

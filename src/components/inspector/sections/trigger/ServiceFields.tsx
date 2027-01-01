@@ -5,7 +5,7 @@ import type { InspectorCtx } from "../../nodeView";
 
 export function WebhookFields({ ctx }: { ctx: InspectorCtx }) {
   const { cfg, L, updateNodeConfig, node, fieldWarning } = ctx;
-          const port = Number(cfg.webhookPort ?? 14290);
+  const port = Number(cfg.webhookPort ?? 14290);
   return (
     <>
       <label className="field">
@@ -78,7 +78,7 @@ export function CronFields({ ctx }: { ctx: InspectorCtx }) {
 
 export function IntervalFields({ ctx }: { ctx: InspectorCtx }) {
   const { cfg, L, updateNodeConfig, node } = ctx;
-          const mins = Number(cfg.intervalMinutes ?? 30);
+  const mins = Number(cfg.intervalMinutes ?? 30);
   return (
     <>
       <label className="field">
@@ -106,7 +106,7 @@ export function IntervalFields({ ctx }: { ctx: InspectorCtx }) {
         <span>{L("Also run immediately when service starts")}</span>
       </label>
       <div className="hw-note">
-        {<RichText text={L("Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors up</code>.", { mins })} />}
+        {<RichText text={L("Triggers automatically every {mins} min with <strong>Run</strong> or <code>loors up</code>.").replace("{mins}", String(mins))} />}
       </div>
     </>
   );

@@ -1,5 +1,6 @@
 /** A turn-based writing workshop inspired by the novelist and the author's editorial method. */
 import { agent, edge, modelEdges, node } from "./graphBuilder.ts";
+import { writingWorkshopInterface } from "./miniAppPresets.ts";
 import type { HarnessTemplate } from "./harnesses.ts";
 import { CRAFT } from "./novelist.ts";
 
@@ -43,6 +44,7 @@ ${CRAFT}`,
 
 export const writingWorkshop: HarnessTemplate = {
   id: "writing-workshop",
+  miniApp: writingWorkshopInterface,
   copy: {
     es: {
       title: "Taller de escritura colaborativa",

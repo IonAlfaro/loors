@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Background, MiniMap, ReactFlow } from "@xyflow/react";
-import { StudioCanvasSurface } from "./StudioCanvasSurface";
+import { StudioCanvasSurface, studioCanvasDots } from "./StudioCanvasSurface";
 import {
   Copy,
   FolderOpen,
@@ -218,7 +218,7 @@ export function WorkflowCanvas({
         minZoom={0.2}
         colorMode={resolvedTheme}
       >
-        <Background gap={22} size={1} color="var(--line)" />
+        <Background {...studioCanvasDots} />
         {showMinimap && (
           <MiniMap
             nodeColor="var(--muted)"

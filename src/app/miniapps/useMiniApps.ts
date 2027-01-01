@@ -4,8 +4,6 @@ import { useEffect, useState } from "react";
 import { invoke } from "../../lib/bridge";
 import { useGraphStore } from "../../store/useGraphStore";
 import { parseMiniApp, type MiniApp } from "./model";
-import { migrateWritingWorkshopDirectory } from "./writingWorkshopDesign";
-import { migrateCvPdfViewer } from "./cvStudioDesign";
 
 export function useMiniApps() {
   const [apps, setApps] = useState<MiniApp[]>([]);
@@ -15,18 +13,19 @@ export function useMiniApps() {
 
   useEffect(() => {
     let alive = true;
-    void invoke<unknown[]>("list_miniapps")
+    const refresh = () => void invoke<unknown[]>("list_miniapps")
       .then((listed) => {
         if (alive) setApps((current) => [
           ...listed.map(parseMiniApp).filter((app): app is MiniApp => app !== null)
-            .map(migrateWritingWorkshopDirectory).map(migrateCvPdfViewer)
             .filter(({ id }) => !current.some((app) => app.id === id)),
           ...current,
         ]);
       }).catch(() => {}).finally(() => {
         if (alive) setLoading(false);
       });
-    return () => { alive = false; };
+    refresh();
+    window.addEventListener("workflow-apps-changed", refresh);
+    return () => { alive = false; window.removeEventListener("workflow-apps-changed", refresh); };
   }, []);
 
   const save = async (app: MiniApp) => {

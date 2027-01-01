@@ -52,6 +52,7 @@ export function useProjectList({ setError }: { setError: Dispatch<SetStateAction
   }, [refreshSessions]);
 
   return {
+    sessionRefresh,
     projects,
     setProjects,
     collapsedProjects,

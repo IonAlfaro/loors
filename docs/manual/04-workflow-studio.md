@@ -13,13 +13,23 @@ Press **+** in the sidebar:
 Use **Workflows** in the sidebar to reopen a saved workflow or switch between open ones. The editor header shows the current workflow and lets you rename, save or close it.
 Use the pin button beside a saved workflow to add an editor shortcut to this Loors client.
 
-## Adding an interface
+## Workflow apps
 
+A workflow app gives people a screen for starting a workflow and using its results.
 Select **Interface** next to **Workflow** at the top of the editor. Add components from the
 palette, drag their handles on the canvas to change their order, and select one to edit its
 connections in the inspector. You can also describe the screen to your selected model and
 review the proposed layout before publishing. The design canvas uses sample data and can preview
 desktop and mobile widths. Draft changes are saved on this device until you publish.
+
+Use **Export** in the workflow library to transfer a workflow as a `.loorsapp` package.
+If it has a published interface, that interface is included. Select **Import file** in the workflow
+library or drop the package onto the canvas to create a separate library entry.
+An imported interface remains unpublished until you open **Interface** and select
+**Publish application**. Existing entries are preserved. Review the workflow settings before running it.
+The package includes workflow configuration, which may
+contain sensitive values or local paths. Review it before sharing. Workspace files,
+models, and provider credentials are not bundled separately.
 
 The component palette includes chat, buttons, forms, text, metrics, lists, tables and maps.
 Forms send named fields as a JSON object. Tables can infer columns from a JSON array or use the
@@ -34,8 +44,8 @@ connection picker.
 - Connect a component to a port in the designer. Several components can read the same
   output. A map and a list, for example, can use the same JSON array of locations.
 
-**Publish miniapp** saves the workflow connections and adds an entry under **My miniapps**.
-When a run reaches a connected Output node, Loors stores the value for that miniapp. Runs
+**Publish application** saves the workflow connections and adds an entry under **Applications**.
+When a run reaches a connected Output node, Loors stores the value for that application. Runs
 started by a cron or other existing trigger can publish while the interface is closed.
 If the trigger is already active, reactivate it with the updated workflow so it uses the
 published port connections. The chat shows recent text publications, while the text,

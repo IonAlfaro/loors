@@ -2,45 +2,36 @@
 import { useEffect, useRef, useState } from "react";
 import type { Translate } from "../../translations/translate";
 
-function documentText(value: string) {
-  return value.match(/<cv>\s*([\s\S]*?)\s*<\/cv>/)?.[1] ?? value;
+function documentText(value: string, tag?: string) {
+  if (!tag) return value;
+  const opening = `<${tag}>`;
+  const start = value.indexOf(opening);
+  if (start < 0) return value;
+  const end = value.indexOf(`</${tag}>`, start + opening.length);
+  return end < 0 ? value : value.slice(start + opening.length, end).trim();
 }
 
-export function EditableDocument({ value, busy, save, L }: {
+export function EditableDocument({ value, contentTag, busy, save, L }: {
+  contentTag?: string;
   value: string;
   busy: boolean;
   save: (value: string) => Promise<boolean>;
   L: Translate;
 }) {
-  const [draft, setDraft] = useState(() => documentText(value));
+  const [draft, setDraft] = useState(() => documentText(value, contentTag));
   const [baseline, setBaseline] = useState(draft);
   const [editing, setEditing] = useState(false);
-  const [pdfUrl, setPdfUrl] = useState("");
-  const [showPdf, setShowPdf] = useState(false);
-  useEffect(() => () => { if (pdfUrl) URL.revokeObjectURL(pdfUrl); }, [pdfUrl]);
   const editingRef = useRef(false);
   useEffect(() => {
-    const next = documentText(value);
+    const next = documentText(value, contentTag);
     setBaseline(next);
     if (!editingRef.current) setDraft(next);
-  }, [value]);
+  }, [value, contentTag]);
   return <div className="miniapp-document">
-    <div className="miniapp-document-actions">
-      <label className="btn-secondary miniapp-pdf-upload">{L("Open PDF")}
-        <input type="file" accept="application/pdf,.pdf" onChange={(event) => {
-          const file = event.target.files?.[0];
-          if (file) { setPdfUrl(URL.createObjectURL(file)); setShowPdf(true); }
-          event.target.value = "";
-        }} />
-      </label>
-      {pdfUrl && <button type="button" className="btn-secondary" onClick={() => setShowPdf(!showPdf)}>
-        {showPdf ? L("Text") : L("PDF")}
-      </button>}
-    </div>
-    {showPdf && pdfUrl ? <iframe className="miniapp-pdf-viewer" title={L("PDF")} src={pdfUrl} /> :
+    <p className="miniapp-document-help">{L("Saving sends this text back to the workflow.")}</p>
     <textarea aria-label={L("Text")} value={draft} disabled={busy}
       placeholder={L("Waiting for workflow output.")}
-      onChange={(event) => { editingRef.current = true; setEditing(true); setDraft(event.target.value); }} />}
+      onChange={(event) => { editingRef.current = true; setEditing(true); setDraft(event.target.value); }} />
     <div className="miniapp-document-actions">
       <button type="button" className="btn-secondary" disabled={!editing || busy}
         onClick={() => { editingRef.current = false; setDraft(baseline); setEditing(false); }}>{L("Cancel")}</button>

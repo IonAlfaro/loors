@@ -223,7 +223,8 @@ impl GraphRun {
                         .filter(|value| !value.is_null())
                     {
                         if let Err(error) = publish_interface_value(binding, ctx, &report).await {
-                            let summary = format!("Could not publish the miniapp output: {error}");
+                            let summary =
+                                format!("Could not publish the workflow app output: {error}");
                             report.finished(ctx, &RunOutcomeKind::Failed, &summary);
                             return Err(RunEnd::failed(ctx.iteration, summary));
                         }
@@ -320,14 +321,14 @@ async fn publish_interface_value(
         binding
             .get(key)
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| format!("Missing miniapp output field '{key}'."))
+            .ok_or_else(|| format!("Missing workflow app output field '{key}'."))
     };
     let text = ctx.render_template(field("template")?);
     let value = match field("format")? {
         "text" => serde_json::Value::String(text),
         "json" => serde_json::from_str(&text)
             .map_err(|error| format!("The output is not valid JSON: {error}"))?,
-        _ => return Err("Choose text or JSON for the miniapp output.".into()),
+        _ => return Err("Choose text or JSON for the workflow app output.".into()),
     };
     crate::runstore::publish_miniapp_output(
         field("appId")?.into(),
