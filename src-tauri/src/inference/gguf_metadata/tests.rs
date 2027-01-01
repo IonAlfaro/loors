@@ -405,3 +405,39 @@ fn an_unknown_architecture_gets_an_upper_bound_from_its_own_layout_keys() {
     };
     assert_eq!(without_layers.approx_kv_bytes_per_token("f16", "f16"), None);
 }
+
+#[test]
+fn nemochonk_counts_attention_and_indexer_kv_before_loading() {
+    let mut bytes = b"GGUF".to_vec();
+    bytes.extend(3u32.to_le_bytes());
+    bytes.extend(0u64.to_le_bytes());
+    bytes.extend(6u64.to_le_bytes());
+    text(&mut bytes, "general.architecture");
+    bytes.extend(8u32.to_le_bytes());
+    text(&mut bytes, "nemochonk");
+    for (key, value) in [
+        ("block_count", 40u32),
+        ("attention.key_length", 256),
+        ("attention.value_length", 256),
+        ("attention.indexer.key_length", 128),
+    ] {
+        text(&mut bytes, &format!("nemochonk.{key}"));
+        bytes.extend(4u32.to_le_bytes());
+        bytes.extend(value.to_le_bytes());
+    }
+    text(&mut bytes, "nemochonk.attention.head_count_kv");
+    bytes.extend(9u32.to_le_bytes());
+    bytes.extend(5u32.to_le_bytes());
+    bytes.extend(40u64.to_le_bytes());
+    for layer in 0..40 {
+        bytes.extend(i32::from(layer % 5 == 3).to_le_bytes());
+    }
+
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(&bytes).unwrap();
+    let metadata = read_metadata(file.path()).unwrap();
+    assert_eq!(metadata.hybrid_attention_layers, Some(8));
+    let kv = metadata.hybrid_attention_kv_bytes_per_token("q8_0", "q8_0");
+    assert_eq!(kv.map(|bytes| bytes * 262144), Some(1360 * 1024 * 1024));
+    assert_eq!(metadata.recurrent_bytes_per_sequence, None);
+}

@@ -376,6 +376,8 @@
   padding: 0;
 }
 
+.model-pop-settings-btn { flex-shrink: 0; }
+
 .model-pop-action-btn:hover {
   background: color-mix(in srgb, var(--overlay) 8%, transparent);
   color: var(--text);

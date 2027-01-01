@@ -499,9 +499,15 @@ pub async fn dispatch_rpc_as(
             let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
             let (name, value) = (text("name").to_string(), text("value").to_string());
             let delete = cmd == "delete_secret";
+            let overwrite = args
+                .get("overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             tokio::task::spawn_blocking(move || {
                 if delete {
                     crate::secrets::delete(&name)
+                } else if !overwrite {
+                    crate::secrets::create(&name, &value)
                 } else {
                     crate::secrets::set(&name, &value)
                 }

@@ -91,6 +91,7 @@ impl LlamaCppManager {
                                 nvidia_gpu_memory,
                                 windows_gpu_memory,
                                 context_size: runtime.config.context_size,
+                                buffers: runtime.buffers,
                                 effective_ubatch_size: runtime.config.ubatch_size,
                                 memory_retry_used: runtime.retry_original.is_some()
                                     || runtime.moe_offload != MoeOffload::None,

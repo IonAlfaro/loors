@@ -660,6 +660,10 @@ impl LlamaCppManager {
             moe_requested_expert_weight_bytes,
             mtp_enabled: outcome.mtp_attempted,
             memory_history: RuntimeMemoryHistory::default(),
+            buffers: stderr_tail
+                .lock()
+                .map(|tail| tail.buffers)
+                .unwrap_or_default(),
         });
         self.monitor_memory(identity.clone());
         self.monitor_runtime(identity);

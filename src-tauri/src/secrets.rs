@@ -191,17 +191,28 @@ fn write_names(names: &[String]) -> Result<(), String> {
 }
 
 pub fn set(name: &str, value: &str) -> Result<(), String> {
+    set_with_policy(name, value, true)
+}
+
+pub fn create(name: &str, value: &str) -> Result<(), String> {
+    set_with_policy(name, value, false)
+}
+
+fn set_with_policy(name: &str, value: &str, overwrite: bool) -> Result<(), String> {
     if !is_name(name) {
         return Err("A secret name is 1-60 letters, digits, '-' or '_'".into());
     }
     if value.is_empty() || value.len() > 4096 {
         return Err("A secret needs a value of at most 4096 bytes".into());
     }
+    let _guard = NAMES_LOCK.lock().map_err(|_| "secrets lock unavailable")?;
+    let mut names = list();
+    if !overwrite && (names.iter().any(|n| n == name) || get(name).is_some()) {
+        return Err("A secret with this name already exists".into());
+    }
     if !store::write(&format!("secret:{name}"), value) {
         return Err("The secret could not be stored. A server without a system credential store needs LOORS_SECRET_KEY_FILE".into());
     }
-    let _guard = NAMES_LOCK.lock().map_err(|_| "secrets lock unavailable")?;
-    let mut names = list();
     if !names.iter().any(|n| n == name) {
         names.push(name.to_string());
         names.sort();
@@ -218,10 +229,10 @@ fn delete_with(name: &str, remove: impl FnOnce(&str) -> Result<(), String>) -> R
     if !is_name(name) {
         return Err("Invalid secret name".into());
     }
+    let _guard = NAMES_LOCK.lock().map_err(|_| "secrets lock unavailable")?;
     // The name stays on the list while the value may still be stored.
     remove(&format!("secret:{name}"))
         .map_err(|e| format!("The secret could not be deleted and is still stored: {e}"))?;
-    let _guard = NAMES_LOCK.lock().map_err(|_| "secrets lock unavailable")?;
     let mut names = list();
     names.retain(|n| n != name);
     write_names(&names)

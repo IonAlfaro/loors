@@ -233,6 +233,10 @@ pub(super) fn build_server_command(
         &config.context_size.to_string(),
         "--jinja",
     ]);
+    // Buffer allocation sizes are suppressed at the runtime’s default verbosity.
+    if cfg!(feature = "desktop") && capabilities.log_verbosity {
+        cmd.args(["--log-verbosity", "4"]);
+    }
     // A per-start alias lets us distinguish our child from a different
     // HTTP listener that acquired the released ephemeral port.
     let model_id = if capabilities.model_alias {
@@ -346,6 +350,7 @@ const MAX_SERVER_ERRORS: usize = 40;
 /// llama-server marks each line with its level: `0.12.345.678 E srv  update_slots: …`.
 fn is_server_error(line: &str) -> bool {
     line.split_whitespace().take(3).any(|word| word == "E")
+        || line.starts_with("radv/amdgpu: Not enough memory for command submission")
 }
 
 #[cfg(test)]
@@ -353,6 +358,9 @@ fn is_server_error(line: &str) -> bool {
 fn only_error_lines_of_the_server_are_logged() {
     assert!(is_server_error(
         "0.19.700.331 E srv  update_slots: Compute error."
+    ));
+    assert!(is_server_error(
+        "radv/amdgpu: Not enough memory for command submission."
     ));
     assert!(!is_server_error(
         "0.19.700.331 I srv  server_on_li: listening on E"
@@ -530,7 +538,13 @@ impl StartupWatch<'_> {
         let started = tokio::time::Instant::now();
         // Polling every 100ms so user cancellation stops loading immediately.
         loop {
-            let last_output = stderr_tail.lock().ok().and_then(|tail| tail.last_output);
+            let (last_output, vulkan_device_lost) = stderr_tail
+                .lock()
+                .map(|tail| (tail.last_output, tail.vulkan_device_lost))
+                .unwrap_or_default();
+            if vulkan_device_lost {
+                break;
+            }
             let deadline = startup_deadline(started, last_output);
             if tokio::time::Instant::now() >= deadline {
                 break;
@@ -653,14 +667,20 @@ impl StartupWatch<'_> {
             );
             return Err(ModelError::Cancelled);
         }
-        if !ready {
+        let vulkan_device_lost = stderr_tail.lock().is_ok_and(|tail| tail.vulkan_device_lost);
+        if !ready || vulkan_device_lost {
             let _ = child.kill().await;
             let _ = child.wait().await;
             finish_startup_diagnostics(stderr_reader).await;
-            let (tail, hint) = stderr_tail
+            let (tail, hint, vulkan_device_lost) = stderr_tail
                 .lock()
-                .map(|b| (b.report(), b.hint()))
+                .map(|b| (b.report(), b.hint(), b.vulkan_device_lost))
                 .unwrap_or_default();
+            if vulkan_device_lost {
+                let message = "Vulkan lost the GPU during model startup. On AMD integrated graphics, try --no-host in Additional CLI flags.";
+                emit_load_progress("error", target_name, None, message);
+                return Err(format!("{message}\n{tail}").into());
+            }
             emit_load_progress(
                 "error",
                 target_name,

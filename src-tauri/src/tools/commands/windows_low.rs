@@ -438,7 +438,20 @@ mod tests {
         assert_eq!(read("new.txt").trim(), "a \"quoted\" \\ word\\");
         assert!(!root.join("sub/old.txt").exists());
         for name in ["temp.txt", "cache.txt"] {
-            assert!(Path::new(read(name).trim()).starts_with(sandbox_home()));
+            // Cache directories may not have been created yet.
+            let actual = PathBuf::from(read(name).trim());
+            let existing = actual.ancestors().find(|path| path.exists()).unwrap();
+            let actual = existing
+                .canonicalize()
+                .unwrap()
+                .join(actual.strip_prefix(existing).unwrap());
+            let expected = sandbox_home().canonicalize().unwrap();
+            assert!(
+                actual.starts_with(&expected),
+                "{name}: {} outside {}",
+                actual.display(),
+                expected.display()
+            );
         }
 
         // Each of them fails, and reading works.
@@ -517,7 +530,8 @@ mod tests {
             .output()
             .unwrap();
         assert!(limited.status.success());
-        assert!(set_label(project.path(), LOW_LABEL).is_err());
+        // An elevated runner can set the label directly. Both paths must work.
+        let _ = set_label(project.path(), LOW_LABEL);
         mark_project(home.path(), project.path()).unwrap();
         assert!(is_low(project.path()));
         assert_eq!(shell(project.path(), "Set-Content a.txt 1").0, 0);

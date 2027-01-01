@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DictationButton } from "../../src/components/DictationButton";
 import { MicrophoneError } from "../../src/lib/microphone";
@@ -14,7 +14,7 @@ vi.mock("../../src/lib/bridge", async (original) => ({
 const startRecording = vi.fn();
 vi.mock("../../src/lib/microphone", async (original) => ({
   ...(await original<typeof import("../../src/lib/microphone")>()),
-  startRecording: () => startRecording(),
+  startRecording: (...args: unknown[]) => startRecording(...args),
 }));
 
 const status = (modelInstalled: boolean, runtimeInstalled = true) => ({
@@ -49,6 +49,19 @@ describe("DictationButton", () => {
     recording.finish.mockReset().mockReturnValue("UklGRg==");
     recording.discard.mockReset();
     useGraphStore.setState({ modelDownloads: {}, locale: "en" });
+  });
+
+  it("shows the live microphone level only while recording", async () => {
+    backend({ speech_status: status(true), transcribe_audio: "hello" });
+    render(<Chat />);
+    expect(screen.queryByRole("meter")).toBeNull();
+    await press("Dictate");
+    const meter = await screen.findByRole("meter", { name: "Microphone audio level" });
+    const onLevel = startRecording.mock.calls[0][0] as (level: number) => void;
+    act(() => onLevel(0.7));
+    expect(meter.getAttribute("aria-valuenow")).toBe("70");
+    await press("Stop and write it down");
+    await waitFor(() => expect(screen.queryByRole("meter")).toBeNull());
   });
 
   it("writes what was said into the message without sending it", async () => {

@@ -19,6 +19,7 @@ beforeEach(() => {
   invoke.mockImplementation(async (command: string) => {
     if (command === "get_model_profile") return { ...DEFAULT_PROFILE };
     if (command === "scan_local_models") return [];
+    if (command === "runtime_memory_sample") return { modelPath: "/models/a.gguf" };
     if (command === "reload_model_with_profile") throw new Error("llama-server exited\nunsupported cache type");
     return null;
   });
@@ -43,6 +44,7 @@ async function reloadThat(outcome: Promise<unknown>, contextSize = 65536) {
   invoke.mockImplementation(async (command: string) => {
     if (command === "get_model_profile") return { ...DEFAULT_PROFILE, contextSize };
     if (command === "scan_local_models") return [];
+    if (command === "runtime_memory_sample") return { modelPath: "/models/a.gguf" };
     if (command === "reload_model_with_profile") return outcome;
     return null;
   });
@@ -115,4 +117,19 @@ it("does not offer the speech model to chat with", async () => {
   const picker = await screen.findByRole("combobox", { name: /^(model|modelo)$/i });
   expect(picker.querySelectorAll("option")).toHaveLength(2);
   expect(document.body.textContent).not.toContain("Qwen3-ASR");
+});
+
+it("offers only Save when the edited model is not loaded", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_model_profile") return { ...DEFAULT_PROFILE };
+    if (command === "scan_local_models") return [];
+    if (command === "runtime_memory_sample") return { modelPath: "/models/other.gguf" };
+    return null;
+  });
+  useGraphStore.getState().openTuningModal(null);
+  render(<ModelTuningModal />);
+  act(() => useGraphStore.getState().openTuningModal("/models/a.gguf"));
+  const save = await screen.findByRole("button", { name: /^(save|guardar)$/i });
+  await waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.queryByRole("button", { name: /reload|recargar/i })).toBeNull();
 });

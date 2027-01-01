@@ -34,6 +34,7 @@ pub(in super::super) struct GgufMetadata {
     pub uniform_attention: bool,
     // Number of full-attention layers in a known hybrid layout, if verified.
     pub hybrid_attention_layers: Option<u64>,
+    pub(in super::super) nemochonk_indexer_key_length: Option<u64>,
     pub recurrent_bytes_per_sequence: Option<u64>,
     /// Attention layers of an architecture Loors does not know, read from the file's own layout keys.
     /// Only for an upper-bound display estimate; never used to size or plan a load.

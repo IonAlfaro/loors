@@ -22,6 +22,8 @@ pub(crate) const WINDOWS_ENV: &[&str] = &[
     "OS",
     "NUMBER_OF_PROCESSORS",
     "PROCESSOR_ARCHITECTURE",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
 ];
 
 // Host shell commands should not inherit provider tokens or application secrets.

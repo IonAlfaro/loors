@@ -1,11 +1,11 @@
 /** The list of local and provider models inside the model pickers. */
 
-import { Check, ChevronDown, ChevronRight, Cloud, Eye, EyeOff, Pin, PinOff } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Cloud, Eye, EyeOff, Pin, PinOff, Settings } from "lucide-react";
 import { isAuxiliaryModel, parseGgufMetadata, type CloudProviderConfig, type LocalModelFile } from "../types/graph";
 import type { useAgentModelGroups } from "./useAgentModelGroups";
 import { tr, type Locale } from "../translations/translate.ts";
 
-export function AgentModelList({ modelPath, cloudProviders, localModels, groupedPickerModels, modelPickerQuery, pinnedModels, hiddenModels, showHiddenModels, collapsedModelGroups, locale, onSelect, onToggleGroup, togglePinModel, toggleHideModel }: {
+export function AgentModelList({ modelPath, cloudProviders, localModels, groupedPickerModels, modelPickerQuery, pinnedModels, hiddenModels, showHiddenModels, collapsedModelGroups, locale, onSelect, onOpenSettings, onToggleGroup, togglePinModel, toggleHideModel }: {
   modelPath: string;
   cloudProviders: CloudProviderConfig[];
   localModels: LocalModelFile[];
@@ -17,10 +17,27 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
   collapsedModelGroups: Record<string, boolean>;
   locale: Locale;
   onSelect: (path: string) => void;
+  onOpenSettings: (path: string) => void;
   onToggleGroup: (key: string, collapsed: boolean) => void;
   togglePinModel: (path: string) => void;
   toggleHideModel: (path: string) => void;
 }) {
+  const settingsLabel = tr(locale, "Inference settings");
+  const settingsButton = (path: string) => (
+    <button
+      type="button"
+      className="model-pop-action-btn model-pop-settings-btn"
+      aria-label={settingsLabel}
+      title={settingsLabel}
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpenSettings(path);
+      }}
+    >
+      <Settings size={14} aria-hidden="true" />
+    </button>
+  );
+
   return (<div className="model-pop-list">
                           {(() => {
                             const q = modelPickerQuery.trim().toLowerCase();
@@ -173,6 +190,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                           {isHidden ? <Eye size={12} /> : <EyeOff size={12} />}
                                         </button>
                                       </div>
+                                      {settingsButton(file.path)}
                                       {isActive && <Check size={14} className="u-shrink-0" />}
                                     </div>
                                   );
@@ -371,6 +389,7 @@ export function AgentModelList({ modelPath, cloudProviders, localModels, grouped
                                               {isHidden ? <Eye size={12} /> : <EyeOff size={12} />}
                                             </button>
                                           </div>
+                                          {settingsButton(file.path)}
                                           {isActive && (
                                             <Check size={14} className="u-shrink-0" />
                                           )}

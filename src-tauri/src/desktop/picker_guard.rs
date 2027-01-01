@@ -24,19 +24,6 @@ impl Drop for PickerOpen {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_second_dialog_is_refused_until_the_first_closes() {
-        let first = PickerOpen::acquire().expect("first dialog opens");
-        assert!(PickerOpen::acquire().is_none());
-        drop(first);
-        assert!(PickerOpen::acquire().is_some());
-    }
-}
-
 #[cfg(target_os = "linux")]
 pub(super) async fn pick_with_gtk(
     title: String,
@@ -79,4 +66,17 @@ pub(super) async fn pick_with_gtk(
     receive
         .await
         .map_err(|err| format!("Could not open the file picker: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_dialog_is_refused_until_the_first_closes() {
+        let first = PickerOpen::acquire().expect("first dialog opens");
+        assert!(PickerOpen::acquire().is_none());
+        drop(first);
+        assert!(PickerOpen::acquire().is_some());
+    }
 }

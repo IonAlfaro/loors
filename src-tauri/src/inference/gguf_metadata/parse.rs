@@ -100,6 +100,32 @@ pub(super) fn read_header_fields(header: &mut Header, fields: u64) -> Option<Par
                 return None;
             }
             architecture = Some(header.text()?);
+        } else if key == "nemochonk.attention.head_count_kv" && ty == 9 {
+            if !seen.insert(key.clone()) {
+                return None;
+            }
+            let element = header.u32()?;
+            let count = header.u64()?;
+            if count > MAX_ARRAY_ITEMS {
+                return None;
+            }
+            if matches!(element, 4 | 5) {
+                let mut attention_layers = 0;
+                let mut valid = true;
+                for _ in 0..count {
+                    match header.u32()? {
+                        0 => {}
+                        1 => attention_layers += 1,
+                        _ => valid = false,
+                    }
+                }
+                if valid {
+                    recurrent_layouts.insert(key, (count, attention_layers));
+                }
+            } else {
+                let width = scalar_width(element)?;
+                header.skip(width.checked_mul(count)?)?;
+            }
         } else if key
             .split_once('.')
             .is_some_and(|(_, suffix)| suffix == "attention.recurrent_layers")
@@ -147,6 +173,7 @@ pub(super) fn read_header_fields(header: &mut Header, fields: u64) -> Option<Par
                     | "attention.head_count"
                     | "attention.head_count_kv"
                     | "attention.key_length"
+                    | "attention.indexer.key_length"
                     | "attention.value_length"
                     | "full_attention_interval"
                     | "nextn_predict_layers"
@@ -246,7 +273,18 @@ pub(super) fn read_metadata_inner(
             .copied()
             .filter(|n| *n > 0)
     };
+    let nemochonk_indexer_key_length = (|| {
+        if architecture != "nemochonk" || get("nextn_predict_layers").is_some() {
+            return None;
+        }
+        get("attention.indexer.key_length")
+    })();
     let hybrid_attention_layers = (|| {
+        if architecture == "nemochonk" {
+            nemochonk_indexer_key_length?;
+            let &(count, full) = recurrent_layouts.get("nemochonk.attention.head_count_kv")?;
+            return (count == get("block_count")? && full > 0).then_some(full);
+        }
         if !matches!(architecture.as_str(), "qwen3next" | "qwen35" | "qwen35moe") {
             return None;
         }
@@ -275,6 +313,9 @@ pub(super) fn read_metadata_inner(
         (full > 0).then_some(full)
     })();
     let recurrent_bytes_per_sequence = (|| {
+        if architecture == "nemochonk" {
+            return None;
+        }
         let layers = get("block_count")?.checked_sub(hybrid_attention_layers?)?;
         if layers == 0 {
             return None;
@@ -351,6 +392,7 @@ pub(super) fn read_metadata_inner(
         split_count,
         architecture: architecture.clone(),
         hybrid_attention_layers,
+        nemochonk_indexer_key_length,
         recurrent_bytes_per_sequence,
         approx_attention_layers,
         approx_recurrent_bytes_per_sequence,
@@ -469,6 +511,16 @@ impl GgufMetadata {
         cache_k: &str,
         cache_v: &str,
     ) -> Option<u64> {
+        if self.architecture == "nemochonk" {
+            // Each attention layer has one K/V head and a separate key-only index.
+            let key = cache_row_bytes(self.key_length?, cache_k)?;
+            let value = cache_row_bytes(self.value_length?, cache_v)?;
+            let index = cache_row_bytes(self.nemochonk_indexer_key_length?, cache_k)?;
+            return key
+                .checked_add(value)?
+                .checked_add(index)?
+                .checked_mul(self.hybrid_attention_layers?);
+        }
         if !self.uniform_attention {
             return None;
         }

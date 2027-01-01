@@ -19,8 +19,12 @@ export const settings = {
   "Absent": "Ausente",
   "Account authorized": "Cuenta autorizada",
   "Accounts": "Cuentas",
-  "Accounts that workflow steps sign in with. A step names the account; it never sees its token.":
-    "Cuentas con las que los pasos de un flujo inician sesión. El paso nombra la cuenta y nunca ve su token.",
+  "Connected accounts": "Cuentas conectadas",
+  "Connect account": "Conectar cuenta",
+  "Connect a Google or Microsoft 365 account to use its mail, files or data in workflows.":
+    "Conecta una cuenta de Google o Microsoft 365 para usar su correo, archivos o datos en tus flujos de trabajo.",
+  "Workflow steps reference the account by name. Loors handles the token.":
+    "Los pasos del flujo usan el nombre de la cuenta. Loors gestiona el token.",
   "active##one": "activa",
   "active##several": "activas",
   "Add a server to make its tools available to Agent Mode.":
@@ -66,6 +70,7 @@ export const settings = {
   "Checking pending proposals…": "Comprobando propuestas pendientes…",
   "Checking records…": "Comprobando registros…",
   "Checking what is already here…": "Comprobando lo descargado…",
+  "Change value": "Cambiar valor",
   "Checking…": "Comprobando…",
   "Clear": "Limpiar",
   "Clear filters": "Quitar filtros",
@@ -98,6 +103,7 @@ export const settings = {
   "Connections removed": "Conexiones quitadas",
   "Continue with agent": "Continuar con el agente",
   "Conversation history": "Historial de conversaciones",
+  "Copy reference": "Copiar referencia",
   "Copy URL": "Copiar URL",
   "Could not load web fetch settings.": "No se pudieron cargar los ajustes de lectura web.",
   "Could not reach Loors Headless Server.": "No se pudo conectar con el servidor Loors.",
@@ -176,8 +182,8 @@ export const settings = {
   "Local engine": "Motor local",
   "Loors restarts to install the update and that work is lost.":
     "Loors se reinicia para instalar la actualización y ese trabajo se pierde.",
-  "Loors servers, where workflows can run with this computer off.":
-    "Servidores de Loors, donde los flujos pueden ejecutarse con este equipo apagado.",
+  "Connect an existing Loors server to publish and run workflows remotely.":
+    "Conecta un servidor Loors existente para publicar y ejecutar flujos de trabajo a distancia.",
   "Loors v{latestVersion} is ready": "Loors v{latestVersion} disponible",
   "Loors will restart to apply the update.": "Loors se reiniciará para aplicar la actualización.",
   "mail": "correo",
@@ -263,6 +269,7 @@ export const settings = {
   "Restored.": "Restaurado.",
   "Restoring…": "Restaurando…",
   "Result": "Resultado",
+  "Replace value": "Reemplazar valor",
   "Resume with confirmation": "Reanudar con confirmación",
   "Retry download": "Reintentar descarga",
   "Reversal plan": "Plan de reversión",
@@ -275,19 +282,30 @@ export const settings = {
   "Sandbox": "Sandbox",
   "Sandbox (recommended)": "Sandbox (recomendado)",
   "Save current workflow": "Guardar flujo de trabajo actual",
-  "Save secret": "Guardar",
+  "Save secret": "Guardar secreto",
+  "Save passwords and API keys to use in your workflows.":
+    "Guarda contraseñas y claves API para usarlas en tus workflows.",
   "Saved history is encrypted with this machine's keyring. Export a copy to keep it or move it to another machine; the exported file is not encrypted, so store it safely. Imported conversations are added as new ones without previously granted permissions.":
     "El historial guardado está cifrado con el llavero de este equipo. Exporta una copia para conservarlo o llevarlo a otro equipo; el archivo exportado no está cifrado, guárdalo en un lugar seguro. Las conversaciones importadas se añaden como nuevas y sin permisos concedidos.",
   "Saves library workflows after you stop editing and when you close a tab.":
     "Guarda los flujos de trabajo de la biblioteca cuando dejas de editar y al cerrar la pestaña.",
   "Search": "Buscar",
   "Search the log…": "Buscar en el registro…",
+  "Values stay hidden after saving.": "Los valores quedan ocultos al guardarlos.",
+  "Add secret": "Añadir secreto",
+  "No secrets saved yet.": "Todavía no hay secretos guardados.",
+  "New secret": "Nuevo secreto",
+  "Secret name": "Nombre del secreto",
+  "Secret value": "Valor del secreto",
+  "Use this name in workflow fields as": "Usa este nombre en los campos del flujo como",
   "Secrets": "Secretos",
   "Select the original project to verify a change. Verified creations, replacements and deletions can be undone with native confirmation. Conflicts are not overwritten; original copies can be exported when available.":
     "Selecciona el proyecto original para comprobar un cambio. Puedes deshacer creaciones, modificaciones y eliminaciones verificadas con confirmación nativa. Los conflictos no se sobrescriben; si existe una copia original, puedes exportarla.",
   "Selected model: {value}": "Modelo seleccionado: {value}",
   "Separate arguments with spaces; use quotes for one that has them": "Separa los argumentos con espacios; usa comillas si uno los lleva",
   "Server added": "Servidor añadido",
+  "Server address": "Dirección del servidor",
+  "Loors asks for confirmation before publishing to a production server.": "Loors pide confirmación antes de publicar en un servidor de producción.",
   "Servers": "Servidores",
   "Settings changed": "Ajustes cambiados",
   "Show notifications": "Mostrar notificaciones",
@@ -341,6 +359,7 @@ export const settings = {
     "Este modo lo fija la configuración del sistema (LOORS_SHELL_ISOLATION o aislamiento obligatorio).",
   "This release has no installer for your platform. Check the release notes for details.":
     "Esta versión no incluye un instalador para tu plataforma. Consulta las notas de la versión.",
+  "This replaces the current value of {name}.": "Esto reemplaza el valor actual de {name}.",
   "This server has no accounts yet.": "Este servidor todavía no tiene cuentas.",
   "This server has no secrets yet.": "Este servidor todavía no tiene secretos.",
   "To##change": "A",

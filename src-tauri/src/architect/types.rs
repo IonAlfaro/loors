@@ -391,6 +391,9 @@ pub(super) fn node_index() -> String {
             list("outputs")
         ));
     }
+    // Connected accounts are currently hidden in the editor. Existing cloud_file nodes
+    // remain editable, but new workflows should use local files until accounts are enabled.
+    lines.push("Connected accounts are disabled in the editor. Do not add cloud_file nodes or OAuth connection settings to new nodes. Preserve existing configurations when editing a graph.".into());
     lines.push(
         "Settings of a node: call `read_node_reference` with its kind. Those of the nodes already on the canvas follow."
             .to_string(),

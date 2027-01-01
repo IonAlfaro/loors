@@ -476,7 +476,12 @@ pub(super) fn extra_args_allow_only_validated_tuning() {
         validated_extra_args("--rope-scaling=linear --rope-scale 2").unwrap(),
         vec!["--rope-scaling", "linear", "--rope-scale", "2"]
     );
-    assert!(validated_extra_args("--yarn-ext-factor -1").is_ok());
+    assert_eq!(
+        validated_extra_args("--no-host --yarn-ext-factor -1").unwrap(),
+        ["--no-host", "--yarn-ext-factor", "-1"]
+    );
+    assert!(validated_extra_args("--no-host=1").is_err());
+    assert!(validated_extra_args("--no-host --no-host").is_err());
     for value in ["-1", "0", "4096"] {
         assert!(validated_extra_args(&format!("--reasoning-budget {value}")).is_ok());
     }

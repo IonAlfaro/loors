@@ -50,6 +50,7 @@ export interface RuntimeMemorySample {
   nvidiaGpuMemory?: { gpuUuid: string; usedBytes: number | null }[];
   windowsGpuMemory?: WindowsGpuMemory[];
   contextSize: number;
+  buffers?: { weightsBytes: number; contextBytes: number; computeBytes: number };
   effectiveUbatchSize?: number;
   memoryRetryUsed?: boolean;
   mtpEnabled?: boolean;

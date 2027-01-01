@@ -399,3 +399,28 @@ button.activity-tool-target:hover { color: var(--accent-fg); text-decoration: un
 .agent-workers li > span:nth-child(2) { flex: none; max-width: 45%; overflow-wrap: anywhere; }
 .agent-workers li > .muted { min-width: 0; font-weight: 400; text-decoration: none; }
 .agent-workers li.is-done { text-decoration: none; }
+
+.dictation-waveform {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 24px;
+  padding: 0 5px;
+  color: var(--muted);
+}
+.dictation-waveform > span {
+  width: 2px;
+  min-height: 3px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.55;
+  transition: height 75ms ease-out, background-color 100ms ease-out;
+}
+.dictation-waveform > span[data-active="true"] {
+  background: var(--accent-fg);
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dictation-waveform > span { transition: none; }
+}

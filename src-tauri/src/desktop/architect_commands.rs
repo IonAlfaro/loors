@@ -19,6 +19,39 @@ use tauri::{AppHandle, Emitter, Listener, Manager, RunEvent, State};
 use tauri_plugin_notification::NotificationExt;
 
 #[tauri::command]
+pub(super) async fn start_native_microphone(id: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    return super::microphone::start(id).await;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = id;
+        Err("Native microphone is unavailable".into())
+    }
+}
+
+#[tauri::command]
+pub(super) fn native_microphone_level(id: String) -> f32 {
+    #[cfg(target_os = "linux")]
+    return super::microphone::current_level(&id);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = id;
+        0.0
+    }
+}
+
+#[tauri::command]
+pub(super) async fn finish_native_microphone(id: String, discard: bool) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    return super::microphone::finish(id, discard).await;
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (id, discard);
+        Err("Native microphone is unavailable".into())
+    }
+}
+
+#[tauri::command]
 pub(super) async fn pick_files(initial_dir: Option<String>) -> Result<Vec<String>, String> {
     // A dialog is already open: do not stack another one.
     let Some(_open) = super::picker_guard::PickerOpen::acquire() else {
@@ -446,6 +479,9 @@ pub(crate) fn run() {
             scan_local_models,
             get_model_directory,
             set_model_directory,
+            start_native_microphone,
+            native_microphone_level,
+            finish_native_microphone,
             speech_status,
             transcribe_audio,
             cancel_transcription,

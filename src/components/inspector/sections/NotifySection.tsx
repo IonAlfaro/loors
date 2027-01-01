@@ -2,6 +2,7 @@
 
 
 
+import { CONNECTED_ACCOUNTS_ENABLED } from "../../../lib/experimentalFeatures";
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
 
@@ -47,7 +48,7 @@ export function NotifySection({ ctx }: { ctx: InspectorCtx }) {
                     ["smtpPassword", L("Password"), "${SMTP_PASSWORD}", "password"],
                     ["from", L("From"), L("Empty = the user"), "text"],
                     ["connection", L("OAuth connection (replaces the password)"), "ms365-mail", "text"],
-                  ] as const).map(([key, label, placeholder, type]) => (
+                  ] as const).filter(([key]) => key !== "connection" || CONNECTED_ACCOUNTS_ENABLED || Boolean(cfg.connection)).map(([key, label, placeholder, type]) => (
                     <label className="field" key={key}>
                       <span>{label}</span>
                       <input

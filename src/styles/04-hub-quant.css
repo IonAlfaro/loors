@@ -571,6 +571,12 @@
   transition: width 0.25s ease;
 }
 
+.vram-seg-compute {
+  height: 100%;
+  background: var(--warning);
+  transition: width 0.25s ease;
+}
+
 .vram-legend {
   display: flex;
   flex-wrap: wrap;

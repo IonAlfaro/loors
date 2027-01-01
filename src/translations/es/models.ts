@@ -98,6 +98,10 @@ export const models = {
   "Error removing the version": "Error eliminando la versión",
   "Error switching version": "Error cambiando de versión",
   "Estimated host RAM context ceiling: ": "Techo estimado de contexto en RAM: ",
+  "Attention KV cache": "Caché KV de atención",
+  "Buffers reported by llama.cpp": "Buffers registrados por llama.cpp",
+  "Model weights": "Pesos del modelo",
+  "Compute buffers": "Buffers de cómputo",
   "Estimated memory": "Memoria estimada",
   "Every layer on the GPU (-ngl 999).": "Todas las capas en la GPU (-ngl 999).",
   "Excludes prompt processing and request overhead.":
@@ -138,8 +142,7 @@ export const models = {
   "Host budget: {host} GiB; total VRAM; free unknown: {gpu} GiB. Not additive. Excludes context and does not guarantee GPU offload.":
     "Presupuesto RAM: {host} GiB; VRAM total; libre desconocida: {gpu} GiB. No se suman. No incluye contexto ni garantiza ejecución en GPU.",
   "Hosted open models: Llama, Qwen, DeepSeek and more": "Modelos abiertos alojados: Llama, Qwen, DeepSeek y más",
-  "Hybrid model: only full-attention KV is estimated. Recurrent state is unknown, so the combined cache estimate is unavailable.":
-    "Modelo híbrido: solo se estima la KV de atención completa. Se desconoce el estado recurrente, por lo que no hay estimación conjunta de caché.",
+  "Recurrent state is excluded from this estimate.": "La estimación excluye el estado recurrente.",
   "Hybrid model: the memory bar and context estimate include attention KV and reserved base recurrent state.":
     "Modelo híbrido: la barra y la estimación de contexto incluyen KV de atención y la reserva del estado recurrente base.",
   "Images (candidate projector)": "Imágenes (proyector candidato)",
@@ -234,8 +237,8 @@ export const models = {
     "Solo cabe un modelo local a la vez: cambia cuando termine el paso en curso.",
   "One request uses the full window. With a fixed split, each request gets half.":
     "Una petición usa toda la ventana. Con el reparto fijo, cada petición dispone de la mitad.",
-  "Only RoPE and YaRN tuning flags are accepted here. Use the dedicated controls for runtime options.":
-    "Aquí solo se admiten ajustes RoPE y YaRN. Usa los controles específicos para las opciones del runtime.",
+  "Supports RoPE and YaRN tuning, --reasoning-budget, and --no-host.":
+    "Admite ajustes de RoPE y YaRN, --reasoning-budget y --no-host.",
   "Only with automatic GPU layers. Raise it if the desktop stutters or crashes while a model runs.":
     "Solo con capas GPU automáticas. Súbelo si el escritorio da tirones o se cae con el modelo cargado.",
   "OpenAI API, paid per use with your key": "API de OpenAI, pago por uso con tu clave",

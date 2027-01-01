@@ -13,13 +13,14 @@ import {
   KeyRound,
   Settings,
   X,
-  Server,
 } from "lucide-react";
 import { isTauriDesktop } from "../lib/bridge";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { useI18n } from "../i18n";
 import { McpSettingsPanel } from "./McpSettingsPanel";
 import { AccountsSettingsPanel } from "./AccountsSettingsPanel";
+import { SecretsManager } from "./SecretsManager";
+import { CONNECTED_ACCOUNTS_ENABLED, REMOTE_SERVERS_ENABLED } from "../lib/experimentalFeatures";
 import { ServersSettingsPanel } from "./ServersSettingsPanel";
 import { ModelsModal } from "./ModelsModal";
 import { RuntimeModal } from "./RuntimeModal";
@@ -28,7 +29,7 @@ import { tr } from "../translations/translate.ts";
 import { useGeneralSettings } from "./settings/useGeneralSettings";
 import { GeneralSettings } from "./settings/GeneralSettings";
 
-export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "accounts" | "servers" | "runtime" | "updates" | "diagnostics";
+export type SettingsTab = "general" | "models" | "cloud" | "mcp" | "secrets" | "accounts" | "servers" | "runtime" | "updates" | "diagnostics";
 
 interface SettingsModalProps {
   open: boolean;
@@ -99,15 +100,20 @@ export function SettingsModal({
       icon: <PlugZap size={16} />,
     },
     {
-      id: "accounts",
-      label: tr(locale, "Accounts"),
+      id: "secrets",
+      label: tr(locale, "Secrets"),
       icon: <KeyRound size={16} />,
     },
-    // A server has no other servers of its own: they belong to the desktop app.
-    ...(isTauriDesktop() ? [{
+    // Connected accounts and remote deployments are not exposed until ready.
+    ...(CONNECTED_ACCOUNTS_ENABLED ? [{
+      id: "accounts" as const,
+      label: tr(locale, "Connected accounts"),
+      icon: <KeyRound size={16} />,
+    }] : []),
+    ...(REMOTE_SERVERS_ENABLED && isTauriDesktop() ? [{
       id: "servers" as const,
       label: tr(locale, "Servers"),
-      icon: <Server size={16} />,
+      icon: <Globe size={16} />,
     }] : []),
     {
       id: "updates",
@@ -213,9 +219,10 @@ export function SettingsModal({
 
             {tab === "mcp" && <McpSettingsPanel onNotice={onNotice} />}
 
-            {tab === "accounts" && <AccountsSettingsPanel onNotice={onNotice} />}
+            {tab === "secrets" && <SecretsManager />}
+            {CONNECTED_ACCOUNTS_ENABLED && tab === "accounts" && <AccountsSettingsPanel onNotice={onNotice} />}
 
-            {tab === "servers" && isTauriDesktop() && <ServersSettingsPanel onNotice={onNotice} />}
+            {REMOTE_SERVERS_ENABLED && tab === "servers" && isTauriDesktop() && <ServersSettingsPanel onNotice={onNotice} />}
 
             {tab === "runtime" && (
               <RuntimeModal open={open} embedded onClose={onClose} />

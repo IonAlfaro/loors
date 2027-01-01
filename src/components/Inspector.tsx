@@ -10,6 +10,7 @@ import { WorkflowOverview } from "./inspector/WorkflowOverview";
 import { useInspectorState } from "./inspector/useInspectorState";
 import { buildNodeView, type InspectorCtx } from "./inspector/nodeView";
 import { NODE_SECTIONS } from "./inspector/nodeSections";
+import { CONNECTED_ACCOUNTS_ENABLED } from "../lib/experimentalFeatures";
 import { AccountOptions } from "./inspector/AccountOptions";
 import { NodeHeader } from "./inspector/NodeHeader";
 import { ModelLink } from "./inspector/ModelLink";
@@ -56,7 +57,7 @@ export function Inspector({ onStartHarness, onShowConsole, onHighlightEdge }: {
         )}
 
         {Section && <Section ctx={ctx} />}
-        <AccountOptions />
+        {CONNECTED_ACCOUNTS_ENABLED && <AccountOptions />}
         {renderPorts(L("Used by"), "output", consumers)}
         {hasBranches && node.data.kind !== "llm_judge" && node.data.kind !== "llm_dispatcher" && node.data.kind !== "condition" && branches}
         {renderPorts(L("Inputs"), "input", flowInputs)}

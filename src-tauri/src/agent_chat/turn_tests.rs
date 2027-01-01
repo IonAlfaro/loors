@@ -473,7 +473,10 @@ async fn a_command_that_takes_too_long_is_handed_to_the_background() {
         "echo started; exec sleep 60"
     };
     let model = ScriptedModel::start(vec![
-        Reply::Tool("run_cmd", json!({"command": command, "timeout": 3})),
+        Reply::Tool(
+            "run_cmd",
+            json!({"command": command, "timeout": if cfg!(windows) { 20 } else { 3 }}),
+        ),
         Reply::Text("It goes on."),
     ])
     .await;

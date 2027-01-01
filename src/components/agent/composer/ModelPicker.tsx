@@ -1,6 +1,5 @@
 /** The model of the conversation and the engine that runs it. */
 
-import { Settings } from "lucide-react";
 import { tr } from "../../../translations/translate.ts";
 import type { RuntimeBackendKind } from "../../../types/graph";
 import { AgentModelList } from "../../AgentModelList";
@@ -54,7 +53,7 @@ export function ModelPicker({ ctx }: { ctx: AgentWorkspaceCtx }) {
         <div className="model-popover">
           <AgentModelSearch query={modelPickerQuery} onQuery={setModelPickerQuery} hiddenCount={hiddenModels.length} showHidden={showHiddenModels} onToggleHidden={() => setShowHiddenModels(v => !v)} onClose={() => setModelPickerOpen(false)} label={t("agent.searchModel")} locale={locale} />
 
-          <AgentModelList modelPath={session.modelPath} cloudProviders={cloudProviders} localModels={localModels} groupedPickerModels={groupedPickerModels} modelPickerQuery={modelPickerQuery} pinnedModels={pinnedModels} hiddenModels={hiddenModels} showHiddenModels={showHiddenModels} collapsedModelGroups={collapsedModelGroups} locale={locale} onSelect={path => { if (runningTurns.current.has(session.id)) return; void persistSession({ ...sessionRef.current, modelPath: path }).then(saved => { if (saved && activeSessionIdRef.current === session.id && sessionRef.current.modelPath === path) setActiveModelPath(path); }); setModelPickerOpen(false); }} onToggleGroup={(key, collapsed) => setCollapsedModelGroups(prev => ({ ...prev, [key]: collapsed }))} togglePinModel={togglePinModel} toggleHideModel={toggleHideModel} />
+          <AgentModelList modelPath={session.modelPath} cloudProviders={cloudProviders} localModels={localModels} groupedPickerModels={groupedPickerModels} modelPickerQuery={modelPickerQuery} pinnedModels={pinnedModels} hiddenModels={hiddenModels} showHiddenModels={showHiddenModels} collapsedModelGroups={collapsedModelGroups} locale={locale} onSelect={path => { if (runningTurns.current.has(session.id)) return; void persistSession({ ...sessionRef.current, modelPath: path }).then(saved => { if (saved && activeSessionIdRef.current === session.id && sessionRef.current.modelPath === path) setActiveModelPath(path); }); setModelPickerOpen(false); }} onToggleGroup={(key, collapsed) => setCollapsedModelGroups(prev => ({ ...prev, [key]: collapsed }))} togglePinModel={togglePinModel} toggleHideModel={toggleHideModel} onOpenSettings={path => { setModelPickerOpen(false); openTuningModal(path); }} />
 
           <div className="model-pop-runtime-bar">
             <span className="model-pop-runtime-label">{tr(locale, "Runtime")}</span>
@@ -76,19 +75,6 @@ export function ModelPicker({ ctx }: { ctx: AgentWorkspaceCtx }) {
             </div>
           </div>
 
-          {session.modelPath && (
-            <button
-              type="button"
-              className="model-pop-tuning"
-              onClick={() => {
-                setModelPickerOpen(false);
-                openTuningModal(session.modelPath);
-              }}
-            >
-              <Settings size={14} />
-              {tr(locale, "Inference settings")}
-            </button>
-          )}
           <div className="model-pop-footer u-row-6">
             <button
               type="button"

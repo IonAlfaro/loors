@@ -1,6 +1,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { Download, LoaderCircle, Mic, Square, X } from "lucide-react";
 import { useI18n } from "../i18n";
+import { tr } from "../translations/translate.ts";
 import { insertDictation } from "../lib/speechAudio";
 import { useDictation, type DictationProblem, type SpeechStatus } from "../lib/useDictation";
 import { useGraphStore } from "../store/useGraphStore";
@@ -20,7 +21,7 @@ function clock(seconds: number): string {
 
 /** The microphone of a chat: press, speak, press again, and what was said is in the text box. */
 export function DictationButton({ buttonClass, inputRef, onDictated }: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
   // A text box nobody has been in reports its caret at the start.
   const visited = useRef<EventTarget | null>(null);
@@ -32,7 +33,7 @@ export function DictationButton({ buttonClass, inputRef, onDictated }: Props) {
     document.addEventListener("focusin", onFocus);
     return () => document.removeEventListener("focusin", onFocus);
   }, [inputRef]);
-  const { phase, seconds, problem, setup, start, stop, discard, dismiss } = useDictation((text) => {
+  const { phase, seconds, levels, problem, setup, start, stop, discard, dismiss } = useDictation((text) => {
     const box = inputRef.current;
     onDictated((value) => {
       const [from, to] = box && visited.current === box && box.value === value ? [box.selectionStart, box.selectionEnd] : [value.length, value.length];
@@ -69,7 +70,19 @@ export function DictationButton({ buttonClass, inputRef, onDictated }: Props) {
     <div className="dictation" ref={rootRef}>
       {busy && (
         <>
-          {phase === "recording" && <span className="dictation-clock tabular-nums" role="timer">{clock(seconds)}</span>}
+          {phase === "recording" && (
+            <>
+              <span className="dictation-waveform" role="meter" aria-label={tr(locale, "Microphone audio level")}
+                aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((levels[levels.length - 1] ?? 0) * 100)}>
+                {Array.from({ length: 24 }, (_, index) => {
+                  const level = levels[index - (24 - levels.length)] ?? 0;
+                  return <span key={index} aria-hidden="true" data-active={level > 0.08}
+                    style={{ height: `${3 + level * 17}px` }} />;
+                })}
+              </span>
+              <span className="dictation-clock tabular-nums" role="timer">{clock(seconds)}</span>
+            </>
+          )}
           <button type="button" className={buttonClass} title={t("dictation.discard")} aria-label={t("dictation.discard")} onClick={discard}>
             <X size={14} />
           </button>

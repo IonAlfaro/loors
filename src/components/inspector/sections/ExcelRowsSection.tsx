@@ -1,5 +1,6 @@
 /** Inspector section of the node that works on the rows of a spreadsheet. */
 
+import { CONNECTED_ACCOUNTS_ENABLED } from "../../../lib/experimentalFeatures";
 import { AccountOptions } from "../AccountOptions";
 import { VarInserter } from "../helpers";
 import type { InspectorCtx } from "../nodeView";
@@ -10,11 +11,13 @@ export function ExcelRowsSection({ ctx }: { ctx: InspectorCtx }) {
   const remote = String(cfg.connection ?? "").trim() !== "";
   return (
     <>
-      <label className="field">
-        <span>{L("Microsoft 365 or Google account (blank = a file in the workspace)")}</span>
-        <input list="loors-accounts" value={String(cfg.connection ?? "")} onChange={(e) => set("connection", e.target.value)} />
-        <AccountOptions />
-      </label>
+      {(CONNECTED_ACCOUNTS_ENABLED || remote) && (
+        <label className="field">
+          <span>{L("Microsoft 365 or Google account (blank = a file in the workspace)")}</span>
+          <input list="loors-accounts" value={String(cfg.connection ?? "")} onChange={(e) => set("connection", e.target.value)} />
+          <AccountOptions />
+        </label>
+      )}
       <label className="field">
         <span>
           {remote

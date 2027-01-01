@@ -28,11 +28,19 @@ pub(crate) fn validated_extra_args(raw: &str) -> Result<Vec<String>, String> {
                 | "--yarn-beta-fast"
                 | "--yarn-beta-slow"
                 | "--reasoning-budget"
+                | "--no-host"
         ) {
             return Err(format!("Unsupported additional llama.cpp flag: {flag}. Use the managed settings for model, context and runtime options."));
         }
         if !seen.insert(flag) {
             return Err(format!("Duplicate additional llama.cpp flag: {flag}"));
+        }
+        if flag == "--no-host" {
+            if inline_value.is_some() {
+                return Err(format!("{flag} does not take a value"));
+            }
+            args.push(flag.to_owned());
+            continue;
         }
         let value = inline_value
             .or_else(|| tokens.next())

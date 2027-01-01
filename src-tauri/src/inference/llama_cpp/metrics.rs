@@ -7,6 +7,14 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RuntimeBuffers {
+    pub(super) weights_bytes: u64,
+    pub(super) context_bytes: u64,
+    pub(super) compute_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeMemorySample {
@@ -19,6 +27,7 @@ pub struct RuntimeMemorySample {
     pub nvidia_gpu_memory: Vec<crate::hardware::NvidiaProcessMemory>,
     pub windows_gpu_memory: Vec<crate::hardware::WindowsGpuProcessMemory>,
     pub context_size: u32,
+    pub(super) buffers: RuntimeBuffers,
     pub effective_ubatch_size: u32,
     pub memory_retry_used: bool,
     pub mtp_enabled: bool,

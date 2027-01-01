@@ -1,3 +1,4 @@
+import { CONNECTED_ACCOUNTS_ENABLED } from "../../../lib/experimentalFeatures";
 /** Inspector section of the MCP server node. */
 
 import { PlugZap } from "lucide-react";
@@ -83,15 +84,17 @@ export function McpServerSection({ ctx }: { ctx: InspectorCtx }) {
             </label>
             {String(cfg.url ?? "").trim() !== "" && (
               <>
-                <label className="field">
-                  <span>{L("OAuth connection (optional)")}</span>
-                  <input
-                    type="text"
-                    list="loors-accounts"
-                    value={String(cfg.connection ?? "")}
-                    onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
-                  />
-                </label>
+                {(CONNECTED_ACCOUNTS_ENABLED || Boolean(cfg.connection)) && (
+                  <label className="field">
+                    <span>{L("OAuth connection (optional)")}</span>
+                    <input
+                      type="text"
+                      list="loors-accounts"
+                      value={String(cfg.connection ?? "")}
+                      onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
+                    />
+                  </label>
+                )}
                 <label className="field">
                   <span>{L("Headers JSON (use ${VAR} for credentials)")}</span>
                   <textarea

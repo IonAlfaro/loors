@@ -1,3 +1,4 @@
+import { CONNECTED_ACCOUNTS_ENABLED } from "../../../lib/experimentalFeatures";
 /** Inspector section of the HTTP request node. */
 
 
@@ -34,17 +35,19 @@ export function HttpRequestSection({ ctx }: { ctx: InspectorCtx }) {
                 }
               />
             </label>
-            <label className="field">
-              <span>{L("OAuth connection (id from connections.json, optional)")}</span>
-              <input
-                type="text"
-                list="loors-accounts"
-                value={String(cfg.connection ?? "")}
-                onChange={(e) =>
-                  updateNodeConfig(node.id, { connection: e.target.value })
-                }
-              />
-            </label>
+            {(CONNECTED_ACCOUNTS_ENABLED || Boolean(cfg.connection)) && (
+              <label className="field">
+                <span>{L("OAuth connection (id from connections.json, optional)")}</span>
+                <input
+                  type="text"
+                  list="loors-accounts"
+                  value={String(cfg.connection ?? "")}
+                  onChange={(e) =>
+                    updateNodeConfig(node.id, { connection: e.target.value })
+                  }
+                />
+              </label>
+            )}
             <label className="field">
               <span>{L("Headers JSON (use \"${TOKEN}\" for secrets)")}</span>
               <textarea

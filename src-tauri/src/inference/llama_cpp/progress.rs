@@ -119,6 +119,8 @@ impl BoundedStderrLine {
 pub(super) struct StartupDiagnostics {
     pub(super) tail: Vec<String>,
     pub(super) gpu_memory_failure: bool,
+    pub(super) vulkan_device_lost: bool,
+    pub(super) buffers: super::metrics::RuntimeBuffers,
     pub(super) explicit_gpu_oom: bool,
     pub(super) host_memory_failure: bool,
     pub(super) allocation_failure: bool,
@@ -128,7 +130,9 @@ pub(super) struct StartupDiagnostics {
 
 impl StartupDiagnostics {
     pub(super) fn record(&mut self, line: String) {
+        self.record_buffer(&line);
         let lower = line.to_ascii_lowercase();
+        self.vulkan_device_lost |= lower.contains("ggml_vulkan: device lost");
         let oom = [
             "out of memory",
             "out_of_memory",
@@ -178,6 +182,31 @@ impl StartupDiagnostics {
             self.tail.remove(0);
         }
         self.tail.push(line);
+    }
+
+    fn record_buffer(&mut self, line: &str) {
+        let Some((label, size)) = line.split_once(" buffer size =") else {
+            return;
+        };
+        let target = if label.contains("load_tensors:") && label.ends_with(" model") {
+            &mut self.buffers.weights_bytes
+        } else if (label.contains("llama_kv_cache:") && label.ends_with(" KV"))
+            || (label.contains("llama_memory_recurrent:") && label.ends_with(" RS"))
+        {
+            &mut self.buffers.context_bytes
+        } else if label.contains("sched_reserve:") && label.ends_with(" compute") {
+            &mut self.buffers.compute_bytes
+        } else {
+            return;
+        };
+        let mut size = size.split_whitespace();
+        if let (Some(value), Some("MiB")) = (size.next(), size.next()) {
+            if let Ok(mib) = value.parse::<f64>() {
+                if mib.is_finite() && mib > 0.0 {
+                    *target = target.saturating_add((mib * 1048576.0).round() as u64);
+                }
+            }
+        }
     }
 
     pub(super) fn retryable_gpu_oom(&self) -> bool {
@@ -233,4 +262,36 @@ fn vulkan_running_out_of_memory_is_recognised() {
     let mut host = StartupDiagnostics::default();
     host.record("ggml_vulkan: vk::Device::allocateMemory: ErrorOutOfHostMemory".into());
     assert!(host.host_memory_failure && !host.retryable_gpu_oom());
+}
+
+#[cfg(test)]
+#[test]
+fn vulkan_device_loss_is_distinct_from_a_generic_compute_error() {
+    let mut diagnostics = StartupDiagnostics::default();
+    diagnostics.record("E srv decode: Compute error.".into());
+    assert!(!diagnostics.vulkan_device_lost);
+    diagnostics.record("E ggml_vulkan: device lost on Vulkan0".into());
+    assert!(diagnostics.vulkan_device_lost);
+}
+
+#[cfg(test)]
+#[test]
+fn reported_model_context_and_compute_buffers_are_counted_separately() {
+    const MIB: u64 = 1024 * 1024;
+    let mut startup = StartupDiagnostics::default();
+    for line in [
+        "0.05.307.973 I load_tensors: CPU model buffer size = 12433.69 MiB",
+        "0.05.307.974 I load_tensors: Vulkan0 model buffer size = 24098.30 MiB",
+        "0.15.670.973 I llama_kv_cache: Vulkan0 KV buffer size = 1088.00 MiB",
+        "0.15.676.326 I llama_memory_recurrent: Vulkan0 RS buffer size = 54.19 MiB",
+        "0.15.703.336 I llama_kv_cache: Vulkan0 KV buffer size = 272.00 MiB",
+        "0.15.874.068 I sched_reserve: Vulkan0 compute buffer size = 997.70 MiB",
+        "0.15.874.072 I sched_reserve: Vulkan_Host compute buffer size = 286.03 MiB",
+        "0.15.703.449 I init_rotation: Vulkan0 rotation buffer size = 0.50 MiB",
+    ] {
+        startup.record(line.to_owned());
+    }
+    assert_eq!(startup.buffers.weights_bytes / MIB, 36531);
+    assert_eq!(startup.buffers.context_bytes / MIB, 1414);
+    assert_eq!(startup.buffers.compute_bytes / MIB, 1283);
 }

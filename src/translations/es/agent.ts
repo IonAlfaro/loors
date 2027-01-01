@@ -1,5 +1,6 @@
 /** Spanish of the English texts in the code (see `translate.ts`). */
 export const agent = {
+  "Microphone audio level": "Nivel de audio del micrófono",
   " left": " restantes",
   "Changed an existing test": "Cambió un test que ya existía",
   "Changed {changed} existing tests": "Cambió {changed} tests que ya existían",
@@ -68,6 +69,12 @@ export const agent = {
     "Confirmar: quitar proyecto y borrar sus conversaciones (no borra archivos en disco)",
   "Continue after isolated review. Verify the current state of the files.":
     "Continúa tras revisar las propuestas aisladas. Comprueba el estado actual de los archivos.",
+  "Summarize history at": "Resumir el historial al alcanzar",
+  "Applies to this conversation.": "Se aplica a esta conversación.",
+  "Context usage is not available yet.": "El uso del contexto aún no está disponible.",
+  "Project search": "Búsqueda en el proyecto",
+  "Let the agent find relevant files in the project.": "Permite al agente encontrar archivos relevantes del proyecto.",
+  "Provider usage": "Uso del proveedor",
   "Conversation settings": "Ajustes de la conversación",
   "Conversation skills": "Skills de la conversación",
   "Conversation title": "Título de la conversación",

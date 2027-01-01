@@ -20,6 +20,7 @@ export const MAX_SECONDS = 300;
 export function useDictation(onText: (text: string) => void) {
   const [phase, setPhase] = useState<DictationPhase>("idle");
   const [seconds, setSeconds] = useState(0);
+  const [levels, setLevels] = useState<number[]>([]);
   const [problem, setProblem] = useState<DictationProblem | null>(null);
   // What is said belongs to the chat where the recording started, whatever is open when it ends.
   const deliver = useRef(onText);
@@ -44,6 +45,7 @@ export function useDictation(onText: (text: string) => void) {
   const discard = useCallback(() => {
     abandon();
     setPhase("idle");
+    setLevels([]);
   }, [abandon]);
 
   const start = async () => {
@@ -52,6 +54,7 @@ export function useDictation(onText: (text: string) => void) {
     setProblem(null);
     setSetup(null);
     setSeconds(0);
+    setLevels([]);
     setPhase("starting");
     try {
       const status = await invoke<SpeechStatus>("speech_status");
@@ -61,7 +64,10 @@ export function useDictation(onText: (text: string) => void) {
         setPhase("idle");
         return;
       }
-      const started = await startRecording();
+      const started = await startRecording((level) => {
+        if (attempt.current !== current || !recording.current) return;
+        setLevels((previous) => [...previous.slice(-23), level]);
+      });
       if (attempt.current !== current) {
         started.discard();
         return;
@@ -81,9 +87,11 @@ export function useDictation(onText: (text: string) => void) {
     if (!ended) return;
     const current = attempt.current;
     recording.current = null;
+    setLevels([]);
     setPhase("transcribing");
     try {
-      const audioBase64 = ended.finish();
+      const audioBase64 = await ended.finish();
+      if (attempt.current !== current) return;
       let text = "";
       if (audioBase64) {
         const id = crypto.randomUUID();
@@ -137,5 +145,5 @@ export function useDictation(onText: (text: string) => void) {
     setSetup(null);
   }, []);
 
-  return { phase, seconds, problem, setup, start, stop, discard, dismiss };
+  return { phase, seconds, levels, problem, setup, start, stop, discard, dismiss };
 }

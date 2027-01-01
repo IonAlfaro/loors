@@ -5,6 +5,7 @@ import { Check, CircleAlert, CloudUpload, Play, Radio, Save, Square } from "luci
 import { PanelToggle } from "../../components/PanelToggle";
 import { PublishModal } from "../../components/PublishModal";
 import { SimulateButton } from "../../components/SimulateButton";
+import { REMOTE_SERVERS_ENABLED } from "../../lib/experimentalFeatures";
 import { isTauriDesktop } from "../../lib/bridge";
 import { tr } from "../../translations/translate.ts";
 import type { StudioCtx } from "../useStudioState";
@@ -41,7 +42,7 @@ export function WorkflowActions({ ctx, noHarness }: { ctx: StudioCtx; noHarness:
           {dirty && !justSaved && <span className="harness-save-dot" />}
         </button>
       )}
-      {!noHarness && isTauriDesktop() && (
+      {REMOTE_SERVERS_ENABLED && !noHarness && isTauriDesktop() && (
         <button
           type="button"
           className="icon-btn"
@@ -52,7 +53,7 @@ export function WorkflowActions({ ctx, noHarness }: { ctx: StudioCtx; noHarness:
           <CloudUpload size={16} />
         </button>
       )}
-      {publishing && <PublishModal onClose={() => setPublishing(false)} />}
+      {REMOTE_SERVERS_ENABLED && publishing && <PublishModal onClose={() => setPublishing(false)} />}
       {!noHarness && <span className="header-sep" aria-hidden="true" />}
       {noHarness ? null : isRunning || triggerArmed ? (
         <button type="button" className="btn-danger" onClick={() => void handleStop()}>

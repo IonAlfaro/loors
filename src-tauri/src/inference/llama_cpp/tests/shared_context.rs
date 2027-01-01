@@ -241,6 +241,7 @@ pub(super) async fn runtime_monitor_reaps_exited_child_and_releases_state() {
         moe_requested_expert_weight_bytes: Some(0),
         mtp_enabled: false,
         memory_history: RuntimeMemoryHistory::default(),
+        buffers: Default::default(),
     });
     manager.monitor_runtime(Arc::new(()));
     // A watcher for another generation must not clear this runtime.
@@ -320,6 +321,7 @@ pub(super) async fn failed_implicit_switch_reports_failed_rollback_without_servi
         moe_requested_expert_weight_bytes: Some(0),
         mtp_enabled: false,
         memory_history: RuntimeMemoryHistory::default(),
+        buffers: Default::default(),
     });
     let cancel = Arc::new(AtomicBool::new(true));
     assert!(
@@ -377,6 +379,7 @@ pub(super) async fn compatible_agent_turns_share_runtime_until_both_leases_drop(
         moe_requested_expert_weight_bytes: Some(0),
         mtp_enabled: false,
         memory_history: RuntimeMemoryHistory::default(),
+        buffers: Default::default(),
     });
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -474,6 +477,7 @@ pub(super) async fn workflow_request_reuses_single_slot_agent_runtime() {
         moe_requested_expert_weight_bytes: Some(0),
         mtp_enabled: false,
         memory_history: RuntimeMemoryHistory::default(),
+        buffers: Default::default(),
     });
     let cancel = Arc::new(AtomicBool::new(false));
     let agent = manager

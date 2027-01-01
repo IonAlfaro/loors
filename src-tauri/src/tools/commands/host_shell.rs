@@ -10,7 +10,8 @@ use super::*;
 // (for example Spanish error messages) is not garbled.
 pub(in crate::tools) fn powershell_host_script(script: &str) -> String {
     format!(
-        "try {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) }} catch {{ }}\n\
+        "try {{ [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false) }} catch {{ }}\n\
+         try {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) }} catch {{ }}\n\
          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
          $ErrorActionPreference = 'Continue'\n\
          $ProgressPreference = 'SilentlyContinue'\n\

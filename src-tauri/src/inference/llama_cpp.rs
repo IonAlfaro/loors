@@ -52,6 +52,7 @@ struct ActiveRuntime {
     _model_file_locks: Vec<std::fs::File>,
     prompt_counts: PromptCountCache,
     memory_history: RuntimeMemoryHistory,
+    buffers: metrics::RuntimeBuffers,
 }
 
 pub struct RuntimeLease<'a> {

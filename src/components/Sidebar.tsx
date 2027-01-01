@@ -11,6 +11,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { invoke } from "../lib/bridge";
+import { CONNECTED_ACCOUNTS_ENABLED } from "../lib/experimentalFeatures";
 import {
   NODE_BLUEPRINTS,
   type CustomNodeDef,
@@ -137,6 +138,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
   }, [customNodes, q]);
 
   const kindMatches = (kind: (typeof NODE_SECTIONS)[number]["kinds"][number]) => {
+    if (!CONNECTED_ACCOUNTS_ENABLED && kind === "cloud_file") return false;
     if (!q) return true;
     const bp = NODE_BLUEPRINTS[kind];
     return normalizeNodeSearch([

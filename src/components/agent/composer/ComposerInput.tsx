@@ -2,10 +2,6 @@
 
 import { useEffect, useState } from "react";
 import { AgentExecutionCheckpoint } from "../../AgentExecutionCheckpoint";
-import { AgentLimitSettings } from "../../AgentLimitSettings";
-import { FinalCheckSettings } from "../../FinalCheckSettings";
-import { FormatEditsSetting } from "../../FormatEditsSetting";
-import { HelperModelSettings } from "../../HelperModelSettings";
 import { AgentModelList } from "../../AgentModelList";
 import { AgentModelSearch } from "../../AgentModelSearch";
 import { AgentModelPickerTrigger } from "../../AgentModelPickerTrigger";
@@ -13,15 +9,14 @@ import { AgentComposerActions } from "../../AgentComposerActions";
 import { AgentComposerAttachments } from "../../AgentComposerAttachments";
 import { AgentComposerInput } from "../../AgentComposerInput";
 import { DictationButton } from "../../DictationButton";
-import { Check, FileText, Paperclip, Plus, Search, Settings } from "lucide-react";
+import { Check, FileText, Paperclip, Plus, Search } from "lucide-react";
 import { MessageQueueTray } from "../../ChatActivity";
 import { type AgentCommand, type RuntimeBackendKind } from "../../../types/graph";
 import { invoke } from "../../../lib/bridge";
 import type { AgentWorkspaceCtx } from "../useAgentWorkspaceState";
 import type { PermissionMode } from "../../../types/graph";
+import { ConversationSettings } from "./ConversationSettings";
 import { ComposerTuneMenu } from "./ComposerTuneMenu";
-import { ProviderUsageSection } from "./ProviderUsageSection";
-import { cloudProviderOf, useProviderUsage } from "./providerUsage";
 import { tr, type Locale } from "../../../translations/translate.ts";
 
 
@@ -51,10 +46,6 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     setPendingAttachments,
     attachMenuOpen,
     setAttachMenuOpen,
-    compactPopoverOpen,
-    setCompactPopoverOpen,
-    setCompactDraft,
-    skills,
     session,
     input,
     setInput,
@@ -87,7 +78,6 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     messageQueue,
     modelPickerRef,
     attachMenuRef,
-    compactPopoverRef,
     activeSessionIdRef,
     sessionRef,
     drafts,
@@ -104,20 +94,6 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
     togglePinFile,
     sendTurn,
     handleStop,
-    usage,
-    effectiveMaxTokens,
-    modelDefaultCompact,
-    inheritedCompact,
-    compactKey,
-    shownCompactTokens,
-    compactPct,
-    commitCompactThreshold,
-    usedPct,
-    formatTokens,
-    contextLabel,
-    contextLevel,
-    contextHint,
-    compactLabel,
   } = ctx;
   // A mode picked while a response runs cannot be saved yet (the session is locked until the turn
   // ends), so it waits here and is saved the moment the turn finishes.
@@ -131,10 +107,6 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
       if (saved) setPendingMode((current) => (current === pendingMode ? null : current));
     });
   }, [pendingMode, session.id, isCurrentRunning, persistSession, sessionRef]);
-  const usageProviderId = cloudProviderOf(session.modelPath);
-  const usageProvider = cloudProviders.find((provider) => provider.id === usageProviderId);
-  const providerUsage = useProviderUsage(usageProviderId, compactPopoverOpen ? 5000 : 30000);
-  const limitReached = Boolean(providerUsage?.limitReached);
   return (
     <>
             <div className="floating-composer">
@@ -254,7 +226,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                       <div className="model-popover">
                         <AgentModelSearch query={modelPickerQuery} onQuery={setModelPickerQuery} hiddenCount={hiddenModels.length} showHidden={showHiddenModels} onToggleHidden={() => setShowHiddenModels(v => !v)} onClose={() => setModelPickerOpen(false)} label={t("agent.searchModel")} locale={locale} />
 
-                        <AgentModelList modelPath={session.modelPath} cloudProviders={cloudProviders} localModels={localModels} groupedPickerModels={groupedPickerModels} modelPickerQuery={modelPickerQuery} pinnedModels={pinnedModels} hiddenModels={hiddenModels} showHiddenModels={showHiddenModels} collapsedModelGroups={collapsedModelGroups} locale={locale} onSelect={path => { if (runningTurns.current.has(session.id)) return; void persistSession({ ...sessionRef.current, modelPath: path }).then(saved => { if (saved && activeSessionIdRef.current === session.id && sessionRef.current.modelPath === path) setActiveModelPath(path); }); setModelPickerOpen(false); }} onToggleGroup={(key, collapsed) => setCollapsedModelGroups(prev => ({ ...prev, [key]: collapsed }))} togglePinModel={togglePinModel} toggleHideModel={toggleHideModel} />
+                        <AgentModelList modelPath={session.modelPath} cloudProviders={cloudProviders} localModels={localModels} groupedPickerModels={groupedPickerModels} modelPickerQuery={modelPickerQuery} pinnedModels={pinnedModels} hiddenModels={hiddenModels} showHiddenModels={showHiddenModels} collapsedModelGroups={collapsedModelGroups} locale={locale} onSelect={path => { if (runningTurns.current.has(session.id)) return; void persistSession({ ...sessionRef.current, modelPath: path }).then(saved => { if (saved && activeSessionIdRef.current === session.id && sessionRef.current.modelPath === path) setActiveModelPath(path); }); setModelPickerOpen(false); }} onToggleGroup={(key, collapsed) => setCollapsedModelGroups(prev => ({ ...prev, [key]: collapsed }))} togglePinModel={togglePinModel} toggleHideModel={toggleHideModel} onOpenSettings={path => { setModelPickerOpen(false); openTuningModal(path); }} />
 
                         <div className="model-pop-runtime-bar">
                           <span className="model-pop-runtime-label">{tr(locale, "Runtime")}</span>
@@ -276,19 +248,6 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                           </div>
                         </div>
 
-                        {session.modelPath && (
-                          <button
-                            type="button"
-                            className="model-pop-tuning"
-                            onClick={() => {
-                              setModelPickerOpen(false);
-                              openTuningModal(session.modelPath);
-                            }}
-                          >
-                            <Settings size={14} />
-                            {tr(locale, "Inference settings")}
-                          </button>
-                        )}
                         <div className="model-pop-footer u-row-6">
                           <button
                             type="button"
@@ -342,162 +301,7 @@ export function ComposerInput({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     void persistSession({ ...sessionRef.current, permissionMode: mode });
                   }}
                 />
-                <div className="composer-model-wrap" ref={compactPopoverRef}>
-                  <button
-                    type="button"
-                    className={`ctx-trigger-btn tabular-nums ${compactPopoverOpen ? "active" : ""} ${limitReached ? "has-limit" : ""}`}
-                    aria-expanded={compactPopoverOpen}
-                    aria-label={tr(locale, "Conversation settings")}
-                    title={usage ? `${contextLabel} · ≈ ${formatTokens(usage.used_tokens)} / ${formatTokens(effectiveMaxTokens)} tokens` : contextLabel}
-                    onClick={() => setCompactPopoverOpen((v) => !v)}
-                  >
-                    <Settings size={14} aria-hidden="true" />
-                    {limitReached && <span className="ctx-limit-dot" aria-hidden="true" />}
-                  </button>
-
-                  {compactPopoverOpen && (
-                    <div className="compact-popover cs-popover" role="dialog" aria-label={tr(locale, "Conversation settings")}>
-                      <div className="cs-title">{tr(locale, "Conversation settings")}</div>
-
-                      <section className="cs-section" data-level={contextLevel} title={contextHint}>
-                        <div className="cs-section-label">{contextLabel}</div>
-                        <div className="cs-usage tabular-nums">
-                          <span className="cs-usage-num">{formatTokens(usage?.used_tokens ?? 0)}</span>
-                          {effectiveMaxTokens > 0 && <span className="cs-usage-max">/ {formatTokens(effectiveMaxTokens)} tokens</span>}
-                          {effectiveMaxTokens > 0 && usage && <span className="cs-usage-pct">{Math.round(usedPct)}%</span>}
-                        </div>
-                        <div className="context-track" aria-hidden="true">
-                          <span className="context-fill" style={{ width: `${Math.min(100, usedPct)}%` }} />
-                          {effectiveMaxTokens > 0 && (
-                            <span className="context-marker" style={{ left: `${compactPct}%` }} />
-                          )}
-                        </div>
-                        {effectiveMaxTokens > 0 && (
-                          <div className="cs-compact">
-                            <div className="cs-row">
-                              <label className="cs-row-title" htmlFor="session-compaction">{compactLabel}</label>
-                              <span className="cs-readout tabular-nums">{Math.round(compactPct)}% · {formatTokens(shownCompactTokens)}</span>
-                            </div>
-                            <input
-                              id="session-compaction"
-                              className="context-threshold-slider"
-                              type="range"
-                              min={1}
-                              max={effectiveMaxTokens}
-                              step={1}
-                              value={Math.max(1, shownCompactTokens)}
-                              aria-valuetext={`${Math.round(compactPct)}% · ${formatTokens(shownCompactTokens)} tokens`}
-                              disabled={isCurrentRunning}
-                              onChange={(event) => setCompactDraft({ key: compactKey, tokens: event.currentTarget.valueAsNumber })}
-                              onPointerUp={(event) => commitCompactThreshold(event.currentTarget.valueAsNumber)}
-                              onKeyUp={(event) => commitCompactThreshold(event.currentTarget.valueAsNumber)}
-                              onBlur={(event) => commitCompactThreshold(event.currentTarget.valueAsNumber)}
-                            />
-                            <div className="cs-row">
-                              <span className="cs-desc">{tr(locale, "History is summarized when it reaches this point.")}</span>
-                              <button
-                                type="button"
-                                className={`sheet-pill-toggle ${inheritedCompact ? "active" : ""}`}
-                                aria-pressed={inheritedCompact}
-                                disabled={isCurrentRunning}
-                                onClick={() => {
-                                  setCompactDraft(null);
-                                  void persistSession({ ...sessionRef.current, compactAtTokens: 0 });
-                                }}
-                              >
-                                {modelDefaultCompact ? (tr(locale, "Model default")) : "Auto · 75%"}
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </section>
-
-                      {usageProviderId && (
-                        <ProviderUsageSection usage={providerUsage} provider={usageProvider} locale={locale} />
-                      )}
-
-                      <section className="cs-section">
-                        <label className="cs-row cs-switch-row">
-                          <span className="cs-row-text">
-                            <span className="cs-row-title">{tr(locale, "Project search (RAG)")}</span>
-                            <span className="cs-desc">{tr(locale, "Adds a project map and lets the agent search for relevant snippets in its files.")}</span>
-                          </span>
-                          <input
-                            type="checkbox"
-                            className="cs-switch"
-                            role="switch"
-                            checked={session.useRag}
-                            onChange={(e) => void persistSession({ ...session, useRag: e.target.checked })}
-                          />
-                        </label>
-                      </section>
-
-                      <FinalCheckSettings
-                        value={session.finalCheck}
-                        attempts={session.attempts}
-                        disabled={isCurrentRunning}
-                        onAttempts={(attempts) => void persistSession({ ...sessionRef.current, attempts })}
-                        onSave={(finalCheck) => void persistSession({ ...sessionRef.current, finalCheck })}
-                      />
-
-                      <FormatEditsSetting
-                        value={session.formatEdits}
-                        disabled={isCurrentRunning}
-                        onSave={(formatEdits) => void persistSession({ ...sessionRef.current, formatEdits })}
-                      />
-
-                      <HelperModelSettings
-                        value={session.helperModel}
-                        sessionModel={session.modelPath}
-                        localModels={localModels}
-                        cloudProviders={cloudProviders}
-                        hiddenModels={hiddenModels}
-                        disabled={isCurrentRunning}
-                        onSave={(helperModel) => void persistSession({ ...sessionRef.current, helperModel })}
-                      />
-
-                      <AgentLimitSettings
-                        key={session.id}
-                        limits={session.agentLimits}
-                        disabled={isCurrentRunning}
-                        onSave={(agentLimits) => {
-                          const current = sessionRef.current;
-                          if (current.id === session.id) void persistSession({ ...current, agentLimits });
-                        }}
-                      />
-
-                      {skills.length > 0 && (
-                        <section className="cs-section">
-                          <div className="cs-section-label">{tr(locale, "Conversation skills")}</div>
-                          <div className="cs-skills">
-                            {skills.map((sk) => {
-                              const checked = session.enabledSkills.includes(sk.path);
-                              return (
-                                <label key={sk.path} className="cs-row cs-switch-row" title={sk.description}>
-                                  <span className="cs-row-title truncate-text">{sk.name === "architect-loopy"
-                                    ? tr(locale, "Legacy workflow guide")
-                                    : sk.name}</span>
-                                  <input
-                                    type="checkbox"
-                                    className="cs-switch"
-                                    role="switch"
-                                    checked={checked}
-                                    onChange={() => {
-                                      const next = checked
-                                        ? session.enabledSkills.filter((p) => p !== sk.path)
-                                        : [...session.enabledSkills, sk.path];
-                                      void persistSession({ ...session, enabledSkills: next });
-                                    }}
-                                  />
-                                </label>
-                              );
-                            })}
-                          </div>
-                        </section>
-                      )}
-                    </div>
-                  )}
-                </div>
+                <ConversationSettings ctx={ctx} />
                   <DictationButton buttonClass="composer-plus-btn" inputRef={composerInputRef} onDictated={(place) => {
                     if (activeSessionIdRef.current === session.id) {
                       setInput(place);

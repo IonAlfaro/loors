@@ -4,6 +4,8 @@ use crate::inference::ModelLoadConfig;
 
 #[derive(Clone, Default)]
 pub(super) struct RuntimeCapabilities {
+    pub(super) device_selection: bool,
+    pub(super) log_verbosity: bool,
     pub(super) unified_context: bool,
     pub(super) auto_gpu_layers: bool,
     pub(super) fit: bool,
@@ -272,6 +274,8 @@ pub(super) fn parse_runtime_capabilities(help: &str) -> RuntimeCapabilities {
                     .take_while(|word| word.starts_with('-'))
                     .any(|word| word.trim_end_matches(',') == flag)
             };
+            caps.device_selection |= has_flag("--device");
+            caps.log_verbosity |= has_flag("--log-verbosity");
             caps.unified_context |= has_flag("--kv-unified");
             caps.fit |= has_flag("--fit");
             caps.fit_target |= has_flag("--fit-target");
@@ -513,6 +517,9 @@ pub(super) fn gpu_layer_args(
         _ => return Err("Invalid GPU layer setting".into()),
     };
     let mut args = vec!["--n-gpu-layers".to_owned(), value];
+    if layers == 0 && caps.device_selection {
+        args.extend(["--device".to_owned(), "none".to_owned()]);
+    }
     if caps.fit {
         // Upstream defaults to fitting unset parameters. In explicit GPU
         // modes, do not allow that mechanism to change the requested setup.
@@ -524,4 +531,22 @@ pub(super) fn gpu_layer_args(
         args.extend(["--fit".to_owned(), fit.to_owned()]);
     }
     Ok(args)
+}
+
+#[cfg(test)]
+#[test]
+fn cpu_only_disables_accelerator_devices_when_supported() {
+    let caps = parse_runtime_capabilities("-dev, --device <dev1,dev2,..>\n-fit, --fit [on|off]");
+    assert_eq!(
+        gpu_layer_args(0, &caps).unwrap(),
+        ["--n-gpu-layers", "0", "--device", "none", "--fit", "off"]
+    );
+    assert!(!gpu_layer_args(1, &caps)
+        .unwrap()
+        .iter()
+        .any(|arg| arg == "--device"));
+    assert_eq!(
+        gpu_layer_args(0, &RuntimeCapabilities::default()).unwrap(),
+        ["--n-gpu-layers", "0"]
+    );
 }

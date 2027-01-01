@@ -5,7 +5,6 @@ import { Trash2, X } from "lucide-react";
 import { isCloudModelPath, parseGgufMetadata } from "../types/graph";
 import { MemoryEstimate } from "./modelTuning/MemoryEstimate";
 import { ContextCard } from "./modelTuning/ContextCard";
-import { ContextMemoryMeter } from "./modelTuning/ContextMemoryMeter";
 import { CacheSection } from "./modelTuning/CacheSection";
 import { PerformanceSection } from "./modelTuning/PerformanceSection";
 import { AdvancedSettings } from "./modelTuning/AdvancedSettings";
@@ -32,6 +31,7 @@ export function ModelTuningModal() {
     profileReady,
     handleSave,
     handleDeleteModel,
+    advancedOpen,
   } = state;
   if (!modelPath) return null;
   if (isCloudModelPath(modelPath)) {
@@ -88,17 +88,36 @@ export function ModelTuningModal() {
 
   return (
     <ModalBackdrop label={L("Model options")} onClose={() => openTuningModal(null)}>
-      <div className="sheet-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="sheet-modal model-options-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-header">
           <div className="sheet-title-col">
             <h3>{L("Model options")}</h3>
-            <span className="sheet-subtitle truncate-text">
-              {modelMeta
-                ? `${modelMeta.baseName} · ${modelMeta.quant}${
-                    modelMeta.sizeGb > 0 ? ` · ${modelMeta.sizeGb.toFixed(1)} GB` : ""
-                  }`
-                : activePath}
-            </span>
+            {mainModels.length > 1 ? (
+              <select
+                className="sheet-control model-options-picker"
+                aria-label={L("Model")}
+                value={activePath}
+                disabled={saving}
+                onChange={(event) => setActivePath(event.target.value)}
+              >
+                {mainModels.map((model) => {
+                  const meta = parseGgufMetadata(model.path, undefined, model.architecture, model.is_projector);
+                  return (
+                    <option key={model.path} value={model.path}>
+                      {meta.baseName} · {meta.quant} · {(model.size_mb / 1024).toFixed(1)} GB
+                    </option>
+                  );
+                })}
+              </select>
+            ) : (
+              <span className="sheet-subtitle truncate-text" title={modelMeta?.baseName ?? activePath}>
+                {modelMeta
+                  ? `${modelMeta.baseName} · ${modelMeta.quant}${
+                      modelMeta.sizeGb > 0 ? ` · ${modelMeta.sizeGb.toFixed(1)} GB` : ""
+                    }`
+                  : activePath}
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -112,51 +131,46 @@ export function ModelTuningModal() {
 
         <div className="sheet-body">
           {loadFailure && <LoadFailureNotice failure={loadFailure} s={state} />}
-          {/* Model Switcher if multiple */}
-          {mainModels.length > 1 && (
-            <div className="sheet-row">
-              <label className="sheet-label" htmlFor="tuning-model">{L("Model")}</label>
-              <select
-                id="tuning-model"
-                className="sheet-control"
-                value={activePath}
-                disabled={saving}
-                onChange={(e) => setActivePath(e.target.value)}
-              >
-                {mainModels.map((m) => {
-                  const meta = parseGgufMetadata(m.path, undefined, m.architecture, m.is_projector);
-                  return (
-                    <option key={m.path} value={m.path}>
-                      {meta.baseName} · {meta.quant} · {(m.size_mb / 1024).toFixed(1)} GB
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-          )}
-
-          <section className="tune-section" aria-label={L("Memory")}>
+          <section className="tune-section model-options-memory" aria-label={L("Memory")}>
             <h4 className="tune-section-title">{L("Memory")}</h4>
-            <ContextMemoryMeter s={state} />
             <MemoryEstimate s={state} />
           </section>
 
-          <section className="tune-section" aria-label={L("Context")}>
-            <h4 className="tune-section-title">{L("Context")}</h4>
-            <ContextCard s={state} />
-          </section>
+          <div className="model-options-grid">
+            <section className="tune-section" aria-label={L("Context")}>
+              <h4 className="tune-section-title">{L("Context")}</h4>
+              <ContextCard s={state} />
+            </section>
 
-          <section className="tune-section" aria-label={L("KV cache")}>
-            <h4 className="tune-section-title">{L("KV cache")}</h4>
-            <CacheSection s={state} />
-          </section>
+            <div className="model-options-column">
+              <section className="tune-section" aria-label={L("Performance")}>
+                <h4 className="tune-section-title">{L("Performance")}</h4>
+                <PerformanceSection s={state} />
+              </section>
 
-          <section className="tune-section" aria-label={L("Performance")}>
-            <h4 className="tune-section-title">{L("Performance")}</h4>
-            <PerformanceSection s={state} />
-          </section>
+              <section className="tune-section" aria-label={L("KV cache")}>
+                <h4 className="tune-section-title">{L("KV cache")}</h4>
+                <CacheSection s={state} />
+              </section>
+            </div>
+          </div>
 
-          <AdvancedSettings s={state} />
+          <div className="model-options-advanced">
+            <AdvancedSettings s={state} />
+            {advancedOpen && (
+              <div className="model-options-delete">
+                <button
+                  type="button"
+                  className="btn-ghost-danger"
+                  disabled={saving || !activePath}
+                  onClick={() => void handleDeleteModel()}
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                  {L("Delete model")}
+                </button>
+              </div>
+            )}
+          </div>
 
           {statusMsg && <div className="sheet-status" role="status">{statusMsg}</div>}
         </div>
@@ -164,16 +178,6 @@ export function ModelTuningModal() {
         {reloading && <LoadProgress L={L} />}
 
         <div className="sheet-footer">
-          <button
-            type="button"
-            className="btn-ghost-danger"
-            disabled={saving || !activePath}
-            onClick={() => void handleDeleteModel()}
-          >
-            <Trash2 size={14} />
-            <span>{L("Delete model")}</span>
-          </button>
-
           <div className="sheet-footer-actions">
             <button
               type="button"
@@ -183,14 +187,16 @@ export function ModelTuningModal() {
             >
               {L("Save")}
             </button>
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={saving || !profileReady}
-              onClick={() => void handleSave(true)}
-            >
-              {L("Save and reload model")}
-            </button>
+            {state.runtimeMemory?.modelPath === activePath && (
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={saving || !profileReady}
+                onClick={() => void handleSave(true)}
+              >
+                {L("Save and reload model")}
+              </button>
+            )}
           </div>
         </div>
       </div>

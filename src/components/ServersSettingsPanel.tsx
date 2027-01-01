@@ -73,17 +73,17 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
     }
   };
 
-  const field = (key: "name" | "url" | "token", label: string, placeholder: string, type = "text") => (
+  const field = (key: "name" | "url", label: string, placeholder: string) => (
     <label className="field">
       <span>{label}</span>
-      <input type={type} autoComplete="off" placeholder={placeholder} value={draft?.[key] ?? ""} onChange={(e) => draft && setDraft({ ...draft, [key]: e.target.value })} />
+      <input type="text" autoComplete="off" placeholder={placeholder} value={draft?.[key] ?? ""} onChange={(e) => draft && setDraft({ ...draft, [key]: e.target.value })} />
     </label>
   );
 
   return (
     <div className="mcp-settings">
       <div className="mcp-list-head">
-        <p className="mcp-settings-note">{L("Loors servers, where workflows can run with this computer off.")}</p>
+        <p className="mcp-settings-note">{L("Connect an existing Loors server to publish and run workflows remotely.")}</p>
         {!draft && (
           <button type="button" className="btn-primary" onClick={() => setDraft(EMPTY)}>
             <Plus size={14} /> {L("Add server")}
@@ -116,20 +116,36 @@ export function ServersSettingsPanel({ onNotice }: { onNotice?: (msg: string) =>
         ))}
       </ul>
       {draft && (
-        <form className="mcp-add-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-          <div className="mcp-form-grid">
-            {field("name", L("Name"), L("Office server"))}
+        <form className="mcp-add-form server-add-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+          {field("name", L("Name"), L("Office server"))}
+          {field("url", L("Server address"), "https://loors.company.com")}
+          <div className="field">
             <label className="field">
-              <span>{L("Environment")}</span>
-              <select value={draft.environment} onChange={(e) => setDraft({ ...draft, environment: e.target.value as SavedServer["environment"] })}>
-                <option value="test">{L("Test##environment")}</option>
-                <option value="production">{L("Production")}</option>
-              </select>
+              <span>{L("Pairing code (or an access token)")}</span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={draft.token}
+                aria-describedby="server-pairing-help"
+                onChange={(event) => setDraft({ ...draft, token: event.target.value })}
+              />
             </label>
+            <p id="server-pairing-help" className="mcp-settings-note">
+              {L("On the server, run: loors server enroll --role deploy --name \"Your name\" (without --role deploy you cannot publish)")}
+            </p>
           </div>
-          {field("url", L("Address"), L("https://loors.company.com"))}
-          {field("token", L("Pairing code (or an access token)"), "", "password")}
-          <p className="mcp-settings-note">{L("On the server, run: loors server enroll --role deploy --name \"Your name\" (without --role deploy you cannot publish)")}</p>
+          <label className="field">
+            <span>{L("Environment")}</span>
+            <select
+              value={draft.environment}
+              aria-describedby="server-environment-help"
+              onChange={(event) => setDraft({ ...draft, environment: event.target.value as SavedServer["environment"] })}
+            >
+              <option value="test">{L("Test##environment")}</option>
+              <option value="production">{L("Production")}</option>
+            </select>
+            <small id="server-environment-help">{L("Loors asks for confirmation before publishing to a production server.")}</small>
+          </label>
           <div className="mcp-form-footer">
             <button type="button" className="btn-secondary" onClick={() => setDraft(null)}>{L("Cancel")}</button>
             <button type="submit" className="btn-primary" disabled={busy || !draft.name.trim() || !draft.url.trim() || !draft.token.trim()}>

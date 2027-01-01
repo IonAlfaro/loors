@@ -428,6 +428,7 @@
 .mcp-add-form h3 { margin: 0 0 2px; font-size: var(--fs-xl); }
 .mcp-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 10px; }
 .mcp-add-form .field { min-width: 0; }
+.server-add-form .field :is(input, select) { box-sizing: border-box; height: 40px; }
 .mcp-add-form .field :is(input, textarea) { background: var(--panel); }
 .mcp-form-advanced { border-top: 1px solid var(--border); padding-top: 9px; }
 .mcp-form-advanced summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm); }
@@ -1005,11 +1006,10 @@
 .data-picker-field:hover { background: var(--hover, rgba(127, 127, 127, 0.12)); }
 .data-picker-field small, .data-picker-text { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
-.server-secrets .mcp-add-form { margin-top: 8px; }
-.server-secrets ul { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 4px; }
-.server-secrets li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.server-secret-form { display: flex; flex-wrap: wrap; gap: 8px; }
-.server-secret-form input { flex: 1 1 140px; min-width: 0; }
+.secrets-manager { display: grid; gap: 10px; margin-top: 14px; }
+.secrets-manager > h3 { margin: 0; font-size: var(--fs-xl); }
+.secret-change-form { margin: 0 12px 12px; }
+.server-secrets .secrets-manager { margin-top: 8px; }
 
 .server-changes { display: grid; gap: 8px; margin-top: 8px; }
 .server-changes ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
@@ -1019,3 +1019,56 @@
 .server-active-version { display: inline-flex; align-items: center; gap: 6px; }
 .mcp-server-list .server-changes li { display: list-item; border: 0; padding: 0; }
 .server-switch { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+
+/* Secrets */
+.secrets-manager {
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--panel);
+  min-width: 0;
+}
+.secrets-header { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.secrets-heading-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+  height: 40px;
+  border-radius: 12px;
+  color: var(--accent-fg);
+  background: color-mix(in srgb, var(--accent-fg) 12%, var(--panel));
+}
+.secrets-heading { flex: 1; min-width: 0; }
+.secrets-heading :is(h3, h4) { margin: 0; font-size: var(--fs-xl); font-weight: 600; }
+.secrets-heading p { margin: 3px 0 0; color: var(--muted); font-size: var(--fs-sm); }
+.secrets-add-button { flex-shrink: 0; }
+.secrets-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 20px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.secrets-list { background: var(--panel-2); overflow: hidden; }
+.secrets-create-form { background: var(--panel-2); }
+.secrets-form-title { font-weight: 600; font-size: var(--fs-md); }
+.secrets-form-fields { display: grid; gap: 12px; }
+.secrets-form-fields input { box-sizing: border-box; min-height: 38px; }
+.secrets-form-help { color: var(--muted); font-size: var(--fs-xs); line-height: 1.6; }
+.secrets-form-help code {
+  color: var(--text-2);
+  background: var(--panel);
+  padding: 2px 6px;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+.secrets-create-form .mcp-form-footer { display: flex; gap: 8px; }
+@media (max-width: 560px) {
+  .secrets-manager { padding: 12px; }
+  .secrets-header { flex-wrap: wrap; }
+}

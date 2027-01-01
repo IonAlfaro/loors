@@ -14,6 +14,8 @@ export function cacheCost(s: ModelTuningState) {
   if (!profileReady || perToken == null || weightsGb == null) return null;
   // An architecture Loors has no exact layout for gets an upper bound, shown as a range.
   const approximate = exact == null;
+  const partial = memory?.hybridAttentionKvBytesPerToken != null
+    && memory.recurrentReservedBytes == null;
   // A hybrid model also keeps a fixed recurrent state, whatever the context.
   const fixedBytes = memory?.kvBytesPerToken != null ? 0
     : approximate ? memory?.approxRecurrentReservedBytes ?? 0
@@ -21,7 +23,7 @@ export function cacheCost(s: ModelTuningState) {
   const current = { k: profile.cacheTypeK, v: profile.cacheTypeV };
   const gibFor = (types: CacheTypes, contextTokens: number) =>
     cacheGibAt(rescaleForCacheTypes(perToken, current, types), fixedBytes, contextTokens);
-  return { perToken, fixedBytes, approximate, weightsGb, gibFor, cacheGib: cacheGibAt(perToken, fixedBytes, s.maxModelCtx) };
+  return { perToken, fixedBytes, approximate, partial, weightsGb, gibFor, cacheGib: cacheGibAt(perToken, fixedBytes, s.maxModelCtx) };
 }
 
 /** Weights + cache for the chosen context against the machine's memory: a total, a legend and one bar. */
@@ -29,7 +31,7 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
   const { L, totalRamGb, freeVramGb, sharedGpuMemory } = s;
   const cost = cacheCost(s);
   if (!cost) return null;
-  const { approximate, weightsGb, cacheGib } = cost;
+  const { approximate, partial, weightsGb, cacheGib } = cost;
   const totalGib = weightsGb + cacheGib;
   const budgetGib = totalRamGb ?? 0;
   const fit = memoryFit(totalGib, budgetGib);
@@ -39,7 +41,7 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
   return (
     <div className="ctx-mem" data-fit={fit}>
       <div className="ctx-mem-head tabular-nums">
-        <span className="ctx-mem-total">{approximate ? "≤" : "≈"} {fmtGib(totalGib)} GiB</span>
+        <span className="ctx-mem-total">{approximate ? "≤" : partial ? "≥" : "≈"} {fmtGib(totalGib)} GiB</span>
         {budgetGib > 0 && <span className="ctx-mem-split">{L("of")} {fmtGib(budgetGib)} GiB RAM</span>}
       </div>
       {budgetGib > 0 && (
@@ -49,8 +51,8 @@ export function ContextMemoryMeter({ s }: { s: ModelTuningState }) {
         </div>
       )}
       <div className="ctx-mem-legend tabular-nums">
-        <span><i className="ctx-mem-dot is-weights" />{L("Model")} {fmtGib(weightsGb)} GiB</span>
-        <span><i className="ctx-mem-dot is-cache" />{L("Context cache")} {fmtGib(cacheGib)} GiB</span>
+        <span><i className="ctx-mem-dot is-weights" />{L("Model")} {weightsGb.toFixed(2)} GiB</span>
+        <span><i className="ctx-mem-dot is-cache" />{L(partial ? "Attention KV cache" : "Context cache")} {cacheGib.toFixed(2)} GiB</span>
         {freeVramGb != null && <span className="ctx-mem-legend-end">{sharedGpuMemory ? L("Shared GPU memory free") : L("GPU free")} {fmtGib(freeVramGb)} GiB</span>}
       </div>
       {approximate && (

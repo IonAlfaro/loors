@@ -30,13 +30,14 @@ desktop = [
     "dep:tauri-plugin-single-instance",
     "dep:webkit2gtk",
     "dep:gtk",
+    "dep:ksni",
 ]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"], optional = true }
+tauri = { version = "2", features = [], optional = true }
 tauri-plugin-notification = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
@@ -98,6 +99,7 @@ tokio = { version = "1", features = ["test-util"] }
 webkit2gtk = { version = "3", features = ["v2_40"], optional = true }
 # Same version Tauri uses: takes the touchpad pinch away from WebKit's page zoom.
 gtk = { version = "0.19", optional = true }
+ksni = { version = "0.4", optional = true }
 dbus = "0.9.12"
 libloading = "0.7.4"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
@@ -112,3 +114,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Stora
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 security-framework = "3.7"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"], optional = true }

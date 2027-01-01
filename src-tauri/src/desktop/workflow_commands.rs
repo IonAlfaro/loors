@@ -162,10 +162,20 @@ pub(super) async fn list_secrets() -> Vec<String> {
 }
 
 #[tauri::command]
-pub(super) async fn set_secret(name: String, value: String) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || crate::secrets::set(&name, &value))
-        .await
-        .map_err(|e| e.to_string())?
+pub(super) async fn set_secret(
+    name: String,
+    value: String,
+    overwrite: Option<bool>,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        if overwrite == Some(false) {
+            crate::secrets::create(&name, &value)
+        } else {
+            crate::secrets::set(&name, &value)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

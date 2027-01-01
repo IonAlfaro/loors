@@ -1,3 +1,4 @@
+import { CONNECTED_ACCOUNTS_ENABLED } from "../../../../lib/experimentalFeatures";
 /** Trigger fields for incoming email: webhook, IMAP or a mailbox API. */
 
 import { RichText } from "../../../RichText";
@@ -76,16 +77,18 @@ export function EmailFields({ ctx }: { ctx: InspectorCtx }) {
             />
             {fieldWarning("imapPassword")}
           </label>
-          <label className="field">
-            <span>{L("OAuth connection (replaces the password)")}</span>
-            <input
-              type="text"
-              placeholder="ms365-mail"
-              list="loors-accounts"
-              value={String(cfg.connection ?? "")}
-              onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
-            />
-          </label>
+          {(CONNECTED_ACCOUNTS_ENABLED || Boolean(cfg.connection)) && (
+            <label className="field">
+              <span>{L("OAuth connection (replaces the password)")}</span>
+              <input
+                type="text"
+                placeholder="ms365-mail"
+                list="loors-accounts"
+                value={String(cfg.connection ?? "")}
+                onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
+              />
+            </label>
+          )}
           <div className="u-grid-2">
             <label className="field">
               <span>{L("Mailbox")}</span>

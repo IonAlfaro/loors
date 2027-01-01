@@ -123,10 +123,10 @@ export function AccountsSettingsPanel({ onNotice }: { onNotice?: (msg: string) =
   return (
     <div className="mcp-settings">
       <div className="mcp-list-head">
-        <p className="mcp-settings-note">{L("Accounts that workflow steps sign in with. A step names the account; it never sees its token.")}</p>
+        <p className="mcp-settings-note">{L("Connect a Google or Microsoft 365 account to use its mail, files or data in workflows.")}</p>
         {!draft && (
           <button type="button" className="btn-primary" onClick={() => setDraft(EMPTY)}>
-            <Plus size={14} /> {L("Add account")}
+            <Plus size={14} /> {L("Connect account")}
           </button>
         )}
       </div>
@@ -217,84 +217,13 @@ export function AccountsSettingsPanel({ onNotice }: { onNotice?: (msg: string) =
           <p className="mcp-settings-note">{draft.preset === "ms365"
             ? L("In Azure, register the app as \"Mobile and desktop\" with the redirect address http://localhost.")
             : L("In Google Cloud, create an OAuth client of type \"Desktop app\".")}</p>
+          <p className="mcp-settings-note">{L("Workflow steps reference the account by name. Loors handles the token.")}</p>
           <div className="mcp-form-footer">
             <button type="button" className="btn-secondary" onClick={() => setDraft(null)}>{L("Cancel")}</button>
             <button type="submit" className="btn-primary" disabled={!draft.id.trim() || !draft.clientId.trim()}>{L("Save")}</button>
           </div>
         </form>
       )}
-      <SecretsList />
     </div>
-  );
-}
-
-/** Named secrets. Values go to the system credential store and are never read back. */
-function SecretsList() {
-  const { locale } = useI18n();
-  const L = translator(locale);
-  const [names, setNames] = useState<string[]>([]);
-  const [name, setName] = useState("");
-  const [value, setValue] = useState("");
-  const [error, setError] = useState<string | null>(null);
-
-  const change = async (action?: () => Promise<unknown>) => {
-    setError(null);
-    try {
-      await action?.();
-      setNames(await invoke<string[]>("list_secrets"));
-    } catch (err) {
-      setError(String(err));
-    }
-  };
-  useEffect(() => { void change(); }, []);
-
-  return (
-    <>
-      <p className="mcp-settings-note">{L("Passwords and keys. In a node's setting, write ${secret:name} instead of the value.")}</p>
-      {error && <Notice className="mcp-settings-error">{error}</Notice>}
-      <ul className="mcp-server-list">
-        {names.map((item) => (
-          <li key={item}>
-            <div className="mcp-server-row">
-              <span className="mcp-server-icon"><KeyRound size={16} /></span>
-              <div className="mcp-server-meta">
-                <strong className="truncate-text">{item}</strong>
-                <code className="truncate-text">{"${secret:"}{item}{"}"}</code>
-              </div>
-              <div className="mcp-server-actions">
-                <button type="button" className="icon-btn danger" aria-label={L("Delete")} onClick={() => void change(() => invoke("delete_secret", { name: item }))}>
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            </div>
-          </li>
-        ))}
-      </ul>
-      <form
-        className="mcp-add-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void change(async () => {
-            await invoke("set_secret", { name: name.trim(), value });
-            setName("");
-            setValue("");
-          });
-        }}
-      >
-        <div className="mcp-form-grid">
-          <label className="field">
-            <span>{L("Name")}</span>
-            <input type="text" placeholder="smtp-password" value={name} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <label className="field">
-            <span>{L("Value (replaces the current one)")}</span>
-            <input type="password" autoComplete="new-password" value={value} onChange={(e) => setValue(e.target.value)} />
-          </label>
-        </div>
-        <div className="mcp-form-footer">
-          <button type="submit" className="btn-primary" disabled={!name.trim() || !value}>{L("Save secret")}</button>
-        </div>
-      </form>
-    </>
   );
 }

@@ -1,3 +1,4 @@
+import { CONNECTED_ACCOUNTS_ENABLED } from "../../../lib/experimentalFeatures";
 /** Inspector section of the email node. */
 
 
@@ -65,16 +66,18 @@ export function EmailSection({ ctx }: { ctx: InspectorCtx }) {
                         onChange={(e) => updateNodeConfig(node.id, { imapPassword: e.target.value })}
                       />
                     </label>
-                    <label className="field">
-                      <span>{L("OAuth connection (replaces the password)")}</span>
-                      <input
-                        type="text"
-                        placeholder="ms365-mail"
-                        list="loors-accounts"
-                        value={String(cfg.connection ?? "")}
-                        onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
-                      />
-                    </label>
+                    {(CONNECTED_ACCOUNTS_ENABLED || Boolean(cfg.connection)) && (
+                      <label className="field">
+                        <span>{L("OAuth connection (replaces the password)")}</span>
+                        <input
+                          type="text"
+                          placeholder="ms365-mail"
+                          list="loors-accounts"
+                          value={String(cfg.connection ?? "")}
+                          onChange={(e) => updateNodeConfig(node.id, { connection: e.target.value })}
+                        />
+                      </label>
+                    )}
                   </div>
                   <label className="check-inline">
                     <input

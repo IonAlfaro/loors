@@ -163,7 +163,7 @@ export function AdvancedSettings({ s }: { s: ModelTuningState }) {
                   value={profile.extraArgs}
                   onChange={(e) => patch({ extraArgs: e.target.value })}
                 />
-                <small>{L("Only RoPE and YaRN tuning flags are accepted here. Use the dedicated controls for runtime options.")}</small>
+                <small>{L("Supports RoPE and YaRN tuning, --reasoning-budget, and --no-host.")}</small>
               </label>
               <label className="check-inline">
                 <input
