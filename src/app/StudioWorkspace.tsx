@@ -1,9 +1,11 @@
-/** Workflow Studio on screen: tabs, palette, canvas, right panel and console. */
+/** The workflow editor and the optional interface designer. */
 
 import { PanelResizer } from "../components/PanelResizer";
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  PanelsTopLeft,
+  Workflow,
 } from "lucide-react";
 import { Sidebar } from "../components/Sidebar";
 import { ConsolePanel } from "../components/ConsolePanel";
@@ -12,10 +14,12 @@ import { useContextMenu } from "../components/ContextMenu";
 import { PanelToggle } from "../components/PanelToggle";
 import type { StudioCtx } from "./useStudioState";
 import { tr } from "../translations/translate.ts";
-import { WorkflowTabs } from "./studio/WorkflowTabs";
+import { CurrentWorkflow } from "./studio/CurrentWorkflow";
 import { WorkflowActions } from "./studio/WorkflowActions";
 import { WorkflowCanvas } from "./studio/WorkflowCanvas";
 import { StudioRightPanel } from "./studio/StudioRightPanel";
+import type { MiniApps } from "./miniapps/useMiniApps";
+import { MiniAppDesigner } from "./miniapps/MiniAppDesigner";
 
 /** Below these widths the side panels float over the canvas instead of squeezing it. */
 const NARROW_PALETTE_PX = 1200;
@@ -31,10 +35,16 @@ function useViewportWidth() {
   return width;
 }
 
-export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
+export function StudioWorkspace({ ctx, miniapps }: { ctx: StudioCtx; miniapps: MiniApps }) {
   const { locale, harnessLeftWidth, setHarnessLeftWidth, harnessRightWidth, setHarnessRightWidth, harnessNotice, appMode, draftPersistenceError, harnessTabs, activeHarnessTabId, dirty, rightPanelCollapsed, paletteHidden, focusHarnessNode } = ctx;
   const contextMenu = useContextMenu();
   const noHarness = harnessTabs.length === 0;
+  const designer = miniapps.designer?.tabId === activeHarnessTabId && !noHarness ? miniapps.designer : null;
+  const designing = Boolean(designer?.visible);
+  const [interfacePreview, setInterfacePreview] = useState(false);
+  useEffect(() => { if (!designing) setInterfacePreview(false); }, [designing]);
+  const [interfaceLeft, setInterfaceLeft] = useState<HTMLDivElement | null>(null);
+  const [interfaceRight, setInterfaceRight] = useState<HTMLDivElement | null>(null);
   const viewportWidth = useViewportWidth();
   const paletteOverlay = viewportWidth < NARROW_PALETTE_PX;
   const inspectorOverlay = viewportWidth < NARROW_INSPECTOR_PX;
@@ -56,8 +66,8 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
       <div
         className={`loors-workspace${paletteOverlay ? " palette-overlay" : ""}${inspectorOverlay ? " inspector-overlay" : ""}`}
         style={{
-          display: appMode === "harness" ? "grid" : "none",
-          gridTemplateColumns: [
+          display: appMode === "harness" && !miniapps.active ? "grid" : "none",
+          gridTemplateColumns: interfacePreview && designing ? "minmax(0, 1fr)" : [
             paletteHidden || paletteOverlay ? null : `minmax(0, min(${harnessLeftWidth}px, 22vw))`,
             paletteHidden || paletteOverlay ? null : "4px",
             "minmax(0, 1fr)",
@@ -68,8 +78,9 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
             .join(" "),
         }}
       >
-        <Sidebar collapsed={paletteHidden} />
-        {!paletteHidden && !paletteOverlay && (
+        <Sidebar collapsed={paletteHidden || designing} />
+        {designing && !interfacePreview && !paletteHidden && <div ref={setInterfaceLeft} className="interface-panel-slot" />}
+        {!interfacePreview && !paletteHidden && !paletteOverlay && (
           <PanelResizer
             label={tr(locale, "Resize left panel")}
             side="left"
@@ -93,21 +104,46 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
               {tr(locale, "A local draft copy could not be saved. Unsaved changes may be lost when Studio closes.")}
             </div>
           )}
-          <div className="harness-tabbar harness-header" role="tablist" aria-label={tr(locale, "Workflow tabs")}>
+          <div className="harness-header" role="group" aria-label={tr(locale, "Workflow editor")}>
             <PanelToggle side="left" locale={locale} />
-            <WorkflowTabs ctx={ctx} contextMenu={contextMenu} />
+            <div className="workflow-header-document">
+              <CurrentWorkflow key={activeHarnessTabId} ctx={ctx} contextMenu={contextMenu} />
+              {!noHarness && <div className="workflow-view-switch" role="group" aria-label={tr(locale, "Editor views")}>
+                <button type="button" aria-pressed={!designing} onClick={miniapps.closeDesigner}>
+                  <Workflow size={15} aria-hidden="true" />
+                  {tr(locale, "Workflow")}
+                </button>
+                <button type="button" aria-pressed={designing} onClick={() => miniapps.openDesigner()}>
+                  <PanelsTopLeft size={15} aria-hidden="true" />
+                  {tr(locale, "Interface")}
+                </button>
+              </div>}
+            </div>
             {harnessNotice?.tabId === activeHarnessTabId && (
               <span className="harness-tab-notice" role="status" title={harnessNotice.text}>{harnessNotice.text}</span>
             )}
-            <WorkflowActions ctx={ctx} noHarness={noHarness} />
+
+            {!designing && <WorkflowActions ctx={ctx} noHarness={noHarness} />}
+            <PanelToggle side="right" locale={locale} />
           </div>
 
-          <WorkflowCanvas ctx={ctx} contextMenu={contextMenu} noHarness={noHarness} />
-
-          <ConsolePanel onFocusNode={focusHarnessNode} />
+          <div className="workflow-graph-pane" hidden={designing}>
+            <WorkflowCanvas ctx={ctx} contextMenu={contextMenu} noHarness={noHarness} onConnectInterface={miniapps.openDesigner} />
+            <ConsolePanel onFocusNode={focusHarnessNode} />
+          </div>
+          {designing && miniapps.loading && (
+            <p className="interface-loading" role="status">{tr(locale, "Loading interface…")}</p>
+          )}
+          {designer && !miniapps.loading && (
+            <MiniAppDesigner preview={interfacePreview} setPreview={setInterfacePreview} leftPanel={interfaceLeft} rightPanel={interfaceRight} key={activeHarnessTabId} ctx={ctx} onSave={miniapps.save}
+              onOpenApp={miniapps.setActive}
+              onHideApp={(app) => miniapps.save({ ...app, hidden: true })}
+              visible={designing} nodeId={designer.nodeId}
+              existing={miniapps.apps.find((app) => app.workflowName === ctx.savedLibraryName)} />
+          )}
         </div>
 
-        {!rightPanelCollapsed && !inspectorOverlay && (
+        {!interfacePreview && !rightPanelCollapsed && !inspectorOverlay && (
           <PanelResizer
             label={tr(locale, "Resize right panel")}
             side="right"
@@ -120,7 +156,8 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
           />
         )}
 
-        <StudioRightPanel ctx={ctx} />
+        {designing && !interfacePreview && !rightPanelCollapsed && <div ref={setInterfaceRight} className="interface-panel-slot" />}
+        <StudioRightPanel ctx={ctx} hidden={designing} />
       </div>
     </>
   );

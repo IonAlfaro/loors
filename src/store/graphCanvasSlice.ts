@@ -281,6 +281,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
     const src = get().nodes.find((n) => n.id === id);
     if (!src) return;
     const copyId = newNodeId(src.data.kind);
+    const { miniAppOutput: _binding, ...config } = src.data.config;
     const copy: LoorsFlowNode = {
       ...src,
       id: copyId,
@@ -291,7 +292,7 @@ export const createGraphCanvasSlice = (getVisibleNodePorts: GetVisibleNodePorts)
         title: tr(get().locale, "{title} (copy)", { title: src.data.title }),
         status: "idle",
         statusMessage: null,
-        config: { ...src.data.config },
+        config,
       },
     };
     editGraph({

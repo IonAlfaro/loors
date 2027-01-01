@@ -94,7 +94,7 @@ function ContextMenu({ at, onClose }: { at: OpenAt; onClose: () => void }) {
   );
 }
 
-/** A right click on selected text keeps the native Copy menu instead of ours. */
+/** Skip message and log menus when text is selected. */
 export const hasTextSelection = () => Boolean(window.getSelection()?.toString());
 
 /**

@@ -109,9 +109,10 @@ test("closing the last workflow leaves Studio with nothing loaded, and it can be
   const errors = collectPageErrors(page);
   await openApp(page);
   await openStudio(page);
-  const closeButtons = page.locator(".harness-tab-close");
-  while (await closeButtons.count() > 0) {
-    await closeButtons.first().click();
+  const current = page.locator(".workflow-title-button");
+  while (await current.count() > 0) {
+    await current.click();
+    await page.getByRole("menuitem", { name: "Close workflow" }).click();
     const discard = page.getByRole("button", { name: /discard|don.t save/i });
     if (await discard.isVisible().catch(() => false)) await discard.click();
   }

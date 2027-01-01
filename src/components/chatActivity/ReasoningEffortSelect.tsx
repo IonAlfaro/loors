@@ -151,9 +151,18 @@ export function ReasoningEffortSelect({
     );
   }
   const shown = current ?? visibleOptions[0];
+  const closeMenu = () => {
+    setOpen(false);
+    wrapRef.current?.querySelector("button")?.focus();
+  };
 
   return (
-    <div className="effort-pop-wrap" ref={wrapRef}>
+    <div className="effort-pop-wrap" ref={wrapRef} onKeyDown={(event) => {
+      if (!open || event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu();
+    }}>
       <button
         type="button"
         disabled={disabled}
@@ -181,7 +190,7 @@ export function ReasoningEffortSelect({
                 className={`effort-pop-item ${active ? "active" : ""}`}
                 onClick={() => {
                   onChange(opt.id);
-                  setOpen(false);
+                  closeMenu();
                 }}
               >
                 <div className="effort-pop-item-text">

@@ -826,6 +826,7 @@
   width: 36px;
   height: 36px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   border: none;
   border-radius: var(--r-md);
@@ -845,9 +846,17 @@
   height: 46px;
   align-content: center;
   gap: 3px;
+  padding-inline: 0;
 }
 
 .app-rail-label {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding-inline: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--fs-xs);
   line-height: 1;
 }

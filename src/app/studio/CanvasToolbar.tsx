@@ -1,15 +1,10 @@
 /** The buttons over the canvas: zoom, arrange, resource lines and minimap. */
 
 import { Panel, useStore } from "@xyflow/react";
-import { Crosshair, Eye, EyeOff, LayoutGrid, Map as MapIcon, Maximize, Minus, Plus } from "lucide-react";
+import { Crosshair, Eye, EyeOff, LayoutGrid, Map as MapIcon } from "lucide-react";
 import { tr } from "../../translations/translate.ts";
+import { CanvasZoomControls } from "./CanvasZoomControls";
 import type { StudioCtx } from "../useStudioState";
-
-/** Its own component so that zooming re-renders this number and nothing else. */
-function CanvasZoom({ label }: { label: string }) {
-  const percent = useStore((flow) => Math.round(flow.transform[2] * 100));
-  return <output className="canvas-zoom tabular-nums" aria-label={label}>{percent}%</output>;
-}
 
 export function CanvasToolbar({
   ctx,
@@ -22,8 +17,6 @@ export function CanvasToolbar({
 }) {
   const {
     locale,
-    zoomOut,
-    zoomIn,
     fitView,
     t,
     autoLayout,
@@ -34,18 +27,7 @@ export function CanvasToolbar({
   } = ctx;
   return (
     <Panel position="bottom-left" className="canvas-toolbar">
-      <div className="canvas-toolbar-group">
-        <button type="button" className="canvas-tool-btn" title={tr(locale, "Zoom out")} aria-label={tr(locale, "Zoom out")} onClick={() => zoomOut({ duration: 160 })}>
-          <Minus size={16} />
-        </button>
-        <CanvasZoom label={tr(locale, "Canvas zoom")} />
-        <button type="button" className="canvas-tool-btn" title={tr(locale, "Zoom in")} aria-label={tr(locale, "Zoom in")} onClick={() => zoomIn({ duration: 160 })}>
-          <Plus size={16} />
-        </button>
-        <button type="button" className="canvas-tool-btn" title={tr(locale, "Fit to view")} aria-label={tr(locale, "Fit to view")} onClick={() => fitView({ padding: 0.16, duration: 250 })}>
-          <Maximize size={16} />
-        </button>
-      </div>
+      <WorkflowZoomControls ctx={ctx} />
       <span className="canvas-toolbar-sep" aria-hidden="true" />
       <div className="canvas-toolbar-group">
         <button
@@ -94,4 +76,11 @@ export function CanvasToolbar({
       </div>
     </Panel>
   );
+}
+
+function WorkflowZoomControls({ ctx }: { ctx: StudioCtx }) {
+  const percent = useStore((flow) => Math.round(flow.transform[2] * 100));
+  return <CanvasZoomControls locale={ctx.locale} percent={percent}
+    zoomOut={() => ctx.zoomOut({ duration: 160 })} zoomIn={() => ctx.zoomIn({ duration: 160 })}
+    fit={() => ctx.fitView({ padding: 0.16, duration: 250 })} />;
 }

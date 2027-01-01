@@ -48,6 +48,18 @@ test("a new name does not repeat one in use", () => {
   expect(freeName("lint", ["Lint", "lint-2"])).toBe("lint-3");
 });
 
+test("a workflow with spaces links to the same name the library lists", async () => {
+  const tabId = useGraphStore.getState().activeHarnessTabId;
+  useGraphStore.getState().setWorkflowName("Field observations");
+  invoke.mockResolvedValue("C:\\workflows\\Field-observations.loors.json");
+  const { saveHarness } = handlers();
+  await act(async () => {
+    expect(await saveHarness(tabId)).toMatchObject({ name: "Field-observations" });
+  });
+  expect(useGraphStore.getState().savedLibraryName).toBe("Field-observations");
+  expect(useGraphStore.getState().workflowName).toBe("Field observations");
+});
+
 test("new workflows take a name that is neither open nor in the library", () => {
   const store = useGraphStore.getState;
   const second = store().activeHarnessTabId;

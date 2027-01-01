@@ -2,15 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauriDesktop } from "../../lib/bridge";
-import { type GraphStoreState, useGraphStore } from "../../store/useGraphStore";
+import type { GraphStoreState } from "../../store/useGraphStore";
 import type { Locale } from "../../translations/translate";
 import type { Translate } from "../../translations/translate.ts";
 import { parseWorkflowJson } from "../../types/graph";
-
-interface SavedWorkflowEntry {
-  name: string;
-  path: string;
-}
+import { openLibraryWorkflow, type SavedWorkflowEntry } from "../../lib/openLibraryWorkflow";
+import { useWorkflowShortcuts } from "../../store/workflowShortcuts";
+import { openWorkflowWithFeedback } from "../../app/studio/workflowOpening";
 
 export function useWorkflowLibrary({
   open,
@@ -85,32 +83,11 @@ export function useWorkflowLibrary({
 
   const handleLoadFromLibrary = async (entry: SavedWorkflowEntry) => {
     setErrorMsg(null);
-    // Two tabs on the same file would overwrite each other's changes.
-    const state = useGraphStore.getState();
-    const isIt = (name: string | null) => name?.toLowerCase() === entry.name.toLowerCase();
-    const open = isIt(state.savedLibraryName)
-      ? state.activeHarnessTabId
-      : state.harnessTabs.find((tab) => tab.id !== state.activeHarnessTabId && isIt(tab.savedLibraryName))?.id;
-    if (open) {
-      state.switchHarnessTab(open);
-      onNotice(L("\"{name}\" was already open", { name: entry.name }));
-      onOpenWorkflow();
-      return;
-    }
     try {
-      const raw = await invoke<string>("load_workflow_from_library", {
-        path: entry.path,
+      await openWorkflowWithFeedback(async () => {
+        onNotice(await openLibraryWorkflow(entry, L));
+        onOpenWorkflow();
       });
-      let wf: ReturnType<typeof parseWorkflowJson>;
-      try {
-        wf = parseWorkflowJson(raw);
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        throw new Error(L("The workflow \"{name}\" is malformed and was not loaded: {reason}", { name: entry.name, reason }));
-      }
-      importWorkflow(wf, entry.name);
-      onNotice(L("Loaded workflow: {name}", { name: wf.name }));
-      onOpenWorkflow();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
@@ -119,6 +96,7 @@ export function useWorkflowLibrary({
   const handleDeleteFromLibrary = async (entry: SavedWorkflowEntry) => {
     try {
       await invoke("delete_workflow_from_library", { path: entry.path });
+      useWorkflowShortcuts.getState().setPinned(entry, false);
       refreshLibrary();
     } catch (err) {
       setErrorMsg(
@@ -201,12 +179,15 @@ export function useWorkflowLibrary({
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = "";
     setErrorMsg(null);
     try {
-      const wf = parseWorkflowJson(await file.text());
-      importWorkflow(wf, null, { external: true });
-      onNotice(L("Imported: {name}", { name: wf.name }));
-      onOpenWorkflow();
+      await openWorkflowWithFeedback(async () => {
+        const wf = parseWorkflowJson(await file.text());
+        importWorkflow(wf, null, { external: true });
+        onNotice(L("Imported: {name}", { name: wf.name }));
+        onOpenWorkflow();
+      });
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -214,17 +195,18 @@ export function useWorkflowLibrary({
           : L("Invalid JSON file.")
       );
     }
-    e.target.value = "";
   };
 
-  const handleImportPaste = () => {
+  const handleImportPaste = async () => {
     setErrorMsg(null);
     try {
-      const wf = parseWorkflowJson(pasteJson);
-      importWorkflow(wf, null, { external: true });
-      setPasteJson("");
-      onNotice(L("Imported from JSON: {name}", { name: wf.name }));
-      onOpenWorkflow();
+      await openWorkflowWithFeedback(() => {
+        const wf = parseWorkflowJson(pasteJson);
+        importWorkflow(wf, null, { external: true });
+        setPasteJson("");
+        onNotice(L("Imported from JSON: {name}", { name: wf.name }));
+        onOpenWorkflow();
+      });
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : L("Invalid JSON.")

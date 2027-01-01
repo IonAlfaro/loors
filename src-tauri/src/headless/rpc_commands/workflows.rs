@@ -21,6 +21,18 @@ pub(super) async fn dispatch(
     args: &Value,
 ) -> Result<Option<Value>, String> {
     let result = match cmd {
+        "generate_miniapp_design" => {
+            crate::architect::generate_miniapp_design(
+                &state.engine.llama,
+                parse_backend(args),
+                get_str(args, &["modelPath"]),
+                args.get("reasoningEffort")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                args.get("context").cloned().unwrap_or(Value::Null),
+            )
+            .await
+        }
         "list_saved_workflows" => Ok(json!(
             crate::workflow_library::list_saved_workflows_blocking()
         )),
@@ -103,11 +115,12 @@ pub(super) async fn dispatch(
                 get_opt_str(args, &["tabId", "tab_id"]).unwrap_or_else(|| "default".to_string());
             let emit_tid = tab_id.clone();
             let st = state.clone();
-            let run_id = state.engine.start_run_in_tab(
+            let run_id = state.engine.start_run_in_tab_with_context(
                 Some(tab_id),
                 graph,
                 backend,
                 start_node_id,
+                args.get("freshStart").and_then(Value::as_bool) != Some(true),
                 move |ev| {
                     let mut val = serde_json::to_value(&ev).unwrap_or_else(|_| json!({}));
                     if let Some(obj) = val.as_object_mut() {

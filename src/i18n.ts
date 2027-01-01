@@ -8,7 +8,7 @@ const TRANSLATIONS = {
     // Topbar & Modes
     "nav.agent": "Agent",
     "nav.harnesses": "Workflows",
-    "nav.workflowsShort": "Workflows",
+    "nav.workflowsShort": "Flows",
     "nav.new": "New",
     "nav.library": "Library",
     "nav.run": "Run",
@@ -152,7 +152,6 @@ const TRANSLATIONS = {
     "architect.noModels": "No local models or connected APIs.",
     "architect.configModels": "Configure models or APIs…",
     "architect.localGroup": "Local models (GGUF)",
-    "architect.readTools": "6 read-only tools",
 
     // Runtime Modal
     "runtime.title": "Local engine (llama.cpp)",
@@ -334,7 +333,6 @@ const TRANSLATIONS = {
     "architect.noModels": "No hay modelos locales ni APIs conectadas.",
     "architect.configModels": "Configurar modelos o APIs…",
     "architect.localGroup": "Modelos locales (GGUF)",
-    "architect.readTools": "6 herramientas de solo lectura",
 
     // Runtime Modal
     "runtime.title": "Motor local (llama.cpp)",

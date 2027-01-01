@@ -6,6 +6,7 @@ import {
   ClipboardCopy,
   Download,
   FolderOpen,
+  Pin,
   Save,
   Search,
   Trash2,
@@ -17,18 +18,23 @@ import { useI18n } from "../i18n";
 import { HARNESS_TEMPLATES } from "../templates/harnesses";
 import { translator } from "../translations/translate.ts";
 import { useWorkflowLibrary } from "./library/useWorkflowLibrary";
+import { useWorkflowShortcuts } from "../store/workflowShortcuts";
+import { openWorkflowWithFeedback, useWorkflowOpening } from "../app/studio/workflowOpening";
+import { WorkflowOpeningStatus } from "../app/studio/WorkflowOpeningStatus";
 
 interface WorkflowIoModalProps {
   open: boolean;
   onClose: () => void;
   onOpenWorkflow: () => void;
+  onCloseWorkflow?: (tabId: string) => void;
   onSave: () => Promise<{ name: string; path: string } | false>;
   onNotice: (msg: string) => void;
 }
 
-export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSave }: WorkflowIoModalProps) {
+export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onCloseWorkflow, onNotice, onSave }: WorkflowIoModalProps) {
   const { locale, t } = useI18n();
   const L = translator(locale);
+  const opening = useWorkflowOpening((state) => state.opening);
   const workflowName = useGraphStore((s) => s.workflowName);
   const exportWorkflow = useGraphStore((s) => s.exportWorkflow);
   // With nothing loaded there is no document to save or export.
@@ -36,9 +42,13 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSav
   const hasHarness = activeTabId !== "";
   const tabs = useGraphStore((s) => s.harnessTabs);
   const dirty = useGraphStore((s) => s.dirty);
+  const runStatus = useGraphStore((s) => s.runStatus);
+  const pendingGates = useGraphStore((s) => s.pendingGates.length);
   const switchHarnessTab = useGraphStore((s) => s.switchHarnessTab);
   const importWorkflow = useGraphStore((s) => s.importWorkflow);
   const loadTemplate = useGraphStore((s) => s.loadTemplate);
+  const pins = useWorkflowShortcuts((s) => s.pins);
+  const setPinned = useWorkflowShortcuts((s) => s.setPinned);
 
   const [tab, setTab] = useState<"library" | "templates" | "json">("library");
   const library = useWorkflowLibrary({
@@ -78,6 +88,8 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSav
     id: tab.id,
     name: tab.id === activeTabId ? workflowName : tab.workflowName,
     dirty: tab.id === activeTabId ? dirty : tab.dirty,
+    runStatus: tab.id === activeTabId ? runStatus : tab.runStatus,
+    approval: (tab.id === activeTabId ? pendingGates : tab.pendingGates.length) > 0,
   })).filter((tab) => tab.name.toLowerCase().includes(query));
 
   const filteredTemplates = useMemo(() => {
@@ -92,7 +104,7 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSav
   if (!open) return null;
 
   return (
-    <ModalBackdrop label={t("library.title")} onClose={onClose}>
+    <ModalBackdrop label={t("library.title")} onClose={opening ? undefined : onClose}>
       <div
         className="modal-card modal-wide workflow-library-dialog"
         onClick={(e) => e.stopPropagation()}
@@ -107,6 +119,7 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSav
             className="icon-btn"
             aria-label={t("models.close")}
             onClick={onClose}
+            disabled={opening}
           >
             <X size={16} />
           </button>
@@ -191,6 +204,7 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSav
         </div>
 
         <div className="modal-body" style={{ paddingTop: 10 }}>
+          {opening && <WorkflowOpeningStatus locale={locale} />}
           {statusMsg && <div className="hw-note">{statusMsg}</div>}
           {errorMsg && <div className="hw-error">{errorMsg}</div>}
 
@@ -204,18 +218,31 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSav
                       <div key={tab.id} className="installed-item">
                         <div className="installed-meta">
                           <div className="installed-name">{tab.name || L("Untitled")}</div>
-                          {tab.dirty && <div className="installed-path">{L("Unsaved changes")}</div>}
+                          <div className="installed-path">{[
+                            tab.id === activeTabId && L("Open now"),
+                            tab.approval ? L("Waiting for approval") : tab.runStatus === "running" && L("Running"),
+                            tab.dirty && L("Unsaved changes"),
+                          ].filter(Boolean).join(" · ")}</div>
                         </div>
                         <button
                           type="button"
                           className="btn-secondary"
+                          disabled={opening}
                           onClick={() => {
-                            switchHarnessTab(tab.id);
-                            onOpenWorkflow();
+                            void openWorkflowWithFeedback(() => {
+                              switchHarnessTab(tab.id);
+                              onOpenWorkflow();
+                            });
                           }}
                         >
                           {L("Open")}
                         </button>
+                        {onCloseWorkflow && (
+                          <button type="button" className="icon-btn" aria-label={L("Close {name}", { name: tab.name || L("Untitled") })}
+                            title={L("Close workflow")} onClick={() => onCloseWorkflow(tab.id)}>
+                            <X size={14} />
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -240,9 +267,23 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSav
                         <button
                           type="button"
                           className="btn-secondary"
+                          disabled={opening}
                           onClick={() => handleLoadFromLibrary(entry)}
                         >
                           {L("Open")}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={L("Pin {name}", { name: entry.name })}
+                          aria-pressed={pins.some(({ path }) => path === entry.path)}
+                          title={L("Pin {name}", { name: entry.name })}
+                          onClick={() => {
+                            const pinned = pins.some(({ path }) => path === entry.path);
+                            if (!setPinned(entry, !pinned)) onNotice(L("Could not save workflow shortcuts."));
+                          }}
+                        >
+                          <Pin size={14} />
                         </button>
                         <button
                           type="button"
@@ -279,11 +320,11 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSav
               ) : (
                 filteredTemplates.map((tpl) => {
                   const { title, input, output } = tpl.copy[locale];
-                  const openTemplate = () => {
+                  const openTemplate = () => void openWorkflowWithFeedback(() => {
                     loadTemplate(tpl.id);
-                    onNotice(L("Template opened in a new tab · {title}", { title }));
+                    onNotice(L("Template opened · {title}", { title }));
                     onOpenWorkflow();
-                  };
+                  }).catch((error) => onNotice(error instanceof Error ? error.message : String(error)));
                   return (
                     <div key={tpl.id} className="installed-item io-template">
                       <div className="installed-meta">
@@ -296,7 +337,7 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSav
                         </dl>
                       </div>
                       <div className="io-template-actions">
-                        <button type="button" className="btn-secondary" onClick={openTemplate}>
+                        <button type="button" className="btn-secondary" disabled={opening} onClick={openTemplate}>
                           {L("Use template")}
                         </button>
                       </div>
@@ -324,8 +365,8 @@ export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSav
                 <button
                   type="button"
                   className="btn-primary"
-                  disabled={!pasteJson.trim()}
-                  onClick={handleImportPaste}
+                  disabled={opening || !pasteJson.trim()}
+                  onClick={() => void handleImportPaste()}
                 >
                   <Upload size={14} />
                   <span>{L("Import pasted JSON")}</span>

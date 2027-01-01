@@ -1,6 +1,10 @@
 /** The panel beside a conversation: files, changes, browser and terminals. */
 
 import { AgentDiff } from "../AgentDiff";
+import { ModalBackdrop } from "../ModalBackdrop";
+import { X, FileCode2, GitCompareArrows, Copy } from "lucide-react";
+import { WorkspaceCodeView } from "./WorkspaceCodeView";
+import "./WorkspacePreview.css";
 import { PanelResizer } from "../PanelResizer";
 import { Folder, GitBranch, Globe, SquareTerminal, Pin, RefreshCw, Search } from "lucide-react";
 import { InteractiveBrowserPane } from "../InteractiveBrowserPane";
@@ -38,6 +42,8 @@ function useAgentUsingBrowser(running: boolean, browserCallRunning: boolean, fra
 
 export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
   const { locale, t, handleOpenRightTab, setRightPanelWidth, setDiffPanelWidth, setBrowserPanelWidth, session, rightPanelTab, workspaceFiles, fileScanState, setFileScanRevision, fileFilter, setFileFilter, selectedPreviewFile, setSelectedPreviewFile, selectedPreviewContent, gitDiffText, liveBrowserFrame, browserExpanded, setBrowserExpanded, rightPanelOpen, setRightPanelOpen, running, browserPanel, diffPanel, activePanelWidth, refreshWorkspaceDiff, activeSessionIdRef, sessionRef, togglePinFile, handlePreviewWorkspaceFile, activeWsShort } = ctx;
+  const [diffPreview, setDiffPreview] = useState<{ path: string; diff: string; sessionId: string; workspace: string } | null>(null);
+  const visibleDiff = diffPreview?.sessionId === session.id && diffPreview.workspace === session.workspace ? diffPreview : null;
   const lastCalls = session.messages[session.messages.length - 1]?.toolCalls ?? [];
   const agentUsingBrowser = useAgentUsingBrowser(
     running,
@@ -149,35 +155,6 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                     />
                   </div>
 
-                  {selectedPreviewFile ? (
-                    <div className="workbench-file-preview">
-                      <div className="workbench-file-preview-head">
-                        <button
-                          type="button"
-                          className="btn-mini"
-                          onClick={() => setSelectedPreviewFile(null)}
-                          title={tr(locale, "Back to file tree")}
-                        >
-                          ← {tr(locale, "Files")}
-                        </button>
-                        <span className="truncate-text" title={selectedPreviewFile} style={{ flex: 1, fontSize: 11.5, fontWeight: 600 }}>
-                          {selectedPreviewFile}
-                        </span>
-                        <button
-                          type="button"
-                          className={`btn-mini ${session.pinnedFiles.includes(selectedPreviewFile) ? "btn-active" : ""}`}
-                          onClick={() => togglePinFile(selectedPreviewFile)}
-                          title={tr(locale, "Pin file to chat context")}
-                        >
-                          <Pin size={12} />
-                          <span>
-                            {session.pinnedFiles.includes(selectedPreviewFile) ? (tr(locale, "Pinned")) : (tr(locale, "Pin"))}
-                          </span>
-                        </button>
-                      </div>
-                      <pre className="workbench-code-pre">{selectedPreviewContent}</pre>
-                    </div>
-                  ) : (
                     <div className="workbench-files-list">
                       {(!session.workspace || session.workspace === ".") ? (
                         <div className="muted-empty" style={{ padding: 14 }}>
@@ -213,7 +190,6 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                         />
                       )}
                     </div>
-                  )}
                 </div>
               )}
 
@@ -236,7 +212,8 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
                   </div>
                   <div className="agent-diff-body">
                     {gitDiffText.trim() ? (
-                      <AgentDiff diff={gitDiffText} locale={locale} />
+                      <AgentDiff diff={gitDiffText} locale={locale}
+                        onOpenFile={(path, diff) => setDiffPreview({ path, diff, sessionId: session.id, workspace: session.workspace })} />
                     ) : (
                       <div className="muted-empty" style={{ padding: 14 }}>
                         {tr(locale, "No pending Git changes. File diffs will appear here automatically when the agent edits files.")}
@@ -258,6 +235,38 @@ export function WorkspaceRightPanel({ ctx }: { ctx: AgentWorkspaceCtx }) {
               )}
             </aside>
             </>
+          )}
+          {selectedPreviewFile && (
+            <ModalBackdrop label={selectedPreviewFile} onClose={() => setSelectedPreviewFile(null)} className="workspace-preview-dialog">
+              <div className="workspace-preview-header">
+                <FileCode2 size={18} className="workspace-preview-icon" />
+                <span className="workspace-preview-path" title={selectedPreviewFile}>{selectedPreviewFile}</span>
+                <button type="button" className="icon-btn" aria-label={tr(locale, "Copy")}
+                  title={tr(locale, "Copy")} onClick={() => { void navigator.clipboard?.writeText(selectedPreviewContent).catch(() => {}); }}>
+                  <Copy size={15} />
+                </button>
+                <button type="button" className="btn-mini"
+                  onClick={() => togglePinFile(selectedPreviewFile)}
+                  title={tr(locale, "Pin file to chat context")}>
+                  <Pin size={14} />
+                  {session.pinnedFiles.includes(selectedPreviewFile) ? tr(locale, "Pinned") : tr(locale, "Pin")}
+                </button>
+                <button type="button" className="icon-btn" aria-label={tr(locale, "Close")} onClick={() => setSelectedPreviewFile(null)}><X size={18} /></button>
+              </div>
+              <div className="workspace-preview-tab"><FileCode2 size={14} />{selectedPreviewFile.split("/").pop()}</div>
+              <WorkspaceCodeView path={selectedPreviewFile} content={selectedPreviewContent} />
+            </ModalBackdrop>
+          )}
+          {visibleDiff && (
+            <ModalBackdrop label={visibleDiff.path} onClose={() => setDiffPreview(null)} className="workspace-preview-dialog">
+              <div className="workspace-preview-header">
+                <GitCompareArrows size={18} className="workspace-preview-icon" />
+                <span className="workspace-preview-path" title={visibleDiff.path}>{visibleDiff.path}</span>
+                <button type="button" className="icon-btn" aria-label={tr(locale, "Close")} onClick={() => setDiffPreview(null)}><X size={18} /></button>
+              </div>
+              <div className="workspace-preview-tab"><GitCompareArrows size={14} />{visibleDiff.path.split("/").pop()}</div>
+              <div className="workspace-preview-diff"><AgentDiff diff={visibleDiff.diff} locale={locale} /></div>
+            </ModalBackdrop>
           )}
     </>
   );

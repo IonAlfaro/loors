@@ -724,6 +724,7 @@
 }
 :root[data-ui="modern"] .palette-tile {
   border-radius: var(--r-sm);
+  transition: none;
 }
 :root[data-ui="modern"] .palette-tile:hover {
   background: var(--state-hover);

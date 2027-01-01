@@ -9,6 +9,9 @@ use std::collections::HashMap;
 /// The graph that ends at `node_id`. Failure alerts are left out: a test is not a failure to
 /// tell anyone about.
 fn ending_at(mut graph: WorkflowGraph, node_id: &str) -> WorkflowGraph {
+    for node in &mut graph.nodes {
+        node.data.config.remove("miniAppOutput");
+    }
     let alerts: Vec<String> = graph
         .nodes
         .iter()
@@ -81,6 +84,7 @@ impl EngineManager {
                 graph,
                 backend,
                 start_node_id: Some(node_id),
+                inherit_context: false,
                 resume: None,
                 seed: Some(seed),
             },

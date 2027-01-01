@@ -10,8 +10,9 @@ import { OperatorInbox, WorkflowIoModal, SettingsModal, ModelTuningModal } from 
 import type { StudioCtx } from "./useStudioState";
 import { useGraphStore } from "../store/useGraphStore";
 import { tr } from "../translations/translate.ts";
+import type { MiniApps } from "./miniapps/useMiniApps";
 
-export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
+export function AppOverlays({ ctx, miniapps }: { ctx: StudioCtx; miniapps: MiniApps }) {
   const { locale, launcherOpen, setLauncherOpen, settingsOpen, setSettingsOpen, inboxOpen, setInboxOpen, settingsTab, updateInfo, setUpdateInfo, ioOpen, setIoOpen, webAuthRequired, setWebAuthRequired, banner, setBannerText, bannerSeq, setBannerHovered, pendingHarnessClose, closeError, closingHarnessId, activeHarnessTabId, setBanner, launcherHandlers, getHarnessSnapshot, saveHarness, dismissHarnessClose, finishHarnessClose, setAppMode } = ctx;
   return (
     <>
@@ -35,6 +36,12 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
         onOpenWorkflow={() => {
           setIoOpen(false);
           setAppMode("harness");
+          miniapps.setActive(null);
+          miniapps.closeDesigner();
+        }}
+        onCloseWorkflow={(tabId) => {
+          setIoOpen(false);
+          ctx.requestHarnessClose(tabId);
         }}
         onNotice={(msg) => setBanner(msg)}
       />}

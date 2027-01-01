@@ -11,6 +11,7 @@ import type { StudioCore } from "./studioCore";
 import { tr } from "../../translations/translate.ts";
 import { useRunWorkflow } from "./useRunWorkflow";
 import { useWorkflowSaving } from "./useWorkflowSaving";
+import { openWorkflowWithFeedback } from "./workflowOpening";
 
 export function useStudioHandlers(prev: StudioCore) {
   const {
@@ -64,10 +65,12 @@ export function useStudioHandlers(prev: StudioCore) {
       openSetupChecklist();
     },
     onTemplate: (templateId: string) => {
-      setLauncherOpen(false);
-      loadTemplate(templateId);
-      setAppMode("harness");
-      openSetupChecklist();
+      void openWorkflowWithFeedback(() => {
+        loadTemplate(templateId);
+        setAppMode("harness");
+        openSetupChecklist();
+        setLauncherOpen(false);
+      }).catch((error) => setBanner(error instanceof Error ? error.message : String(error)));
     },
     onDescribe: (description: string) => {
       setLauncherOpen(false);
@@ -166,9 +169,11 @@ export function useStudioHandlers(prev: StudioCore) {
       return;
     }
     try {
-      const parsed = parseWorkflowJson(await file.text());
-      importWorkflow(parsed, null, { external: true });
-      setBanner(tr(locale, "Workflow imported: {name}", { name: parsed.name }));
+      await openWorkflowWithFeedback(async () => {
+        const parsed = parseWorkflowJson(await file.text());
+        importWorkflow(parsed, null, { external: true });
+        setBanner(tr(locale, "Workflow imported: {name}", { name: parsed.name }));
+      });
     } catch (err) {
       setBanner(err instanceof Error ? err.message : tr(locale, "Invalid workflow JSON."));
     }

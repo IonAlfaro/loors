@@ -20,6 +20,7 @@
         "center": true,
         "maximized": true,
         "resizable": true,
+        "devtools": false,
         "dragDropEnabled": false,
         "backgroundColor": "#171519"
       }

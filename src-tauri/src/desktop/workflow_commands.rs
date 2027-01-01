@@ -210,6 +210,30 @@ pub(super) async fn get_run_events(
 }
 
 #[tauri::command]
+pub(super) async fn list_miniapps() -> Result<Vec<crate::runstore::MiniApp>, String> {
+    tokio::task::spawn_blocking(move || history(|store| store.list_miniapps()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn save_miniapp(app: crate::runstore::MiniApp) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || history(|store| store.save_miniapp(app)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn list_miniapp_outputs(
+    app_id: String,
+    after_seq: u64,
+) -> Result<Vec<crate::runstore::MiniAppOutput>, String> {
+    tokio::task::spawn_blocking(move || history(|store| store.miniapp_outputs(&app_id, after_seq)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub(super) async fn get_run_usage(run_id: String) -> Result<serde_json::Value, String> {
     tokio::task::spawn_blocking(move || history(|store| store.run_usage(&run_id)))
         .await
@@ -312,6 +336,7 @@ pub(super) async fn start_workflow(
     backend: Option<RuntimeBackendKind>,
     start_node_id: Option<String>,
     tab_id: Option<String>,
+    fresh_start: Option<bool>,
 ) -> Result<String, String> {
     let tid = tab_id
         .clone()
@@ -319,11 +344,12 @@ pub(super) async fn start_workflow(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "default".to_string());
     let emit_tid = tid.clone();
-    let run_id = engine.start_run_in_tab(
+    let run_id = engine.start_run_in_tab_with_context(
         Some(tid),
         graph,
         backend.unwrap_or(RuntimeBackendKind::Auto),
         start_node_id,
+        !fresh_start.unwrap_or(false),
         move |event| {
             let _ = app.emit(
                 "loors://engine-event",

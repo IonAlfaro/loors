@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "../../lib/bridge";
 import { type CloudProviderConfig, isAuxiliaryModel, type LocalModelFile, type LoorsFlowNode } from "../../types/graph";
-import type { ArchitectSkillInfo } from "./useArchitectChatState";
 
 export function useArchitectModels({
   open,
@@ -17,7 +16,6 @@ export function useArchitectModels({
   const [localModels, setLocalModels] = useState<LocalModelFile[]>([]);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderConfig[]>([]);
   const [overrideModel, setOverrideModel] = useState("");
-  const [skillInfo, setSkillInfo] = useState<ArchitectSkillInfo | null>(null);
   const graphModelNode = nodes.find((n) => n.data.kind === "local_model");
   const graphTaskNode = nodes.find((n) => n.data.kind === "task_input");
   const graphWorkspace = String(graphTaskNode?.data.config.workspace ?? ".");
@@ -50,18 +48,13 @@ export function useArchitectModels({
         .catch(() => setCloudProviders([]));
     };
     refresh();
-    invoke<ArchitectSkillInfo>("get_architect_skill_info", {
-      workspace: graphWorkspace,
-    })
-      .then(setSkillInfo)
-      .catch(() => {});
     window.addEventListener("loors:models-changed", refresh);
     window.addEventListener("loors:providers-changed", refresh);
     return () => {
       window.removeEventListener("loors:models-changed", refresh);
       window.removeEventListener("loors:providers-changed", refresh);
     };
-  }, [open, graphWorkspace]);
+  }, [open]);
 
   return {
     graphWorkspace,
@@ -70,6 +63,5 @@ export function useArchitectModels({
     localModels,
     cloudProviders,
     setOverrideModel,
-    skillInfo,
   };
 }

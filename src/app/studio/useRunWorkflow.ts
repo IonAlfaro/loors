@@ -95,7 +95,13 @@ export function useRunWorkflow({ prev }: { prev: StudioCore }) {
     activeHarnessTabId,
     applyEngineEvent,
   } = prev;
-  const handleRun = async (startNodeId?: string, testOnly = false, onlyStep?: Record<string, string>) => {
+  const handleRun = async (
+    startNodeId?: string,
+    testOnly = false,
+    onlyStep?: Record<string, string>,
+    interfacePayload?: string,
+    interfaceWorkspace?: string,
+  ) => {
     if (!useGraphStore.getState().activeHarnessTabId) return;
     // The buttons are off meanwhile; a shortcut or a double click still gets here.
     const alreadyRunning = () => useGraphStore.getState().runStatus === "running";
@@ -106,6 +112,23 @@ export function useRunWorkflow({ prev }: { prev: StudioCore }) {
     // that needs another local model waits for its turn (shown under the memory icon).
 
     let graph = exportWorkflow();
+    if (interfacePayload !== undefined) {
+      const entry = graph.nodes.find(({ id }) => id === startNodeId);
+      if (!entry || !["task_input", "trigger"].includes(entry.data.kind)) {
+        setBanner(tr(locale, "The workflow entry for this action is missing."));
+        return;
+      }
+      const key = entry.data.kind === "trigger" ? "payloadTemplate" : "prompt";
+      const prefix = String(entry.data.config[key] ?? "");
+      const value = [prefix, interfacePayload].filter(Boolean).join("\n\n");
+      graph = {
+        ...graph,
+        nodes: graph.nodes.map((node) => node !== entry ? node : {
+          ...node,
+          data: { ...node.data, config: { ...node.data.config, [key]: value, prompt: value } },
+        }),
+      };
+    }
 
     // A workflow imported from outside may name cloud models: running it sends
     // prompts and workspace content to those providers on the user's own keys.
@@ -129,8 +152,17 @@ export function useRunWorkflow({ prev }: { prev: StudioCore }) {
     }
 
     // Prevent accidentally running on "." (loors/src-tauri) — prompt user to pick a real project folder first
-    const ti = graph.nodes.find((n) => n.data.kind === "task_input");
-    const ws = String(ti?.data.config.workspace ?? "").trim();
+    const ti = graph.nodes.find((n) => n.data.kind === "task_input"
+      && (interfacePayload === undefined || n.id === startNodeId));
+    if (ti && interfaceWorkspace?.trim()) {
+      graph = {
+        ...graph,
+        nodes: graph.nodes.map((node) => node.id === ti.id
+          ? { ...node, data: { ...node.data, config: { ...node.data.config, workspace: interfaceWorkspace } } }
+          : node),
+      };
+    }
+    const ws = String(interfaceWorkspace || ti?.data.config.workspace || "").trim();
     if (ti && (ws === "" || ws === ".")) {
       try {
         const picked = await invoke<string | null>("pick_folder", { initialDir: null });
@@ -170,7 +202,7 @@ export function useRunWorkflow({ prev }: { prev: StudioCore }) {
         return;
       }
 
-      if (alreadyRunning()) return;
+      if (alreadyRunning() || useGraphStore.getState().activeHarnessTabId !== activeHarnessTabId) return;
       prepareRun();
       // In the web panel the `run_started` event can be lost; the answer brings the id anyway.
       const started = (runId: string) => {
@@ -198,7 +230,9 @@ export function useRunWorkflow({ prev }: { prev: StudioCore }) {
         backend: selectedBackend,
         startNodeId: startNodeId ?? null,
         tabId: activeHarnessTabId,
+        ...(interfacePayload !== undefined ? { freshStart: true } : {}),
       }));
+      return true;
     } catch (err) {
       const reason = typeof err === "string" ? err : null;
       setBanner(reason ?? tr(locale, "Run Loors with Tauri (`npm run tauri dev`) to start the Rust engine."));

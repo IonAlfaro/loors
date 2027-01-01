@@ -1,28 +1,112 @@
-.harness-header .harness-tabs-scroll { gap: 2px; }
-
-.harness-header .harness-tab {
-  height: 30px;
-  padding: 0 8px 0 10px;
-  font-size: var(--fs-md);
+/* ---- Current workflow in the editor header ------------------------ */
+.workflow-header-document {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
-.harness-header .harness-tab.active {
-  background: var(--panel-2);
-  border-color: var(--border);
+.workflow-current {
+  min-width: 0;
+  max-width: 240px;
+}
+
+.workflow-title-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
   color: var(--text);
+  font: inherit;
+  font-size: var(--fs-md);
   font-weight: 600;
+  text-align: left;
+  cursor: pointer;
 }
 
-.harness-tab-rename {
-  width: 150px;
-  height: 22px;
-  padding: 0 6px;
+.workflow-title-button:hover { background: var(--hover); }
+.workflow-title-button svg { flex-shrink: 0; }
+
+.workflow-title-unsaved {
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.workflow-title-input {
+  width: min(100%, 240px);
+  padding: 4px 7px;
   border: 1px solid var(--accent);
   border-radius: var(--r-xs);
   background: var(--panel);
   color: var(--text);
   font: inherit;
-  outline: none;
+}
+
+.workflow-view-switch {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+}
+
+.workflow-view-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.workflow-view-switch button:hover { color: var(--text); }
+.workflow-view-switch button[aria-pressed="true"] {
+  color: var(--accent-fg);
+  background: color-mix(in srgb, var(--accent) 15%, var(--panel));
+}
+
+.workflow-graph-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.workflow-graph-pane[hidden] { display: none; }
+
+.workflow-opening-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  color: var(--text);
+  background: var(--panel-2);
+  font-size: var(--fs-sm);
+}
+
+.workflow-opening-status svg { flex-shrink: 0; }
+.workflow-opening-overlay {
+  position: absolute;
+  z-index: 8;
+  inset: 0;
+  display: grid;
+  place-items: center;
 }
 
 .harness-save-btn { position: relative; }
@@ -183,7 +267,7 @@
 }
 
 /* ---- Harness canvas toolbar ---------------------------------------- */
-.canvas-toolbar.react-flow__panel {
+.canvas-toolbar {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -302,6 +386,7 @@
 .loors-sidebar {
   background: var(--panel);
   padding: 0 10px 14px;
+  contain: paint;
 }
 
 .loors-sidebar .sidebar-search {
@@ -384,7 +469,6 @@
   font: inherit;
   text-align: left;
   cursor: grab;
-  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
 }
 
 .palette-tile:hover {
@@ -399,7 +483,28 @@
 
 .palette-tile:active {
   cursor: grabbing;
-  transform: scale(0.98);
+}
+
+.loors-sidebar .palette-item,
+.loors-sidebar .palette-item:hover {
+  transition: none;
+  transform: none;
+}
+
+.palette-hint {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  box-sizing: border-box;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--panel-3);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .palette-tile-icon {
@@ -772,19 +877,6 @@
 
 .setup-issue > svg { color: var(--warning); flex-shrink: 0; margin-top: 1px; }
 .setup-issue > span { flex: 1; }
-
-/* ---- Run button while setup is incomplete -------------------------- */
-.harness-header-actions .run-needs-setup {
-  height: var(--control-h);
-  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
-  color: var(--warning-fg);
-  font-weight: 600;
-}
-
-.harness-header-actions .run-needs-setup:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--warning) 20%, transparent);
-}
 
 /* ---- "Add next step" button on nodes ------------------------------- */
 .react-flow .loors-node { position: relative; }
