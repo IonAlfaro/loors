@@ -31,7 +31,6 @@ export const settings = {
     "Añade un servidor para usar sus herramientas en el modo Agente.",
   "Add account": "Añadir cuenta",
   "Add server": "Añadir servidor",
-  "Address": "Dirección",
   "Agent command execution": "Ejecución de comandos del agente",
   "Agent is controlling the browser…": "El agente está controlando el navegador…",
   "Agent permissions and questions": "Permisos y preguntas del agente",
@@ -196,7 +195,6 @@ export const settings = {
   "Modify file": "Modificar archivo",
   "Name": "Nombre",
   "Name (a-z, 0-9, -)": "Nombre (a-z, 0-9, -)",
-  "Name, e.g. erp-token": "Nombre, p. ej. erp-token",
   "New MCP server": "Nuevo servidor MCP",
   "New tab": "Nueva pestaña",
   "New Tab": "Nueva pestaña",
@@ -233,8 +231,6 @@ export const settings = {
   "Pairing code (or an access token)": "Código de emparejamiento (o un token)",
   "Partial restoration. Check the batch before resuming.":
     "Restauración parcial. Comprueba el lote antes de reanudar.",
-  "Passwords and keys. In a node's setting, write ${secret:name} instead of the value.":
-    "Contraseñas y claves. En el ajuste de un nodo escribe ${secret:nombre} en lugar del valor.",
   "Pending isolated changes": "Cambios aislados pendientes",
   "Pending restoration.": "Pendiente de restaurar.",
   "Permissions (scope)": "Permisos (scope)",
@@ -283,8 +279,6 @@ export const settings = {
   "Sandbox (recommended)": "Sandbox (recomendado)",
   "Save current workflow": "Guardar flujo de trabajo actual",
   "Save secret": "Guardar secreto",
-  "Save passwords and API keys to use in your workflows.":
-    "Guarda contraseñas y claves API para usarlas en tus workflows.",
   "Saved history is encrypted with this machine's keyring. Export a copy to keep it or move it to another machine; the exported file is not encrypted, so store it safely. Imported conversations are added as new ones without previously granted permissions.":
     "El historial guardado está cifrado con el llavero de este equipo. Exporta una copia para conservarlo o llevarlo a otro equipo; el archivo exportado no está cifrado, guárdalo en un lugar seguro. Las conversaciones importadas se añaden como nuevas y sin permisos concedidos.",
   "Saves library workflows after you stop editing and when you close a tab.":
@@ -361,7 +355,6 @@ export const settings = {
     "Esta versión no incluye un instalador para tu plataforma. Consulta las notas de la versión.",
   "This replaces the current value of {name}.": "Esto reemplaza el valor actual de {name}.",
   "This server has no accounts yet.": "Este servidor todavía no tiene cuentas.",
-  "This server has no secrets yet.": "Este servidor todavía no tiene secretos.",
   "To##change": "A",
   "Toggle left sidebar": "Mostrar / ocultar barra lateral",
   "Toggle right panel": "Mostrar / ocultar panel derecho",
@@ -376,7 +369,6 @@ export const settings = {
   "Updates": "Actualizaciones",
   "Updating will cancel what is running": "Actualizar cancelará lo que está en marcha",
   "Use it for": "Para qué",
-  "Value (replaces the current one)": "Valor (sustituye al actual)",
   "Web fetch settings saved.": "Ajustes de lectura web guardados.",
   "What's in v{currentVersion}": "Novedades de v{currentVersion}",
   "What's new in v{latestVersion}": "Novedades de v{latestVersion}",

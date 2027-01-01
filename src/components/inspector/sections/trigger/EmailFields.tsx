@@ -1,5 +1,5 @@
-import { CONNECTED_ACCOUNTS_ENABLED } from "../../../../lib/experimentalFeatures";
 /** Trigger fields for incoming email: webhook, IMAP or a mailbox API. */
+import { CONNECTED_ACCOUNTS_ENABLED } from "../../../../lib/experimentalFeatures";
 
 import { RichText } from "../../../RichText";
 import type { InspectorCtx } from "../../nodeView";

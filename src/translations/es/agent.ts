@@ -28,8 +28,6 @@ export const agent = {
   "A limit was reached ": "Se alcanzó un límite ",
   "Activity": "Actividad",
   "Add project folder": "Añadir carpeta de proyecto",
-  "Adds a project map and lets the agent search for relevant snippets in its files.":
-    "Añade un mapa del proyecto y permite buscar fragmentos relevantes en sus archivos.",
   "Agent iterations": "Iteraciones del agente",
   "Agent limits": "Límites del agente",
   "Always allow in this session:": "Permitir siempre en esta sesión:",
@@ -151,7 +149,6 @@ export const agent = {
   "Undoing needs a git repository. Files that git ignores are not undone, and what each attempt wrote is kept.":
     "Para deshacer hace falta un repositorio git. Los archivos que git ignora no se deshacen, y lo que escribió cada intento se conserva.",
   "on attempt {attempt}": "en el intento {attempt}",
-  "Model default": "Del modelo",
   "Turn into a workflow": "Convertir en flujo de trabajo",
   "Review changes and report the problems they bring": "Revisar cambios y avisar de los problemas que traen",
   "Write or improve the AGENTS.md of the project": "Escribir o mejorar el AGENTS.md del proyecto",
@@ -214,7 +211,6 @@ export const agent = {
   "Processing prompt…": "Procesando prompt…",
   "Processing…": "Procesando…",
   "Project panel": "Panel del proyecto",
-  "Project search (RAG)": "Búsqueda en el proyecto (RAG)",
   "Projects": "Proyectos",
   "Prompt processing": "Procesado del prompt",
   "Prompt tokens": "Tokens del prompt",

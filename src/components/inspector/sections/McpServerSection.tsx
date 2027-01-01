@@ -1,5 +1,5 @@
-import { CONNECTED_ACCOUNTS_ENABLED } from "../../../lib/experimentalFeatures";
 /** Inspector section of the MCP server node. */
+import { CONNECTED_ACCOUNTS_ENABLED } from "../../../lib/experimentalFeatures";
 
 import { PlugZap } from "lucide-react";
 
