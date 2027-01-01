@@ -74,26 +74,6 @@
   opacity: 1;
 }
 
-.harness-tab-add {
-  width: 24px;
-  height: 24px;
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.harness-tab-add:hover {
-  background: color-mix(in srgb, var(--overlay) 8%, transparent);
-  color: var(--text);
-}
-
-
 /* =====================================================================
    Model downloads: a button in the side rail and its list
    ===================================================================== */

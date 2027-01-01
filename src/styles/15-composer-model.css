@@ -126,13 +126,8 @@
 .model-chip-pop-actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
 .model-chip-pop-actions .btn-secondary { display: inline-flex; align-items: center; gap: 6px; }
 
-/* ---- Header: project is a label (the composer owns the picker); "+" menu --- */
+/* ---- Header: project is a label (the composer owns the picker) --- */
 .header-crumb { color: var(--muted); font-size: var(--fs-md); max-width: 34%; min-width: 0; }
-.tab-add-menu { position: relative; display: flex; align-items: center; }
-/* fixed: the tab strip scrolls, which would clip an absolutely positioned menu */
-.tab-add-pop { position: fixed; bottom: auto; right: auto; z-index: 80; min-width: 210px; }
-.tab-add-pop .effort-pop-item { display: flex; align-items: center; justify-content: flex-start; gap: 10px; text-align: left; }
-.tab-add-pop .effort-pop-item > svg { flex-shrink: 0; }
 
 /* ---- Composer: mode, effort and permissions are one button with one menu -- */
 .composer-tune-btn .composer-tune-effort::before,

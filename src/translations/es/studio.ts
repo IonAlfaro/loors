@@ -1,5 +1,8 @@
 /** Spanish of the English texts in the code (see `translate.ts`). */
 export const studio = {
+  "Open workflows": "Flujos de trabajo abiertos",
+  "Saved workflows": "Flujos de trabajo guardados",
+  "Filter workflows...": "Filtrar flujos de trabajo...",
   "(No changes in current workspace)": "(Sin cambios en el workspace actual)",
   "Approvals waiting: {count}. The next one opens when you answer this one.": "Aprobaciones en espera: {count}. La siguiente se abre al responder esta.",
   "(No content or Git changes to preview)": "(Sin contenido ni cambios en Git para previsualizar)",
@@ -82,7 +85,6 @@ export const studio = {
   "Feedback for the agent (if you reject or ask for another iteration)":
     "Comentarios para el agente (si rechazas o pides otra iteración)",
   "Filter by iteration": "Filtrar por iteración",
-  "Filter saved workflows...": "Filtrar flujos de trabajo...",
   "Filter templates...": "Filtrar plantillas...",
   "Find gaps, loops and risks": "Detecta huecos, bucles y riesgos",
   "Finish setup to run": "Completa la configuración para poder ejecutar",
@@ -109,7 +111,6 @@ export const studio = {
   "Invalid JSON.": "JSON inválido.",
   "Invalid workflow JSON.": "JSON de flujo de trabajo inválido.",
   "JSON copied to clipboard.": "JSON copiado al portapapeles.",
-  "Load": "Cargar",
   "Loaded workflow: {name}": "Flujo de trabajo cargado: {name}",
   "Log channel": "Canal de registro",
   "Main navigation": "Navegación principal",
@@ -118,8 +119,6 @@ export const studio = {
     "Los pasos con modelo responden vacío aquí: los textos que dependen de ellos salen con huecos y una ejecución real puede ir por otro camino.",
   "Model unloaded from VRAM.": "Modelo descargado de la VRAM.",
   "My workflows": "Mis flujos",
-  "New or open": "Nuevo o abrir",
-  "New workflow…": "Nuevo flujo…",
   "new-workflow": "nuevo-flujo",
   "No board messages yet.": "Todavía no hay mensajes en el tablero.",
   "No custom nodes yet.": "Aún no hay nodos personalizados.",
@@ -141,7 +140,6 @@ export const studio = {
   "Nothing was sent, written or run. In a real run:":
     "No se ha enviado, escrito ni ejecutado nada. En una ejecución real:",
   "Open from library": "Abrir de la biblioteca",
-  "Open from library…": "Abrir de la biblioteca…",
   "Open in Inspector": "Abrir en el Inspector",
   "Open now": "Abierto ahora",
   "Open the original tab and stop any run before changing the workflow.":

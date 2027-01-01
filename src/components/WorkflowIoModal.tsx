@@ -21,24 +21,29 @@ import { useWorkflowLibrary } from "./library/useWorkflowLibrary";
 interface WorkflowIoModalProps {
   open: boolean;
   onClose: () => void;
+  onOpenWorkflow: () => void;
   onSave: () => Promise<{ name: string; path: string } | false>;
   onNotice: (msg: string) => void;
 }
 
-export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoModalProps) {
+export function WorkflowIoModal({ open, onClose, onOpenWorkflow, onNotice, onSave }: WorkflowIoModalProps) {
   const { locale, t } = useI18n();
   const L = translator(locale);
   const workflowName = useGraphStore((s) => s.workflowName);
   const exportWorkflow = useGraphStore((s) => s.exportWorkflow);
   // With nothing loaded there is no document to save or export.
-  const hasHarness = useGraphStore((s) => s.activeHarnessTabId !== "");
+  const activeTabId = useGraphStore((s) => s.activeHarnessTabId);
+  const hasHarness = activeTabId !== "";
+  const tabs = useGraphStore((s) => s.harnessTabs);
+  const dirty = useGraphStore((s) => s.dirty);
+  const switchHarnessTab = useGraphStore((s) => s.switchHarnessTab);
   const importWorkflow = useGraphStore((s) => s.importWorkflow);
   const loadTemplate = useGraphStore((s) => s.loadTemplate);
 
   const [tab, setTab] = useState<"library" | "templates" | "json">("library");
   const library = useWorkflowLibrary({
     open,
-    onClose,
+    onOpenWorkflow,
     onNotice,
     onSave,
     locale,
@@ -67,6 +72,13 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
     setPasteJson,
     handleImportPaste,
   } = library;
+
+  const query = search.trim().toLowerCase();
+  const openTabs = tabs.map((tab) => ({
+    id: tab.id,
+    name: tab.id === activeTabId ? workflowName : tab.workflowName,
+    dirty: tab.id === activeTabId ? dirty : tab.dirty,
+  })).filter((tab) => tab.name.toLowerCase().includes(query));
 
   const filteredTemplates = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -164,7 +176,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={
                     tab === "library"
-                      ? L("Filter saved workflows...")
+                      ? L("Filter workflows...")
                       : L("Filter templates...")
                   }
                 />
@@ -183,49 +195,79 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
           {errorMsg && <div className="hw-error">{errorMsg}</div>}
 
           {tab === "library" && (
-            <div className="installed-list">
-              {filteredSaved.length === 0 ? (
-                <div className="hw-note">
-                  {savedList.length === 0
-                    ? L("No saved workflows yet. Click Save to library, or drag & drop any .loors.json directly onto the canvas.")
-                    : L("No saved workflows match your search.")}
-                </div>
-              ) : (
-                filteredSaved.map((entry) => (
-                  <div key={entry.path} className="installed-item">
-                    <div className="installed-meta">
-                      <div className="installed-name">{entry.name}</div>
-                      <div className="installed-path">{entry.path}</div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => handleLoadFromLibrary(entry)}
-                    >
-                      {L("Load")}
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title={L("Export to a file")}
-                      aria-label={`${L("Export")} ${entry.name}`}
-                      disabled={exporting}
-                      onClick={() => handleExportFromLibrary(entry)}
-                    >
-                      <Download size={14} />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn danger"
-                      title={L("Delete workflow")}
-                      onClick={() => handleDeleteFromLibrary(entry)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
+            <>
+              {openTabs.length > 0 && (
+                <section className="io-workflow-section" aria-labelledby="open-workflow-list">
+                  <h3 id="open-workflow-list">{L("Open workflows")}</h3>
+                  <div className="installed-list">
+                    {openTabs.map((tab) => (
+                      <div key={tab.id} className="installed-item">
+                        <div className="installed-meta">
+                          <div className="installed-name">{tab.name || L("Untitled")}</div>
+                          {tab.dirty && <div className="installed-path">{L("Unsaved changes")}</div>}
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => {
+                            switchHarnessTab(tab.id);
+                            onOpenWorkflow();
+                          }}
+                        >
+                          {L("Open")}
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                ))
+                </section>
               )}
-            </div>
+              <section className="io-workflow-section" aria-labelledby="saved-workflow-list">
+                <h3 id="saved-workflow-list">{L("Saved workflows")}</h3>
+                <div className="installed-list">
+                  {filteredSaved.length === 0 ? (
+                    <div className="hw-note">
+                      {savedList.length === 0
+                        ? L("No saved workflows yet. Click Save to library, or drag & drop any .loors.json directly onto the canvas.")
+                        : L("No saved workflows match your search.")}
+                    </div>
+                  ) : (
+                    filteredSaved.map((entry) => (
+                      <div key={entry.path} className="installed-item">
+                        <div className="installed-meta">
+                          <div className="installed-name">{entry.name}</div>
+                          <div className="installed-path">{entry.path}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => handleLoadFromLibrary(entry)}
+                        >
+                          {L("Open")}
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title={L("Export to a file")}
+                          aria-label={`${L("Export")} ${entry.name}`}
+                          disabled={exporting}
+                          onClick={() => handleExportFromLibrary(entry)}
+                        >
+                          <Download size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn danger"
+                          title={L("Delete workflow")}
+                          onClick={() => handleDeleteFromLibrary(entry)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            </>
           )}
 
           {tab === "templates" && (
@@ -240,7 +282,7 @@ export function WorkflowIoModal({ open, onClose, onNotice, onSave }: WorkflowIoM
                   const openTemplate = () => {
                     loadTemplate(tpl.id);
                     onNotice(L("Template opened in a new tab · {title}", { title }));
-                    onClose();
+                    onOpenWorkflow();
                   };
                   return (
                     <div key={tpl.id} className="installed-item io-template">

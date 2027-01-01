@@ -12,7 +12,7 @@ import { useGraphStore } from "../store/useGraphStore";
 import { tr } from "../translations/translate.ts";
 
 export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
-  const { locale, launcherOpen, setLauncherOpen, studioWelcome, settingsOpen, setSettingsOpen, inboxOpen, setInboxOpen, settingsTab, updateInfo, setUpdateInfo, ioOpen, setIoOpen, webAuthRequired, setWebAuthRequired, banner, setBannerText, bannerSeq, setBannerHovered, pendingHarnessClose, closeError, closingHarnessId, activeHarnessTabId, setBanner, launcherHandlers, getHarnessSnapshot, saveHarness, dismissHarnessClose, finishHarnessClose } = ctx;
+  const { locale, launcherOpen, setLauncherOpen, settingsOpen, setSettingsOpen, inboxOpen, setInboxOpen, settingsTab, updateInfo, setUpdateInfo, ioOpen, setIoOpen, webAuthRequired, setWebAuthRequired, banner, setBannerText, bannerSeq, setBannerHovered, pendingHarnessClose, closeError, closingHarnessId, activeHarnessTabId, setBanner, launcherHandlers, getHarnessSnapshot, saveHarness, dismissHarnessClose, finishHarnessClose, setAppMode } = ctx;
   return (
     <>
       <Suspense fallback={null}>
@@ -32,6 +32,10 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
         open={ioOpen}
         onSave={() => saveHarness(activeHarnessTabId)}
         onClose={() => setIoOpen(false)}
+        onOpenWorkflow={() => {
+          setIoOpen(false);
+          setAppMode("harness");
+        }}
         onNotice={(msg) => setBanner(msg)}
       />}
       </Suspense>
@@ -64,7 +68,7 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
           </div>
         </ModalBackdrop>
       )}
-      <NewHarnessLauncher open={launcherOpen} welcome={studioWelcome} onClose={() => setLauncherOpen(false)} {...launcherHandlers} />
+      <NewHarnessLauncher open={launcherOpen} onClose={() => setLauncherOpen(false)} {...launcherHandlers} />
       <Suspense fallback={null}><ModelTuningModal /></Suspense>
       <HumanGateModal />
       <div className="app-toast-region" role="status" aria-live="polite">

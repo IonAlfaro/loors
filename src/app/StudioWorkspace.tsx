@@ -47,7 +47,9 @@ export function StudioWorkspace({ ctx }: { ctx: StudioCtx }) {
     if (appMode === "harness" && paletteOverlay) setLeftPanelOpen(false);
   }, [appMode, paletteOverlay, setLeftPanelOpen]);
   useEffect(() => {
-    if (appMode === "harness" && inspectorOverlay) setRightPanelOpen(false);
+    if (appMode === "harness" && inspectorOverlay && useGraphStore.getState().rightPanelTab !== "architect") {
+      setRightPanelOpen(false);
+    }
   }, [appMode, inspectorOverlay, setRightPanelOpen]);
   return (
     <>

@@ -11,7 +11,6 @@ import { translator } from "../translations/translate.ts";
 
 interface NewHarnessLauncherProps {
   open: boolean;
-  welcome: boolean;
   onClose: () => void;
   /** Build the harness from a plain-language description with the Workflow Designer. */
   onDescribe: (description: string) => void;
@@ -27,7 +26,7 @@ function templateSteps(template: HarnessTemplate) {
     .slice(0, 5);
 }
 
-export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTemplate, onBasic }: NewHarnessLauncherProps) {
+export function NewHarnessLauncher({ open, onClose, onDescribe, onTemplate, onBasic }: NewHarnessLauncherProps) {
   const { locale } = useI18n();
   const L = translator(locale);
   const [description, setDescription] = useState("");
@@ -38,7 +37,7 @@ export function NewHarnessLauncher({ open, welcome, onClose, onDescribe, onTempl
     setDescription("");
     const id = window.setTimeout(() => describeRef.current?.focus(), 40);
     return () => window.clearTimeout(id);
-  }, [open, welcome]);
+  }, [open]);
 
   if (!open) return null;
 

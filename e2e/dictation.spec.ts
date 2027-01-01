@@ -67,9 +67,9 @@ test("what is dictated in Agent Mode lands in the message, unsent", async ({ pag
 
 test("what is dictated to the Workflow Designer lands in the message, unsent", async ({ page }) => {
   const recordings = await standInBackend(page);
-  await page.getByRole("tab", { name: "Workflows" }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "New workflow" }).click();
   const dialog = page.getByRole("dialog", { name: "New workflow" });
-  if (await dialog.isVisible().catch(() => false)) await dialog.getByText("Basic workflow").click();
+  await dialog.getByText("Basic workflow").click();
   const box = page.getByPlaceholder("Describe the workflow…");
   await page.getByRole("tab", { name: "Workflow Designer" }).click();
   await dictate(page);

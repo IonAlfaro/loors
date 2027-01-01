@@ -1,4 +1,4 @@
-import { test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 /**
  * Visual QA: photographs every main screen at three widths in both themes, so a layout or CSS
@@ -37,20 +37,15 @@ for (const theme of THEMES) {
       const nav = page.getByRole("navigation", { name: "Main navigation" });
 
       // Agent mode
-      await page.getByRole("tab", { name: "Agent" }).click();
+      await nav.getByRole("button", { name: "Agent" }).click();
       await shot(page, theme, width, "01-agent-empty");
 
       // Studio: new-workflow dialog, then a basic workflow with the Agent node selected
-      await page.getByRole("tab", { name: "Workflows" }).click();
+      await nav.getByRole("button", { name: "New workflow" }).click();
       const dialog = page.getByRole("dialog", { name: "New workflow" });
-      if (await dialog.isVisible().catch(() => false)) {
-        await shot(page, theme, width, "02-studio-new-workflow");
-        await dialog.getByText("Basic workflow").click();
-      } else {
-        await page.getByRole("button", { name: "New or open" }).click();
-        await page.getByRole("menuitem", { name: /New workflow/ }).click();
-        await page.getByText("Basic workflow").click();
-      }
+      await expect(dialog).toBeVisible();
+      await shot(page, theme, width, "02-studio-new-workflow");
+      await dialog.getByText("Basic workflow").click();
       await page.waitForTimeout(500);
       await shot(page, theme, width, "03-studio-workflow");
       await page.locator(".react-flow__node", { hasText: "Agent Node" }).first().click();
@@ -60,8 +55,9 @@ for (const theme of THEMES) {
       await shot(page, theme, width, "05-studio-palette-open");
       await page.getByRole("tab", { name: /Designer/ }).click();
       await shot(page, theme, width, "06-studio-architect");
-      await page.getByRole("button", { name: "New or open" }).click();
-      await shot(page, theme, width, "07-studio-tab-menu");
+      await nav.getByRole("button", { name: "Workflows" }).click();
+      await expect(page.getByRole("dialog", { name: "Workflow library" })).toBeVisible();
+      await shot(page, theme, width, "07-workflow-library");
       await page.keyboard.press("Escape");
 
       // Settings tabs and the models dialog

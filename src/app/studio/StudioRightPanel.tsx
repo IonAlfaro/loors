@@ -16,7 +16,6 @@ export function StudioRightPanel({ ctx }: { ctx: StudioCtx }) {
     activeHarnessTabId,
     setInspectorEdgeId,
     setConsoleOpen,
-    setStudioWelcome,
     setLauncherOpen,
     importWorkflow,
     autoLayout,
@@ -63,7 +62,7 @@ export function StudioRightPanel({ ctx }: { ctx: StudioCtx }) {
       >
         <Suspense fallback={<div style={{ flex: 1, minHeight: 0 }} />}>
           <Inspector key={activeHarnessTabId} onHighlightEdge={setInspectorEdgeId}
-            onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => { setStudioWelcome(false); setLauncherOpen(true); }} />
+            onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => setLauncherOpen(true)} />
         </Suspense>
       </div>
       <div

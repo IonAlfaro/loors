@@ -6,6 +6,7 @@ import type { AppMode } from "../../types/graph";
 export function useStudioShortcuts({
   appMode,
   setAppMode,
+  setIoOpen,
   consoleOpen,
   setConsoleOpen,
   leftPanelOpen,
@@ -15,6 +16,7 @@ export function useStudioShortcuts({
 }: {
   appMode: AppMode;
   setAppMode: (mode: AppMode) => void;
+  setIoOpen: (open: boolean) => void;
   consoleOpen: boolean;
   setConsoleOpen: (open: boolean) => void;
   leftPanelOpen: boolean;
@@ -30,7 +32,7 @@ export function useStudioShortcuts({
         setAppMode("agent");
       } else if ((e.ctrlKey || e.metaKey) && e.key === "2") {
         e.preventDefault();
-        setAppMode("harness");
+        setIoOpen(true);
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "b" || e.key === "B")) {
         e.preventDefault();
         setRightPanelOpen(!rightPanelOpen);
@@ -46,5 +48,5 @@ export function useStudioShortcuts({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [appMode, consoleOpen, leftPanelOpen, rightPanelOpen, setAppMode, setConsoleOpen, setLeftPanelOpen, setRightPanelOpen]);
+  }, [appMode, consoleOpen, leftPanelOpen, rightPanelOpen, setAppMode, setIoOpen, setConsoleOpen, setLeftPanelOpen, setRightPanelOpen]);
 }

@@ -82,6 +82,12 @@
 .io-current-name { font-weight: 700; color: var(--text); }
 .io-current .io-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .io-current-sep { flex: 1; }
+.io-workflow-section + .io-workflow-section { margin-top: 16px; }
+.io-workflow-section > h3 {
+  margin: 0 0 8px;
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
 
 /* ---- New workflow launcher: calmer, basic option first ------------------------ */
 .harness-launcher { gap: 14px; }

@@ -4,7 +4,6 @@ import { useRef } from "react";
 import { Pencil, Save, X } from "lucide-react";
 import type { ContextMenuControl, ContextMenuItem } from "../../components/ContextMenu";
 import { tr } from "../../translations/translate.ts";
-import { TabAddMenu } from "../TabAddMenu";
 import type { StudioCtx } from "../useStudioState";
 
 export function WorkflowTabs({ ctx, contextMenu }: { ctx: StudioCtx; contextMenu: ContextMenuControl }) {
@@ -24,9 +23,6 @@ export function WorkflowTabs({ ctx, contextMenu }: { ctx: StudioCtx; contextMenu
     renamingHarness,
     setWorkflowName,
     closingHarnessId,
-    setStudioWelcome,
-    setLauncherOpen,
-    setIoOpen,
   } = ctx;
   const nameBeforeRename = useRef("");
   const tabMenu = (tabId: string, isActive: boolean): ContextMenuItem[] => {
@@ -137,11 +133,6 @@ export function WorkflowTabs({ ctx, contextMenu }: { ctx: StudioCtx; contextMenu
           </div>
         );
       })}
-      <TabAddMenu
-        locale={locale}
-        onNew={() => { setStudioWelcome(false); setLauncherOpen(true); }}
-        onOpenLibrary={() => setIoOpen(true)}
-      />
     </div>
   );
 }

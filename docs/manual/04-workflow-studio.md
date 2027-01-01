@@ -4,11 +4,13 @@ A **workflow** is a saved graph you can run again (a `*.loors.json` file): a tas
 
 ## Creating a workflow
 
-Press **+** next to the tabs:
+Press **+** in the sidebar:
 
 - **Describe it**: write what you want; the Workflow Designer builds the graph in a new tab.
 - **Start from a template**: each card shows its steps and what it produces.
 - **Basic workflow**: *Task → Agent → Output*.
+
+Use **Workflows** in the sidebar to reopen a saved workflow or return to an open draft.
 
 Built-in templates: **Autonomous software builder**, **Professional novelist** and **Price tracker on Telegram**. The first two work without asking anything, for hours or days if needed, and share the same idea: every agent starts with a clean conversation and gets only what its step needs, and everything that must be remembered is kept in files of the workspace. Use the most capable model you have; with a small one they finish, but the result is as good as the model.
 

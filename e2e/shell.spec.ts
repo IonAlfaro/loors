@@ -5,11 +5,9 @@ async function openStudio(page: Page) {
   const welcome = page.locator(".modal-backdrop", { hasText: "Welcome to Loors" });
   await welcome.waitFor({ state: "visible", timeout: 5000 }).catch(() => undefined);
   if (await welcome.isVisible()) await welcome.getByRole("button").first().click();
-  await page.getByRole("tab", { name: "Workflows" }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "New workflow" }).click();
   const dialog = page.getByRole("dialog", { name: "New workflow" });
-  if (await dialog.isVisible().catch(() => false)) {
-    await dialog.getByText("Basic workflow").click();
-  }
+  await dialog.getByText("Basic workflow").click();
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
 }
 
@@ -29,13 +27,39 @@ test("panel toggles live in the view header, not in the rail", async ({ page }) 
   await expect(right).toBeHidden();
 });
 
-test("the + menu offers a new workflow and the library", async ({ page }) => {
+test("the library opens existing workflows and + starts a new one", async ({ page }) => {
+  const path = "/workflows/previous-workflow.loors.json";
+  await page.route("**/api/rpc/list_saved_workflows", (route) =>
+    route.fulfill({ json: { ok: true, data: [{ name: "previous-workflow", path }] } }),
+  );
+  await page.route("**/api/rpc/load_workflow_from_library", (route) =>
+    route.fulfill({ json: { ok: true, data: JSON.stringify({ schemaVersion: 1, name: "Previous workflow", nodes: [], edges: [] }) } }),
+  );
   await openStudio(page);
-  await page.getByRole("button", { name: "New or open" }).click();
-  await expect(page.getByRole("menuitem", { name: /New workflow/ })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: /Open from library/ })).toBeVisible();
+  const rail = page.getByRole("navigation", { name: "Main navigation" });
+  await rail.getByRole("button", { name: "Agent" }).click();
+  await rail.getByRole("button", { name: "Workflows" }).click();
+  const library = page.getByRole("dialog", { name: "Workflow library" });
+  await expect(library.getByRole("region", { name: "Open workflows" })).toBeVisible();
+  const saved = library.getByRole("region", { name: "Saved workflows" });
+  await expect(saved.getByText("previous-workflow", { exact: true })).toBeVisible();
+  await saved.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(library).toBeHidden();
+  const tabs = page.locator(".harness-tabs-scroll");
+  await expect(tabs.getByRole("tab", { selected: true })).toContainText("Previous workflow");
+
+  await rail.getByRole("button", { name: "New workflow" }).click();
+  const launcher = page.getByRole("dialog", { name: "New workflow" });
+  await expect(launcher).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("menuitem", { name: /New workflow/ })).toHaveCount(0);
+  await expect(launcher).toBeHidden();
+  await expect(tabs.getByRole("tab", { selected: true })).toContainText("Previous workflow");
+
+  await rail.getByRole("button", { name: "Agent" }).click();
+  await page.keyboard.press("Control+2");
+  await library.getByRole("region", { name: "Open workflows" })
+    .locator(".installed-item", { hasText: "Previous workflow" }).getByRole("button", { name: "Open" }).click();
+  await expect(tabs.getByRole("tab", { selected: true })).toContainText("Previous workflow");
 });
 
 test("in a narrow window the palette floats over the canvas and keeps the header reachable", async ({ page }) => {

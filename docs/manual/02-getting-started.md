@@ -6,13 +6,13 @@
 2. On the welcome screen choose a model:
    - **Local**: install `llama.cpp` in one click (the GPU is detected), then download a GGUF model or reuse one you have.
    - **API**: **Settings → Providers**, pick a provider, paste a key or server URL and load its models. A key can be `${ENV_VAR}`.
-3. Open **Agent Mode** (`Ctrl+1`) or **Workflow Studio** (`Ctrl+2`).
+3. Open **Agent Mode** (`Ctrl+1`), create a workflow with **+**, or use **Workflows** (`Ctrl+2`) to open a saved or already open workflow.
 
 Language (English or Spanish) and theme are in **Settings → General**. Settings tabs: General; under Models, Local models, Providers and Local engine; MCP Servers; Updates.
 
 ## Your first workflow
 
-1. In Workflow Studio press **+** and choose **Describe it**, **Start from a template** or **Basic workflow** (*Task → Agent → Output*).
+1. In the sidebar, press **+** and choose **Describe it**, **Start from a template** or **Basic workflow** (*Task → Agent → Output*).
 2. In the right panel fill the setup checklist: project folder, task and model.
 3. Press **Run**. The console (`Ctrl+J`) shows each step; the Inspector shows each node's settings.
 4. Save with `Ctrl+S`. Saved workflows go to the library (`workflows/`).
@@ -87,4 +87,4 @@ npm run tauri build    # installer
 
 ## Keyboard shortcuts
 
-`Ctrl+1` Agent Mode · `Ctrl+2` Workflow Studio · `Ctrl+S` save · `Ctrl+B` / `Ctrl+Shift+B` left / right panel · `Ctrl+J` console · `Ctrl+Enter` build a described workflow. Use `Cmd` on macOS.
+`Ctrl+1` Agent Mode · `Ctrl+2` Workflow library · `Ctrl+S` save · `Ctrl+B` / `Ctrl+Shift+B` left / right panel · `Ctrl+J` console · `Ctrl+Enter` build a described workflow. Use `Cmd` on macOS.

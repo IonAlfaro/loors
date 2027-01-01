@@ -15,6 +15,7 @@ import { useWorkflowSaving } from "./useWorkflowSaving";
 export function useStudioHandlers(prev: StudioCore) {
   const {
     locale,
+    setAppMode,
     screenToFlowPosition,
     setRightPanelTab,
     setWorkflowName,
@@ -59,16 +60,19 @@ export function useStudioHandlers(prev: StudioCore) {
     onBasic: () => {
       setLauncherOpen(false);
       createHarnessTab();
+      setAppMode("harness");
       openSetupChecklist();
     },
     onTemplate: (templateId: string) => {
       setLauncherOpen(false);
       loadTemplate(templateId);
+      setAppMode("harness");
       openSetupChecklist();
     },
     onDescribe: (description: string) => {
       setLauncherOpen(false);
       createHarnessTab();
+      setAppMode("harness");
       const state = useGraphStore.getState();
       setWorkflowName(freeName(harnessNameFrom(description), takenWorkflowNames(state, state.activeHarnessTabId)));
       setSelectedNodeId(null);

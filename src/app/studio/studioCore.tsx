@@ -65,16 +65,6 @@ export function useStudioCore() {
   const loadTemplate = useGraphStore((s) => s.loadTemplate);
   const setArchitectSeedPrompt = useGraphStore((s) => s.setArchitectSeedPrompt);
   const [launcherOpen, setLauncherOpen] = useState(false);
-  const [studioWelcome, setStudioWelcome] = useState(false);
-  useEffect(() => {
-    if (appMode !== "harness" || localStorage.getItem("loors_studio_visited")) return;
-    localStorage.setItem("loors_studio_visited", "1");
-    const studio = useGraphStore.getState();
-    if (!studio.dirty && !studio.savedLibraryName && studio.runStatus === "idle") {
-      setStudioWelcome(true);
-      setLauncherOpen(true);
-    }
-  }, [appMode]);
   const switchHarnessTab = useGraphStore((s) => s.switchHarnessTab);
   const closeHarnessTab = useGraphStore((s) => s.closeHarnessTab);
   const savedLibraryName = useGraphStore((s) => s.savedLibraryName);
@@ -171,6 +161,7 @@ export function useStudioCore() {
   useStudioShortcuts({
     appMode,
     setAppMode,
+    setIoOpen,
     consoleOpen,
     setConsoleOpen,
     leftPanelOpen,
@@ -266,8 +257,6 @@ export function useStudioCore() {
     setArchitectSeedPrompt,
     launcherOpen,
     setLauncherOpen,
-    studioWelcome,
-    setStudioWelcome,
     switchHarnessTab,
     closeHarnessTab,
     savedLibraryName,

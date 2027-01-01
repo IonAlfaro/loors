@@ -1,6 +1,6 @@
 /** What the inspector shows with no node selected: the workflow and what is left to set up. */
 
-import { Check, ChevronRight, Play, Plus, ShieldAlert } from "lucide-react";
+import { Check, ChevronRight, Cpu, FileText, FolderOpen, Play, Plus, ShieldAlert } from "lucide-react";
 import { getNodeTitle } from "../../i18n";
 import { getHarnessReadiness } from "../../lib/harnessReadiness";
 import { WorkspaceField } from "./helpers";
@@ -44,91 +44,68 @@ export function WorkflowOverview({ state, onStartHarness, onShowConsole }: {
   }
 
   const readiness = getHarnessReadiness(nodes, edges, locale);
-  const { hasProject, hasTask, modelIssueNode, otherIssue } = readiness;
+  const { hasProject, hasTask, hasTrigger, modelIssueNode, otherIssue } = readiness;
   const otherIssueNode = nodes.find((item) => item.id === otherIssue?.nodeId);
   const project = String(taskNode?.data.config.workspace ?? "").trim();
   const running = runStatus === "running";
   const hasRun = runStatus !== "idle";
-  const steps = [
-    ...(taskNode ? [hasProject, hasTask] : []),
-    ...(modelNode || modelIssueNode ? [!modelIssueNode] : []),
-  ];
-  const doneCount = steps.filter(Boolean).length;
-  const stepMark = (done: boolean, index: number) => (
-    <span className={`setup-step-mark ${done ? "is-done" : ""}`} aria-hidden="true">
-      {done ? <Check size={12} strokeWidth={2.6} /> : index}
-    </span>
+  const setupField = (done: boolean, icon: React.ReactNode, title: string, help: string, content: React.ReactNode) => (
+    <section className="workflow-setup-field">
+      <div className="workflow-setup-heading">
+        <span className="workflow-setup-icon" aria-hidden="true">{icon}</span>
+        <div>
+          <h3>{title}</h3>
+          <p>{help}</p>
+        </div>
+        {done && <span className="workflow-setup-complete" title={L("Configured")} aria-label={L("Configured")}><Check size={14} /></span>}
+      </div>
+      <div className="workflow-setup-control">{content}</div>
+    </section>
   );
-  let stepIndex = 0;
 
   return (
-    <div className="loors-inspector harness-overview">
-      <div className="harness-overview-head">
+    <div className="loors-inspector harness-overview workflow-setup">
+      <div className="harness-overview-head workflow-setup-header">
         <div className="harness-overview-title">
           <h2 title={workflowName}>{workflowName}</h2>
-          <span className="harness-overview-status" data-state={running ? "running" : readiness.ready ? "ready" : "blocked"}>
-            {running ? L("Running") : readiness.ready ? L("Ready to run") : L("Setup needed")}
-          </span>
+          {(running || readiness.ready) && (
+            <span className="harness-overview-status" data-state={running ? "running" : "ready"}>
+              {running ? L("Running") : L("Ready to run")}
+            </span>
+          )}
         </div>
-        {steps.length > 0 && (
-          <div className="setup-progress" aria-label={L("{doneCount} of {count} steps done", { doneCount, count: steps.length })}>
-            <div className="setup-progress-track">
-              <span style={{ width: `${(doneCount / steps.length) * 100}%` }} />
-            </div>
-            <small>{L("{doneCount} of {count} ready", { doneCount, count: steps.length })}</small>
-          </div>
-        )}
+        <p>{L("Configure the essentials for this workflow.")}</p>
       </div>
 
-      <ol className="setup-checklist">
-        {taskNode && (
-          <li className={`setup-step ${hasProject ? "is-done" : ""}`}>
-            {stepMark(hasProject, ++stepIndex)}
-            <div className="setup-step-body">
-              <WorkspaceField
-                label={L("Project folder")}
-                value={project === "." ? "" : project}
-                placeholder={L("Folder the agent works in")}
-                onChange={(val) => updateNodeConfig(taskNode.id, { workspace: val })}
-              />
-            </div>
-          </li>
+      <div className="workflow-setup-fields">
+        {taskNode && !hasTrigger && setupField(
+          hasTask, <FileText size={17} />, L("Task"),
+          L("Describe what the agent should accomplish."),
+          <label className="field">
+            <span className="sr-only">{L("What should the agent do?")}</span>
+            <textarea rows={4} placeholder={L("Fix the failing tests and make sure the build passes")}
+              value={String(taskNode.data.config.prompt ?? "")}
+              onChange={(e) => updateNodeConfig(taskNode.id, { prompt: e.target.value })} />
+          </label>,
         )}
-        {taskNode && (
-          <li className={`setup-step ${hasTask ? "is-done" : ""}`}>
-            {stepMark(hasTask, ++stepIndex)}
-            <div className="setup-step-body">
-              <label className="field">
-                <span>{L("What should the agent do?")}</span>
-                <textarea
-                  rows={4}
-                  placeholder={L("Fix the failing tests and make sure the build passes")}
-                  value={String(taskNode.data.config.prompt ?? "")}
-                  onChange={(e) => updateNodeConfig(taskNode.id, { prompt: e.target.value })}
-                />
-              </label>
-            </div>
-          </li>
+        {taskNode && setupField(
+          hasProject, <FolderOpen size={17} />, L("Project folder"),
+          L("The folder the agent can work in."),
+          <WorkspaceField label={L("Project folder")} showPickLabel value={project === "." ? "" : project}
+            placeholder={L("Folder the agent works in")}
+            onChange={(val) => updateNodeConfig(taskNode.id, { workspace: val })} />,
         )}
-        {(modelNode || modelIssueNode) && (
-          <li className={`setup-step ${modelIssueNode ? "" : "is-done"}`}>
-            {stepMark(!modelIssueNode, ++stepIndex)}
-            <div className="setup-step-body">
-              <div className="field">
-                <span>{L("Model")}</span>
-                {modelIssueNode && modelIssueNode.data.kind !== "local_model" ? (
-                  <button type="button" className="btn-secondary" onClick={() => jumpToNode(modelIssueNode)}>
-                    {L("Connect a model to “{title}”", { title: getNodeTitle(modelIssueNode.data, locale) })}
-                    <ChevronRight size={14} />
-                  </button>
-                ) : modelNode ? (
-                  <div className="u-row-6">{renderModelSelect(modelNode, L("Model"))}</div>
-                ) : null}
-              </div>
-            </div>
-          </li>
+        {(modelNode || modelIssueNode) && setupField(
+          !modelIssueNode, <Cpu size={17} />, L("Model"),
+          L("Choose the model used by the agent."),
+          modelIssueNode && modelIssueNode.data.kind !== "local_model" ? (
+            <button type="button" className="btn-secondary" onClick={() => jumpToNode(modelIssueNode)}>
+              {L("Connect a model to “{title}”", { title: getNodeTitle(modelIssueNode.data, locale) })}
+              <ChevronRight size={14} />
+            </button>
+          ) : modelNode ? renderModelSelect(modelNode, L("Model")) : null,
         )}
-      </ol>
+      </div>
 
       {otherIssue && (
         <div className="setup-issue" role="status">

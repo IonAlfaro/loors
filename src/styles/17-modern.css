@@ -806,7 +806,7 @@
    Menus and pickers: one M3 menu surface for every popover
    ===================================================================== */
 :root[data-ui="modern"] :is(.model-popover, .effort-popover, .effort-pop, .ctx-menu, .model-chip-pop,
-  .inspector-node-menu, .chat-row-menu, .tab-add-pop, .tab-add-menu, .quick-add-menu,
+  .inspector-node-menu, .chat-row-menu, .quick-add-menu,
   .composer-pin-popover, .attach-menu, .pin-dropdown, .cs-popover,
   .compact-popover) {
   background: var(--md-surface-container);

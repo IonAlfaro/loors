@@ -1,5 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { act, render, renderHook, screen } from "@testing-library/react";
+import { act, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -91,9 +91,20 @@ test("a library workflow that is open is shown instead of opened twice", async (
     ? [{ name: "report", path: "C:/library/report.json", updated_at: 0, size_bytes: 1 }]
     : null);
   const onNotice = vi.fn();
-  render(<WorkflowIoModal open onClose={vi.fn()} onNotice={onNotice} onSave={vi.fn()} />);
-  await userEvent.click(await screen.findByRole("button", { name: "Load" }));
+  const onOpenWorkflow = vi.fn();
+  render(
+    <WorkflowIoModal
+      open
+      onClose={vi.fn()}
+      onNotice={onNotice}
+      onSave={vi.fn()}
+      onOpenWorkflow={onOpenWorkflow}
+    />,
+  );
+  const saved = await screen.findByRole("region", { name: "Saved workflows" });
+  await userEvent.click(await within(saved).findByRole("button", { name: "Open", exact: true }));
   expect(store().activeHarnessTabId).toBe(opened);
   expect(store().harnessTabs).toHaveLength(tabs);
   expect(onNotice).toHaveBeenCalledWith("\"report\" was already open");
+  expect(onOpenWorkflow).toHaveBeenCalledOnce();
 });

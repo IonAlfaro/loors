@@ -45,7 +45,6 @@ export function WorkflowCanvas({
     canvasRef,
     handleCanvasDrop,
     handlePaneDoubleClick,
-    setStudioWelcome,
     setLauncherOpen,
     setIoOpen,
     canvasFar,
@@ -128,7 +127,7 @@ export function WorkflowCanvas({
             {tr(locale, "Create a new one or open a saved one from the library.")}
           </span>
           <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn-primary" onClick={() => { setStudioWelcome(false); setLauncherOpen(true); }}>
+            <button type="button" className="btn-primary" onClick={() => setLauncherOpen(true)}>
               <Plus size={14} />
               <span>{tr(locale, "New workflow")}</span>
             </button>

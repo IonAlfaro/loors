@@ -8,6 +8,7 @@ const TRANSLATIONS = {
     // Topbar & Modes
     "nav.agent": "Agent",
     "nav.harnesses": "Workflows",
+    "nav.workflowsShort": "Workflows",
     "nav.new": "New",
     "nav.library": "Library",
     "nav.run": "Run",
@@ -189,6 +190,7 @@ const TRANSLATIONS = {
     // Topbar & Modes
     "nav.agent": "Agente",
     "nav.harnesses": "Flujos de trabajo",
+    "nav.workflowsShort": "Flujos",
     "nav.new": "Nuevo",
     "nav.library": "Biblioteca",
     "nav.run": "Ejecutar",

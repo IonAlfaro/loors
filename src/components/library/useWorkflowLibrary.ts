@@ -14,7 +14,7 @@ interface SavedWorkflowEntry {
 
 export function useWorkflowLibrary({
   open,
-  onClose,
+  onOpenWorkflow,
   onNotice,
   onSave,
   locale,
@@ -24,7 +24,7 @@ export function useWorkflowLibrary({
   importWorkflow,
 }: {
   open: boolean;
-  onClose: () => void;
+  onOpenWorkflow: () => void;
   onNotice: (msg: string) => void;
   onSave: () => Promise<{ name: string; path: string; } | false>;
   locale: Locale;
@@ -94,7 +94,7 @@ export function useWorkflowLibrary({
     if (open) {
       state.switchHarnessTab(open);
       onNotice(L("\"{name}\" was already open", { name: entry.name }));
-      onClose();
+      onOpenWorkflow();
       return;
     }
     try {
@@ -110,7 +110,7 @@ export function useWorkflowLibrary({
       }
       importWorkflow(wf, entry.name);
       onNotice(L("Loaded workflow: {name}", { name: wf.name }));
-      onClose();
+      onOpenWorkflow();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
@@ -206,7 +206,7 @@ export function useWorkflowLibrary({
       const wf = parseWorkflowJson(await file.text());
       importWorkflow(wf, null, { external: true });
       onNotice(L("Imported: {name}", { name: wf.name }));
-      onClose();
+      onOpenWorkflow();
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -224,7 +224,7 @@ export function useWorkflowLibrary({
       importWorkflow(wf, null, { external: true });
       setPasteJson("");
       onNotice(L("Imported from JSON: {name}", { name: wf.name }));
-      onClose();
+      onOpenWorkflow();
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : L("Invalid JSON.")

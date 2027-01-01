@@ -50,7 +50,7 @@ No root needed. Run it again to update, or append `-s -- --uninstall` after `sh`
 
 </details>
 
-Then pick a model (a local GGUF or a provider key) and open **Agent Mode** (`Ctrl+1`) or **Workflow Studio** (`Ctrl+2`). See [Getting started](docs/manual/02-getting-started.md).
+Then pick a model (a local GGUF or a provider key). Open **Agent Mode** (`Ctrl+1`), create a workflow with **+**, or open the **Workflows** library (`Ctrl+2`). See [Getting started](docs/manual/02-getting-started.md).
 
 ## Command line
 
