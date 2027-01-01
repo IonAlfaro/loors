@@ -5,9 +5,10 @@ import { Sliders, Sparkles } from "lucide-react";
 import { useGraphStore } from "../../store/useGraphStore";
 import { tr } from "../../translations/translate.ts";
 import { ArchitectChat, Inspector } from "../appShared";
+import { StudioPanelTabs } from "./StudioPanelTabs";
 import type { StudioCtx } from "../useStudioState";
 
-export function StudioRightPanel({ ctx }: { ctx: StudioCtx }) {
+export function StudioRightPanel({ ctx, hidden = false }: { ctx: StudioCtx; hidden?: boolean }) {
   const {
     rightPanelCollapsed,
     rightPanelTab,
@@ -16,7 +17,6 @@ export function StudioRightPanel({ ctx }: { ctx: StudioCtx }) {
     activeHarnessTabId,
     setInspectorEdgeId,
     setConsoleOpen,
-    setStudioWelcome,
     setLauncherOpen,
     importWorkflow,
     autoLayout,
@@ -28,48 +28,13 @@ export function StudioRightPanel({ ctx }: { ctx: StudioCtx }) {
     saveFailure,
   } = ctx;
   return (
-    <aside
-      className="loors-right-panel"
-      style={{ display: rightPanelCollapsed ? "none" : "flex" }}
-    >
-      <div className="right-panel-heading">
-      <div className="right-panel-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={rightPanelTab === "inspector"}
-          className={`right-panel-tab ${rightPanelTab === "inspector" ? "active" : ""}`}
-          onClick={() => setRightPanelTab("inspector")}
-        >
-          <Sliders size={14} />
-          <span>{t("canvas.inspector")}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={rightPanelTab === "architect"}
-          className={`right-panel-tab ${rightPanelTab === "architect" ? "active" : ""}`}
-          onClick={() => setRightPanelTab("architect")}
-        >
-          <Sparkles size={14} className="u-accent-fg" />
-          <span>{t("canvas.architect")}</span>
-        </button>
-      </div>
-      </div>
-
-      <div
-        className="right-panel-pane"
-        style={{ display: rightPanelTab === "inspector" ? "flex" : "none" }}
-      >
-        <Suspense fallback={<div style={{ flex: 1, minHeight: 0 }} />}>
+      <StudioPanelTabs hidden={hidden || rightPanelCollapsed} active={rightPanelTab} onChange={(id) => setRightPanelTab(id as typeof rightPanelTab)} tabs={[
+        { id: "inspector", label: t("canvas.inspector"), icon: <Sliders size={14} />, content:
+                  <Suspense fallback={<div style={{ flex: 1, minHeight: 0 }} />}>
           <Inspector key={activeHarnessTabId} onHighlightEdge={setInspectorEdgeId}
-            onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => { setStudioWelcome(false); setLauncherOpen(true); }} />
-        </Suspense>
-      </div>
-      <div
-        className="right-panel-pane"
-        style={{ display: rightPanelTab === "architect" ? "flex" : "none" }}
-      >
+            onShowConsole={() => setConsoleOpen(true)} onStartHarness={() => setLauncherOpen(true)} />
+        </Suspense> },
+        { id: "architect", label: t("canvas.architect"), icon: <Sparkles size={14} className="u-accent-fg" />, content:
         <Suspense fallback={<div style={{ flex: 1, minHeight: 0 }} />}>
           <ArchitectChat
             open={true}
@@ -102,8 +67,7 @@ export function StudioRightPanel({ ctx }: { ctx: StudioCtx }) {
             }
             }}
           />
-        </Suspense>
-      </div>
-    </aside>
+        </Suspense> },
+      ]} />
   );
 }

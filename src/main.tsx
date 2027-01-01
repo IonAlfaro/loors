@@ -22,17 +22,8 @@ recordDiagnostic("INFO", "Webview starting");
 initTheme();
 installPopoverFit();
 
-// The desktop app is not a web page: hide the WebView's own right-click menu (Back, Reload,
-// Inspect…). Keep it where it is useful: editable fields (cut/copy/paste), selected text
-// (copy), and every dev build (Inspect).
-if (isTauriDesktop() && import.meta.env.PROD) {
-  window.addEventListener("contextmenu", (event) => {
-    const el = event.target instanceof Element ? event.target : null;
-    if (el?.closest("input, textarea, [contenteditable=''], [contenteditable='true']")) return;
-    if (window.getSelection()?.toString()) return;
-    event.preventDefault();
-  });
-}
+// Suppress the host's context menu everywhere in Loors and let the event reach our own menus.
+window.addEventListener("contextmenu", (event) => event.preventDefault(), { capture: true });
 
 // Nor does it zoom like one: Ctrl+wheel, a touchpad pinch and Ctrl +/-/0 would scale the whole
 // interface. The Studio canvas handles its own wheel before this.

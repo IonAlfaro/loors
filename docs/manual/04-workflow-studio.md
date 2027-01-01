@@ -4,11 +4,53 @@ A **workflow** is a saved graph you can run again (a `*.loors.json` file): a tas
 
 ## Creating a workflow
 
-Press **+** next to the tabs:
+Press **+** in the sidebar:
 
 - **Describe it**: write what you want; the Workflow Designer builds the graph in a new tab.
 - **Start from a template**: each card shows its steps and what it produces.
 - **Basic workflow**: *Task → Agent → Output*.
+
+Use **Workflows** in the sidebar to reopen a saved workflow or switch between open ones. The editor header shows the current workflow and lets you rename, save or close it.
+Use the pin button beside a saved workflow to add an editor shortcut to this Loors client.
+
+## Workflow apps
+
+A workflow app gives people a screen for starting a workflow and using its results.
+Select **Interface** next to **Workflow** at the top of the editor. Add components from the
+palette, drag their handles on the canvas to change their order, and select one to edit its
+connections in the inspector. You can also describe the screen to your selected model and
+review the proposed layout before publishing. The design canvas uses sample data and can preview
+desktop and mobile widths. Draft changes are saved on this device until you publish.
+
+Use **Export** in the workflow library to transfer a workflow as a `.loorsapp` package.
+If it has a published interface, that interface is included. Select **Import file** in the workflow
+library or drop the package onto the canvas to create a separate library entry.
+An imported interface remains unpublished until you open **Interface** and select
+**Publish application**. Existing entries are preserved. Review the workflow settings before running it.
+The package includes workflow configuration, which may
+contain sensitive values or local paths. Review it before sharing. Workspace files,
+models, and provider credentials are not bundled separately.
+
+The component palette includes chat, buttons, forms, text, metrics, lists, tables and maps.
+Forms send named fields as a JSON object. Tables can infer columns from a JSON array or use the
+column paths you set. Select an existing port or a workflow node directly from a component's
+connection picker.
+
+- Connect an interface input to a **Task Input** or **Trigger** node. An action starts a
+  fresh run at that entry and passes its value to the workflow.
+- Connect an interface output to an **Output** node. Give it a value template such as
+  `{{agent_output}}` for text or `{{db_result}}` for structured data. Select JSON when the
+  template produces JSON.
+- Connect a component to a port in the designer. Several components can read the same
+  output. A map and a list, for example, can use the same JSON array of locations.
+
+**Publish application** saves the workflow connections and adds an entry under **Applications**.
+When a run reaches a connected Output node, Loors stores the value for that application. Runs
+started by a cron or other existing trigger can publish while the interface is closed.
+If the trigger is already active, reactivate it with the updated workflow so it uses the
+published port connections. The chat shows recent text publications, while the text,
+list and coordinate views show the latest value. Loors retains the latest 100 publications
+per output on the engine that ran the workflow.
 
 Built-in templates: **Autonomous software builder**, **Professional novelist** and **Price tracker on Telegram**. The first two work without asking anything, for hours or days if needed, and share the same idea: every agent starts with a clean conversation and gets only what its step needs, and everything that must be remembered is kept in files of the workspace. Use the most capable model you have; with a small one they finish, but the result is as good as the model.
 
@@ -28,14 +70,14 @@ The model reads the pages and talks; what is on the list and what counts as a fa
 
 **Stopping and continuing.** *Stop* ends the run at once and loses only the work of the node in progress. Pressing *Run* again continues the research: the notebook (hypotheses, evidence, sources, dead ends, scores) belongs to the workflow, not to a run, and lives in `.loors/research/<workflow name>/` inside the project folder; the agents get it in their prompt and find their earlier `attempt-N/` files. The protected-files baseline is kept from the first run, so a file edited by hand between sessions counts as tampering: to start the research over (or after changing the protected files on purpose) delete that folder or give the entry node a different `researchCampaign`. You can close Studio and come back later.
 
-The right panel shows a **setup checklist** (project folder, task, model). **Run** tells you how many items are missing.
+If a workflow still needs setup, **Run** opens the checklist in the right panel.
 
 ## Building on the canvas
 
 - Click a palette node to add it after the selected step, already connected; drag to place it.
 - Hover a node and press **+** for a searchable menu of next steps; double-click empty canvas to add a node there.
 - Toolbar: zoom, fit, auto-arrange, dim resource connections.
-- Edit any node in the **Inspector**; undo/redo; **Run from here**; several workflows open in tabs and can run at once.
+- Edit any node in the **Inspector**, undo or redo edits, and use **Run from here**. Several workflows can stay open and run at once.
 - Palette groups: Essentials, Documents, Context & resources, Advanced, Custom (your own nodes).
 
 ## Ports and edges

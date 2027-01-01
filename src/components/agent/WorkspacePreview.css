@@ -1,0 +1,144 @@
+/* The editor dialog has its own dimensions and alignment, independent of the workbench. */
+dialog.loors-dialog.workspace-preview-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  box-sizing: border-box;
+  width: min(1440px, 94vw);
+  min-width: min(94vw, 720px);
+  max-width: 94vw;
+  height: 88vh;
+  max-height: 88vh;
+  padding: 0;
+  border: 1px solid #414853;
+  border-radius: 12px;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  box-shadow: 0 24px 90px #0008, 0 0 0 1px #ffffff0a;
+  overflow: hidden;
+}
+
+dialog.loors-dialog.workspace-preview-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
+dialog.workspace-preview-dialog::backdrop {
+  background: #080b13a6;
+  backdrop-filter: blur(3px);
+}
+
+.workspace-preview-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid #363b43;
+  background: #292d34;
+  flex: none;
+  min-height: 46px;
+}
+
+.workspace-preview-icon { color: #75beff; flex: none; }
+.workspace-preview-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px / 1.5 ui-monospace, Consolas, monospace;
+  color: #c6cbd3;
+}
+
+.workspace-preview-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 10px 16px;
+  border-bottom: 1px solid #363b43;
+  background: #252526;
+  color: #e5e5e5;
+  font: 12px / 1.4 ui-monospace, Consolas, monospace;
+  box-shadow: inset 3px 0 #3794ff;
+}
+.workspace-preview-tab svg { color: #75beff; }
+
+.workspace-code-scroll, .workspace-preview-diff {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: #1e1e1e;
+  scrollbar-color: #51555d #1e1e1e;
+}
+
+.workspace-code-scroll {
+  padding: 16px 0 24px;
+  font: 13px / 1.65 "JetBrains Mono", ui-monospace, Consolas, monospace;
+  tab-size: 4;
+}
+
+.workspace-code-lines { width: max-content; min-width: 100%; }
+.workspace-code-line {
+  display: grid;
+  grid-template-columns: var(--line-number-width) auto;
+  padding-right: 20px;
+  min-height: 1.65em;
+}
+.workspace-code-line:hover { background: #ffffff08; }
+.workspace-code-number {
+  text-align: right;
+  padding-right: 1.3ch;
+  color: #858585;
+  user-select: none;
+}
+.workspace-code-line code {
+  font: inherit;
+  color: #d4d4d4;
+  white-space: pre;
+}
+
+.workspace-code-scroll :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) { color: #c586c0; }
+.workspace-code-scroll :is(.hljs-string, .hljs-regexp, .hljs-template-tag) { color: #ce9178; }
+.workspace-code-scroll :is(.hljs-number, .hljs-symbol, .hljs-bullet) { color: #b5cea8; }
+.workspace-code-scroll :is(.hljs-title, .hljs-function, .hljs-section) { color: #dcdcaa; }
+.workspace-code-scroll :is(.hljs-type, .hljs-class, .hljs-built_in) { color: #4ec9b0; }
+.workspace-code-scroll :is(.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-property) { color: #9cdcfe; }
+.workspace-code-scroll :is(.hljs-comment, .hljs-quote) { color: #6a9955; }
+.workspace-code-scroll :is(.hljs-tag, .hljs-name) { color: #569cd6; }
+
+.workspace-preview-diff .agent-diff-code { max-height: none; font-size: 13px; }
+button.agent-diff-open-file {
+  position: static;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.workspace-preview-dialog .icon-btn,
+.workspace-preview-dialog .btn-mini {
+  color: #c6cbd3;
+  border-color: #454b55;
+}
+.workspace-preview-dialog .icon-btn:hover,
+.workspace-preview-dialog .btn-mini:hover { background: #ffffff14; }
+
+.workspace-preview-diff {
+  --panel: #1e1e1e;
+  --bg: #1e1e1e;
+  --text: #d4d4d4;
+  --muted: #a0a0a0;
+  --border: #363b43;
+  --success: #89d185;
+  --danger: #e06c75;
+  --danger-fg: #f48771;
+}
+.workspace-preview-diff .agent-diff-code {
+  background: #1e1e1e;
+  font-family: "JetBrains Mono Variable", ui-monospace, Consolas, monospace;
+}
+.workspace-preview-diff .agent-diff-file-head { background: #252526; }

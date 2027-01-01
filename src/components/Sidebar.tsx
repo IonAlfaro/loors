@@ -1,12 +1,15 @@
 /** The node palette: search, categories and custom nodes. */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { StudioPalette } from "./StudioPalette";
+import { PaletteTile } from "./PaletteTile";
+import { PaletteSection } from "./PaletteSection";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   ChevronDown,
   ChevronRight,
   Pencil,
   Plus,
-  Search,
   Trash2,
   Wrench,
 } from "lucide-react";
@@ -80,6 +83,66 @@ function normalizeNodeSearch(value: string) {
   return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 }
 
+function usePaletteHint(collapsed: boolean) {
+  const id = useId();
+  const timer = useRef<number | undefined>(undefined);
+  const [hint, setHint] = useState<{ key: string; text: string; left: number; width: number; top?: number; bottom?: number } | null>(null);
+  const dismiss = useCallback(() => {
+    window.clearTimeout(timer.current);
+    setHint(null);
+  }, []);
+
+  useEffect(() => {
+    if (collapsed) dismiss();
+    window.addEventListener("blur", dismiss);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      window.clearTimeout(timer.current);
+      window.removeEventListener("blur", dismiss);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [collapsed, dismiss]);
+
+  const target = (key: string, text: string) => {
+    const show = (anchor: HTMLElement, delay: number) => {
+      dismiss();
+      timer.current = window.setTimeout(() => {
+        const palette = anchor.closest(".loors-sidebar")?.getBoundingClientRect();
+        if (!palette?.width || !anchor.matches(":hover, :focus-visible")) return;
+        const row = anchor.getBoundingClientRect();
+        const above = row.bottom + 140 > window.innerHeight && row.top > 140;
+        setHint({
+          key, text, left: palette.left + 8, width: palette.width - 16,
+          ...(above ? { bottom: window.innerHeight - row.top + 4 } : { top: row.bottom + 4 }),
+        });
+      }, delay);
+    };
+    return {
+      "aria-describedby": hint?.key === key ? id : undefined,
+      onPointerEnter: (event: PointerEvent<HTMLElement>) => {
+        if (event.pointerType === "mouse") show(event.currentTarget, 450);
+      },
+      onPointerLeave: dismiss,
+      onFocus: (event: FocusEvent<HTMLElement>) => {
+        if (event.currentTarget.matches(":focus-visible")) show(event.currentTarget, 0);
+      },
+      onBlur: dismiss,
+    };
+  };
+
+  return {
+    target,
+    dismiss,
+    tooltip: hint && !collapsed && createPortal(
+      <div role="tooltip" id={id} className="palette-hint"
+        style={{ left: hint.left, width: hint.width, top: hint.top, bottom: hint.bottom }}>
+        {hint.text}
+      </div>,
+      document.body,
+    ),
+  };
+}
+
 export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
   const { locale, t } = useI18n();
   const nodes = useGraphStore((s) => s.nodes);
@@ -92,6 +155,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
   const setEditingCustomNode = useGraphStore((s) => s.setEditingCustomNode);
 
   const contextMenu = useContextMenu();
+  const paletteHint = usePaletteHint(collapsed);
   const [createOpen, setCreateOpen] = useState(false);
   const [filter, setFilter] = useState("");
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({
@@ -152,40 +216,19 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
   return (
     <>
       {!collapsed && (
-        <aside className="loors-sidebar">
-          <div className="sidebar-search">
-            <Search size={14} className="sidebar-search-icon" />
-            <input
-              type="text"
-              placeholder={t("sidebar.searchNode")}
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-          </div>
-
+        <StudioPalette filter={filter} onFilter={setFilter} placeholder={t("sidebar.searchNode")}
+          onScroll={paletteHint.dismiss} onPointerDownCapture={paletteHint.dismiss}
+          onKeyDown={(event) => { if (event.key === "Escape") paletteHint.dismiss(); }}>
       {NODE_SECTIONS.map((sec) => {
         const matched = sec.kinds.filter(kindMatches);
         if (matched.length === 0) return null;
-        const isCollapsed = !q && Boolean(collapsedSections[sec.id]);
         return (
-          <div key={sec.id} className="palette-section">
-            <button
-              type="button"
-              className="palette-section-toggle"
-              onClick={() => toggleSection(sec.id)}
-            >
-              {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-              <span className="panel-title" style={{ marginBottom: 0 }}>
-                {t(sec.titleKey)}
-              </span>
-              <span className="palette-count">{matched.length}</span>
-            </button>
-            {!isCollapsed && (
-              <div className="palette-grid">
+          <PaletteSection key={sec.id} title={t(sec.titleKey)} count={matched.length} forceOpen={Boolean(q)}
+            collapsed={Boolean(collapsedSections[sec.id])} onToggle={() => toggleSection(sec.id)}>
                 {matched.map((kind) => {
                   const bp = NODE_BLUEPRINTS[kind];
                   return (
-                    <button
+                    <PaletteTile
                       key={kind}
                       type="button"
                       draggable
@@ -194,24 +237,18 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                         e.dataTransfer.setData("text/plain", getNodeLabel(kind, locale));
                         e.dataTransfer.effectAllowed = "copyMove";
                       }}
-                      className="palette-tile"
                       style={{ "--tile-accent": bp.accent } as React.CSSProperties}
-                      title={`${getNodeDescription(kind, locale)}\n(${tr(locale, "Click: added after the selected step · drag it onto the canvas, or onto the AI Architect to have it explained")})`}
+                      {...paletteHint.target(kind, `${getNodeDescription(kind, locale)}\n${tr(locale, "Click: added after the selected step · drag it onto the canvas, or onto the AI Architect to have it explained")}`)}
                       onClick={() => {
                         addNodeConnected(kind);
                         setRightPanelTab("inspector");
                       }}
-                    >
-                      <span className="palette-tile-icon" aria-hidden="true">
-                        <NodeIcon kind={kind} />
-                      </span>
-                      <span className="palette-tile-name">{getNodeLabel(kind, locale)}</span>
-                    </button>
+                      icon={<NodeIcon kind={kind} />}
+                      label={getNodeLabel(kind, locale)}
+                    />
                   );
                 })}
-              </div>
-            )}
-          </div>
+          </PaletteSection>
         );
       })}
 
@@ -265,7 +302,7 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
                 role="button"
                 tabIndex={0}
                 className="palette-item compact-row"
-                title={def.description || tr(locale, "Custom node ({runner})", { runner: def.runner })}
+                {...paletteHint.target(`custom-${def.id}`, def.description || tr(locale, "Custom node ({runner})", { runner: def.runner }))}
                 onContextMenu={(event) => contextMenu.open(event, [
                   { id: "add", icon: <Plus size={14} />, label: tr(locale, "Add to workflow"), onSelect: () => addCustomNodeToCanvas(def) },
                   {
@@ -317,9 +354,10 @@ export function Sidebar({ collapsed = false }: { collapsed?: boolean }) {
           </div>
         )}
       </div>
-        </aside>
+        </StudioPalette>
       )}
 
+      {paletteHint.tooltip}
       {contextMenu.menu}
       <CustomNodeModal
         open={createOpen || editingCustomNode !== null}

@@ -54,6 +54,8 @@ export function useWorkflowSaving({ prev, stopRun }: { prev: StudioCore; stopRun
           edges: snapshot.edges,
         }, null, 2),
       });
+      const fileName = path.split(/[\\/]/).pop() ?? "";
+      const libraryName = fileName.match(/^(.+?)(?:\.loors)?\.json$/i)?.[1] ?? name;
       const link = (patch: { savedLibraryName: string; dirty?: boolean }) => {
         const state = useGraphStore.getState();
         useGraphStore.setState({
@@ -70,15 +72,15 @@ export function useWorkflowSaving({ prev, stopRun }: { prev: StudioCore; stopRun
       if (!unchanged) {
         // It was edited meanwhile, but the file is there: without the link the next save would try
         // to create it again and be refused.
-        if (!linkedName && !current.savedLibraryName) link({ savedLibraryName: name });
+        if (!linkedName && !current.savedLibraryName) link({ savedLibraryName: libraryName });
         return false;
       }
       if (useGraphStore.getState().activeHarnessTabId === tabId) {
-        useGraphStore.getState().markSaved(name);
+        useGraphStore.getState().markSaved(libraryName);
       } else {
-        link({ savedLibraryName: name, dirty: false });
+        link({ savedLibraryName: libraryName, dirty: false });
       }
-      return { name, path };
+      return { name: libraryName, path };
     });
     saveQueue.current = save.then(() => {}, () => {});
     return save;

@@ -3,28 +3,27 @@
 import { useEffect, useMemo } from "react";
 import { invoke } from "../../lib/bridge";
 import { getHarnessReadiness } from "../../lib/harnessReadiness";
-import { freeName } from "../../lib/freeName";
-import { takenWorkflowNames } from "../../store/harnessTabsSlice";
 import { useGraphStore } from "../../store/useGraphStore";
-import { NODE_BLUEPRINTS, parseWorkflowJson, type LoorsNodeKind } from "../../types/graph";
+import { NODE_BLUEPRINTS, type LoorsNodeKind } from "../../types/graph";
+import { importWorkflowApp } from "../miniapps/workflowAppTransfer";
 import type { StudioCore } from "./studioCore";
 import { tr } from "../../translations/translate.ts";
 import { useRunWorkflow } from "./useRunWorkflow";
 import { useWorkflowSaving } from "./useWorkflowSaving";
+import { openWorkflowWithFeedback } from "./workflowOpening";
 
 export function useStudioHandlers(prev: StudioCore) {
   const {
     locale,
+    setAppMode,
     screenToFlowPosition,
     setRightPanelTab,
-    setWorkflowName,
     nodes,
     edges,
     addNode,
     activeHarnessTabId,
     createHarnessTab,
     loadTemplate,
-    setArchitectSeedPrompt,
     setLauncherOpen,
     setSelectedNodeId,
     importWorkflow,
@@ -44,38 +43,22 @@ export function useStudioHandlers(prev: StudioCore) {
     setSelectedNodeId(null);
   };
 
-  const harnessNameFrom = (text: string) =>
-    text
-      .normalize("NFD")
-      .replace(/\p{Diacritic}/gu, "")
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, " ")
-      .trim()
-      .split(" ")
-      .slice(0, 5)
-      .join("-") || (tr(locale, "new-workflow"));
-
   const launcherHandlers = {
     onBasic: () => {
       setLauncherOpen(false);
       createHarnessTab();
+      setAppMode("harness");
       openSetupChecklist();
     },
     onTemplate: (templateId: string) => {
-      setLauncherOpen(false);
-      loadTemplate(templateId);
-      openSetupChecklist();
+      void openWorkflowWithFeedback(() => {
+        loadTemplate(templateId);
+        setAppMode("harness");
+        openSetupChecklist();
+        setLauncherOpen(false);
+      }).catch((error) => setBanner(error instanceof Error ? error.message : String(error)));
     },
-    onDescribe: (description: string) => {
-      setLauncherOpen(false);
-      createHarnessTab();
-      const state = useGraphStore.getState();
-      setWorkflowName(freeName(harnessNameFrom(description), takenWorkflowNames(state, state.activeHarnessTabId)));
-      setSelectedNodeId(null);
-      setRightPanelOpen(true);
-      setRightPanelTab("architect");
-      setArchitectSeedPrompt(description, true);
-    },
+
   };
 
   const { handleRun } = useRunWorkflow({ prev });
@@ -157,14 +140,18 @@ export function useStudioHandlers(prev: StudioCore) {
 
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
-    if (!file.name.endsWith(".json")) {
-      setBanner(tr(locale, "Drop a valid .loors.json file."));
+    if (!file.name.toLowerCase().endsWith(".loorsapp") || file.size > 8 * 1024 * 1024) {
+      setBanner(tr(locale, "Drop a valid .loorsapp file."));
       return;
     }
     try {
-      const parsed = parseWorkflowJson(await file.text());
-      importWorkflow(parsed, null, { external: true });
-      setBanner(tr(locale, "Workflow imported: {name}", { name: parsed.name }));
+      await openWorkflowWithFeedback(async () => {
+        const { workflow, application } = await importWorkflowApp(await file.text());
+        importWorkflow(workflow, workflow.name, { external: true });
+        setBanner(application
+          ? tr(locale, "Application imported as a draft: {name}", { name: application.name })
+          : tr(locale, "Imported: {name}", { name: workflow.name }));
+      });
     } catch (err) {
       setBanner(err instanceof Error ? err.message : tr(locale, "Invalid workflow JSON."));
     }
@@ -188,7 +175,6 @@ export function useStudioHandlers(prev: StudioCore) {
   return {
     readiness,
     openSetupChecklist,
-    harnessNameFrom,
     launcherHandlers,
     handleRun,
     handleStop,

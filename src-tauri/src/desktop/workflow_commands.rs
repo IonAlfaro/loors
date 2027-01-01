@@ -210,6 +210,30 @@ pub(super) async fn get_run_events(
 }
 
 #[tauri::command]
+pub(super) async fn list_miniapps() -> Result<Vec<crate::runstore::MiniApp>, String> {
+    tokio::task::spawn_blocking(move || history(|store| store.list_miniapps()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn save_miniapp(app: crate::runstore::MiniApp) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || history(|store| store.save_miniapp(app)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(super) async fn list_miniapp_outputs(
+    app_id: String,
+    after_seq: u64,
+) -> Result<Vec<crate::runstore::MiniAppOutput>, String> {
+    tokio::task::spawn_blocking(move || history(|store| store.miniapp_outputs(&app_id, after_seq)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub(super) async fn get_run_usage(run_id: String) -> Result<serde_json::Value, String> {
     tokio::task::spawn_blocking(move || history(|store| store.run_usage(&run_id)))
         .await
@@ -312,6 +336,7 @@ pub(super) async fn start_workflow(
     backend: Option<RuntimeBackendKind>,
     start_node_id: Option<String>,
     tab_id: Option<String>,
+    fresh_start: Option<bool>,
 ) -> Result<String, String> {
     let tid = tab_id
         .clone()
@@ -319,11 +344,12 @@ pub(super) async fn start_workflow(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "default".to_string());
     let emit_tid = tid.clone();
-    let run_id = engine.start_run_in_tab(
+    let run_id = engine.start_run_in_tab_with_context(
         Some(tid),
         graph,
         backend.unwrap_or(RuntimeBackendKind::Auto),
         start_node_id,
+        !fresh_start.unwrap_or(false),
         move |event| {
             let _ = app.emit(
                 "loors://engine-event",
@@ -395,6 +421,15 @@ pub(super) async fn pick_json_file(
     default_name: &str,
     title: &str,
 ) -> Result<Option<std::path::PathBuf>, String> {
+    pick_transfer_file(save, default_name, title, false).await
+}
+
+async fn pick_transfer_file(
+    save: bool,
+    default_name: &str,
+    title: &str,
+    application: bool,
+) -> Result<Option<std::path::PathBuf>, String> {
     let Some(_open) = super::picker_guard::PickerOpen::acquire() else {
         return Ok(None);
     };
@@ -410,7 +445,7 @@ pub(super) async fn pick_json_file(
             action,
             None,
             save.then(|| default_name.to_owned()),
-            Some("*.json"),
+            Some(if application { "*.loorsapp" } else { "*.json" }),
             false,
         )
         .await?
@@ -425,12 +460,13 @@ pub(super) async fn pick_json_file(
             {
                 let dialog = if save { "SaveFileDialog" } else { "OpenFileDialog" };
                 let name = default_name.replace('\'', "''");
+                let filter = if application { "Loors applications|*.loorsapp" } else { "JSON|*.json" };
                 let script = format!(
                     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
                      Add-Type -AssemblyName System.Windows.Forms; \
                      $d = New-Object System.Windows.Forms.{dialog}; \
                      $d.Title = '{title}'; \
-                     $d.Filter = 'JSON|*.json|All files (*.*)|*.*'; \
+                     $d.Filter = '{filter}|All files (*.*)|*.*'; \
                      $d.FileName = '{name}'; \
                      $f = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
                      if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $d.FileName }}"
@@ -469,7 +505,7 @@ pub(super) enum HarnessExport {
 }
 
 #[tauri::command]
-pub(super) async fn export_harness_file(
+pub(super) async fn export_workflow_app_file(
     window: tauri::WebviewWindow,
     name: String,
     content: String,
@@ -495,13 +531,13 @@ pub(super) async fn export_harness_file(
     } else {
         safe_name
     };
-    let filename = format!("{safe_name}.loors.json");
+    let filename = format!("{safe_name}.loorsapp");
     let title = if spanish {
-        "Exportar flujo de trabajo"
+        "Exportar aplicación"
     } else {
-        "Export workflow"
+        "Export application"
     };
-    let path = match pick_json_file(true, &filename, title).await {
+    let path = match pick_transfer_file(true, &filename, title, true).await {
         Ok(Some(path)) => path,
         Ok(None) => return Ok(HarnessExport::Cancelled),
         Err(_) => return Ok(HarnessExport::PickerUnavailable),

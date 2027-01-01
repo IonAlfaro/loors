@@ -41,12 +41,14 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
     const hasRealPrevWorkspace =
       prevWorkspace.trim().length > 0 && prevWorkspace.trim() !== ".";
 
+    const starter = tpl.miniApp && tpl.nodes.find(({ data }) => data.kind === "task_input" || data.kind === "trigger");
     get().createHarnessTab();
     set({
       workflowName: freeName(tpl.id, takenWorkflowNames(get(), get().activeHarnessTabId)),
       dirty: true,
       nodes: structuredClone(tpl.nodes).map((n) => {
         const nextConfig = { ...n.data.config };
+        if (starter && n.id === starter.id) nextConfig.miniAppTemplateId = tpl.id;
         let nextTitle = n.data.title;
         if (n.data.kind === "local_model" && effectivePrevModel) {
           nextConfig.modelPath = effectivePrevModel;

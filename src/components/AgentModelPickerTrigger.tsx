@@ -3,19 +3,21 @@
 import { Cloud, ChevronUp } from "lucide-react";
 import { isCloudModelPath, parseCloudModelPath, type CloudProviderConfig } from "../types/graph";
 
-export function AgentModelPickerTrigger({ modelPath, cloudProviders, activeModelMeta, chooseLabel, modelPickerOpen, onToggle }: {
+export function AgentModelPickerTrigger({ modelPath, cloudProviders, activeModelMeta, chooseLabel, modelPickerOpen, onToggle, disabled = false }: {
   modelPath: string;
   cloudProviders: CloudProviderConfig[];
   activeModelMeta: { baseName: string; quant: string } | null | undefined;
   chooseLabel: string;
   modelPickerOpen: boolean;
   onToggle: () => void;
+  disabled?: boolean;
 }) {
   return (<button
                       type="button"
                       className={`composer-model-btn${modelPath ? "" : " is-empty"}`}
                       title={modelPath || chooseLabel}
                       aria-expanded={modelPickerOpen}
+                      disabled={disabled}
                       onClick={() => onToggle()}
                     >
                       {isCloudModelPath(modelPath) ? (

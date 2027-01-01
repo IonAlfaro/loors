@@ -8,6 +8,7 @@ const TRANSLATIONS = {
     // Topbar & Modes
     "nav.agent": "Agent",
     "nav.harnesses": "Workflows",
+    "nav.workflowsShort": "Flows",
     "nav.new": "New",
     "nav.library": "Library",
     "nav.run": "Run",
@@ -151,7 +152,6 @@ const TRANSLATIONS = {
     "architect.noModels": "No local models or connected APIs.",
     "architect.configModels": "Configure models or APIs…",
     "architect.localGroup": "Local models (GGUF)",
-    "architect.readTools": "6 read-only tools",
 
     // Runtime Modal
     "runtime.title": "Local engine (llama.cpp)",
@@ -176,10 +176,9 @@ const TRANSLATIONS = {
     "library.title": "Workflow library",
     "library.save": "Save to library",
     "library.export": "Export",
-    "library.copyJson": "Copy JSON",
     "library.import": "Import file",
     "library.localHeader": "LOCAL WORKFLOW LIBRARY",
-    "library.emptyLocal": "You haven't saved any workflows to your local library yet. You can also drag and drop a .loors.json file directly onto the canvas.",
+    "library.emptyLocal": "You haven't saved any workflows to your local library yet. You can also drop a .loorsapp file onto the canvas.",
     "library.templatesHeader": "EXAMPLE TEMPLATES",
     "library.use": "Use",
     "library.pasteLabel": "Import by pasting JSON directly",
@@ -189,6 +188,7 @@ const TRANSLATIONS = {
     // Topbar & Modes
     "nav.agent": "Agente",
     "nav.harnesses": "Flujos de trabajo",
+    "nav.workflowsShort": "Flujos",
     "nav.new": "Nuevo",
     "nav.library": "Biblioteca",
     "nav.run": "Ejecutar",
@@ -332,7 +332,6 @@ const TRANSLATIONS = {
     "architect.noModels": "No hay modelos locales ni APIs conectadas.",
     "architect.configModels": "Configurar modelos o APIs…",
     "architect.localGroup": "Modelos locales (GGUF)",
-    "architect.readTools": "6 herramientas de solo lectura",
 
     // Runtime Modal
     "runtime.title": "Motor local (llama.cpp)",
@@ -357,10 +356,9 @@ const TRANSLATIONS = {
     "library.title": "Biblioteca de flujos de trabajo",
     "library.save": "Guardar en biblioteca",
     "library.export": "Exportar",
-    "library.copyJson": "Copiar JSON",
     "library.import": "Importar archivo",
     "library.localHeader": "BIBLIOTECA LOCAL DE FLUJOS DE TRABAJO",
-    "library.emptyLocal": "Aún no has guardado flujos de trabajo en tu biblioteca local. También puedes arrastrar y soltar un archivo .loors.json directamente sobre el canvas.",
+    "library.emptyLocal": "Aún no has guardado flujos en tu biblioteca local. También puedes soltar un archivo .loorsapp sobre el lienzo.",
     "library.templatesHeader": "PLANTILLAS DE EJEMPLO",
     "library.use": "Usar",
     "library.pasteLabel": "Importar pegando JSON directamente",

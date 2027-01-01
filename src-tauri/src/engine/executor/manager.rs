@@ -37,6 +37,7 @@ pub(super) struct RunStart {
     pub(super) graph: WorkflowGraph,
     pub(super) backend: RuntimeBackendKind,
     pub(super) start_node_id: Option<String>,
+    pub(super) inherit_context: bool,
     /// The interrupted run to continue, and where it was.
     pub(super) resume: Option<(String, RunCheckpoint)>,
     /// The outputs a test of one step starts from.
@@ -172,12 +173,28 @@ impl EngineManager {
     where
         F: Fn(EngineEvent) + Send + Sync + 'static,
     {
+        self.start_run_in_tab_with_context(tab_id, graph, backend, start_node_id, true, emit)
+    }
+
+    pub(crate) fn start_run_in_tab_with_context<F>(
+        &self,
+        tab_id: Option<String>,
+        graph: WorkflowGraph,
+        backend: RuntimeBackendKind,
+        start_node_id: Option<String>,
+        inherit_context: bool,
+        emit: F,
+    ) -> Result<String, String>
+    where
+        F: Fn(EngineEvent) + Send + Sync + 'static,
+    {
         self.start_run_inner(
             RunStart {
                 tab_id,
                 graph,
                 backend,
                 start_node_id,
+                inherit_context,
                 resume: None,
                 seed: None,
             },
@@ -205,6 +222,7 @@ impl EngineManager {
                 graph,
                 backend,
                 start_node_id: None,
+                inherit_context: false,
                 resume: Some((run_id, checkpoint)),
                 seed: None,
             },
@@ -221,6 +239,7 @@ impl EngineManager {
             graph,
             backend,
             start_node_id,
+            inherit_context,
             resume,
             seed,
         } = start;
@@ -256,7 +275,7 @@ impl EngineManager {
                     return;
                 }
                 // Running from a node goes on from what the last run of the tab left.
-                if start_node_id.is_some() && !was_running {
+                if inherit_context && start_node_id.is_some() && !was_running {
                     inherit_snapshot(cache, &tab_key, &fingerprint, &resume_slot);
                 }
                 remember_run(cache, &tab_key, fingerprint, &resume_slot);

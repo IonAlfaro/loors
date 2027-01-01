@@ -207,11 +207,13 @@ export function WorkspaceField({
   value,
   placeholder,
   onChange,
+  showPickLabel = false,
 }: {
   label: string;
   value: string;
   placeholder?: string;
   onChange: (val: string) => void;
+  showPickLabel?: boolean;
 }) {
   const { locale } = useI18n();
   const handlePick = async () => {
@@ -245,6 +247,7 @@ export function WorkspaceField({
           onClick={handlePick}
         >
           <FolderOpen size={14} />
+          {showPickLabel && <span>{tr(locale, "Choose folder")}</span>}
         </button>
       </div>
     </label>

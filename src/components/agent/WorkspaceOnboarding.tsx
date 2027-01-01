@@ -1,6 +1,7 @@
 /** The first steps in Agent Mode when there is no model yet. */
 
 import { Boxes, Check, Cloud, Download, X } from "lucide-react";
+import { hasAvailableCloudModels } from "../../lib/cloudProviders";
 import type { AgentWorkspaceCtx } from "./useAgentWorkspaceState";
 import { runtimeProgressText } from "../../lib/runtimeProgress";
 import { tr } from "../../translations/translate.ts";
@@ -14,7 +15,7 @@ export function WorkspaceOnboarding({ ctx }: { ctx: AgentWorkspaceCtx }) {
         !onboardingDismissed &&
         !(
           (installedBackends.length > 0 && localModels.length > 0) ||
-          cloudProviders.some((p) => p.enabled && p.models.length > 0)
+          cloudProviders.some(hasAvailableCloudModels)
         ) && (
           <div className="modal-backdrop" onClick={dismissOnboarding}>
             <div

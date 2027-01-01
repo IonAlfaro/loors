@@ -2,7 +2,7 @@
 
 
 
-import { WorkspaceField } from "../helpers";
+import { WorkspaceOverrideField } from "../WorkspaceOverrideField";
 import { getNodeTitle } from "../../../i18n";
 import type { InspectorCtx } from "../nodeView";
 
@@ -51,12 +51,7 @@ export function GitCheckpointSection({ ctx }: { ctx: InspectorCtx }) {
                 </select>
               </label>
             )}
-            <WorkspaceField
-              label={L("Workspace override (optional, multi-project)")}
-              value={String(cfg.workspace ?? "")}
-              placeholder={L("Empty = inherit from Task Input")}
-              onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
-            />
+            <WorkspaceOverrideField ctx={ctx} />
           </>
     </>
   );

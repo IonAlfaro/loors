@@ -200,6 +200,27 @@ fn apply_migrations(conn: &Connection) -> Result<(), String> {
         )
         .map_err(db_err)?;
     }
+    if version < 10 {
+        conn.execute_batch(
+            "CREATE TABLE miniapps (
+                 id TEXT PRIMARY KEY,
+                 document TEXT NOT NULL
+             );
+             CREATE TABLE miniapp_outputs (
+                 seq INTEGER PRIMARY KEY,
+                 app_id TEXT NOT NULL,
+                 port TEXT NOT NULL,
+                 run_id TEXT NOT NULL,
+                 node_id TEXT NOT NULL,
+                 step INTEGER NOT NULL,
+                 value TEXT NOT NULL,
+                 UNIQUE (app_id, port, run_id, node_id, step)
+             );
+             CREATE INDEX miniapp_output_feed ON miniapp_outputs(app_id, port, seq DESC);
+             PRAGMA user_version = 10;",
+        )
+        .map_err(db_err)?;
+    }
     Ok(())
 }
 

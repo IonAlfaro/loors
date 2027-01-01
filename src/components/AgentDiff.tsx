@@ -13,14 +13,14 @@ const EXTENSION_LANGUAGES: Record<string, string> = {
   sql: "sql", go: "go", java: "java", c: "c", h: "c", cpp: "cpp", cs: "csharp", rb: "ruby", php: "php",
 };
 
-function languageFor(path: string): string | undefined {
+export function languageFor(path: string): string | undefined {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   const language = EXTENSION_LANGUAGES[ext];
   return language && hljs.getLanguage(language) ? language : undefined;
 }
 
 // Highlights a single line; unknown languages and failures fall back to plain text.
-function highlightLine(text: string, language?: string): string | undefined {
+export function highlightLine(text: string, language?: string): string | undefined {
   if (!language || !text.trim() || text.length > 600) return undefined;
   try {
     return hljs.highlight(text, { language, ignoreIllegals: true }).value;
@@ -98,11 +98,11 @@ function parseDiff(diff: string) {
         if (row.kind === "add" || row.kind === "remove" || row.kind === "context") row.html = highlightLine(row.text, language);
       }
     }
-    return { path: filePath, rows, added, removed, numbered: git && oldLine !== undefined };
+    return { raw: chunk, path: filePath, rows, added, removed, numbered: git && oldLine !== undefined };
   });
 }
 
-export function AgentDiff({ diff, locale, preview = false }: { diff: string; locale: Locale; preview?: boolean }) {
+export function AgentDiff({ diff, locale, preview = false, onOpenFile }: { diff: string; locale: Locale; preview?: boolean; onOpenFile?: (path: string, diff: string) => void }) {
   const files = useMemo(() => parseDiff(diff), [diff]);
   const viewerRef = useRef<HTMLDivElement>(null);
   const fileCount = files.filter((file) => file.path).length;
@@ -121,7 +121,7 @@ export function AgentDiff({ diff, locale, preview = false }: { diff: string; loc
           <span>
             {fileCount} {(fileCount === 1 ? tr(locale, "changed file") : tr(locale, "changed files"))}
           </span>
-          {fileCount > 1 && (
+          {fileCount > 1 && !onOpenFile && (
             <div className="agent-diff-actions">
               <button type="button" className="btn-mini" onClick={() => setAllFilesOpen(false)}>
                 {tr(locale, "Collapse all")}
@@ -177,6 +177,27 @@ export function AgentDiff({ diff, locale, preview = false }: { diff: string; loc
         );
 
         if (!file.path) return <div className="agent-diff-file" key={index}>{content}</div>;
+
+        if (onOpenFile) return (
+          <button
+            type="button"
+            className="agent-diff-file-head agent-diff-open-file"
+            key={`${file.path}:${index}`}
+            title={file.path}
+            onClick={() => onOpenFile(file.path, file.raw)}
+          >
+            <FileCode2 size={16} aria-hidden="true" />
+            <span className="agent-diff-path">
+              {separator >= 0 && <span>{file.path.slice(0, separator + 1)}</span>}
+              <strong>{file.path.slice(separator + 1)}</strong>
+            </span>
+            <span className="agent-diff-stats">
+              <span aria-label={tr(locale, "{added} lines added", { added: file.added })}>+{file.added}</span>
+              <span aria-label={tr(locale, "{removed} lines removed", { removed: file.removed })}>−{file.removed}</span>
+            </span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        );
 
         return (
           <details className="agent-diff-file" key={`${file.path}:${index}`} open>

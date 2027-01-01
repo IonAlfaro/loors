@@ -644,13 +644,6 @@
 .agent-feed-inner .md-table td { min-width: 8ch; }
 .agent-feed-inner .md-table td code { word-break: normal; }
 
-.harness-tab-unsaved {
-  flex: 0 0 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--studio-accent);
-}
-
 .harness-tab-notice {
   min-width: 0;
   max-width: 35%;
@@ -716,7 +709,7 @@ button.log-node-link {
   text-underline-offset: 3px;
 }
 
-:is(.harness-tab, .canvas-hud button, .palette-item, .workbench-tab-btn, .panel-resizer, .log-node-link):focus-visible {
+:is(.workflow-title-button, .canvas-hud button, .palette-item, .workbench-tab-btn, .panel-resizer, .log-node-link):focus-visible {
   outline: 2px solid var(--studio-accent);
   outline-offset: -2px;
 }

@@ -1,5 +1,7 @@
 /** Model library: providers, their keys and their models. */
 
+import { hasAvailableCloudModels } from "../../lib/cloudProviders";
+
 import {
   Check,
   ChevronDown,
@@ -54,7 +56,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
     saveCloudProviders,
     selectCloudModel,
   } = ctx;
-            const connectedCount = cloudProviders.filter((p) => p.enabled && p.models.length > 0).length;
+            const connectedCount = cloudProviders.filter(hasAvailableCloudModels).length;
             const totalCloudModels = cloudProviders
               .filter((p) => p.enabled)
               .reduce((acc, p) => acc + p.models.length, 0);
@@ -68,7 +70,7 @@ export function CloudTab({ ctx }: { ctx: ModelsModalState }) {
               const isFetching = fetchingProviderId === prov.id;
               const provErr = providerErrors[prov.id];
               const isExpanded = expandedProviderId === prov.id;
-              const isConnected = prov.enabled && prov.models.length > 0;
+              const isConnected = hasAvailableCloudModels(prov);
               const hasKey = prov.apiKey.trim().length > 0;
               const brand = brandFor(prov);
               const statusKind = isConnected ? "connected" : !prov.enabled && (hasKey || prov.models.length) ? "disabled" : hasKey ? "key" : "idle";

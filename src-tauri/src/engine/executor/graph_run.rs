@@ -101,11 +101,10 @@ pub(super) fn initial_context(
     }
 
     // Read global run budget from task_input or trigger node (a resumed run already carries it)
-    if let Some(entry_node) = graph
-        .nodes
-        .iter()
-        .find(|n| n.data.kind.is_entry() && checkpoint.is_none())
-    {
+    let entry_node = requested_start
+        .filter(|node| node.data.kind.is_entry())
+        .or_else(|| graph.nodes.iter().find(|node| node.data.kind.is_entry()));
+    if let Some(entry_node) = entry_node.filter(|_| checkpoint.is_none()) {
         ctx.max_llm_calls = entry_node.number("maxLlmCalls", 0) as usize;
         let explicit_secs = entry_node.number("maxRunSeconds", 0);
         ctx.max_run_secs = if explicit_secs > 0 {

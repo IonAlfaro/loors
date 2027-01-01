@@ -18,8 +18,6 @@ export interface HarnessReadiness {
   issues: GraphValidationIssue[];
   /** First problem outside the project / task / model checklist. */
   otherIssue?: GraphValidationIssue;
-  /** Number of setup steps still open (checklist steps + other issues). */
-  missing: number;
   ready: boolean;
 }
 
@@ -41,13 +39,12 @@ export function getHarnessReadiness(
     (item.data.kind === "local_model" || ((item.data.kind === "agent" || item.data.kind === "llm_judge" || item.data.kind === "llm_dispatcher"
       || (item.data.kind === "custom" && item.data.config.runner === "prompt"))
       && !edges.some((edge) => edge.target === item.id && edge.targetHandle === "model_ref"))));
-  const otherIssues = issues.filter((problem) => {
+  const otherIssue = issues.find((problem) => {
     const projectIssue = problem.nodeId === taskNode?.id && problem.field === "workspace";
     const modelIssue = problem.nodeId === modelIssueNode?.id &&
       (problem.field === "modelPath" || problem.port?.id === "model_ref");
     return !projectIssue && !modelIssue;
   });
-  const missing = Number(!hasProject) + Number(!hasTask) + Number(Boolean(modelIssueNode)) + otherIssues.length;
   return {
     taskNode,
     modelNode,
@@ -56,8 +53,7 @@ export function getHarnessReadiness(
     hasTask,
     hasTrigger,
     issues,
-    otherIssue: otherIssues[0],
-    missing,
-    ready: missing === 0,
+    otherIssue,
+    ready: hasProject && hasTask && !modelIssueNode && !otherIssue,
   };
 }

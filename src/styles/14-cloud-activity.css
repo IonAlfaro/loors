@@ -854,7 +854,6 @@
 /* Harness header: shrink status before actions so Run never slides under the right panel */
 .loors-center { overflow: hidden; }
 .harness-header { container-type: inline-size; min-width: 0; }
-.harness-header .harness-tabs-scroll { flex: 1 1 120px; min-width: 72px; }
 .harness-header .harness-header-actions { flex: 0 1 auto; min-width: 0; }
 .harness-header-actions > :not(.header-status) { flex-shrink: 0; }
 .harness-header .header-status { flex: 0 1 auto; min-width: 0; overflow: hidden; }

@@ -14,11 +14,15 @@
 
 mod gates;
 mod maintenance;
+mod miniapps;
 mod queries;
 mod schema;
 #[cfg(test)]
 mod tests;
 mod trigger_events;
 mod usage;
+pub(crate) use self::miniapps::publish_miniapp_output;
+#[cfg(feature = "desktop")]
+pub(crate) use self::miniapps::{MiniApp, MiniAppOutput};
 pub(crate) use self::queries::*;
 pub use self::schema::*;

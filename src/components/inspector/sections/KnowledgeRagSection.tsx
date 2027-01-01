@@ -2,7 +2,8 @@
 
 
 
-import { VarInserter, WorkspaceField } from "../helpers";
+import { VarInserter } from "../helpers";
+import { WorkspaceOverrideField } from "../WorkspaceOverrideField";
 import type { InspectorCtx } from "../nodeView";
 import { RichText } from "../../RichText";
 
@@ -140,12 +141,7 @@ export function KnowledgeRagSection({ ctx }: { ctx: InspectorCtx }) {
                 />
               </label>
             </div>
-            <WorkspaceField
-              label={L("Workspace override (optional, multi-project)")}
-              value={String(cfg.workspace ?? "")}
-              placeholder={L("Empty = inherit from Task Input")}
-              onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
-            />
+            <WorkspaceOverrideField ctx={ctx} />
             <label className="check-inline">
               <input
                 type="checkbox"

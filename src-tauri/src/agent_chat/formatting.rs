@@ -164,7 +164,13 @@ fn script_for(formatter: &Formatter, program: &Path, folder: &Path, file: &Path)
     let (program, folder_path, file) = (plain(program)?, plain(folder)?, plain(file)?);
     let mut line = if cfg!(windows) {
         let folder = quoted(&folder_path);
-        format!("Set-Location -LiteralPath {folder}; & {}", quoted(&program))
+        // PowerShell does not reliably forward the host's redirected stdin to
+        // native programs. Feed the formatter explicitly using the UTF-8 pipe
+        // configured by powershell_host_script.
+        format!(
+            "Set-Location -LiteralPath {folder}; [Console]::In.ReadToEnd() | & {}",
+            quoted(&program)
+        )
     } else {
         format!("cd {} && {}", quoted(&folder_path), quoted(&program))
     };

@@ -1,7 +1,7 @@
 /** A node on the canvas: icon, summary, ports and run state. */
 
-import { useLayoutEffect } from "react";
-import { Handle, Position, useConnection, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
+import { useLayoutEffect, useRef } from "react";
+import { Handle, Position, useConnection, useStoreApi, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
 import {
   Bot,
   BookOpen,
@@ -55,6 +55,8 @@ import { arePortsCompatible, getPortLabel, getVisibleNodePorts, PORT_COLORS } fr
 import { useGraphStore } from "../../store/useGraphStore";
 import { formatDuration } from "../../lib/formatDuration";
 import { tr } from "../../translations/translate.ts";
+
+const pendingPortUpdates = new WeakMap<ReturnType<typeof useStoreApi>, Set<string>>();
 
 export function NodeIcon({ kind }: { kind: LoorsNodeKind }) {
   const props = { size: 14, strokeWidth: 1.9 };
@@ -174,8 +176,25 @@ export function LoorsNode({ id, data, selected }: NodeProps<LoorsFlowNode>) {
     expanded: Boolean(selected || inspectorSelected || fromHandle),
   });
   const updateNodeInternals = useUpdateNodeInternals();
+  const flowStore = useStoreApi();
   const portLayout = JSON.stringify([visibleInputs.map((p) => p.id), visibleOutputs.map((p) => p.id)]);
-  useLayoutEffect(() => { updateNodeInternals(id); }, [id, portLayout, updateNodeInternals]);
+  const previousLayout = useRef(portLayout);
+  useLayoutEffect(() => {
+    // React Flow measures new nodes itself. Only refresh rewired ports, once per frame.
+    if (previousLayout.current === portLayout) return;
+    previousLayout.current = portLayout;
+    const queued = pendingPortUpdates.get(flowStore);
+    if (queued) {
+      queued.add(id);
+      return;
+    }
+    const ids = new Set([id]);
+    pendingPortUpdates.set(flowStore, ids);
+    window.requestAnimationFrame(() => {
+      pendingPortUpdates.delete(flowStore);
+      updateNodeInternals([...ids]);
+    });
+  }, [flowStore, id, portLayout, updateNodeInternals]);
   const rows = Math.max(visibleInputs.length, visibleOutputs.length);
   const canAddNext = !isResource && visibleOutputs.some((port) => !port.id.endsWith("_ref"));
   const typeLabel = getNodeLabel(data.kind, locale);

@@ -2,11 +2,13 @@
 
 import { useState } from "react";
 import { Background, MiniMap, ReactFlow } from "@xyflow/react";
+import { StudioCanvasSurface, studioCanvasDots } from "./StudioCanvasSurface";
 import {
   Copy,
   FolderOpen,
   LayoutGrid,
   Maximize,
+  PanelsTopLeft,
   Play,
   Plus,
   Sliders,
@@ -21,15 +23,19 @@ import { edgeTypes, nodeTypes } from "../appShared";
 import type { StudioCtx } from "../useStudioState";
 import { CanvasToolbar } from "./CanvasToolbar";
 import { QuickAddMenu } from "./QuickAddMenu";
+import { WorkflowOpeningStatus } from "./WorkflowOpeningStatus";
+import { useWorkflowOpening } from "./workflowOpening";
 
 export function WorkflowCanvas({
   ctx,
   contextMenu,
   noHarness,
+  onConnectInterface,
 }: {
   ctx: StudioCtx;
   contextMenu: ContextMenuControl;
   noHarness: boolean;
+  onConnectInterface: (nodeId: string) => void;
 }) {
   const {
     quickAdd,
@@ -45,12 +51,12 @@ export function WorkflowCanvas({
     canvasRef,
     handleCanvasDrop,
     handlePaneDoubleClick,
-    setStudioWelcome,
     setLauncherOpen,
     setIoOpen,
     canvasFar,
     displayNodes,
     displayEdges,
+    renderingWorkflow,
     onNodesChange,
     onEdgesChange,
     onConnect,
@@ -71,6 +77,12 @@ export function WorkflowCanvas({
       items.push({
         id: "run", label: tr(locale, "Run from here"), icon: <Play size={14} />, disabled: isRunning,
         onSelect: () => window.dispatchEvent(new CustomEvent("loors:run-workflow", { detail: { startNodeId: id } })),
+      });
+    }
+    if (["task_input", "trigger", "output"].includes(node.data.kind)) {
+      items.push({
+        id: "interface", label: tr(locale, "Connect to an interface"), icon: <PanelsTopLeft size={14} />,
+        onSelect: () => onConnectInterface(id),
       });
     }
     items.push(
@@ -99,18 +111,24 @@ export function WorkflowCanvas({
   ];
   // The minimap is off by default: it is mostly noise on small graphs and collides with the dock.
   const [showMinimap, setShowMinimap] = useState(() => localStorage.getItem("loors_canvas_minimap") === "1");
+  const opening = useWorkflowOpening((state) => state.opening);
   const toggleMinimap = () => setShowMinimap((on) => {
     localStorage.setItem("loors_canvas_minimap", on ? "0" : "1");
     return !on;
   });
   return (
-    <main
+    <StudioCanvasSurface
       ref={canvasRef}
       className="loors-canvas"
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleCanvasDrop}
       onDoubleClick={handlePaneDoubleClick}
     >
+      {(opening || renderingWorkflow) && (
+        <div className="workflow-opening-overlay" onDoubleClick={(event) => event.stopPropagation()}>
+          <WorkflowOpeningStatus locale={locale} />
+        </div>
+      )}
       {noHarness && (
         <div
           className="harness-empty-state"
@@ -128,7 +146,7 @@ export function WorkflowCanvas({
             {tr(locale, "Create a new one or open a saved one from the library.")}
           </span>
           <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn-primary" onClick={() => { setStudioWelcome(false); setLauncherOpen(true); }}>
+            <button type="button" className="btn-primary" onClick={() => setLauncherOpen(true)}>
               <Plus size={14} />
               <span>{tr(locale, "New workflow")}</span>
             </button>
@@ -200,7 +218,7 @@ export function WorkflowCanvas({
         minZoom={0.2}
         colorMode={resolvedTheme}
       >
-        <Background gap={22} size={1} color="var(--line)" />
+        <Background {...studioCanvasDots} />
         {showMinimap && (
           <MiniMap
             nodeColor="var(--muted)"
@@ -218,6 +236,6 @@ export function WorkflowCanvas({
       {quickAdd && (
         <QuickAddMenu ctx={ctx} quickAdd={quickAdd} />
       )}
-    </main>
+    </StudioCanvasSurface>
   );
 }

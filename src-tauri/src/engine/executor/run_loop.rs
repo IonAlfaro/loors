@@ -14,7 +14,7 @@ use super::run_steps::{
 };
 use super::{run_node, GraphRun, NodeCall, NodeStepOutcome};
 use crate::engine::types::{
-    EngineEvent, ExecutionContext, GraphNode, NodeStatusKind, RunOutcomeKind,
+    EngineEvent, ExecutionContext, GraphNode, NodeKind, NodeStatusKind, RunOutcomeKind,
 };
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -214,6 +214,22 @@ impl GraphRun {
             }
             NodeStepOutcome::Finish(outcome, summary) => {
                 let ctx = &progress.ctx;
+                if self.depth == 0
+                    && node.data.kind == NodeKind::Output
+                    && matches!(outcome, RunOutcomeKind::Completed)
+                {
+                    if let Some(binding) = node
+                        .setting("miniAppOutput")
+                        .filter(|value| !value.is_null())
+                    {
+                        if let Err(error) = publish_interface_value(binding, ctx, &report).await {
+                            let summary =
+                                format!("Could not publish the workflow app output: {error}");
+                            report.finished(ctx, &RunOutcomeKind::Failed, &summary);
+                            return Err(RunEnd::failed(ctx.iteration, summary));
+                        }
+                    }
+                }
                 // An attempt of a parallel branch that stops here (a verifier that said `fail` with
                 // no port wired, say) still tells its parent what it had, notably the verdict and
                 // the score.
@@ -294,4 +310,33 @@ impl GraphRun {
         }
         next
     }
+}
+
+async fn publish_interface_value(
+    binding: &serde_json::Value,
+    ctx: &ExecutionContext,
+    report: &StepReport<'_>,
+) -> Result<(), String> {
+    let field = |key| {
+        binding
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("Missing workflow app output field '{key}'."))
+    };
+    let text = ctx.render_template(field("template")?);
+    let value = match field("format")? {
+        "text" => serde_json::Value::String(text),
+        "json" => serde_json::from_str(&text)
+            .map_err(|error| format!("The output is not valid JSON: {error}"))?,
+        _ => return Err("Choose text or JSON for the workflow app output.".into()),
+    };
+    crate::runstore::publish_miniapp_output(
+        field("appId")?.into(),
+        field("port")?.into(),
+        report.run_id.into(),
+        report.node.id.clone(),
+        report.step,
+        value,
+    )
+    .await
 }

@@ -1,6 +1,5 @@
 /** State of the Workflow Designer's conversation: messages, queue, attachments and proposals. */
 
-import { useCloseOnOutsideClick } from "../../lib/useCloseOnOutsideClick";
 import { NODE_BLUEPRINTS, startingConfig, type LoorsNodeKind, type ReasoningEffort } from "../../types/graph";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "../../lib/bridge";
@@ -45,12 +44,6 @@ export type ArchitectStreamEvent =
       duration_ms: number;
       status: string;
     };
-
-export interface ArchitectSkillInfo {
-  name: string;
-  path: string;
-  source: string;
-}
 
 export interface ArchitectChatProps {
   open: boolean;
@@ -147,8 +140,6 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
-  const modelMenuRef = useRef<HTMLDivElement>(null);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
     try {
       const saved = localStorage.getItem("loors_architect_effort");
@@ -168,7 +159,6 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
   messagesRef.current = messages;
   const manualStopRef = useRef(false);
 
-  useCloseOnOutsideClick(modelMenuOpen, modelMenuRef, setModelMenuOpen, "close");
 
   const {
     graphWorkspace,
@@ -177,7 +167,6 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     localModels,
     cloudProviders,
     setOverrideModel,
-    skillInfo,
   } = useArchitectModels({ open, nodes, globalActiveModelPath });
 
   const {
@@ -418,12 +407,8 @@ export function useArchitectChatState({ open, onApplyGraph }: ArchitectChatProps
     localModels,
     cloudProviders,
     setOverrideModel,
-    modelMenuOpen,
-    setModelMenuOpen,
-    modelMenuRef,
     reasoningEffort,
     setReasoningEffort,
-    skillInfo,
     error,
     listRef,
     stickToBottomRef,

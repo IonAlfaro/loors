@@ -72,7 +72,7 @@ export function useModelsModalState({ open, embedded, initialTab, onClose, onNot
         setScanningLocal(false);
         setHasScannedLocal(true);
       });
-  }, [initialTab]);
+  }, []);
 
   const saveDirectory = async (path: string) => {
     setSavingDirectory(true);

@@ -1,8 +1,7 @@
 /** The buttons of the Studio header: save, publish, run, stop and simulate. */
 
 import { useState } from "react";
-import { Check, CircleAlert, CloudUpload, Play, Radio, Save, Square } from "lucide-react";
-import { PanelToggle } from "../../components/PanelToggle";
+import { Check, CloudUpload, Play, Radio, Save, Square } from "lucide-react";
 import { PublishModal } from "../../components/PublishModal";
 import { SimulateButton } from "../../components/SimulateButton";
 import { REMOTE_SERVERS_ENABLED } from "../../lib/experimentalFeatures";
@@ -27,6 +26,14 @@ export function WorkflowActions({ ctx, noHarness }: { ctx: StudioCtx; noHarness:
     handleRun,
   } = ctx;
   const [publishing, setPublishing] = useState(false);
+  const runTitle = readiness.ready ? undefined : tr(locale, "Finish setup to run");
+  const run = (testOnly = false) => {
+    if (!readiness.ready) {
+      openSetupChecklist();
+      return;
+    }
+    void handleRun(undefined, testOnly);
+  };
   return (
     <div className="harness-header-actions">
       {statusCluster}
@@ -60,37 +67,24 @@ export function WorkflowActions({ ctx, noHarness }: { ctx: StudioCtx; noHarness:
           <Square size={14} />
           <span>{t("nav.stop")}</span>
         </button>
-      ) : !readiness.ready ? (
-        <button
-          type="button"
-          className="btn-secondary run-needs-setup"
-          title={tr(locale, "Finish setup to run")}
-          onClick={openSetupChecklist}
-        >
-          <CircleAlert size={16} />
-          <span>
-            {(readiness.missing === 1 ? tr(locale, "1 step left") : tr(locale, "{missing} steps left", { missing: readiness.missing }))}
-          </span>
-        </button>
       ) : nodes.some((node) => node.data.kind === "trigger") ? (
         <>
-          <button type="button" className="btn-secondary" onClick={() => handleRun(undefined, true)}>
+          <button type="button" className="btn-secondary" title={runTitle} onClick={() => run(true)}>
             <Play size={14} />
             <span>{tr(locale, "Test now")}</span>
           </button>
-          <button type="button" className="btn-primary" onClick={() => handleRun()}>
+          <button type="button" className="btn-primary" title={runTitle} onClick={() => run()}>
             <Radio size={14} />
             <span>{tr(locale, "Activate")}</span>
           </button>
         </>
       ) : (
-        <button type="button" className="btn-primary" onClick={() => handleRun()}>
+        <button type="button" className="btn-primary" title={runTitle} onClick={() => run()}>
           <Play size={14} />
           <span>{t("nav.run")}</span>
         </button>
       )}
       {readiness.ready && <SimulateButton disabled={isRunning} />}
-      <PanelToggle side="right" locale={locale} />
     </div>
   );
 }

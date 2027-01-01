@@ -19,6 +19,7 @@ RUN apt-get update \
 COPY src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/build.rs ./src-tauri/
 COPY src-tauri/src ./src-tauri/src
 COPY src/types/workflow-contract.json ./src/types/workflow-contract.json
+COPY src/app/miniapps/canvasLimits.json ./src/app/miniapps/canvasLimits.json
 # The manual is compiled into the binary (the AI Architect reads it).
 COPY docs/manual ./docs/manual
 ARG CARGO_BUILD_JOBS=2

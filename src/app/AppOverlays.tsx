@@ -10,9 +10,10 @@ import { OperatorInbox, WorkflowIoModal, SettingsModal, ModelTuningModal } from 
 import type { StudioCtx } from "./useStudioState";
 import { useGraphStore } from "../store/useGraphStore";
 import { tr } from "../translations/translate.ts";
+import type { MiniApps } from "./miniapps/useMiniApps";
 
-export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
-  const { locale, launcherOpen, setLauncherOpen, studioWelcome, settingsOpen, setSettingsOpen, inboxOpen, setInboxOpen, settingsTab, updateInfo, setUpdateInfo, ioOpen, setIoOpen, webAuthRequired, setWebAuthRequired, banner, setBannerText, bannerSeq, setBannerHovered, pendingHarnessClose, closeError, closingHarnessId, activeHarnessTabId, setBanner, launcherHandlers, getHarnessSnapshot, saveHarness, dismissHarnessClose, finishHarnessClose } = ctx;
+export function AppOverlays({ ctx, miniapps }: { ctx: StudioCtx; miniapps: MiniApps }) {
+  const { locale, launcherOpen, setLauncherOpen, settingsOpen, setSettingsOpen, inboxOpen, setInboxOpen, settingsTab, updateInfo, setUpdateInfo, ioOpen, setIoOpen, webAuthRequired, setWebAuthRequired, banner, setBannerText, bannerSeq, setBannerHovered, pendingHarnessClose, closeError, closingHarnessId, activeHarnessTabId, setBanner, launcherHandlers, getHarnessSnapshot, saveHarness, dismissHarnessClose, finishHarnessClose, setAppMode } = ctx;
   return (
     <>
       <Suspense fallback={null}>
@@ -32,6 +33,16 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
         open={ioOpen}
         onSave={() => saveHarness(activeHarnessTabId)}
         onClose={() => setIoOpen(false)}
+        onOpenWorkflow={() => {
+          setIoOpen(false);
+          setAppMode("harness");
+          miniapps.setActive(null);
+          miniapps.closeDesigner();
+        }}
+        onCloseWorkflow={(tabId) => {
+          setIoOpen(false);
+          ctx.requestHarnessClose(tabId);
+        }}
         onNotice={(msg) => setBanner(msg)}
       />}
       </Suspense>
@@ -64,7 +75,7 @@ export function AppOverlays({ ctx }: { ctx: StudioCtx }) {
           </div>
         </ModalBackdrop>
       )}
-      <NewHarnessLauncher open={launcherOpen} welcome={studioWelcome} onClose={() => setLauncherOpen(false)} {...launcherHandlers} />
+      <NewHarnessLauncher open={launcherOpen} onClose={() => setLauncherOpen(false)} {...launcherHandlers} />
       <Suspense fallback={null}><ModelTuningModal /></Suspense>
       <HumanGateModal />
       <div className="app-toast-region" role="status" aria-live="polite">

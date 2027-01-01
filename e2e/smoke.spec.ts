@@ -18,11 +18,10 @@ async function openApp(page: Page) {
   }
 }
 
-/** A fresh profile opens the "New workflow" dialog on first entry to Studio; dismiss it. */
 async function openStudio(page: Page) {
-  await page.getByRole("tab", { name: "Workflows" }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "New workflow" }).click();
   const newWorkflow = page.getByRole("dialog", { name: "New workflow" });
-  if (await newWorkflow.isVisible().catch(() => false)) await page.keyboard.press("Escape");
+  await newWorkflow.getByText("Basic workflow").click();
   await expect(newWorkflow).toBeHidden();
 }
 
@@ -34,10 +33,11 @@ async function openTechnicalNodes(page: Page) {
 test("the app opens on Agent Mode and switches to Workflow Studio", async ({ page }) => {
   const errors = collectPageErrors(page);
   await openApp(page);
-  await expect(page.getByRole("tab", { name: "Agent" })).toBeVisible();
+  const agent = page.getByRole("navigation").getByRole("button", { name: "Agent" });
+  await expect(agent).toBeVisible();
   await openStudio(page);
   await expect(page.getByPlaceholder("Search node…")).toBeVisible();
-  await page.getByRole("tab", { name: "Agent" }).click();
+  await agent.click();
   await expect(page.getByRole("img", { name: "Loors" })).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -109,16 +109,17 @@ test("closing the last workflow leaves Studio with nothing loaded, and it can be
   const errors = collectPageErrors(page);
   await openApp(page);
   await openStudio(page);
-  const closeButtons = page.locator(".harness-tab-close");
-  while (await closeButtons.count() > 0) {
-    await closeButtons.first().click();
+  const current = page.locator(".workflow-title-button");
+  while (await current.count() > 0) {
+    await current.click();
+    await page.getByRole("menuitem", { name: "Close workflow" }).click();
     const discard = page.getByRole("button", { name: /discard|don.t save/i });
     if (await discard.isVisible().catch(() => false)) await discard.click();
   }
   await expect(page.getByText("No workflow loaded")).toBeVisible();
   await expect(page.locator(".harness-save-btn")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /step.* left|^Run$/i })).toHaveCount(0);
-  await page.getByRole("button", { name: "New workflow" }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "New workflow" }).click();
   await expect(page.getByRole("dialog", { name: "New workflow" })).toBeVisible();
   expect(errors).toEqual([]);
 });

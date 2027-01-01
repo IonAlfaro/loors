@@ -5,8 +5,8 @@ import type { InspectorCtx } from "../../nodeView";
 
 export function ConcurrencyFields({ ctx }: { ctx: InspectorCtx }) {
   const { cfg, L, updateNodeConfig, node } = ctx;
-          const concurrencyPolicy = String(cfg.concurrencyPolicy ?? "");
-          const maxConcurrent = Number(cfg.maxConcurrent ?? 2);
+  const concurrencyPolicy = String(cfg.concurrencyPolicy ?? "");
+  const maxConcurrent = Number(cfg.maxConcurrent ?? 2);
   return (
     <details className="inspector-disclosure">
       <summary>{L("Service concurrency & CLI")}</summary>

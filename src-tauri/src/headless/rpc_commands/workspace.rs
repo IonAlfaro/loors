@@ -13,6 +13,17 @@ pub(super) async fn dispatch(
     args: &Value,
 ) -> Result<Option<Value>, String> {
     let result = match cmd {
+        "read_workspace_pdf" => {
+            let workspace = get_str(args, &["workspace"]);
+            let path = get_str(args, &["path"]);
+            Ok(json!(crate::workspace_files::read_workspace_pdf(workspace, path).await?))
+        }
+        "save_edited_pdf" => {
+            let workspace = get_str(args, &["workspace"]);
+            let name = get_str(args, &["name"]);
+            let data = get_str(args, &["base64Data", "base64_data"]);
+            Ok(json!(crate::workspace_files::save_edited_pdf(workspace, name, data).await?))
+        }
         "get_workspace_diff" => {
             let workspace = get_str(args, &["workspace"]);
             Ok(json!(capture_git_diff(&workspace).await))

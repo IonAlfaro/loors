@@ -269,10 +269,13 @@ pub async fn observe(
 /// every node does its work. `eval` uses this, and reads the run's cost under `run_id`.
 pub async fn observe_run(
     run_id: &str,
-    graph: WorkflowGraph,
+    mut graph: WorkflowGraph,
     policy: Option<&Arc<EffectPolicy>>,
     timeout: Duration,
 ) -> Observed {
+    for node in &mut graph.nodes {
+        node.data.config.remove("miniAppOutput");
+    }
     let seen = Arc::new(Mutex::new(Observed::default()));
     let sink = seen.clone();
     let emit: EventEmitter = Arc::new(move |event| {

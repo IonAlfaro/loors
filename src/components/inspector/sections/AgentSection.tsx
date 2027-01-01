@@ -4,7 +4,8 @@ import { ChevronRight, Plus } from "lucide-react";
 import type { ReactNode } from "react";
 
 
-import { VarInserter, TOOL_GROUPS, WorkspaceField } from "../helpers";
+import { VarInserter, TOOL_GROUPS } from "../helpers";
+import { WorkspaceOverrideField } from "../WorkspaceOverrideField";
 import type { InspectorCtx } from "../nodeView";
 import { NodeEffortField } from "../NodeEffortField";
 import { tr } from "../../../translations/translate.ts";
@@ -197,12 +198,7 @@ export function AgentSection({ ctx }: { ctx: InspectorCtx }) {
                 </button>
               </div>
             </label>
-            <WorkspaceField
-              label={L("Workspace override (optional, multi-project)")}
-              value={String(cfg.workspace ?? "")}
-              placeholder={L("Empty = inherit from Task Input")}
-              onChange={(val) => updateNodeConfig(node.id, { workspace: val })}
-            />
+            <WorkspaceOverrideField ctx={ctx} />
             </Group>
           </>
           );

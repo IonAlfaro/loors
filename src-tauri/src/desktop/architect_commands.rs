@@ -243,6 +243,24 @@ pub(super) async fn architect_chat(
 }
 
 #[tauri::command]
+pub(super) async fn generate_miniapp_design(
+    engine: State<'_, EngineManager>,
+    backend: Option<RuntimeBackendKind>,
+    model_path: String,
+    reasoning_effort: Option<String>,
+    context: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    crate::architect::generate_miniapp_design(
+        &engine.llama,
+        backend.unwrap_or(RuntimeBackendKind::Auto),
+        model_path,
+        reasoning_effort,
+        context,
+    )
+    .await
+}
+
+#[tauri::command]
 pub(super) fn stop_architect_chat(
     architect_state: State<'_, ArchitectState>,
 ) -> Result<(), String> {
@@ -528,7 +546,7 @@ pub(crate) fn run() {
             get_web_fetch_settings,
             set_web_fetch_settings,
             export_agent_sessions,
-            export_harness_file,
+            export_workflow_app_file,
             import_agent_sessions,
             save_cloud_providers,
             fetch_cloud_provider_models,
@@ -583,6 +601,10 @@ pub(crate) fn run() {
             delete_secret,
             list_runs,
             get_run_events,
+            list_miniapps,
+            generate_miniapp_design,
+            save_miniapp,
+            list_miniapp_outputs,
             get_run_usage,
             stop_email_trigger,
             stop_trigger_service,
@@ -613,6 +635,8 @@ pub(crate) fn run() {
             read_workspace_file_preview,
             read_generated_document,
             read_screenshot_base64,
+            read_workspace_pdf,
+            save_edited_pdf,
             browser_interact
         ])
         .build(tauri::generate_context!())

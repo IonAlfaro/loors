@@ -42,7 +42,6 @@ export const agent = {
   "Attach files": "Adjuntar archivos",
   "Attach files or images": "Adjuntar archivos o imágenes",
   "Attachment": "Archivo adjunto",
-  "Back to file tree": "Volver al árbol de archivos",
   "Back to your message": "Volver a tu mensaje",
   "Background task finished": "Terminó una tarea en segundo plano",
   "Blocked": "Ejecución bloqueada",

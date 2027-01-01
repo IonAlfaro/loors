@@ -1,6 +1,7 @@
 /** What the inspector's sections need from the store, and the actions they share. */
 
 import { isAuxiliaryModel } from "../../types/graph";
+import { hasAvailableCloudModels } from "../../lib/cloudProviders";
 import { useReactFlow } from "@xyflow/react";
 import { useEffect, useState } from "react";
 import { invoke } from "../../lib/bridge";
@@ -197,7 +198,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
       >
         <option value="">{L("Select local or API model...")}</option>
         {cloudProviders
-          .filter((p) => p.enabled && p.models.length > 0)
+          .filter(hasAvailableCloudModels)
           .map((p) => (
             <optgroup key={p.id} label={`API · ${p.name}`}>
               {p.models.map((mid) => {

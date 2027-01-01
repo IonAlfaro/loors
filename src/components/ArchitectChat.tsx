@@ -1,10 +1,11 @@
 /** The chat of the Workflow Designer. */
 
 import { NODE_BLUEPRINTS, type LoorsNodeKind } from "../types/graph";
-import { CircleAlert, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { ArchitectEmptyState } from "./architectChat/ArchitectEmptyState";
 import { ArchitectMessages } from "./architectChat/ArchitectMessages";
 import { ArchitectPending } from "./architectChat/ArchitectPending";
+import { DesignerError, DesignerMessages, DesignerPanel } from "./architectChat/DesignerPanel";
 import { ArchitectComposer } from "./architectChat/ArchitectComposer";
 import { MessageQueueTray } from "./ChatActivity";
 import { useArchitectChatState, type ArchitectChatProps } from "./architectChat/useArchitectChatState";
@@ -23,7 +24,6 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
     nextQueued,
     isDraggingOver,
     setIsDraggingOver,
-    skillInfo,
     error,
     listRef,
     stickToBottomRef,
@@ -33,8 +33,8 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
   } = state;
   if (!open) return null;
   return (
-    <div
-      className={`architect-drawer ${isDraggingOver ? "is-drop-active" : ""}`}
+    <DesignerPanel
+      className={isDraggingOver ? "is-drop-active" : ""}
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingOver(true);
@@ -53,30 +53,21 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
         }
       }}
     >
-      {(skillInfo || messages.length > 0) && (
+      {messages.length > 0 && (
         <div className="architect-subhead">
-          {skillInfo && (
-            <p className="architect-skill-line truncate-text" title={`${skillInfo.name} · ${skillInfo.source}\n${skillInfo.path}`}>
-              <span>{skillInfo.name}</span>
-              <span aria-hidden="true"> · </span>
-              <span>{tr(locale, "6 read-only tools")}</span>
-            </p>
-          )}
-          {messages.length > 0 && (
-            <button
-              type="button"
-              className="icon-btn"
-              title={tr(locale, "Clear conversation")}
-              onClick={() => setMessages((prev) => prev.filter((m) => m.tabId !== activeTabId))}
-            >
-              <Trash2 size={14} />
-            </button>
-          )}
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={tr(locale, "Clear conversation")}
+            title={tr(locale, "Clear conversation")}
+            onClick={() => setMessages((prev) => prev.filter((m) => m.tabId !== activeTabId))}
+          >
+            <Trash2 size={14} />
+          </button>
         </div>
       )}
 
-      <div
-        className="architect-messages"
+      <DesignerMessages
         ref={listRef}
         onScroll={() => {
           const el = listRef.current;
@@ -88,13 +79,8 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
           <ArchitectEmptyState s={state} />
           <ArchitectMessages s={state} />
           <ArchitectPending s={state} />
-        {error && (
-          <div className="architect-error" role="alert">
-            <CircleAlert size={16} aria-hidden="true" />
-            <span>{error}</span>
-          </div>
-        )}
-      </div>
+        {error && <DesignerError>{error}</DesignerError>}
+      </DesignerMessages>
 
       <MessageQueueTray
         items={queue.filter((item) => item.tabId === activeTabId)}
@@ -108,6 +94,6 @@ export function ArchitectChat({ open, onApplyGraph }: ArchitectChatProps) {
       />
 
           <ArchitectComposer s={state} />
-    </div>
+    </DesignerPanel>
   );
 }

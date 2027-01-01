@@ -1,20 +1,22 @@
 /** The saved workflows and what can be done with them: save, open, import, export and delete. */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke, isTauriDesktop } from "../../lib/bridge";
-import { type GraphStoreState, useGraphStore } from "../../store/useGraphStore";
+import { invoke } from "../../lib/bridge";
+import type { GraphStoreState } from "../../store/useGraphStore";
 import type { Locale } from "../../translations/translate";
 import type { Translate } from "../../translations/translate.ts";
 import { parseWorkflowJson } from "../../types/graph";
-
-interface SavedWorkflowEntry {
-  name: string;
-  path: string;
-}
+import { openLibraryWorkflow, type SavedWorkflowEntry } from "../../lib/openLibraryWorkflow";
+import { useWorkflowShortcuts } from "../../store/workflowShortcuts";
+import { openWorkflowWithFeedback } from "../../app/studio/workflowOpening";
+import { exportWorkflowApp, importWorkflowApp } from "../../app/miniapps/workflowAppTransfer";
+import type { MiniApp } from "../../app/miniapps/model";
+import { useGraphStore } from "../../store/useGraphStore";
+import type { LoorsWorkflowFile } from "../../types/graph";
 
 export function useWorkflowLibrary({
   open,
-  onClose,
+  onOpenWorkflow,
   onNotice,
   onSave,
   locale,
@@ -24,7 +26,7 @@ export function useWorkflowLibrary({
   importWorkflow,
 }: {
   open: boolean;
-  onClose: () => void;
+  onOpenWorkflow: () => void;
   onNotice: (msg: string) => void;
   onSave: () => Promise<{ name: string; path: string; } | false>;
   locale: Locale;
@@ -35,7 +37,6 @@ export function useWorkflowLibrary({
 }) {
   const [search, setSearch] = useState("");
   const [savedList, setSavedList] = useState<SavedWorkflowEntry[]>([]);
-  const [pasteJson, setPasteJson] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -85,32 +86,11 @@ export function useWorkflowLibrary({
 
   const handleLoadFromLibrary = async (entry: SavedWorkflowEntry) => {
     setErrorMsg(null);
-    // Two tabs on the same file would overwrite each other's changes.
-    const state = useGraphStore.getState();
-    const isIt = (name: string | null) => name?.toLowerCase() === entry.name.toLowerCase();
-    const open = isIt(state.savedLibraryName)
-      ? state.activeHarnessTabId
-      : state.harnessTabs.find((tab) => tab.id !== state.activeHarnessTabId && isIt(tab.savedLibraryName))?.id;
-    if (open) {
-      state.switchHarnessTab(open);
-      onNotice(L("\"{name}\" was already open", { name: entry.name }));
-      onClose();
-      return;
-    }
     try {
-      const raw = await invoke<string>("load_workflow_from_library", {
-        path: entry.path,
+      await openWorkflowWithFeedback(async () => {
+        onNotice(await openLibraryWorkflow(entry, L));
+        onOpenWorkflow();
       });
-      let wf: ReturnType<typeof parseWorkflowJson>;
-      try {
-        wf = parseWorkflowJson(raw);
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        throw new Error(L("The workflow \"{name}\" is malformed and was not loaded: {reason}", { name: entry.name, reason }));
-      }
-      importWorkflow(wf, entry.name);
-      onNotice(L("Loaded workflow: {name}", { name: wf.name }));
-      onClose();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
@@ -119,6 +99,7 @@ export function useWorkflowLibrary({
   const handleDeleteFromLibrary = async (entry: SavedWorkflowEntry) => {
     try {
       await invoke("delete_workflow_from_library", { path: entry.path });
+      useWorkflowShortcuts.getState().setPinned(entry, false);
       refreshLibrary();
     } catch (err) {
       setErrorMsg(
@@ -129,84 +110,58 @@ export function useWorkflowLibrary({
     }
   };
 
-  /** Writes `content` to a file the user picks (desktop) or downloads it (browser). */
-  const exportAs = async (name: string, content: string) => {
+  const exportPackage = async (workflow: LoorsWorkflowFile, libraryName: string) => {
     setErrorMsg(null);
     setStatusMsg(null);
-    if (isTauriDesktop()) {
-      setExporting(true);
-      try {
-        const result = await invoke<
-          { status: "saved"; path: string } | { status: "cancelled" | "picker_unavailable" }
-        >("export_harness_file", {
-          name,
-          content,
-          spanish: locale === "es",
-        });
-        if (result.status === "saved") {
-          setStatusMsg(L("Saved to {path}", { path: result.path }));
-          return;
-        }
-        if (result.status === "cancelled") return;
-      } catch (error) {
-        setErrorMsg(typeof error === "string" ? error : L("Could not export workflow."));
-        return;
-      } finally {
-        setExporting(false);
+    setExporting(true);
+    try {
+      const apps = await invoke<MiniApp[]>("list_miniapps");
+      const app = apps.find((item) => item.workflowName === libraryName);
+      if (await exportWorkflowApp(workflow, app, locale === "es")) {
+        setStatusMsg(L("Application package exported."));
       }
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
     }
-    const blob = new Blob([content], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${name || "workflow"}.loors.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setStatusMsg(
-      L("Exported {value}.loors.json", { value: name || "workflow" })
-    );
   };
 
-  /** The workflow open on the canvas. */
   const handleDownloadFile = async () => {
     if (!hasHarness) return;
-    const data = exportWorkflow();
-    await exportAs(data.name, JSON.stringify(data, null, 2));
+    const workflow = exportWorkflow();
+    await exportPackage(workflow, useGraphStore.getState().savedLibraryName ?? workflow.name);
   };
 
-  /** A workflow already saved in the library, without opening it. */
   const handleExportFromLibrary = async (entry: SavedWorkflowEntry) => {
-    setErrorMsg(null);
     try {
       const raw = await invoke<string>("load_workflow_from_library", { path: entry.path });
-      await exportAs(entry.name, raw);
-    } catch (err) {
-      setErrorMsg(typeof err === "string" ? err : L("Could not export workflow."));
-    }
-  };
-
-  const handleCopyJson = async () => {
-    if (!hasHarness) return;
-    const content = JSON.stringify(exportWorkflow(), null, 2);
-    try {
-      await navigator.clipboard.writeText(content);
-      setStatusMsg(L("JSON copied to clipboard."));
-    } catch {
-      setErrorMsg(L("Could not access clipboard."));
+      await exportPackage(parseWorkflowJson(raw), entry.name);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : String(error));
     }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = "";
     setErrorMsg(null);
     try {
-      const wf = parseWorkflowJson(await file.text());
-      importWorkflow(wf, null, { external: true });
-      onNotice(L("Imported: {name}", { name: wf.name }));
-      onClose();
+      await openWorkflowWithFeedback(async () => {
+        if (file.size > 8 * 1024 * 1024) throw new Error(L("Application package is too large."));
+        const raw = await file.text();
+        if (!file.name.toLowerCase().endsWith(".loorsapp")) throw new Error(L("Choose a .loorsapp file."));
+        const { workflow, application } = await importWorkflowApp(raw);
+        const path = application?.workflowPath;
+        // Workflow-only packages are saved to the library as well.
+        const libraryName = path?.split(/[\\/]/).pop()?.replace(/\.loors\.json$/i, "") ?? workflow.name;
+        importWorkflow(workflow, libraryName, { external: true });
+        onNotice(application
+          ? L("Application imported as a draft: {name}", { name: application.name })
+          : L("Imported: {name}", { name: workflow.name }));
+        onOpenWorkflow();
+      });
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -214,30 +169,14 @@ export function useWorkflowLibrary({
           : L("Invalid JSON file.")
       );
     }
-    e.target.value = "";
   };
 
-  const handleImportPaste = () => {
-    setErrorMsg(null);
-    try {
-      const wf = parseWorkflowJson(pasteJson);
-      importWorkflow(wf, null, { external: true });
-      setPasteJson("");
-      onNotice(L("Imported from JSON: {name}", { name: wf.name }));
-      onClose();
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : L("Invalid JSON.")
-      );
-    }
-  };
 
   return {
     search,
     handleSaveLibrary,
     handleDownloadFile,
     exporting,
-    handleCopyJson,
     savedList,
     setSearch,
     fileRef,
@@ -248,9 +187,6 @@ export function useWorkflowLibrary({
     handleLoadFromLibrary,
     handleExportFromLibrary,
     handleDeleteFromLibrary,
-    pasteJson,
-    setPasteJson,
-    handleImportPaste,
   };
 }
 

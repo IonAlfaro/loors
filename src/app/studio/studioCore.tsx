@@ -14,6 +14,7 @@ import { useEngineSummary } from "./useEngineSummary";
 import { useStudioShortcuts } from "./useStudioShortcuts";
 import { useBackendEvents } from "./useBackendEvents";
 import { useDisplayGraph } from "./useDisplayGraph";
+import { useProgressiveGraph } from "./useProgressiveGraph";
 
 export function useStudioCore() {
   const { locale, t } = useI18n();
@@ -65,16 +66,6 @@ export function useStudioCore() {
   const loadTemplate = useGraphStore((s) => s.loadTemplate);
   const setArchitectSeedPrompt = useGraphStore((s) => s.setArchitectSeedPrompt);
   const [launcherOpen, setLauncherOpen] = useState(false);
-  const [studioWelcome, setStudioWelcome] = useState(false);
-  useEffect(() => {
-    if (appMode !== "harness" || localStorage.getItem("loors_studio_visited")) return;
-    localStorage.setItem("loors_studio_visited", "1");
-    const studio = useGraphStore.getState();
-    if (!studio.dirty && !studio.savedLibraryName && studio.runStatus === "idle") {
-      setStudioWelcome(true);
-      setLauncherOpen(true);
-    }
-  }, [appMode]);
   const switchHarnessTab = useGraphStore((s) => s.switchHarnessTab);
   const closeHarnessTab = useGraphStore((s) => s.closeHarnessTab);
   const savedLibraryName = useGraphStore((s) => s.savedLibraryName);
@@ -121,7 +112,6 @@ export function useStudioCore() {
 
   const notices = useBanner({ locale });
   const { setBanner } = notices;
-  const [renamingHarness, setRenamingHarness] = useState(false);
   const [harnessNotice, setHarnessNotice] = useState<{ tabId: string; text: string } | null>(null);
   // Only whether the canvas is far away: the exact zoom changes on every wheel step, and state
   // kept here re-renders the whole app.
@@ -171,6 +161,7 @@ export function useStudioCore() {
   useStudioShortcuts({
     appMode,
     setAppMode,
+    setIoOpen,
     consoleOpen,
     setConsoleOpen,
     leftPanelOpen,
@@ -210,10 +201,11 @@ export function useStudioCore() {
     canvasFar,
     inspectorEdgeId,
   });
+  const visibleGraph = useProgressiveGraph(activeHarnessTabId, display.displayNodes, display.displayEdges, appMode === "harness");
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (appMode !== "harness" || !nodesInitialized || !canvas) return;
+    if (appMode !== "harness" || visibleGraph.rendering || !nodesInitialized || !canvas) return;
     const observer = new ResizeObserver(([entry]) => {
       if (!entry.contentRect.width || !entry.contentRect.height) return;
       observer.disconnect();
@@ -223,7 +215,7 @@ export function useStudioCore() {
     });
     observer.observe(canvas);
     return () => observer.disconnect();
-  }, [appMode, activeHarnessTabId, nodesInitialized, fitReadable, setViewport]);
+  }, [appMode, activeHarnessTabId, visibleGraph.rendering, nodesInitialized, fitReadable, setViewport]);
   return {
     locale,
     t,
@@ -252,7 +244,9 @@ export function useStudioCore() {
     workflowName,
     setWorkflowName,
     nodes,
-    ...display,
+    displayNodes: visibleGraph.nodes,
+    displayEdges: visibleGraph.edges,
+    renderingWorkflow: visibleGraph.rendering,
     edges,
     onNodesChange,
     onEdgesChange,
@@ -266,8 +260,6 @@ export function useStudioCore() {
     setArchitectSeedPrompt,
     launcherOpen,
     setLauncherOpen,
-    studioWelcome,
-    setStudioWelcome,
     switchHarnessTab,
     closeHarnessTab,
     savedLibraryName,
@@ -312,8 +304,6 @@ export function useStudioCore() {
     harnessRightWidth,
     setHarnessRightWidth,
     ...notices,
-    renamingHarness,
-    setRenamingHarness,
     harnessNotice,
     setHarnessNotice,
     canvasFar,

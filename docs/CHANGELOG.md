@@ -4,6 +4,23 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01 — Workflow apps
+
+### Workflow Apps
+
+- Build and publish an application from a workflow using the Interface Designer. Arrange reusable components freely on the canvas and connect their inputs and outputs to workflow ports.
+- Use chat, forms, tables, maps and document viewers as reusable building blocks. Related views can share a group and switch between views in the published interface.
+- Edit PDFs with the document viewer, including page annotations and text changes, and export the resulting document.
+- Start from the CV Studio or Writing Workshop templates. Save interface drafts and preview the application before publishing it explicitly.
+- Import and export portable `.loorsapp` packages containing a workflow and its optional interface. Imports open as independent drafts without publishing automatically.
+
+### Studio and file editing
+
+- The Interface Designer supports conversational frontend editing. Attach files or folders, paste or drop attachments, dictate requests and refine the interface through successive messages.
+- Workflow and Interface share the editor toolbar and save controls. Canvas navigation supports zoom and pan with bounds that keep layouts manageable.
+- Open workspace files in a syntax-highlighted viewer with line numbers. Copy or pin files to the conversation for further edits.
+- Open file changes in a formatted diff viewer to review additions and removals alongside the workspace.
+
 ### Added
 
 - `loors agent` opens a multi-turn terminal session when called without a prompt. Use `--session` to continue a saved conversation.
