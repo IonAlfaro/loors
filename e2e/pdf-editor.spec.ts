@@ -98,6 +98,7 @@ test("edits a PDF in the published CV studio and downloads a copy", async ({ pag
   expect(canvasOffset).toEqual({ x: 15824, y: 1240 });
   await previewButton.click();
   await page.getByRole("button", { name: "Publish application" }).click();
+  await expect(page.getByRole("region", { name: "CV Studio" })).toBeVisible();
   const shortcut = rail.getByRole("group", { name: "Applications" }).getByRole("button", { name: "Open CV Studio" });
   await expect(shortcut).toBeVisible();
   await page.reload();

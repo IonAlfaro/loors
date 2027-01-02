@@ -14,7 +14,7 @@ import { placeWidget } from "./widgetPlacement";
 import { canvasWithinLimits, MAX_CANVAS_EXTENT, nextCanvasBounds, withCanvasBounds } from "./canvasBounds";
 import { workflowMiniAppPreset } from "./workflowMiniAppPreset";
 
-export function useInterfaceDesign(ctx: StudioCtx, existing: MiniApp | undefined, nodeId: string | undefined, onSave: (app: MiniApp) => Promise<void>, visible: boolean) {
+export function useInterfaceDesign(ctx: StudioCtx, existing: MiniApp | undefined, nodeId: string | undefined, onSave: (app: MiniApp) => Promise<void>, visible: boolean, onPublished: (app: MiniApp) => void) {
   const L = translator(ctx.locale);
   const key = draftStorageKey(ctx.activeHarnessTabId, ctx.savedLibraryName);
   const tabKey = draftStorageKey(ctx.activeHarnessTabId, null);
@@ -191,13 +191,15 @@ export function useInterfaceDesign(ctx: StudioCtx, existing: MiniApp | undefined
       }
       const workflow = await ctx.saveHarness(ctx.activeHarnessTabId);
       if (!workflow) throw new Error(L("The workflow changed. Review the interface connections."));
-      await onSave({ ...draft, workflowName: workflow.name, workflowPath: workflow.path });
+      const published = { ...draft, workflowName: workflow.name, workflowPath: workflow.path };
+      await onSave(published);
       clearInterfaceDraft(key, id);
       clearInterfaceDraft(tabKey, id);
       clearInterfaceDraft(draftStorageKey(ctx.activeHarnessTabId, workflow.name), id);
       setName(draft.name);
       setBaseline({ name: draft.name, design });
       ctx.setBanner(L("Application published."));
+      onPublished(published);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : String(problem));
     } finally {

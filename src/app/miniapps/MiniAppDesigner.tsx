@@ -49,7 +49,7 @@ export function MiniAppDesigner({ ctx, existing, visible, nodeId, onSave, onOpen
   const previewRef = useRef<HTMLDivElement>(null);
   const { view, panning, panBy, zoomBy, fit } = useCanvasViewport(stageRef, visible && !preview);
   const revealAdded = useRef(false);
-  const editor = useInterfaceDesign(ctx, existing, nodeId, onSave, visible);
+  const editor = useInterfaceDesign(ctx, existing, nodeId, onSave, visible, onOpenApp);
   const [filter, setFilter] = useState("");
   const query = filter.trim().toLocaleLowerCase();
   const [panelTab, setPanelTab] = useState<"inspector" | "designer">("inspector");

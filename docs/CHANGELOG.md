@@ -4,6 +4,10 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Publishing an application or its changes opens the published application immediately after saving succeeds.
+
 ## [0.4.0] - 2027-01-01 — Workflow apps
 
 ### Workflow Apps

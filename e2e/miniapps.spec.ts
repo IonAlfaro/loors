@@ -156,6 +156,7 @@ test("pins the workflow and publishes a chat and two views of the same JSON outp
   }
   expect(app).toBeUndefined();
   await page.getByRole("button", { name: "Publish application" }).click();
+  await expect(page.getByRole("region", { name: "Field journal" })).toBeVisible();
   const shortcut = rail.getByRole("group", { name: "Applications" }).getByRole("button", { name: "Open Field journal" });
   await expect(shortcut).toBeVisible();
   await expect(shortcut.locator(".lucide-book-open")).toHaveCount(1);
