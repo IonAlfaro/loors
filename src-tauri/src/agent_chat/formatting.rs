@@ -5,7 +5,9 @@
 use super::*;
 
 const MAX_BYTES: usize = 300 * 1024;
-const TIMEOUT_SECS: u64 = 20;
+// Starting PowerShell and the formatter (often through a toolchain shim) can
+// take longer on Windows even when the formatter itself runs quickly.
+const TIMEOUT_SECS: u64 = if cfg!(windows) { 60 } else { 20 };
 
 struct Formatter {
     name: &'static str,
