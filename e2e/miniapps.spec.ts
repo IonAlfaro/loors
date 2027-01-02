@@ -28,11 +28,13 @@ test("pins the workflow and publishes a chat and two views of the same JSON outp
       case "save_miniapp": app = args.app; data = null; break;
       case "generate_miniapp_design": data = { ...args.context.current, name: "Field journal" }; break;
       case "list_miniapp_outputs": {
-        if (!app || args.afterSeq) { data = []; break; }
-        data = [
-          { seq: 1, port: app.design.outputs[0].id, value: scheduledOutput ? "Scheduled check-in" : "First message" },
+        if (!app) { data = []; break; }
+        const outputs = [
+          { seq: 1, port: app.design.outputs[0].id, value: "First message" },
           { seq: 2, port: app.design.outputs[1].id, value: { places: [{ name: "Bilbao", latitude: 43.26, longitude: -2.93 }] } },
         ];
+        if (scheduledOutput) outputs.push({ seq: 3, port: app.design.outputs[0].id, value: "Scheduled check-in" });
+        data = outputs.filter(({ seq }) => seq > args.afterSeq);
         break;
       }
       case "start_workflow": data = "miniapp-run-1"; break;
