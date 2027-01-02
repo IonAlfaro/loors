@@ -1,4 +1,5 @@
 /** What the inspector's sections need from the store, and the actions they share. */
+import { selectedModelPath } from "../../lib/modelSelection.ts";
 
 import { isAuxiliaryModel } from "../../types/graph";
 import { hasAvailableCloudModels } from "../../lib/cloudProviders";
@@ -7,7 +8,6 @@ import { useEffect, useState } from "react";
 import { invoke } from "../../lib/bridge";
 import { splitArguments } from "../../lib/commandArguments";
 import {
-  NODE_BLUEPRINTS,
   type LoorsFlowNode,
   type CloudProviderConfig,
   type LocalModelFile,
@@ -183,7 +183,7 @@ export function useInspectorState({ onStartHarness, onShowConsole, onHighlightEd
       <select
         className="u-flex-1 u-min-0"
         aria-label={ariaLabel}
-        value={current === NODE_BLUEPRINTS.local_model.defaultConfig.modelPath ? "" : current}
+        value={selectedModelPath(current)}
         onChange={(e) => {
           const val = e.target.value;
           if (val === "__open_hub__") {

@@ -1,4 +1,5 @@
 /** The model the architect answers with and those that can be chosen. */
+import { selectedModelPath } from "../../lib/modelSelection.ts";
 
 import { useEffect, useState } from "react";
 import { hasAvailableCloudModels } from "../../lib/cloudProviders";
@@ -21,10 +22,7 @@ export function useArchitectModels({
   const graphTaskNode = nodes.find((n) => n.data.kind === "task_input");
   const graphWorkspace = String(graphTaskNode?.data.config.workspace ?? ".");
   const rawGraphModelPath = String(graphModelNode?.data.config.modelPath ?? "").trim();
-  const graphModelPath =
-    rawGraphModelPath === "models/qwen2.5-coder-7b-instruct-q4_k_m.gguf"
-      ? ""
-      : rawGraphModelPath;
+  const graphModelPath = selectedModelPath(rawGraphModelPath);
   const graphContextSize = Number(graphModelNode?.data.config.contextSize ?? 0);
   const firstCloudModel = (() => {
     const p = cloudProviders.find(hasAvailableCloudModels);

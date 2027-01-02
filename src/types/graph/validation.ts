@@ -1,3 +1,5 @@
+/** Shared model selection rules for this module. */
+import { LEGACY_EXAMPLE_MODEL_PATH } from "../../lib/modelSelection.ts";
 import type { GraphValidationIssue, LoorsFlowEdge, LoorsFlowNode } from "../graph";
 import workflowContract from "../workflow-contract.json" with { type: "json" };
 import { translator, type Locale } from "../../translations/translate.ts";
@@ -208,7 +210,7 @@ export function validateGraphBeforeRun(
     }
     if (n.data.kind === "local_model") {
       const mp = String(n.data.config.modelPath ?? "").trim();
-      if (!mp || mp === "models/qwen2.5-coder-7b-instruct-q4_k_m.gguf") {
+      if (!mp || mp === LEGACY_EXAMPLE_MODEL_PATH) {
         issues.push({
           nodeId: n.id,
           title: n.data.title,

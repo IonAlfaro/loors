@@ -1,4 +1,5 @@
 /** The name of a workflow and the templates it can start from. */
+import { LEGACY_EXAMPLE_MODEL_PATH } from "../lib/modelSelection.ts";
 
 import type { StateCreator } from "zustand";
 import { HARNESS_TEMPLATES } from "../templates/harnesses.ts";
@@ -31,7 +32,7 @@ export const createWorkflowLifecycleSlice: StateCreator<GraphStoreState, [], [],
     ).trim();
     const effectivePrevModel =
       storeActiveModel ||
-      (prevNodeModel && prevNodeModel !== "models/qwen2.5-coder-7b-instruct-q4_k_m.gguf"
+      (prevNodeModel && prevNodeModel !== LEGACY_EXAMPLE_MODEL_PATH
         ? prevNodeModel
         : "");
     const shortModelTitle = modelTitle(effectivePrevModel);

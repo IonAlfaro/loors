@@ -1,3 +1,5 @@
+/** Shared model selection rules for this module. */
+import { selectedModelPath } from "../lib/modelSelection.ts";
 import { addEdge, applyEdgeChanges, applyNodeChanges } from "@xyflow/react";
 import type { StateCreator } from "zustand";
 import { getDispatcherRoutes, isResourceKind, NODE_BLUEPRINTS, startingConfig, type LoorsFlowEdge, type LoorsFlowNode } from "../types/graph.ts";
@@ -29,7 +31,7 @@ export function modelTitle(modelPath: string): string {
 export function lacksModel(node: LoorsFlowNode): boolean {
   if (node.data.kind !== "local_model") return false;
   const path = String(node.data.config.modelPath ?? "").trim();
-  return !path || path === NODE_BLUEPRINTS.local_model.defaultConfig.modelPath;
+  return !selectedModelPath(path);
 }
 
 export const graphDocumentHistory = new GraphDocumentHistory();

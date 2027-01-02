@@ -1,3 +1,5 @@
+/** Shared model selection rules for this module. */
+import { selectedModelPath } from "../../../lib/modelSelection.ts";
 // Shared state for the agent workspace.
 
 import { useCallback, useRef, useState } from "react";
@@ -32,10 +34,7 @@ export function useAgentWorkspaceCore() {
   const rawHarnessModel = String(
     nodes.find((n) => n.data.kind === "local_model")?.data.config.modelPath ?? ""
   ).trim();
-  const defaultHarnessModel =
-    rawHarnessModel === "models/qwen2.5-coder-7b-instruct-q4_k_m.gguf"
-      ? ""
-      : rawHarnessModel;
+  const defaultHarnessModel = selectedModelPath(rawHarnessModel);
 
   const sidebarOpen = useGraphStore((s) => s.leftPanelOpen);
   const rightPanelOpen = useGraphStore((s) => s.appMode === "agent" && s.rightPanelOpen);

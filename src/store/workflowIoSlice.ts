@@ -1,4 +1,5 @@
 /** Exports a workflow to a file and brings one in. */
+import { LEGACY_EXAMPLE_MODEL_PATH } from "../lib/modelSelection.ts";
 
 import type { StateCreator } from "zustand";
 import { remoteCloudModelsInNodes } from "../types/graph.ts";
@@ -49,7 +50,7 @@ export const createWorkflowIoSlice: StateCreator<GraphStoreState, [], [], Workfl
         !opts?.preserveModels &&
         n.data.kind === "local_model" &&
         activeModel &&
-        (!explicitModelPath || explicitModelPath === "models/qwen2.5-coder-7b-instruct-q4_k_m.gguf");
+        (!explicitModelPath || explicitModelPath === LEGACY_EXAMPLE_MODEL_PATH);
       if (shouldOverrideModel) {
         return {
           ...n,

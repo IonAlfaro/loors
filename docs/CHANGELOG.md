@@ -4,11 +4,14 @@ All notable changes to **Loors** are documented in this file.
 
 ## [Unreleased]
 
+
+## [0.4.0] - 2027-01-01 — Workflow apps
+
 ### Fixed
 
 - Publishing an application or its changes opens the published application immediately after saving succeeds.
-
-## [0.4.0] - 2027-01-01 — Workflow apps
+- New model nodes start without an example model path. Older Qwen placeholder paths are treated as unconfigured.
+- New task, shell, HTTP, MCP, database and custom nodes no longer contain example requests, commands or credentials.
 
 ### Workflow Apps
 

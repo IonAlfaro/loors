@@ -27,7 +27,6 @@ const SPANISH: Partial<Record<LoorsNodeKind, Record<string, unknown>>> = {
       { id: "route_c", label: "Ruta C", description: "Tercera categoría o departamento" },
     ],
   },
-  http_request: { url: "https://tu-empresa.atlassian.net/rest/api/3/issue/PROJ-123" },
   create_excel: { path: "datos.xlsx" },
   excel_rows: { path: "registro.xlsx" },
   create_csv: { path: "datos.csv" },

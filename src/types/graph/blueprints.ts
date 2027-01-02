@@ -27,7 +27,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     ],
     defaultConfig: {
       workspace: ".",
-      prompt: "Fix the failing tests and verify everything builds cleanly.",
+      prompt: "",
     },
   },
   trigger: {
@@ -84,7 +84,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     inputs: [],
     outputs: [{ id: "model_ref", label: "model", kind: "model" }],
     defaultConfig: {
-      modelPath: "models/qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+      modelPath: "",
       mmprojPath: "",
       contextSize: 0,
       gpuLayers: -1,
@@ -116,9 +116,9 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     inputs: [],
     outputs: [{ id: "mcp_ref", label: "mcp", kind: "mcp" }],
     defaultConfig: {
-      serverName: "filesystem",
-      command: "npx",
-      args: "-y @modelcontextprotocol/server-filesystem .",
+      serverName: "",
+      command: "",
+      args: "",
       envJson: "{}",
       allowedTools: "",
     },
@@ -176,7 +176,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       { id: "stderr", label: "stderr", kind: "data" },
     ],
     defaultConfig: {
-      command: "cargo test",
+      command: "",
       timeoutSec: 120,
     },
   },
@@ -382,8 +382,8 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     ],
     defaultConfig: {
       method: "GET",
-      url: "https://your-company.atlassian.net/rest/api/3/issue/PROJ-123",
-      headersJson: "{\n  \"Authorization\": \"Basic ${JIRA_AUTH_B64}\",\n  \"Accept\": \"application/json\"\n}",
+      url: "",
+      headersJson: "{}",
       bodyTemplate: "",
     },
   },
@@ -404,8 +404,8 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
       mode: "read",
       createIfMissing: false,
       schemaSql: "",
-      query: "SELECT * FROM tabla WHERE columna = ?",
-      paramsTemplate: "[\"{{agent_output}}\"]",
+      query: "",
+      paramsTemplate: "[]",
       maxRows: 200,
       timeoutSeconds: 30,
     },
@@ -484,7 +484,7 @@ export const NODE_BLUEPRINTS: Record<LoorsNodeKind, NodeBlueprint> = {
     ],
     defaultConfig: {
       runner: "shell",
-      commandTemplate: "echo Hola desde mi nodo custom",
+      commandTemplate: "",
       branchOnExit: true,
       accent: "#f472b6",
       customFields: [],
