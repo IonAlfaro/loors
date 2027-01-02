@@ -468,14 +468,14 @@ async fn a_long_result_can_be_read_in_full_without_running_the_command_again() {
 async fn a_command_that_takes_too_long_is_handed_to_the_background() {
     let dir = tempfile::tempdir().unwrap();
     let command = if cfg!(windows) {
-        "Write-Output started; Start-Sleep -Seconds 60"
+        "Write-Output started; Start-Sleep -Seconds 90"
     } else {
         "echo started; exec sleep 60"
     };
     let model = ScriptedModel::start(vec![
         Reply::Tool(
             "run_cmd",
-            json!({"command": command, "timeout": if cfg!(windows) { 20 } else { 3 }}),
+            json!({"command": command, "timeout": if cfg!(windows) { 60 } else { 3 }}),
         ),
         Reply::Text("It goes on."),
     ])

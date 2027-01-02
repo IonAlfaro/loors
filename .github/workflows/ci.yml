@@ -5,8 +5,11 @@ permissions:
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, master, 'develop', 'release/**', 'integration/**']
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: false
   pull_request:
     branches: [main, master, 'develop', 'release/**', 'integration/**']
 
@@ -47,6 +50,7 @@ jobs:
         run: test -f package-lock.json && echo "package-lock.json exists" || exit 1
 
   desktop:
+    if: inputs.full || github.event_name == 'workflow_dispatch'
     name: Desktop build (Tauri)
     runs-on: windows-latest
     steps:
@@ -92,6 +96,7 @@ jobs:
           cargo audit --file Cargo.lock
 
   rust-headless:
+    if: inputs.full || github.event_name == 'workflow_dispatch'
     name: Pure Headless CLI (Linux, no WebKitGTK)
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -111,6 +116,7 @@ jobs:
         run: cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml --test cli_e2e -- --test-threads=1
 
   rust-macos:
+    if: inputs.full || github.event_name == 'workflow_dispatch'
     name: Pure Headless CLI (macOS)
     runs-on: macos-latest
     timeout-minutes: 30
@@ -125,6 +131,7 @@ jobs:
         run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors -- -D warnings
 
   container:
+    if: inputs.full || github.event_name == 'workflow_dispatch'
     name: Headless container smoke test
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -149,6 +156,7 @@ jobs:
   # DPAPI session storage, Credential Manager anchors, AppContainer isolation
   # and the PowerShell host shell compile and run only on Windows.
   rust-windows:
+    if: inputs.full || github.event_name == 'workflow_dispatch'
     name: Backend (Rust on Windows)
     runs-on: windows-latest
     # The serial PowerShell and AppContainer tests can exceed 45 minutes on hosted runners.
@@ -174,6 +182,7 @@ jobs:
           cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
 
   npm-audit:
+    if: inputs.full || github.event_name == 'workflow_dispatch'
     name: NPM Security Audit
     runs-on: ubuntu-latest
     steps:
