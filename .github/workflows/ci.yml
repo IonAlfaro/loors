@@ -151,7 +151,8 @@ jobs:
   rust-windows:
     name: Backend (Rust on Windows)
     runs-on: windows-latest
-    timeout-minutes: 45
+    # The serial PowerShell and AppContainer tests can exceed 45 minutes on hosted runners.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
