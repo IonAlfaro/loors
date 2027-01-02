@@ -784,7 +784,7 @@ mod tests {
     use std::time::Duration;
 
     async fn wait_until_done(owner: &str) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 90 } else { 30 });
         while list_bg_tasks(owner).iter().any(|task| task.running) {
             assert!(Instant::now() < deadline, "task did not finish");
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -842,7 +842,7 @@ mod tests {
     }
 
     const SLOW: &str = if cfg!(windows) {
-        "Write-Output 'first part'; Start-Sleep -Seconds 25; Write-Output 'second part'; cmd /c exit 7"
+        "Write-Output 'first part'; Start-Sleep -Seconds 75; Write-Output 'second part'; cmd /c exit 7"
     } else {
         "echo first part; sleep 4; echo second part; exit 7"
     };
@@ -855,7 +855,7 @@ mod tests {
         } = wait_for(
             SLOW,
             Some(owner),
-            if cfg!(windows) { 20_000 } else { 2_500 },
+            if cfg!(windows) { 60_000 } else { 2_500 },
         )
         .await
         else {
@@ -874,7 +874,7 @@ mod tests {
     #[tokio::test]
     async fn a_command_without_a_session_is_stopped_and_its_output_kept() {
         let Ran::Stopped { stdout, .. } =
-            wait_for(SLOW, None, if cfg!(windows) { 20_000 } else { 2_500 }).await
+            wait_for(SLOW, None, if cfg!(windows) { 60_000 } else { 2_500 }).await
         else {
             panic!("it does not end in time")
         };

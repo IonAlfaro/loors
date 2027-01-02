@@ -39,30 +39,6 @@ jobs:
             fi
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      - name: Require successful CI for this commit
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          for attempt in $(seq 1 160); do
-            run=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --json status,conclusion,databaseId --limit 20 --jq '.[0] // empty')
-            if [ -n "$run" ]; then
-              status=$(jq -r '.status' <<<"$run")
-              conclusion=$(jq -r '.conclusion // ""' <<<"$run")
-              if [ "$status" = completed ]; then
-                test "$conclusion" = success || { echo "CI concluded '$conclusion' for $GITHUB_SHA"; exit 1; }
-                exit 0
-              fi
-              echo "CI for $GITHUB_SHA is $status (attempt $attempt/160)"
-            else
-              echo "Waiting for CI to start on $GITHUB_SHA (attempt $attempt/160)"
-            fi
-            sleep 15
-          done
-          echo "No successful CI run completed for $GITHUB_SHA within 40 minutes"
-          exit 1
-
       # Installers embed LOORS_UPDATE_PUBKEY and refuse unsigned updates, so a
       # release without the matching signing key would strand every user.
       - name: Require update signing configuration
@@ -80,14 +56,33 @@ jobs:
           rm -f "$key"
           test "$derived" = "$UPDATE_PUBKEY" || { echo "LOORS_UPDATE_SIGNING_KEY does not match LOORS_UPDATE_PUBKEY"; exit 1; }
 
+  release-ci:
+    name: Validate release commit
+    needs: validate-tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true
+
+  prepare-release:
+    needs: [validate-tag, release-ci]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          fetch-tags: true
       - name: Create tag after all release gates
         if: github.event_name == 'workflow_dispatch'
         env:
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.validate-tag.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            test "$(git rev-list -n 1 "$TAG")" = "$GITHUB_SHA"
+          else
             git tag "$TAG" "$GITHUB_SHA"
             git push origin "refs/tags/$TAG"
           fi
@@ -96,7 +91,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.validate-tag.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
@@ -106,7 +101,7 @@ jobs:
           fi
 
   publish-unix:
-    needs: validate-tag
+    needs: [validate-tag, prepare-release]
     name: Build & Publish (${{ matrix.platform }})
     strategy:
       fail-fast: false
@@ -183,7 +178,7 @@ jobs:
           files: dist-release/*
 
   publish-windows:
-    needs: validate-tag
+    needs: [validate-tag, prepare-release]
     name: Build, Sign (SignPath) & Publish (Windows)
     runs-on: windows-latest
     steps:
