@@ -225,7 +225,7 @@ async fn formatted(
     #[cfg(test)]
     eprintln!(
         "formatter {script}: {:?}",
-        result.as_ref().map(Ended::printed)
+        result.as_ref().map(|ended| ended.printed())
     );
     let ended = result.ok()?;
     let clean = ended.stdout.replace("\r\n", "\n");

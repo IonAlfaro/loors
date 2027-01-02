@@ -158,16 +158,17 @@ jobs:
         with:
           components: clippy, rustfmt
       - name: Check Windows formatter input
+        id: formatter
         env:
           RUST_MIN_STACK: 16777216
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib agent_chat::formatting::turn_tests -- --nocapture
       - name: Run Clippy
         run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Run Clippy (pure headless loors)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.formatter.outcome == 'success' }}
         run: cargo clippy --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin loors -- -D warnings
       - name: Run Rust unit & CLI E2E tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.formatter.outcome == 'success' }}
         env:
           RUST_MIN_STACK: 16777216
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --skip e2e_browser --test-threads=1
