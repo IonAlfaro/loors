@@ -162,6 +162,47 @@ fn script_for(formatter: &Formatter, program: &Path, folder: &Path, file: &Path)
         Some(path.strip_prefix(r"\\?\").unwrap_or(path).to_owned())
     };
     let (program, folder_path, file) = (plain(program)?, plain(folder)?, plain(file)?);
+    let arguments: Vec<_> = formatter
+        .arguments
+        .iter()
+        .map(|argument| {
+            argument
+                .replace("{file}", &file)
+                .replace("{edition}", &rust_edition(folder))
+        })
+        .collect();
+    if cfg!(windows) && program.to_ascii_lowercase().ends_with(".exe") {
+        // These arguments are fixed strings, an edition, or a Windows file
+        // path. None can contain a double quote or end in a backslash.
+        let arguments = arguments
+            .iter()
+            .map(|argument| format!("\"{argument}\""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Some(format!(
+            "$bytes = [Convert]::FromBase64String(($input -join '')); \
+             $start = New-Object System.Diagnostics.ProcessStartInfo; \
+             $start.FileName = {}; $start.Arguments = {}; $start.WorkingDirectory = {}; \
+             $start.UseShellExecute = $false; $start.CreateNoWindow = $true; \
+             $start.RedirectStandardInput = $true; $start.RedirectStandardOutput = $true; \
+             $start.RedirectStandardError = $true; \
+             $start.StandardOutputEncoding = [Text.Encoding]::UTF8; \
+             $start.StandardErrorEncoding = [Text.Encoding]::UTF8; \
+             $process = [Diagnostics.Process]::Start($start); \
+             try {{ \
+               $stdout = $process.StandardOutput.ReadToEndAsync(); \
+               $stderr = $process.StandardError.ReadToEndAsync(); \
+               $stdin = $process.StandardInput.BaseStream; \
+               try {{ $stdin.Write($bytes, 0, $bytes.Length) }} finally {{ $stdin.Close() }}; \
+               $process.WaitForExit(); \
+               [Console]::Write($stdout.Result); [Console]::Error.Write($stderr.Result); \
+               $global:LASTEXITCODE = $process.ExitCode; \
+             }} finally {{ $process.Dispose() }}",
+            quoted(&program),
+            quoted(&arguments),
+            quoted(&folder_path),
+        ));
+    }
     let mut line = if cfg!(windows) {
         let folder = quoted(&folder_path);
         // The PowerShell host consumes redirected stdin into $input. Decode
@@ -176,10 +217,7 @@ fn script_for(formatter: &Formatter, program: &Path, folder: &Path, file: &Path)
     } else {
         format!("cd {} && {}", quoted(&folder_path), quoted(&program))
     };
-    for argument in formatter.arguments {
-        let argument = argument
-            .replace("{file}", &file)
-            .replace("{edition}", &rust_edition(folder));
+    for argument in arguments {
         line.push(' ');
         line.push_str(&quoted(&argument));
     }
