@@ -259,19 +259,8 @@ async fn formatted(
         env: &[],
         seconds: TIMEOUT_SECS,
     };
-    let result = command.run(cancel).await;
-    #[cfg(test)]
-    eprintln!(
-        "formatter {script}: {:?}",
-        result.as_ref().map(|ended| ended.printed())
-    );
-    let ended = result.ok()?;
+    let ended = command.run(cancel).await.ok()?;
     let clean = ended.stdout.replace("\r\n", "\n");
-    #[cfg(test)]
-    eprintln!(
-        "formatter exit {:?}, input {text:?}, output {clean:?}",
-        ended.code
-    );
     if ended.code != Some(0) || clean.trim().is_empty() {
         return None;
     }
